@@ -120,14 +120,10 @@ final class MobileCollectionsSessionCoordinator {
     private(set) var playerConfig: MobilePlayerConfig?
     private(set) var playerPresentationTransition:
         PlayerPresentationTransition = .animated
-    private(set) var viewingProgressSnapshot =
-        PlayerViewingProgressSnapshot.empty
-    private(set) var hasLoadedViewingProgress = false
     private(set) var continueViewingScrollResetID = 0
-    private(set) var viewingProgressRefreshID = 0
 
+    private var progressRefresh = PlayerViewingProgressRefresh()
     private var shouldResetScrollAfterViewingProgressRefresh = true
-    private var shouldPrewarmAfterViewingProgressRefresh = true
     private var pendingWidgetHandoffRequest:
         WidgetLaunchPresentationState.Request?
     private var widgetPlayerHandoff: WidgetPlayerHandoff?
@@ -143,6 +139,18 @@ final class MobileCollectionsSessionCoordinator {
         self.dependencies = dependencies
         self.initialCollectionIdsForPrewarm =
             initialCollectionIdsForPrewarm
+    }
+
+    var viewingProgressRefreshID: Int {
+        progressRefresh.requestID
+    }
+
+    var viewingProgressSnapshot: PlayerViewingProgressSnapshot {
+        progressRefresh.snapshot
+    }
+
+    var hasLoadedViewingProgress: Bool {
+        progressRefresh.hasLoaded
     }
 
     var viewingProgressByCollectionId: [String: Int] {
@@ -304,30 +312,19 @@ final class MobileCollectionsSessionCoordinator {
     }
 
     func refreshViewingProgress(id refreshID: Int) async {
-        let shouldResetScroll =
-            shouldResetScrollAfterViewingProgressRefresh
-        let shouldPrewarm =
-            shouldPrewarmAfterViewingProgressRefresh
         let previousLeadingCollectionId =
             recentContinueViewingProgresses.first?.collectionId
         let snapshot = await dependencies.progressStore.progressSnapshot()
-        guard !Task.isCancelled,
-              refreshID == viewingProgressRefreshID else {
-            return
-        }
+        guard let update = progressRefresh.apply(snapshot, id: refreshID) else { return }
 
-        viewingProgressSnapshot = snapshot
-        shouldResetScrollAfterViewingProgressRefresh = false
-        shouldPrewarmAfterViewingProgressRefresh = false
-
-        if shouldResetScroll
+        if shouldResetScrollAfterViewingProgressRefresh
             || (playerConfig == nil
                 && previousLeadingCollectionId
                     != recentContinueViewingProgresses.first?.collectionId) {
             continueViewingScrollResetID += 1
         }
-        hasLoadedViewingProgress = true
-        if shouldPrewarm {
+        shouldResetScrollAfterViewingProgressRefresh = false
+        if update.shouldPrewarm {
             dependencies.schedulePlayerPrewarm(
                 recentContinueViewingProgresses.first,
                 initialCollectionIdsForPrewarm()
@@ -405,9 +402,7 @@ final class MobileCollectionsSessionCoordinator {
     ) {
         shouldResetScrollAfterViewingProgressRefresh =
             shouldResetScrollAfterViewingProgressRefresh || resetScroll
-        shouldPrewarmAfterViewingProgressRefresh =
-            shouldPrewarmAfterViewingProgressRefresh || prewarm
-        viewingProgressRefreshID &+= 1
+        progressRefresh.request(prewarm: prewarm)
     }
 
     private func openCollection(

@@ -42,11 +42,7 @@ struct VisionCollectionsView: View {
     @State private var shouldEnableImmersiveModeWhenReady = false
     @State private var playerPresentationGate = PlayerPresentationRequestGate()
     @State private var collectionPreparation = CollectionPreparationState()
-    @State private var hasLoadedViewingProgress = false
-    @State private var viewingProgressRefreshID = 0
-    @State private var shouldPrewarmAfterViewingProgressRefresh = true
-
-    @State private var viewingProgressSnapshot = PlayerViewingProgressSnapshot.empty
+    @State private var progressRefresh = PlayerViewingProgressRefresh()
 
     init(
         collectionItems: [CollectionCatalogItem] = CollectionCatalog.allItems,
@@ -63,15 +59,15 @@ struct VisionCollectionsView: View {
     }
 
     private var viewingProgressByCollectionId: [String: Int] {
-        viewingProgressSnapshot.percentagesByCollectionId
+        progressRefresh.snapshot.percentagesByCollectionId
     }
 
     private var viewedToEndCollectionIds: Set<String> {
-        viewingProgressSnapshot.viewedToEndCollectionIds
+        progressRefresh.snapshot.viewedToEndCollectionIds
     }
 
     private var continueViewingProgress: PlayerViewingProgress? {
-        viewingProgressSnapshot.firstVisibleContinueViewingProgress { collectionId in
+        progressRefresh.snapshot.firstVisibleContinueViewingProgress { collectionId in
             collectionItems.contains { $0.id == collectionId }
         }
     }
@@ -92,12 +88,12 @@ struct VisionCollectionsView: View {
                     visibleItemCount: visibleItemCount
                 )
                 .opacity(
-                    hasRestoredInitialGridScrollPosition && hasLoadedViewingProgress
+                    hasRestoredInitialGridScrollPosition && progressRefresh.hasLoaded
                         ? 1
                         : 0
                 )
                 .allowsHitTesting(
-                    hasRestoredInitialGridScrollPosition && hasLoadedViewingProgress
+                    hasRestoredInitialGridScrollPosition && progressRefresh.hasLoaded
                         && openingDestination == nil
                 )
                 .accessibilityHidden(openingDestination != nil)
@@ -158,7 +154,7 @@ struct VisionCollectionsView: View {
             .padding(.bottom, VisionOrnamentMetrics.bottomPadding)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            requestViewingProgressRefresh(prewarm: true)
+            progressRefresh.request(prewarm: true)
         }
         .onChange(of: immersiveMode.isSpaceVisible) { _, _ in
             reconcileImmersiveSpaceVisibility()
@@ -168,10 +164,10 @@ struct VisionCollectionsView: View {
                 .receive(on: RunLoop.main)
         ) { _ in
             guard openingDestination == nil else { return }
-            requestViewingProgressRefresh()
+            progressRefresh.request()
         }
-        .task(id: viewingProgressRefreshID) {
-            await performViewingProgressRefresh(id: viewingProgressRefreshID)
+        .task(id: progressRefresh.requestID) { [id = progressRefresh.requestID] in
+            await performViewingProgressRefresh(id: id)
         }
         .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
         .preloadCollectionCovers()
@@ -322,7 +318,7 @@ struct VisionCollectionsView: View {
         cancelPendingPlayerPresentation()
         playerConfig = nil
         openingDestination = nil
-        requestViewingProgressRefresh()
+        progressRefresh.request()
     }
 
     private func toggleImmersiveMode() {
@@ -493,7 +489,7 @@ struct VisionCollectionsView: View {
     ) async {
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
         guard isVisibleCollection(progress.collectionId) else {
-            requestViewingProgressRefresh()
+            progressRefresh.request()
             return
         }
 
@@ -594,7 +590,7 @@ struct VisionCollectionsView: View {
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
         guard isVisibleCollection(continueViewingCollectionId),
               initialItemId.map({ isVisibleCollection($0) }) ?? true else {
-            requestViewingProgressRefresh()
+            progressRefresh.request()
             return
         }
         if widgetTokenInsertion == nil {
@@ -679,23 +675,9 @@ struct VisionCollectionsView: View {
         return (unfinishedItems.isEmpty ? collectionItems : unfinishedItems).randomElement()
     }
 
-    private func requestViewingProgressRefresh(prewarm: Bool = false) {
-        shouldPrewarmAfterViewingProgressRefresh =
-            shouldPrewarmAfterViewingProgressRefresh || prewarm
-        viewingProgressRefreshID &+= 1
-    }
-
     private func performViewingProgressRefresh(id refreshID: Int) async {
-        let shouldPrewarm = shouldPrewarmAfterViewingProgressRefresh
         let snapshot = await PlayerViewingProgressStore.shared.progressSnapshot()
-        guard !Task.isCancelled, refreshID == viewingProgressRefreshID else { return }
-
-        viewingProgressSnapshot = snapshot
-        shouldPrewarmAfterViewingProgressRefresh = false
-        if !hasLoadedViewingProgress {
-            hasLoadedViewingProgress = true
-        }
-        if shouldPrewarm {
+        if progressRefresh.apply(snapshot, id: refreshID)?.shouldPrewarm == true {
             schedulePlayerPrewarm()
         }
     }

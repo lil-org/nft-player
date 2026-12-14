@@ -7,6 +7,81 @@ import XCTest
 
 @MainActor
 extension MobilePlayerCollectionBrowserGridRendererTests {
+    func testQueueCompactsPriorityChangesWithoutReorderingJobs() {
+        var queue = GridMaterializer.MaterializationQueue()
+        let session = UUID()
+        let id = ObjectIdentifier(self)
+        for token in 0..<128 {
+            queue.enqueue(
+                sessionID: session,
+                priority: .deferred,
+                kind: .promotion(contentGeneration: 1, representationID: id, tokenIndex: token)
+            )
+        }
+
+        for step in 0..<2_000 {
+            queue.reprioritizePromotion(
+                sessionID: session,
+                contentGeneration: 1,
+                representationID: id,
+                tokenIndex: 1,
+                priority: step.isMultiple(of: 2) ? .visibleRepresentation : .deferred
+            )
+        }
+        queue.enqueue(
+            sessionID: session,
+            priority: .visibleRepresentation,
+            kind: .promotion(contentGeneration: 1, representationID: id, tokenIndex: 2)
+        )
+        XCTAssertEqual(queue.count, 128)
+        XCTAssertLessThanOrEqual(queue.heapEntryCount, 2 * queue.count)
+
+        var tokens = [Int]()
+        while !queue.isEmpty {
+            guard case let .promotion(_, _, token) = queue.removeFirst().kind else {
+                return XCTFail("Unexpected job")
+            }
+            tokens.append(token)
+        }
+        XCTAssertEqual(tokens, [2, 0, 1] + Array(3..<128))
+        XCTAssertEqual(queue.heapEntryCount, 0)
+    }
+
+    func testQueueCompactsCancelledDetailsWhileOtherWorkStaysQueued() {
+        var queue = GridMaterializer.MaterializationQueue()
+        let session = UUID()
+        let plane = UUID()
+        let id = ObjectIdentifier(self)
+        queue.enqueue(
+            sessionID: session,
+            priority: .visibleRepresentation,
+            kind: .promotion(contentGeneration: 1, representationID: id, tokenIndex: 0)
+        )
+        let items = 0..<500
+        for item in items {
+            queue.enqueue(
+                sessionID: session,
+                priority: .deferred,
+                kind: .detail(planeID: plane, contentGeneration: 1, representationID: id, sourceItem: item)
+            )
+        }
+        XCTAssertEqual(queue.count, items.count + 1)
+
+        for item in items {
+            queue.removeDetail(
+                sessionID: session,
+                planeID: plane,
+                contentGeneration: 1,
+                representationID: id,
+                sourceItem: item
+            )
+        }
+        XCTAssertEqual(queue.count, 1)
+        XCTAssertLessThanOrEqual(queue.heapEntryCount, 64)
+        XCTAssertEqual(queue.removeFirst().priority, .visibleRepresentation)
+        XCTAssertNil(queue.first)
+    }
+
     func testTargetedViewportCellsMatchIdleVisibleCells() throws {
         let fixture = try makeFixture(
             itemCount: 30,

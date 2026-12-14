@@ -1478,21 +1478,7 @@ final class MacPlayerMediaContainerView: NSView {
         }
     }
 
-    private func clampedDocumentPoint(_ point: CGPoint) -> CGPoint {
-        let bounds = zoomAllowedDocumentRect()
-        guard bounds.width > 0, bounds.height > 0 else { return point }
-        return CGPoint(
-            x: min(max(point.x, bounds.minX), bounds.maxX),
-            y: min(max(point.y, bounds.minY), bounds.maxY)
-        )
-    }
-
     private func clampedZoomCenter(for magnification: CGFloat, centeredAt point: CGPoint) -> CGPoint {
-        let visibleRect = boundedVisibleDocumentRect(for: magnification, centeredAt: clampedDocumentPoint(point))
-        return CGPoint(x: visibleRect.midX, y: visibleRect.midY)
-    }
-
-    private func boundedVisibleDocumentRect(for magnification: CGFloat, centeredAt point: CGPoint) -> CGRect {
         let scale = max(magnification, ZoomTuning.minimumScale)
         let visibleSize = CGSize(
             width: bounds.width / scale,
@@ -1503,40 +1489,14 @@ final class MacPlayerMediaContainerView: NSView {
               visibleSize.height > 0,
               allowedRect.width > 0,
               allowedRect.height > 0 else {
-            return CGRect(origin: .zero, size: visibleSize)
+            return CGPoint(x: visibleSize.width / 2, y: visibleSize.height / 2)
         }
 
-        return CGRect(
-            x: boundedZoomOrigin(
-                centeredAt: point.x,
-                zoomLength: visibleSize.width,
-                allowedMin: allowedRect.minX,
-                allowedMax: allowedRect.maxX
-            ),
-            y: boundedZoomOrigin(
-                centeredAt: point.y,
-                zoomLength: visibleSize.height,
-                allowedMin: allowedRect.minY,
-                allowedMax: allowedRect.maxY
-            ),
-            width: visibleSize.width,
-            height: visibleSize.height
-        )
-    }
-
-    private func boundedZoomOrigin(
-        centeredAt center: CGFloat,
-        zoomLength: CGFloat,
-        allowedMin: CGFloat,
-        allowedMax: CGFloat
-    ) -> CGFloat {
-        let clampedCenter = min(max(center, allowedMin), allowedMax)
-        let contentLength = allowedMax - allowedMin
-        guard contentLength > zoomLength else {
-            return (allowedMin + allowedMax - zoomLength) / 2
-        }
-
-        return min(max(clampedCenter - zoomLength / 2, allowedMin), allowedMax - zoomLength)
+        let visibleRect = PlayerZoomGeometry(
+            viewportSize: visibleSize,
+            allowedContentRect: allowedRect
+        ).boundedRect(centeredAt: point)
+        return CGPoint(x: visibleRect.midX, y: visibleRect.midY)
     }
 
     private func clampZoomDocumentOffsetIfNeeded() {
@@ -1631,22 +1591,10 @@ final class MacPlayerMediaContainerView: NSView {
         let allowedRect = zoomAllowedDocumentRect()
         guard allowedRect.width > 0, allowedRect.height > 0 else { return proposedRect }
 
-        return CGRect(
-            x: boundedZoomOrigin(
-                centeredAt: proposedRect.midX,
-                zoomLength: proposedRect.width,
-                allowedMin: allowedRect.minX,
-                allowedMax: allowedRect.maxX
-            ),
-            y: boundedZoomOrigin(
-                centeredAt: proposedRect.midY,
-                zoomLength: proposedRect.height,
-                allowedMin: allowedRect.minY,
-                allowedMax: allowedRect.maxY
-            ),
-            width: proposedRect.width,
-            height: proposedRect.height
-        )
+        return PlayerZoomGeometry(
+            viewportSize: proposedRect.size,
+            allowedContentRect: allowedRect
+        ).boundedRect(centeredAt: CGPoint(x: proposedRect.midX, y: proposedRect.midY))
     }
 
     private func zoomAllowedDocumentRect() -> CGRect {

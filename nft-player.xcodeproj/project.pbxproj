@@ -103,9 +103,15 @@
 		2CB01A012F01000000000001 /* PlayerBookmarksStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB01A022F01000000000001 /* PlayerBookmarksStore.swift */; };
 		F8A55C2E5494ABC64E0A8ED0 /* PlayerBookmarkController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF170287D1DFD9E7A5198D0E /* PlayerBookmarkController.swift */; };
 		2CB01A042F01000000000001 /* PlayerViewingProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB01A032F01000000000001 /* PlayerViewingProgressStore.swift */; };
+		2DC107032FD0000000000001 /* PlayerZoomGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC107002FD0000000000001 /* PlayerZoomGeometry.swift */; };
 		2CB01A052F01000000000001 /* PlayerViewingProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB01A032F01000000000001 /* PlayerViewingProgressStore.swift */; };
+		2DC107012FD0000000000001 /* PlayerZoomGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC107002FD0000000000001 /* PlayerZoomGeometry.swift */; };
+		2DC106012FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */; };
 		2CB01A062F01000000000001 /* PlayerViewingProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB01A032F01000000000001 /* PlayerViewingProgressStore.swift */; };
+		2DC107022FD0000000000001 /* PlayerZoomGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC107002FD0000000000001 /* PlayerZoomGeometry.swift */; };
+		2DC106022FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */; };
 		2CB01A072F01000000000001 /* PlayerViewingProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB01A032F01000000000001 /* PlayerViewingProgressStore.swift */; };
+		2DC106032FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */; };
 		2CC0C63A2C6A630700FB56BB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2C5A59A12C51074B00788870 /* Assets.xcassets */; };
 		2CC93C672DB2B13C00C5801A /* ExternalDisplayViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CC93C662DB2B13A00C5801A /* ExternalDisplayViewController.swift */; };
 		2CC971632D2F4219005A8C4C /* HorizontalPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CC971622D2F4214005A8C4C /* HorizontalPlayer.swift */; };
@@ -550,6 +556,8 @@
 		2CB01A022F01000000000001 /* PlayerBookmarksStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerBookmarksStore.swift; sourceTree = "<group>"; };
 		FF170287D1DFD9E7A5198D0E /* PlayerBookmarkController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerBookmarkController.swift; sourceTree = "<group>"; };
 		2CB01A032F01000000000001 /* PlayerViewingProgressStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewingProgressStore.swift; sourceTree = "<group>"; };
+		2DC107002FD0000000000001 /* PlayerZoomGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerZoomGeometry.swift; sourceTree = "<group>"; };
+		2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewingProgressRefresh.swift; sourceTree = "<group>"; };
 		2CC93C662DB2B13A00C5801A /* ExternalDisplayViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalDisplayViewController.swift; sourceTree = "<group>"; };
 		2CC971622D2F4214005A8C4C /* HorizontalPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HorizontalPlayer.swift; sourceTree = "<group>"; };
 		6A9A9BA73759428BAD513ACA /* PlayerPageMediaCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerPageMediaCoordinator.swift; sourceTree = "<group>"; };
@@ -824,6 +832,8 @@
 				2CB01A022F01000000000001 /* PlayerBookmarksStore.swift */,
 				FF170287D1DFD9E7A5198D0E /* PlayerBookmarkController.swift */,
 				2CB01A032F01000000000001 /* PlayerViewingProgressStore.swift */,
+				2DC107002FD0000000000001 /* PlayerZoomGeometry.swift */,
+				2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */,
 				2D9000002FB0000000000001 /* CollectionsGridScrollMemory.swift */,
 				2DA100002FC0000000000001 /* PlayerCollectionScrollPolicy.swift */,
 				2E1100000000000000000001 /* PlayerCardMinimizePinchPolicy.swift */,
@@ -1772,6 +1782,8 @@
 				2CB01A012F01000000000001 /* PlayerBookmarksStore.swift in Sources */,
 				F8A55C2E5494ABC64E0A8ED0 /* PlayerBookmarkController.swift in Sources */,
 				2CB01A052F01000000000001 /* PlayerViewingProgressStore.swift in Sources */,
+				2DC107012FD0000000000001 /* PlayerZoomGeometry.swift in Sources */,
+				2DC106012FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */,
 				2D4000002F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */,
 				2CF100052F20000000000001 /* PlayerSyncTypes.swift in Sources */,
 				2C460EDB2D29863A0083124E /* CollectionTokens.swift in Sources */,
@@ -1879,6 +1891,8 @@
 				2C9442902C515A490078C051 /* TokenGenerator.swift in Sources */,
 				2C5A59BF2C514FDB00788870 /* Script.swift in Sources */,
 				2CB01A062F01000000000001 /* PlayerViewingProgressStore.swift in Sources */,
+				2DC107022FD0000000000001 /* PlayerZoomGeometry.swift in Sources */,
+				2DC106022FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */,
 				2D4000022F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */,
 				2D4000052F50000000000001 /* PlayerBookmarksStore.swift in Sources */,
 				5168BF0C1BB1764B88946126 /* PlayerBookmarkController.swift in Sources */,
@@ -1952,6 +1966,7 @@
 				2D8000002FA0000000000001 /* PlayerBookmarksStore.swift in Sources */,
 				4FAE91E0826806EC2402A5E7 /* PlayerBookmarkController.swift in Sources */,
 				2CB01A072F01000000000001 /* PlayerViewingProgressStore.swift in Sources */,
+				2DC106032FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */,
 				2D4000032F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */,
 				2D1000342F30000000000001 /* PlayerWidgetTokenInsertion.swift in Sources */,
 				2CF100082F20000000000001 /* PlayerSyncTypes.swift in Sources */,
@@ -2039,6 +2054,7 @@
 				2CB01A002F01000000000001 /* PlayerBookmarksStore.swift in Sources */,
 				E1800E153074370914D3AEAC /* PlayerBookmarkController.swift in Sources */,
 				2CB01A042F01000000000001 /* PlayerViewingProgressStore.swift in Sources */,
+				2DC107032FD0000000000001 /* PlayerZoomGeometry.swift in Sources */,
 				2D4000012F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */,
 				2CF100062F20000000000001 /* PlayerSyncTypes.swift in Sources */,
 				2D9000032FB0000000000001 /* CollectionsGridScrollMemory.swift in Sources */,

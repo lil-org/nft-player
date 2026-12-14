@@ -2277,31 +2277,10 @@ final class DownloadableMediaCache {
         downloadId: UUID,
         result: DownloadableMediaDownloadResult
     ) async {
-#if os(iOS) || os(macOS)
-        var downloadedCacheBytes: Int64?
-        var requiresPostWriteDiskScan = false
-        defer {
-            if requiresPostWriteDiskScan {
-                scheduleDiskPruneCheck(
-                    protecting: [descriptor],
-                    reason: .afterWrite
-                )
-            } else if let downloadedCacheBytes {
-                schedulePostWriteDiskPruneCheck(
-                    protecting: descriptor,
-                    addedBytes: downloadedCacheBytes
-                )
-            }
-        }
-#endif
         let key = cacheKey(for: descriptor)
-        guard ongoingDownloads[key]?.id == downloadId else {
-            if let stagedURL = result.stagedURL {
-                await diskStore.discardStagedFile(at: stagedURL)
-            }
-            return
-        }
-        if ongoingDownloads[key]?.isCancelling == true {
+        guard let download = ongoingDownloads[key],
+              download.id == downloadId,
+              !download.isCancelling else {
             if let stagedURL = result.stagedURL {
                 await diskStore.discardStagedFile(at: stagedURL)
             }
@@ -2309,49 +2288,48 @@ final class DownloadableMediaCache {
         }
 
         guard result.failure == nil else {
-            guard let state = removeDownloadState(forKey: key, downloadId: downloadId) else { return }
-            let (callbacks, fileCallbacks) = state
-            completeFile(fileCallbacks, with: nil)
-            finishForegroundWork(forKey: key, callbacks: callbacks)
+            finishFailedDownload(forKey: key, downloadId: downloadId)
             return
         }
-        guard let tmpURL = result.stagedURL else {
-            guard let state = removeDownloadState(forKey: key, downloadId: downloadId) else { return }
-            let (callbacks, fileCallbacks) = state
-#if os(iOS) || os(macOS)
-            scheduleDiskPruneCheck(protecting: [descriptor], reason: .afterWrite)
-#endif
-            completeFile(fileCallbacks, with: nil)
-            finishForegroundWork(forKey: key, callbacks: callbacks)
+        guard let stagedURL = result.stagedURL else {
+            finishFailedDownload(
+                forKey: key,
+                downloadId: downloadId,
+                rescanningDiskFor: descriptor
+            )
             return
         }
 
 #if !os(iOS)
-        let shouldStoreDownloadedFile = isDescriptorInActiveWindow(descriptor)
-            || completions[key]?.isEmpty == false
-            || fileCompletions[key]?.isEmpty == false
-            || hasRetainedFile(forKey: key)
-        guard shouldStoreDownloadedFile else {
-            guard let state = removeDownloadState(forKey: key, downloadId: downloadId) else { return }
-            let (callbacks, fileCallbacks) = state
-            await diskStore.discardStagedFile(at: tmpURL)
-            completeFile(fileCallbacks, with: nil)
-            finishForegroundWork(forKey: key, callbacks: callbacks)
+        guard isDescriptorInActiveWindow(descriptor)
+                || hasDemandCallbacksOrRetainedFile(forKey: key) else {
+            guard removeDownloadState(forKey: key, downloadId: downloadId) != nil else { return }
+            markForegroundWorkFinished(forKey: key)
+            await diskStore.discardStagedFile(at: stagedURL)
+            startDownloadsIfNeeded()
             return
         }
 #endif
 
-        let fileURL = fileURL(for: descriptor)
         let location = layout.location(for: descriptor)
         ongoingDownloads[key]?.isFinalizing = true
 #if os(iOS) || os(macOS)
         cancelDiskPruneRemovalIfNeeded()
 #endif
         let finalization = await diskStore.finalizeDownload(
-            at: tmpURL,
+            at: stagedURL,
             location: location,
             sourceURL: result.sourceURL ?? descriptor.url
         )
+        await applyDownloadFinalization(finalization, at: location, downloadId: downloadId)
+    }
+
+    private func applyDownloadFinalization(
+        _ finalization: DownloadableMediaDiskFinalization,
+        at location: DownloadableMediaDiskLocation,
+        downloadId: UUID
+    ) async {
+        let key = location.key
         let finalizationIsCurrent = diskStore
             .isMutationGenerationCurrent(finalization.mutationGeneration)
         let finalizedFileIsAvailable: Bool
@@ -2365,23 +2343,16 @@ final class DownloadableMediaCache {
 #if os(iOS) || os(macOS)
         cancelDiskPruneRemovalIfNeeded()
 #endif
-        let didRemoveExistingItem = finalization.didRemoveExistingItem
         guard finalizedFileIsAvailable else {
-            if didRemoveExistingItem {
-                await applyRemovedMediaURLs([fileURL])
+            if finalization.didRemoveExistingItem {
+                await applyRemovedMediaURLs([location.mediaURL])
             } else {
                 _ = await currentFileAvailability(for: location)
             }
 #if os(iOS) || os(macOS)
-            scheduleDiskPruneCheck(protecting: [descriptor], reason: .afterWrite)
+            scheduleDiskPruneCheck(protecting: [location.descriptor], reason: .afterWrite)
 #endif
-            guard let state = removeDownloadState(
-                forKey: key,
-                downloadId: downloadId
-            ) else { return }
-            let (callbacks, fileCallbacks) = state
-            completeFile(fileCallbacks, with: nil)
-            finishForegroundWork(forKey: key, callbacks: callbacks)
+            finishFailedDownload(forKey: key, downloadId: downloadId)
             return
         }
 
@@ -2390,47 +2361,48 @@ final class DownloadableMediaCache {
 #endif
 
 #if os(iOS) || os(macOS)
-        if didRemoveExistingItem || !finalizationIsCurrent {
-            requiresPostWriteDiskScan = true
-        } else {
-            downloadedCacheBytes = finalization.cacheBytes
+        defer {
+            if finalization.didRemoveExistingItem || !finalizationIsCurrent {
+                scheduleDiskPruneCheck(protecting: [location.descriptor], reason: .afterWrite)
+            } else {
+                schedulePostWriteDiskPruneCheck(
+                    protecting: location.descriptor,
+                    addedBytes: finalization.cacheBytes
+                )
+            }
         }
 #endif
         let didApplyFinalization = diskStore.fileStateRevision.withCurrent(
             finalization.mutationGeneration
         ) {
-            knownAvailableFileURLs[key] = fileURL
+            knownAvailableFileURLs[key] = location.mediaURL
         }
         if !didApplyFinalization {
             let availability = await currentFileAvailability(for: location)
             guard availability.hasFile(forKey: key) == true else {
-                guard let state = removeDownloadState(
-                    forKey: key,
-                    downloadId: downloadId
-                ) else { return }
-                let (callbacks, fileCallbacks) = state
-                completeFile(fileCallbacks, with: nil)
-                finishForegroundWork(forKey: key, callbacks: callbacks)
+                finishFailedDownload(forKey: key, downloadId: downloadId)
                 return
             }
         }
+        publishDownloadedFile(at: location, downloadId: downloadId)
+    }
 
+    private func publishDownloadedFile(
+        at location: DownloadableMediaDiskLocation,
+        downloadId: UUID
+    ) {
+        let key = location.key
 #if os(tvOS) || os(visionOS)
+        let descriptor = location.descriptor
         let isInActiveFileWindow = activeWindow?.collectionId == descriptor.collectionId
             && Set(fileNames(for: descriptor)).isSubset(of: activeWindow?.fileNames ?? [])
-        let shouldKeepFinalizedFile = isInActiveFileWindow
-            || completions[key]?.isEmpty == false
-            || fileCompletions[key]?.isEmpty == false
-            || hasRetainedFile(forKey: key)
-        guard shouldKeepFinalizedFile else {
+        guard isInActiveFileWindow || hasDemandCallbacksOrRetainedFile(forKey: key) else {
             knownAvailableFileURLs.removeValue(forKey: key)
             guard removeDownloadState(
                 forKey: key,
                 downloadId: downloadId
             ) != nil else { return }
-            scheduleFinalizedFileRemoval(
-                for: descriptor
-            )
+            scheduleFinalizedFileRemoval(for: descriptor)
             finishForegroundWork(forKey: key)
             return
         }
@@ -2441,12 +2413,14 @@ final class DownloadableMediaCache {
             downloadId: downloadId
         ) else { return }
         let fileCallbacks = detachFileCallbacks(forKey: key)
-        availabilityPublisher.post(
-            .becameAvailable,
-            scope: .file(fileURL)
-        )
-        completeFile(fileCallbacks, with: fileURL)
+        availabilityPublisher.post(.becameAvailable, scope: .file(location.mediaURL))
+        completeFile(fileCallbacks, with: location.mediaURL)
+        decodeDownloadedImageIfNeeded(at: location)
+    }
 
+    private func decodeDownloadedImageIfNeeded(at location: DownloadableMediaDiskLocation) {
+        let key = location.key
+        let descriptor = location.descriptor
         guard descriptor.isStaticImage else {
             let callbacks = detachImageCallbacks(forKey: key)
             finishForegroundWork(forKey: key, callbacks: callbacks)
@@ -2466,7 +2440,7 @@ final class DownloadableMediaCache {
         }
 
         startImageDecode(
-            at: fileURL,
+            at: location.mediaURL,
             descriptor: descriptor,
             key: key,
             variant: decodeVariant,
@@ -2474,6 +2448,24 @@ final class DownloadableMediaCache {
             replacingExisting: true
         )
         startDownloadsIfNeeded()
+    }
+
+    private func finishFailedDownload(
+        forKey key: String,
+        downloadId: UUID,
+        rescanningDiskFor descriptor: CollectionCatalogDownloadableMediaDescriptor? = nil
+    ) {
+        guard let (callbacks, fileCallbacks) = removeDownloadState(
+            forKey: key,
+            downloadId: downloadId
+        ) else { return }
+#if os(iOS) || os(macOS)
+        if let descriptor {
+            scheduleDiskPruneCheck(protecting: [descriptor], reason: .afterWrite)
+        }
+#endif
+        completeFile(fileCallbacks, with: nil)
+        finishForegroundWork(forKey: key, callbacks: callbacks)
     }
 
     private func removeDownloadState(

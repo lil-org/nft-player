@@ -93,9 +93,8 @@ struct MobileCollectionsView: View {
             synchronizeSessionCoordinator()
         }
         .task(id: sessionCoordinator.viewingProgressRefreshID) {
-            await sessionCoordinator.refreshViewingProgress(
-                id: sessionCoordinator.viewingProgressRefreshID
-            )
+            [id = sessionCoordinator.viewingProgressRefreshID] in
+            await sessionCoordinator.refreshViewingProgress(id: id)
         }
         .onOpenURL { url in
             _ = sessionCoordinator.handleOpenURL(url)

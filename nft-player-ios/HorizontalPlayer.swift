@@ -1941,8 +1941,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
                 scheduleArtworkResize()
             }
         } else {
-            updateZoomContentInsets()
-            clampZoomContentOffsetIfNeeded()
+            updateZoomContentInsetsAndOffset()
         }
     }
 
@@ -2010,28 +2009,10 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             width: zoomScrollView.bounds.width / targetScale,
             height: zoomScrollView.bounds.height / targetScale
         )
-        let allowedContentRect = zoomAllowedContentRect()
-        let zoomOrigin = CGPoint(
-            x: boundedZoomOrigin(
-                centeredAt: locationInContent.x,
-                zoomLength: zoomSize.width,
-                allowedMin: allowedContentRect.minX,
-                allowedMax: allowedContentRect.maxX
-            ),
-            y: boundedZoomOrigin(
-                centeredAt: locationInContent.y,
-                zoomLength: zoomSize.height,
-                allowedMin: allowedContentRect.minY,
-                allowedMax: allowedContentRect.maxY
-            )
-        )
-        let zoomRect = CGRect(
-            x: zoomOrigin.x,
-            y: zoomOrigin.y,
-            width: zoomSize.width,
-            height: zoomSize.height
-        )
-
+        let zoomRect = PlayerZoomGeometry(
+            viewportSize: zoomSize,
+            allowedContentRect: zoomAllowedContentRect()
+        ).boundedRect(centeredAt: locationInContent)
         zoomScrollView.zoom(to: zoomRect, animated: true)
     }
 
@@ -2093,21 +2074,6 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             afterScreenUpdates: false,
             withCapInsets: .zero
         )
-    }
-
-    private func boundedZoomOrigin(
-        centeredAt center: CGFloat,
-        zoomLength: CGFloat,
-        allowedMin: CGFloat,
-        allowedMax: CGFloat
-    ) -> CGFloat {
-        let clampedCenter = min(max(center, allowedMin), allowedMax)
-        let contentLength = allowedMax - allowedMin
-        guard contentLength > zoomLength else {
-            return (allowedMin + allowedMax - zoomLength) / 2
-        }
-
-        return min(max(clampedCenter - zoomLength / 2, allowedMin), allowedMax - zoomLength)
     }
 
     func resetZoom(animated: Bool) {
@@ -2207,12 +2173,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             zoomScrollView.contentSize = contentSize
         }
 
-        updateZoomContentInsets()
-        if resetOffset {
-            zoomScrollView.contentOffset = centeredZoomContentOffset
-        } else {
-            clampZoomContentOffsetIfNeeded()
-        }
+        updateZoomContentInsetsAndOffset(resetOffset: resetOffset)
     }
 
     private func zoomContentSize(fitting viewportSize: CGSize) -> CGSize {
@@ -2229,79 +2190,29 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         }
     }
 
-    private func updateZoomContentInsets() {
-        let viewportSize = zoomScrollView.bounds.size
-        guard viewportSize.width > 0, viewportSize.height > 0 else { return }
-
-        let offsetRanges = zoomContentOffsetRanges()
-        zoomScrollView.pagingContentOffsetXRange = zoomAllowedContent == .fullContent ? nil : offsetRanges.x
-        let contentSize = zoomScrollView.contentSize
-        let contentInset = UIEdgeInsets(
-            top: -offsetRanges.y.lowerBound,
-            left: -offsetRanges.x.lowerBound,
-            bottom: offsetRanges.y.upperBound - (contentSize.height - viewportSize.height),
-            right: offsetRanges.x.upperBound - (contentSize.width - viewportSize.width)
+    private func updateZoomContentInsetsAndOffset(resetOffset: Bool = false) {
+        let geometry = PlayerZoomGeometry(
+            viewportSize: zoomScrollView.bounds.size,
+            allowedContentRect: zoomAllowedContentRect(),
+            contentScale: zoomScrollView.zoomScale
         )
-
-        if zoomScrollView.contentInset != contentInset {
-            zoomScrollView.contentInset = contentInset
-        }
-    }
-
-    private var centeredZoomContentOffset: CGPoint {
-        let offsetRanges = zoomContentOffsetRanges()
-        return CGPoint(
-            x: offsetRanges.x.lowerBound,
-            y: offsetRanges.y.lowerBound
-        )
-    }
-
-    private func clampZoomContentOffsetIfNeeded() {
-        let offsetRanges = zoomContentOffsetRanges()
-        let clampedOffset = CGPoint(
-            x: min(max(zoomScrollView.contentOffset.x, offsetRanges.x.lowerBound), offsetRanges.x.upperBound),
-            y: min(max(zoomScrollView.contentOffset.y, offsetRanges.y.lowerBound), offsetRanges.y.upperBound)
-        )
-
-        if zoomScrollView.contentOffset != clampedOffset {
-            zoomScrollView.contentOffset = clampedOffset
-        }
-    }
-
-    private func zoomContentOffsetRanges() -> (x: ClosedRange<CGFloat>, y: ClosedRange<CGFloat>) {
-        let viewportSize = zoomScrollView.bounds.size
-        guard viewportSize.width > 0, viewportSize.height > 0 else {
-            return (x: 0...0, y: 0...0)
-        }
-
-        let scale = zoomScrollView.zoomScale
-        let allowedContentRect = zoomAllowedContentRect()
-        return (
-            x: zoomContentOffsetRange(
-                allowedMin: allowedContentRect.minX * scale,
-                allowedMax: allowedContentRect.maxX * scale,
-                viewportLength: viewportSize.width
-            ),
-            y: zoomContentOffsetRange(
-                allowedMin: allowedContentRect.minY * scale,
-                allowedMax: allowedContentRect.maxY * scale,
-                viewportLength: viewportSize.height
+        if let insets = geometry.contentInsets(for: zoomScrollView.contentSize) {
+            zoomScrollView.pagingContentOffsetXRange = zoomAllowedContent == .fullContent ? nil : geometry.xRange
+            let contentInset = UIEdgeInsets(
+                top: insets.top,
+                left: insets.left,
+                bottom: insets.bottom,
+                right: insets.right
             )
-        )
-    }
-
-    private func zoomContentOffsetRange(
-        allowedMin: CGFloat,
-        allowedMax: CGFloat,
-        viewportLength: CGFloat
-    ) -> ClosedRange<CGFloat> {
-        let contentLength = max(allowedMax - allowedMin, 0)
-        guard contentLength > viewportLength else {
-            let centeredOffset = (allowedMin + allowedMax - viewportLength) / 2
-            return centeredOffset...centeredOffset
+            if zoomScrollView.contentInset != contentInset {
+                zoomScrollView.contentInset = contentInset
+            }
         }
 
-        return allowedMin...(allowedMax - viewportLength)
+        let offset = resetOffset ? geometry.resetOffset : geometry.clampedOffset(zoomScrollView.contentOffset)
+        if resetOffset || zoomScrollView.contentOffset != offset {
+            zoomScrollView.contentOffset = offset
+        }
     }
 
     private func zoomAllowedContentRect() -> CGRect {
@@ -2332,8 +2243,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        updateZoomContentInsets()
-        clampZoomContentOffsetIfNeeded()
+        updateZoomContentInsetsAndOffset()
         updateZoomInteraction()
     }
 
@@ -2341,8 +2251,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         if scale <= scrollView.minimumZoomScale + MobilePlayerGestureTuning.playerZoomResetTolerance {
             resetZoom(animated: true)
         } else {
-            updateZoomContentInsets()
-            clampZoomContentOffsetIfNeeded()
+            updateZoomContentInsetsAndOffset()
             updateZoomInteraction()
         }
     }

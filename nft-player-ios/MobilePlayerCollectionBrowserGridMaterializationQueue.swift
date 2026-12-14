@@ -94,6 +94,10 @@ extension GridMaterializer {
             jobsByKey.count
         }
 
+        var heapEntryCount: Int {
+            heaps.reduce(0) { $0 + $1.count }
+        }
+
         var isEmpty: Bool {
             jobsByKey.isEmpty
         }
@@ -306,14 +310,8 @@ extension GridMaterializer {
             for priorityIndex in heaps.indices {
                 discardStaleHeadEntries(at: priorityIndex)
                 guard let entry = popFirst(at: priorityIndex),
-                      let job = jobsByKey.removeValue(forKey: entry.key) else {
+                      let job = remove(entry.key) else {
                     continue
-                }
-                removeDetailJobIndex(entry.key)
-                if jobsByKey.isEmpty {
-                    for index in heaps.indices {
-                        heaps[index].removeAll(keepingCapacity: true)
-                    }
                 }
                 return job
             }
@@ -351,11 +349,7 @@ extension GridMaterializer {
                 return nil
             }
             removeDetailJobIndex(key)
-            if jobsByKey.isEmpty {
-                for index in heaps.indices {
-                    heaps[index].removeAll(keepingCapacity: true)
-                }
-            }
+            compactHeapsIfNeeded()
             return job
         }
 
@@ -419,6 +413,12 @@ extension GridMaterializer {
             }
         }
 
+        private mutating func compactHeapsIfNeeded() {
+            if isEmpty || heapEntryCount > max(64, 2 * count) {
+                rebuildHeaps()
+            }
+        }
+
         private mutating func rebuildHeaps() {
             for index in heaps.indices {
                 heaps[index].removeAll(keepingCapacity: true)
@@ -451,11 +451,12 @@ extension GridMaterializer {
                 let parentIndex = (childIndex - 1) / 2
                 guard heaps[priorityIndex][childIndex].sequence
                         < heaps[priorityIndex][parentIndex].sequence else {
-                    return
+                    break
                 }
                 heaps[priorityIndex].swapAt(childIndex, parentIndex)
                 childIndex = parentIndex
             }
+            compactHeapsIfNeeded()
         }
 
         private mutating func popFirst(at priorityIndex: Int) -> HeapEntry? {

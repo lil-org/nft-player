@@ -95,6 +95,31 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(fixture.recorder.prewarmRequests.last?.progress, freshProgress)
     }
 
+    func testActivationResetSurvivesCoalescedProgressChangeWithUnchangedLeader() async throws {
+        let item = try firstCollectionItem()
+        let progress = makeProgress(collectionId: item.id, tokenIndex: 2)
+        let fixture = try makeFixture(
+            store: CoordinatorProgressStore(snapshot: makeSnapshot([progress]))
+        )
+        let coordinator = fixture.coordinator
+        await coordinator.refreshViewingProgress(id: coordinator.viewingProgressRefreshID)
+
+        coordinator.applicationDidBecomeActive()
+        let staleID = coordinator.viewingProgressRefreshID
+        coordinator.viewingProgressDidChange()
+        await coordinator.refreshViewingProgress(id: staleID)
+        XCTAssertEqual(coordinator.continueViewingScrollResetID, 1)
+
+        await coordinator.refreshViewingProgress(id: coordinator.viewingProgressRefreshID)
+        XCTAssertEqual(coordinator.continueViewingScrollResetID, 2)
+        XCTAssertEqual(fixture.recorder.prewarmRequests.count, 2)
+
+        coordinator.viewingProgressDidChange()
+        await coordinator.refreshViewingProgress(id: coordinator.viewingProgressRefreshID)
+        XCTAssertEqual(coordinator.continueViewingScrollResetID, 2)
+        XCTAssertEqual(fixture.recorder.prewarmRequests.count, 2)
+    }
+
     func testUpdateRefreshesWithNewInputsAndObservesWidgetState() async throws {
         let items = try firstCollectionItems(count: 2)
         let removedProgress = makeProgress(collectionId: items[0].id, tokenIndex: 1)

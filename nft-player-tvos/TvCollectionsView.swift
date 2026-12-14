@@ -26,14 +26,11 @@ struct TvCollectionsView: View {
     @State private var openingDestination: CollectionOpeningDestination?
     @State private var isNavigatingToPlayer = false
     @State private var showPreferencesAlert = false
-    @State private var progressSnapshot: PlayerViewingProgressSnapshot
+    @State private var progressRefresh = PlayerViewingProgressRefresh()
     @State private var pendingRestoredFocusDisplayedIndex: Int?
     @State private var restoredFocusTask: Task<Void, Never>?
     @State private var playerPresentationGate = PlayerPresentationRequestGate()
     @State private var collectionPreparation = CollectionPreparationState()
-    @State private var hasLoadedViewingProgress = false
-    @State private var viewingProgressRefreshID = 0
-    @State private var shouldPrewarmAfterViewingProgressRefresh = true
 
     init(collectionItems: [CollectionCatalogItem] = CollectionCatalog.allItems) {
         self.collectionItems = collectionItems
@@ -42,9 +39,6 @@ struct TvCollectionsView: View {
         _gridScrollMemoryTracker = State(initialValue: gridScrollMemoryTracker)
         _hasRestoredInitialGridScrollPosition = State(
             initialValue: gridScrollMemoryTracker.initialDisplayedIndex == nil
-        )
-        _progressSnapshot = State(
-            initialValue: .empty
         )
     }
     
@@ -62,12 +56,12 @@ struct TvCollectionsView: View {
                     visibleItemCount: visibleItemCount
                 )
                 .opacity(
-                    hasRestoredInitialGridScrollPosition && hasLoadedViewingProgress
+                    hasRestoredInitialGridScrollPosition && progressRefresh.hasLoaded
                         ? 1
                         : 0
                 )
                 .disabled(
-                    !hasRestoredInitialGridScrollPosition || !hasLoadedViewingProgress
+                    !hasRestoredInitialGridScrollPosition || !progressRefresh.hasLoaded
                 )
                 .collectionsGridScrollMemoryRestoration(
                     using: scrollProxy,
@@ -108,17 +102,17 @@ struct TvCollectionsView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 guard !isNavigatingToPlayer else { return }
-                requestViewingProgressRefresh(prewarm: true)
+                progressRefresh.request(prewarm: true)
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .playerViewingProgressDidChange)
                     .receive(on: RunLoop.main)
             ) { _ in
                 guard !isNavigatingToPlayer else { return }
-                requestViewingProgressRefresh()
+                progressRefresh.request()
             }
-            .task(id: viewingProgressRefreshID) {
-                await performViewingProgressRefresh(id: viewingProgressRefreshID)
+            .task(id: progressRefresh.requestID) { [id = progressRefresh.requestID] in
+                await performViewingProgressRefresh(id: id)
             }
             .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
             .preloadCollectionCovers()
@@ -129,7 +123,7 @@ struct TvCollectionsView: View {
                 cancelRestoredGridFocus()
                 return
             }
-            requestViewingProgressRefresh(prewarm: true)
+            progressRefresh.request(prewarm: true)
         }
         .onDisappear {
             cancelPendingPlayerPresentation()
@@ -180,7 +174,7 @@ struct TvCollectionsView: View {
     }
 
     private var continueViewingProgress: PlayerViewingProgress? {
-        progressSnapshot.firstVisibleContinueViewingProgress { collectionId in
+        progressRefresh.snapshot.firstVisibleContinueViewingProgress { collectionId in
             Self.isVisiblePlayableCollection(collectionId, collectionItems: collectionItems)
         }
     }
@@ -209,7 +203,7 @@ struct TvCollectionsView: View {
     }
 
     private func scheduleInitialGridFocusIfReady() {
-        guard hasLoadedViewingProgress,
+        guard progressRefresh.hasLoaded,
               hasRestoredInitialGridScrollPosition,
               visibleItemCount > 0 else {
             return
@@ -246,8 +240,8 @@ struct TvCollectionsView: View {
                 let item = collectionItems[sourceIndex]
                 TvCollectionGridItemButton(
                     item: item,
-                    progressPercent: progressSnapshot.percentagesByCollectionId[item.id],
-                    hasViewedToEnd: progressSnapshot.viewedToEndCollectionIds.contains(item.id),
+                    progressPercent: progressRefresh.snapshot.percentagesByCollectionId[item.id],
+                    hasViewedToEnd: progressRefresh.snapshot.viewedToEndCollectionIds.contains(item.id),
                     displayedIndex: index,
                     focusedDisplayedIndex: $focusedGridDisplayedIndex
                 ) {
@@ -374,7 +368,7 @@ struct TvCollectionsView: View {
             progress.collectionId,
             collectionItems: collectionItems
         ) else {
-            requestViewingProgressRefresh()
+            progressRefresh.request()
             return
         }
 
@@ -478,24 +472,14 @@ struct TvCollectionsView: View {
         return (unfinishedItems.isEmpty ? playableItems : unfinishedItems).randomElement()
     }
 
-    private func requestViewingProgressRefresh(prewarm: Bool = false) {
-        shouldPrewarmAfterViewingProgressRefresh =
-            shouldPrewarmAfterViewingProgressRefresh || prewarm
-        viewingProgressRefreshID &+= 1
-    }
-
     private func performViewingProgressRefresh(id refreshID: Int) async {
-        let shouldPrewarm = shouldPrewarmAfterViewingProgressRefresh
         let snapshot = await PlayerViewingProgressStore.shared.progressSnapshot()
-        guard !Task.isCancelled, refreshID == viewingProgressRefreshID else { return }
+        guard let update = progressRefresh.apply(snapshot, id: refreshID) else { return }
 
-        progressSnapshot = snapshot
-        shouldPrewarmAfterViewingProgressRefresh = false
-        if !hasLoadedViewingProgress {
-            hasLoadedViewingProgress = true
+        if update.isFirstLoad {
             scheduleInitialGridFocusIfReady()
         }
-        if shouldPrewarm {
+        if update.shouldPrewarm {
             schedulePlayerPrewarm()
         }
     }

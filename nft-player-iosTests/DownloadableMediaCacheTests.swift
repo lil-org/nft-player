@@ -3024,6 +3024,56 @@ extension DownloadableMediaCacheTests {
         XCTAssertTrue(downloaderSnapshot.startedRequestIDs.isEmpty)
     }
 
+    func testRemovalDuringDownloadFinalizationFailsSharedFileAndImageRequests() async throws {
+        let gate = ControlledDownloadableMediaAsyncGate()
+        let fixture = try makeControlledCacheFixture(
+            beforeDownloadFinalizationCommit: { await gate.pause() }
+        )
+        addTeardownBlock { await gate.resume() }
+        let descriptor = makeDescriptor(name: "removed-during-finalization")
+        let fileTask = Task { @MainActor in
+            await fixture.cache.file(for: descriptor)
+        }
+        try await waitForControlledEvent("file download") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let imageTask = Task { @MainActor in
+            await fixture.cache.image(for: descriptor)
+        }
+        try await waitForControlledEvent("image request joins download") {
+            await fixture.downloader.waitForPriorityUpdateCount(1)
+        }
+        let requestID = await fixture.downloader.startedRequest(at: 0).id
+        let didCompleteDownload = await fixture.downloader.succeed(
+            requestID: requestID,
+            data: Data("finalized".utf8)
+        )
+        XCTAssertTrue(didCompleteDownload)
+        try await waitForControlledEvent("paused finalization") {
+            await gate.waitUntilPaused()
+        }
+
+        await fixture.cache.removeCachedFileForTesting(for: descriptor)
+        await gate.resume()
+
+        let fileURL = try await waitForControlledTaskValue(
+            fileTask,
+            event: "removed file request completion"
+        )
+        let image = try await waitForControlledTaskValue(
+            imageTask,
+            event: "removed image request completion"
+        )
+        let decodeCount = await fixture.decoder.startedDecodeCount()
+        XCTAssertNil(fileURL)
+        XCTAssertNil(image)
+        XCTAssertEqual(decodeCount, 0)
+        XCTAssertNil(fixture.cache.knownLocalFileURL(for: descriptor))
+        XCTAssertFalse(fixture.cache.hasScheduledFileWorkForTesting(for: descriptor))
+        XCTAssertFalse(fixture.cache.hasForegroundWorkForTesting(for: descriptor))
+        XCTAssertTrue(fixture.cache.protectedDiskPathsForTesting().isEmpty)
+    }
+
     func testCancellationDuringDownloadFinalizationDoesNotRestoreDemand() async throws {
         let gate = ControlledDownloadableMediaAsyncGate()
         let finalizationFinished = DownloadableMediaAsyncRequest<Void>()
