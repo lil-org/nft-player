@@ -124,6 +124,30 @@ nonisolated struct AspectRatioProfileBuilder: Sendable {
     }
 }
 
+nonisolated struct CollectionTokenIndex: Sendable {
+    let tokens: [CollectionTokens.Item]
+    let tokenIndicesById: [String: Int]
+    let aspectRatioProfile: AspectRatioProfile?
+
+    init(tokens: [CollectionTokens.Item], defaultAspectRatio: AspectRatio?) {
+        self.tokens = tokens
+        var tokenIndicesById = [String: Int](minimumCapacity: tokens.count)
+        var profileBuilder = AspectRatioProfileBuilder()
+        for (index, token) in tokens.enumerated() {
+            profileBuilder.append(token.aspectRatio ?? defaultAspectRatio)
+            if tokenIndicesById[token.id] == nil {
+                tokenIndicesById[token.id] = index
+            }
+        }
+        self.tokenIndicesById = tokenIndicesById
+        self.aspectRatioProfile = profileBuilder.profile
+    }
+
+    func token(at index: Int) -> CollectionTokens.Item? {
+        tokens.indices.contains(index) ? tokens[index] : nil
+    }
+}
+
 nonisolated struct CollectionTokens: Codable, Sendable {
     
     struct Item: Codable, Equatable, Sendable {

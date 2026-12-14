@@ -1259,7 +1259,7 @@ nonisolated struct DownloadableCollectionIndexItem: Codable, Hashable, Identifia
 
 nonisolated private enum DownloadableCollectionService {
     private struct CacheState: Sendable {
-        var tokenDataByCollectionId = [String: DownloadableCollectionTokenData]()
+        var tokenDataByCollectionId = [String: CollectionTokenIndex]()
     }
 
     private static let collectionAddressOnlyBlockExplorerAddresses: Set<String> = [
@@ -1299,15 +1299,15 @@ nonisolated private enum DownloadableCollectionService {
         tokenIndex: Int
     ) -> (
         collection: DownloadableCollectionIndexItem,
-        tokenData: DownloadableCollectionTokenData,
+        tokenData: CollectionTokenIndex,
         token: CollectionTokens.Item
     )? {
         guard let collection = index.collectionById[collectionId],
               let tokenData = tokenData(collectionId: collectionId),
-              tokenData.tokens.indices.contains(tokenIndex) else {
+              let token = tokenData.token(at: tokenIndex) else {
             return nil
         }
-        return (collection, tokenData, tokenData.tokens[tokenIndex])
+        return (collection, tokenData, token)
     }
 
 #if os(macOS)
@@ -1350,9 +1350,7 @@ nonisolated private enum DownloadableCollectionService {
         let html: String
         switch media {
         case .staticImage, .animatedImage:
-            let nextMedia = tokenData.tokens.indices.contains(tokenIndex + 1)
-                ? tokenData.tokens[tokenIndex + 1].resolvedMedia(collection: collection)
-                : nil
+            let nextMedia = tokenData.token(at: tokenIndex + 1)?.resolvedMedia(collection: collection)
             html = DownloadableTokenHTML.createImageHTML(
                 imageURL: media.url.absoluteString,
                 nextImageURL: nextMedia?.url.absoluteString
@@ -1466,7 +1464,7 @@ nonisolated private enum DownloadableCollectionService {
     static func prepareCollection(collectionId: String, tokens: CollectionTokens) {
         guard let collection = index.collectionById[collectionId],
               cache.withLock({ $0.tokenDataByCollectionId[collectionId] }) == nil else { return }
-        let tokenData = DownloadableCollectionTokenData(
+        let tokenData = CollectionTokenIndex(
             tokens: tokens.downloadableItems,
             defaultAspectRatio: collection.aspectRatio
         )
@@ -1475,7 +1473,7 @@ nonisolated private enum DownloadableCollectionService {
         }
     }
 
-    private static func tokenData(collectionId: String) -> DownloadableCollectionTokenData? {
+    private static func tokenData(collectionId: String) -> CollectionTokenIndex? {
         cache.withLock { $0.tokenDataByCollectionId[collectionId] }
     }
 
@@ -1537,27 +1535,6 @@ nonisolated extension CollectionTokens.Item {
         case .staticImage:
             return .staticImage(url: resolved.url, fileExtension: fileExtension)
         }
-    }
-}
-
-nonisolated private struct DownloadableCollectionTokenData: Sendable {
-    let tokens: [CollectionTokens.Item]
-    let tokenIndicesById: [String: Int]
-    let aspectRatioProfile: AspectRatioProfile?
-
-    init(tokens: [CollectionTokens.Item], defaultAspectRatio: AspectRatio?) {
-        self.tokens = tokens
-
-        var tokenIndicesById = [String: Int]()
-        var aspectRatioProfileBuilder = AspectRatioProfileBuilder()
-        for (index, token) in tokens.enumerated() {
-            aspectRatioProfileBuilder.append(token.aspectRatio ?? defaultAspectRatio)
-            if tokenIndicesById[token.id] == nil {
-                tokenIndicesById[token.id] = index
-            }
-        }
-        self.tokenIndicesById = tokenIndicesById
-        self.aspectRatioProfile = aspectRatioProfileBuilder.profile
     }
 }
 

@@ -480,6 +480,25 @@ extension ArtBlocksCatalogTests {
         }
     }
 
+    func testTokenIndexUsesFirstMatchingIDAndPreservesAspectRatioOrderAfterExclusions() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":4,"ids":["a","b","a","a"],
+         "aspectRatio":[[1,1],null,[16,9],null],"excludedMediaIndices":[0]}
+        """.utf8))
+        let portrait = AspectRatio(width: 3, height: 4)
+        let wide = AspectRatio(width: 16, height: 9)
+        let all = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: portrait)
+        let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: portrait)
+
+        XCTAssertEqual(all.tokenIndicesById, ["a": 0, "b": 1])
+        XCTAssertEqual(all.aspectRatioProfile, .variable([AspectRatio(width: 1, height: 1), portrait, wide, portrait]))
+        XCTAssertEqual(filtered.tokenIndicesById, ["b": 0, "a": 1])
+        XCTAssertEqual(filtered.aspectRatioProfile, .variable([portrait, wide, portrait]))
+        XCTAssertEqual(filtered.token(at: 1), tokens.items[2])
+        XCTAssertNil(filtered.token(at: -1))
+        XCTAssertNil(filtered.token(at: 3))
+    }
+
     func testDownloadableSelectionDoesNotResolveMediaUntilRequested() throws {
         let data = Data(#"{"version":2,"count":2,"firstId":"0","urlSuffix":["art.txt","missing"]}"#.utf8)
         let payload = try CollectionTokens(data: data)

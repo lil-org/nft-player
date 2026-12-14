@@ -8,19 +8,23 @@ final class PlayerModel {
     
     private(set) var widgetTokenInsertion: PlayerWidgetTokenInsertion?
     
-    var currentToken: GeneratedToken {
+    private(set) var currentToken: GeneratedToken {
         didSet {
             bookmarkController.updateTarget(currentBookmarkTarget)
         }
     }
-    var history: [GeneratedToken]
-    var currentIndex: Int = 0
     private(set) var isCurrentTokenInsertedWidgetToken = false
     private let bookmarkController = PlayerBookmarkController()
+    private let viewingSessionTracker: PlayerViewingSessionTracker
+
+#if os(tvOS)
+    @ObservationIgnored private lazy var history = [currentToken]
+    @ObservationIgnored private var currentIndex = 0
     private static let historyTrimThreshold = 23
     private static let retainedHistoryCount = 10
-    private let viewingSessionTracker: PlayerViewingSessionTracker
+#elseif os(macOS)
     @ObservationIgnored private var restartRequestGeneration: UInt = 0
+#endif
 
     init(specificCollectionId: String?, notTokenId: String?) {
         let token = Self.generateRandomToken(
@@ -28,7 +32,6 @@ final class PlayerModel {
             notTokenId: notTokenId
         ) ?? GeneratedToken.empty
         self.currentToken = token
-        self.history = [token]
         self.widgetTokenInsertion = nil
         self.viewingSessionTracker = PlayerViewingSessionTracker(continueViewingCollectionId: specificCollectionId)
         configureBookmarkState()
@@ -41,7 +44,6 @@ final class PlayerModel {
     ) {
         let token = Self.initialToken(collectionId: collectionId, initialTokenId: initialTokenId) ?? GeneratedToken.empty
         self.currentToken = token
-        self.history = [token]
         self.widgetTokenInsertion = nil
         self.viewingSessionTracker = PlayerViewingSessionTracker(
             continueViewingCollectionId: continueViewingCollectionId ?? collectionId
@@ -51,7 +53,6 @@ final class PlayerModel {
     
     init(token: GeneratedToken) {
         self.currentToken = token
-        self.history = [token]
         self.widgetTokenInsertion = nil
         self.viewingSessionTracker = PlayerViewingSessionTracker(
             continueViewingCollectionId: token.fullCollectionId
@@ -61,7 +62,6 @@ final class PlayerModel {
 
     init(widgetTokenInsertion: PlayerWidgetTokenInsertion) {
         self.currentToken = widgetTokenInsertion.insertedToken
-        self.history = [widgetTokenInsertion.insertedToken]
         self.widgetTokenInsertion = widgetTokenInsertion
         self.isCurrentTokenInsertedWidgetToken = true
         self.viewingSessionTracker = PlayerViewingSessionTracker(
@@ -70,6 +70,7 @@ final class PlayerModel {
         configureBookmarkState()
     }
 
+#if os(macOS)
     var playerWindowTitle: String {
         playerWindowTitle(for: currentToken)
     }
@@ -86,7 +87,6 @@ final class PlayerModel {
             baseTitle = Strings.nftPlayer
         }
 
-#if os(macOS) || os(tvOS)
         guard let tokenContext = CollectionCatalog.tokenContext(for: token) else {
             return baseTitle
         }
@@ -96,14 +96,19 @@ final class PlayerModel {
             total: tokenContext.tokenCount
         )
         return "\(baseTitle) \(pagePosition)"
-#else
-        return baseTitle
-#endif
     }
-    
-    func goBack() {
+
+    func showPagedToken(_ token: GeneratedToken, isInsertedWidgetToken: Bool = false) {
+        let tokenChanged = currentToken != token
+        guard tokenChanged || isCurrentTokenInsertedWidgetToken != isInsertedWidgetToken else { return }
         cancelPendingCollectionRestart()
-#if os(macOS) || os(tvOS)
+        setCurrentTokenInsertedWidgetToken(isInsertedWidgetToken)
+        if tokenChanged {
+            currentToken = token
+        }
+    }
+#elseif os(tvOS)
+    func goBack() {
         if currentIndex > 0 {
             currentIndex -= 1
             currentToken = history[currentIndex]
@@ -112,17 +117,9 @@ final class PlayerModel {
             currentToken = previousToken
             trimHistoryAfterCurrentIfNeeded()
         }
-#else
-        if currentIndex > 0 {
-            currentIndex -= 1
-            currentToken = history[currentIndex]
-        }
-#endif
     }
 
     func goForward() {
-        cancelPendingCollectionRestart()
-#if os(macOS) || os(tvOS)
         if currentIndex < history.count - 1 {
             currentIndex += 1
             currentToken = history[currentIndex]
@@ -132,48 +129,8 @@ final class PlayerModel {
             currentToken = nextToken
             trimHistoryBeforeCurrentIfNeeded()
         }
-#else
-        if currentIndex < history.count - 1 {
-            currentIndex += 1
-            currentToken = history[currentIndex]
-        } else {
-            let newToken = Self.generateRandomToken(
-                specificCollectionId: currentToken.fullCollectionId,
-                notTokenId: currentToken.id
-            ) ?? currentToken
-            history.append(newToken)
-            currentIndex = history.count - 1
-            currentToken = newToken
-            trimHistoryBeforeCurrentIfNeeded()
-        }
+    }
 #endif
-    }
-    
-    func showPagedToken(_ token: GeneratedToken, isInsertedWidgetToken: Bool = false) {
-        guard currentToken != token || isCurrentTokenInsertedWidgetToken != isInsertedWidgetToken else { return }
-        cancelPendingCollectionRestart()
-
-        if currentToken == token {
-            setCurrentTokenInsertedWidgetToken(isInsertedWidgetToken)
-            return
-        }
-
-        if currentIndex > 0, history[currentIndex - 1] == token {
-            currentIndex -= 1
-        } else if currentIndex < history.count - 1, history[currentIndex + 1] == token {
-            currentIndex += 1
-        } else {
-            if currentIndex < history.count - 1 {
-                history.removeLast(history.count - currentIndex - 1)
-            }
-            history.append(token)
-            currentIndex = history.count - 1
-            trimHistoryBeforeCurrentIfNeeded()
-        }
-
-        setCurrentTokenInsertedWidgetToken(isInsertedWidgetToken)
-        currentToken = token
-    }
 
     var currentProgress: PlayerViewingProgress? {
         if isCurrentTokenInsertedWidgetToken,
@@ -263,7 +220,6 @@ final class PlayerModel {
             hasViewedToEnd: hasViewedToEnd
         )
     }
-#endif
 
     func restartCollection(
         ifCurrent shouldCommit: @escaping @MainActor @Sendable () -> Bool,
@@ -292,8 +248,6 @@ final class PlayerModel {
                 await viewingSessionTracker.beginRestart(update: update)
             }
             clearWidgetTokenInsertion()
-            history = [firstToken]
-            currentIndex = 0
             currentToken = firstToken
             onCommit()
         }
@@ -319,21 +273,6 @@ final class PlayerModel {
         showPagedToken(token)
         return true
     }
-    
-    private func trimHistoryBeforeCurrentIfNeeded() {
-        guard history.count > Self.historyTrimThreshold else { return }
-
-        let removedCount = history.count - Self.retainedHistoryCount
-        history.removeFirst(removedCount)
-        currentIndex = max(currentIndex - removedCount, 0)
-    }
-
-    private func trimHistoryAfterCurrentIfNeeded() {
-        guard history.count > Self.historyTrimThreshold else { return }
-
-        history.removeLast(history.count - Self.retainedHistoryCount)
-        currentIndex = min(currentIndex, history.count - 1)
-    }
 
     private func clearWidgetTokenInsertion() {
         widgetTokenInsertion = nil
@@ -349,6 +288,21 @@ final class PlayerModel {
     private func advanceRestartRequestGeneration() -> UInt {
         restartRequestGeneration &+= 1
         return restartRequestGeneration
+    }
+#elseif os(tvOS)
+    private func trimHistoryBeforeCurrentIfNeeded() {
+        guard history.count > Self.historyTrimThreshold else { return }
+
+        let removedCount = history.count - Self.retainedHistoryCount
+        history.removeFirst(removedCount)
+        currentIndex = max(currentIndex - removedCount, 0)
+    }
+
+    private func trimHistoryAfterCurrentIfNeeded() {
+        guard history.count > Self.historyTrimThreshold else { return }
+
+        history.removeLast(history.count - Self.retainedHistoryCount)
+        currentIndex = min(currentIndex, history.count - 1)
     }
 
     private func adjacentToken(offset: Int) -> GeneratedToken? {
@@ -369,6 +323,7 @@ final class PlayerModel {
         guard targetIndex >= 0, targetIndex < currentProgress.tokenCount else { return nil }
         return Self.generateToken(specificCollectionId: currentProgress.collectionId, tokenIndex: targetIndex)
     }
+#endif
 
     private func shouldRecordAnchorProgress(for token: GeneratedToken) -> Bool {
         isCurrentTokenInsertedWidgetToken && currentToken == token

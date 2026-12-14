@@ -26,8 +26,7 @@ private struct MobileCollectionsSceneRoot: View {
 
 class AppDelegate: NSObject, UIApplicationDelegate {
 
-    private var playerSyncBackgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var playerSyncBackgroundTaskId: UUID?
+    private let backgroundSync = PlayerBackgroundSyncCoordinator()
 
     func application(
         _ application: UIApplication,
@@ -38,11 +37,11 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        flushPendingPlayerSync(application)
+        backgroundSync.flush(in: application)
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
-        flushPendingPlayerSync(application)
+        backgroundSync.flush(in: application)
     }
     
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -50,39 +49,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         config.delegateClass = SceneDelegate.self
         return config
     }
-
-    private func flushPendingPlayerSync(_ application: UIApplication) {
-        endPlayerSyncBackgroundTask(application)
-        let backgroundTaskId = UUID()
-        playerSyncBackgroundTaskId = backgroundTaskId
-        playerSyncBackgroundTask = application.beginBackgroundTask(withName: "PlayerICloudSyncFlush") { [weak self, weak application] in
-            guard let application else { return }
-            self?.endPlayerSyncBackgroundTask(id: backgroundTaskId, application: application)
-        }
-        Task { @MainActor [weak self, weak application] in
-            await PlayerICloudSync.shared.flushPendingPersistenceAndChanges { [weak self, weak application] in
-                guard let application else { return }
-                self?.endPlayerSyncBackgroundTask(id: backgroundTaskId, application: application)
-            }
-        }
-    }
-
-    private func endPlayerSyncBackgroundTask(_ application: UIApplication) {
-        guard let playerSyncBackgroundTaskId else { return }
-        endPlayerSyncBackgroundTask(id: playerSyncBackgroundTaskId, application: application)
-    }
-
-    private func endPlayerSyncBackgroundTask(id: UUID, application: UIApplication) {
-        guard playerSyncBackgroundTaskId == id,
-              playerSyncBackgroundTask != .invalid else {
-            return
-        }
-        let task = playerSyncBackgroundTask
-        playerSyncBackgroundTask = .invalid
-        playerSyncBackgroundTaskId = nil
-        application.endBackgroundTask(task)
-    }
-    
 }
 
 @MainActor

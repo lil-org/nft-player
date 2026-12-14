@@ -9,6 +9,51 @@ import os
 import AppKit
 #elseif os(iOS) || os(visionOS) || os(tvOS)
 import UIKit
+
+@MainActor
+final class PlayerBackgroundSyncCoordinator {
+    typealias Completion = @MainActor @Sendable () -> Void
+
+    private var currentTask: (id: UUID, end: () -> Void)?
+
+    func flush(in application: UIApplication) {
+        flush(
+            beginTask: {
+                application.beginBackgroundTask(withName: "PlayerICloudSyncFlush", expirationHandler: $0)
+            },
+            endTask: { [weak application] in application?.endBackgroundTask($0) },
+            sync: { completion in
+                Task {
+                    await PlayerICloudSync.shared.flushPendingPersistenceAndChanges(completion: completion)
+                }
+            }
+        )
+    }
+
+    func flush(
+        beginTask: (@escaping Completion) -> UIBackgroundTaskIdentifier,
+        endTask: @escaping (UIBackgroundTaskIdentifier) -> Void,
+        sync: (@escaping Completion) -> Void
+    ) {
+        endCurrentTask()
+        let id = UUID()
+        let finish: Completion = { [weak self] in
+            guard self?.currentTask?.id == id else { return }
+            self?.endCurrentTask()
+        }
+        let task = beginTask(finish)
+        if task != .invalid {
+            currentTask = (id, { endTask(task) })
+        }
+        sync(finish)
+    }
+
+    private func endCurrentTask() {
+        let task = currentTask
+        currentTask = nil
+        task?.end()
+    }
+}
 #endif
 
 private let playerICloudSyncLogger = Logger(

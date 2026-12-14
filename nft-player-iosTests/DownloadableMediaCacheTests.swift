@@ -647,6 +647,52 @@ extension DownloadableMediaCacheTests {
         }
     }
 
+    func testMemoryCacheChoosesTheSmallestSufficientResidentVariant() throws {
+        let cache = DownloadableMediaMemoryCache()
+        let small = makeImage(.red)
+        let medium = makeImage(.green)
+        let large = makeImage(.blue)
+        let full = makeImage(.yellow)
+        let key = "variants"
+        cache.insert(full, forKey: key, collectionId: "collection")
+        cache.insert(large, forKey: key, collectionId: "collection", variant: .downsampled(maxPixelWidth: 480))
+        cache.insert(small, forKey: key, collectionId: "collection", variant: .downsampled(maxPixelWidth: 0))
+        cache.insert(medium, forKey: key, collectionId: "collection", variant: .downsampled(maxPixelWidth: 240))
+
+        let smallest = try XCTUnwrap(cache.lookup(forKey: key, variant: nil))
+        XCTAssertTrue(smallest.entry.image === small)
+        XCTAssertEqual(smallest.entry.variant, .downsampled(maxPixelWidth: 1))
+        XCTAssertTrue(cache.image(forKey: key, variant: .downsampled(maxPixelWidth: 120)) === medium)
+        XCTAssertTrue(cache.image(forKey: key, variant: .downsampled(maxPixelWidth: 241)) === large)
+        XCTAssertTrue(cache.image(forKey: key) === full)
+
+        cache.removeImageForTesting(forKey: key, variant: .downsampled(maxPixelWidth: 240))
+        let next = try XCTUnwrap(cache.lookup(forKey: key, variant: .downsampled(maxPixelWidth: 120)))
+        XCTAssertTrue(next.entry.image === large)
+        XCTAssertTrue(next.recordsDiskAccess)
+        XCTAssertEqual(cache.metadataCountsForTesting.count, 3)
+    }
+
+    func testRemovingInjectedVariantRevealsItsCachedReplacement() throws {
+        let cache = DownloadableMediaMemoryCache()
+        let key = "replacement"
+        let variant = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 320)
+        let injected = makeImage(.cyan)
+        let replacement = makeImage(.magenta)
+        cache.installInjectedImage(injected, forKey: key, collectionId: "collection", variant: variant)
+        cache.insert(replacement, forKey: key, collectionId: "collection", variant: variant)
+        let hit = try XCTUnwrap(cache.lookup(forKey: key, variant: nil))
+        XCTAssertTrue(hit.entry.image === injected)
+        XCTAssertFalse(hit.recordsDiskAccess)
+
+        cache.removeInjectedImage(forKey: key, variant: variant)
+        cache.configureLimits(decodedDescriptorCount: 1)
+        let cached = try XCTUnwrap(cache.lookup(forKey: key, variant: nil))
+        XCTAssertTrue(cached.entry.image === replacement)
+        XCTAssertTrue(cached.recordsDiskAccess)
+        XCTAssertEqual(cache.metadataCountsForTesting.count, 1)
+    }
+
     func testMemoryCacheReplacementRetiresBothPoolsOffMainThread() async {
         let cache = DownloadableMediaMemoryCache(decodedDescriptorCount: 2)
         let retiredImage = makeImage(.orange)

@@ -21,6 +21,11 @@ nonisolated enum TokenGenerator {
         var collectionDataByCollectionId = [String: CollectionTokenData]()
     }
 
+    private struct CollectionTokenData: Sendable {
+        let item: SuggestedItem
+        let index: CollectionTokenIndex
+    }
+
     private struct RangedNativeCollection: Sendable {
         let collectionId: String
         let tokenCount: @Sendable () -> Int
@@ -85,13 +90,10 @@ nonisolated enum TokenGenerator {
         tokenIndex: Int
     ) -> CollectionTokens.Item? {
         guard isWebGenerativeCollection(id: specificCollectionId),
-              let collectionData = collectionData(specificCollectionId: specificCollectionId),
-              collectionData.tokens.indices.contains(tokenIndex) else {
+              let source = tokenSource(specificCollectionId: specificCollectionId, tokenIndex: tokenIndex) else {
             return nil
         }
-        return collectionData.tokens[tokenIndex].resolvingAspectRatio(
-            default: collectionData.item.aspectRatio
-        )
+        return source.token.resolvingAspectRatio(default: source.item.aspectRatio)
     }
 
     static func aspectRatioProfile(
@@ -106,7 +108,7 @@ nonisolated enum TokenGenerator {
             isUniform: isUniform,
             defaultAspectRatio: item.aspectRatio
         ) {
-            collectionData(specificCollectionId: specificCollectionId)?.aspectRatioProfile
+            collectionData(specificCollectionId: specificCollectionId)?.index.aspectRatioProfile
         }
     }
 
@@ -143,7 +145,7 @@ nonisolated enum TokenGenerator {
             guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
             return collection.tokenIndex(for: tokenId)
         }
-        return collectionData(specificCollectionId: specificCollectionId)?.tokenIndicesById[tokenId]
+        return collectionData(specificCollectionId: specificCollectionId)?.index.tokenIndicesById[tokenId]
     }
 
 #if os(macOS)
@@ -180,9 +182,9 @@ nonisolated enum TokenGenerator {
         }
 
         guard let collectionData = collectionData(specificCollectionId: specificCollectionId),
-              var randomToken = collectionData.tokens.randomElement() else { return nil }
+              var randomToken = collectionData.index.tokens.randomElement() else { return nil }
         
-        if randomToken.id == notTokenId, let another = collectionData.tokens.randomElement() {
+        if randomToken.id == notTokenId, let another = collectionData.index.tokens.randomElement() {
             randomToken = another
         }
         
@@ -223,13 +225,11 @@ nonisolated enum TokenGenerator {
             return (token, item)
         }
 
-        guard let collectionData = collectionData(
-            specificCollectionId: specificCollectionId
-        ),
-              collectionData.tokens.indices.contains(tokenIndex) else {
+        guard let collectionData = collectionData(specificCollectionId: specificCollectionId),
+              let token = collectionData.index.token(at: tokenIndex) else {
             return nil
         }
-        return (collectionData.tokens[tokenIndex], collectionData.item)
+        return (token, collectionData.item)
     }
 
     private static let cardNft2RangedTokenCount: Int = {
@@ -254,7 +254,10 @@ nonisolated enum TokenGenerator {
         guard let item = generativeItem(specificCollectionId: collectionId),
               !isRangedNativeCollection(collectionId),
               cache.withLock({ $0.collectionDataByCollectionId[collectionId] }) == nil else { return }
-        let collectionData = CollectionTokenData(item: item, tokens: tokens.items)
+        let collectionData = CollectionTokenData(
+            item: item,
+            index: CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: item.aspectRatio)
+        )
         cache.withLock { state in
             state.collectionDataByCollectionId[collectionId] = collectionData
         }
@@ -309,29 +312,5 @@ nonisolated enum TokenGenerator {
         }
 
         return NftGallery.blockExplorer.url(network: item.network, chain: .ethereum, collectionAddress: item.address, tokenId: token.id)
-    }
-    
-}
-
-nonisolated private struct CollectionTokenData: Sendable {
-    let item: SuggestedItem
-    let tokens: [CollectionTokens.Item]
-    let tokenIndicesById: [String: Int]
-    let aspectRatioProfile: AspectRatioProfile?
-
-    init(item: SuggestedItem, tokens: [CollectionTokens.Item]) {
-        self.item = item
-        self.tokens = tokens
-
-        var tokenIndicesById = [String: Int]()
-        var aspectRatioProfileBuilder = AspectRatioProfileBuilder()
-        for (index, token) in tokens.enumerated() {
-            aspectRatioProfileBuilder.append(token.aspectRatio ?? item.aspectRatio)
-            if tokenIndicesById[token.id] == nil {
-                tokenIndicesById[token.id] = index
-            }
-        }
-        self.tokenIndicesById = tokenIndicesById
-        self.aspectRatioProfile = aspectRatioProfileBuilder.profile
     }
 }

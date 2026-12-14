@@ -156,98 +156,6 @@ final class DownloadableMediaCache {
         let variant: DownloadableMediaImageDecodeVariant
     }
 
-    private struct DecodedVariantIndex {
-        private var variantsByMediaKey =
-            [String: Set<DownloadableMediaImageDecodeVariant>]()
-        private var collectionByMediaKey = [String: String]()
-        private var variantsByCacheKey = [String: (
-            mediaKey: String,
-            variant: DownloadableMediaImageDecodeVariant
-        )]()
-
-        var count: Int {
-            variantsByCacheKey.count
-        }
-
-        func variants(for mediaKey: String) -> Set<DownloadableMediaImageDecodeVariant> {
-            variantsByMediaKey[mediaKey] ?? []
-        }
-
-        mutating func record(
-            mediaKey: String,
-            collectionId: String,
-            variant: DownloadableMediaImageDecodeVariant
-        ) {
-            let variant = variant.normalized
-            variantsByMediaKey[mediaKey, default: []].insert(
-                variant
-            )
-            collectionByMediaKey[mediaKey] = collectionId
-            variantsByCacheKey[variant.cacheKey(forMediaKey: mediaKey)] = (
-                mediaKey,
-                variant
-            )
-        }
-
-        mutating func remove(cacheKey: String) {
-            guard let entry = variantsByCacheKey[cacheKey] else { return }
-            remove(mediaKey: entry.mediaKey, variant: entry.variant)
-        }
-
-        mutating func remove(
-            mediaKey: String,
-            variant: DownloadableMediaImageDecodeVariant
-        ) {
-            guard var variants = variantsByMediaKey[mediaKey] else {
-                return
-            }
-            variants.remove(variant.normalized)
-            variantsByCacheKey.removeValue(
-                forKey: variant.cacheKey(forMediaKey: mediaKey)
-            )
-            if variants.isEmpty {
-                variantsByMediaKey.removeValue(forKey: mediaKey)
-                collectionByMediaKey.removeValue(forKey: mediaKey)
-            } else {
-                variantsByMediaKey[mediaKey] = variants
-            }
-        }
-
-        mutating func removeOutsideWindow(
-            collectionId: String,
-            allowedMediaKeys: Set<String>
-        ) {
-            let removedMediaKeys = Set(collectionByMediaKey.compactMap {
-                $0.value == collectionId && !allowedMediaKeys.contains($0.key)
-                    ? $0.key
-                    : nil
-            })
-            remove(mediaKeys: removedMediaKeys)
-        }
-
-        mutating func removeOutsideCollection(_ collectionId: String) {
-            let removedMediaKeys = Set(collectionByMediaKey.compactMap {
-                $0.value == collectionId ? nil : $0.key
-            })
-            remove(mediaKeys: removedMediaKeys)
-        }
-
-        mutating func removeAll() {
-            variantsByMediaKey.removeAll(keepingCapacity: false)
-            collectionByMediaKey.removeAll(keepingCapacity: false)
-            variantsByCacheKey.removeAll(keepingCapacity: false)
-        }
-
-        private mutating func remove(mediaKeys: Set<String>) {
-            guard !mediaKeys.isEmpty else { return }
-            for mediaKey in mediaKeys {
-                for variant in variants(for: mediaKey) {
-                    remove(mediaKey: mediaKey, variant: variant)
-                }
-            }
-        }
-    }
-
     private nonisolated struct WindowWorkPlan: Sendable {
         let foregroundDescriptor: CollectionCatalogDownloadableMediaDescriptor
         let foregroundDecodeVariant: DownloadableMediaImageDecodeVariant?
@@ -423,7 +331,6 @@ final class DownloadableMediaCache {
     private var diskProtectionPathCountsByOwner =
         [DiskProtectionOwner: [String: Int]]()
     private var diskProtectionPathReferenceCounts = [String: Int]()
-    private var decodedVariantIndex = DecodedVariantIndex()
     private var pendingWindowDecodeVariantsByMediaKey =
         [String: Set<DownloadableMediaImageDecodeVariant>]()
 #if DEBUG && os(iOS)
@@ -471,9 +378,6 @@ final class DownloadableMediaCache {
         )
         cacheRoot = layout.cacheRoot
         stagingRoot = layout.stagingRoot
-        configureDecodedImageMemoryCacheLimit(
-            decodedDescriptorCount: PlayerDownloadableMediaWindowLayout.decodedWindowCapacity
-        )
         Task {
             _ = await diskStore.prepare()
         }
@@ -705,11 +609,11 @@ final class DownloadableMediaCache {
         if didChangeCollection {
             cancelDownloadsOutsideActiveCollection(collectionId: nextWindow.collectionId)
 #if !os(iOS)
-            evictMemoryOutsideActiveCollection(collectionId: nextWindow.collectionId)
+            memoryCache.evictOutsideActiveCollection(nextWindow.collectionId)
 #endif
         }
 
-        configureDecodedImageMemoryCacheLimit(decodedDescriptorCount: nextWindow.decodedKeys.count)
+        memoryCache.configureLimits(decodedDescriptorCount: nextWindow.decodedKeys.count)
         let didChangeFileWindow = didChangeCollection || previousWindow?.fileNames != nextWindow.fileNames
         let didChangeAllowedWindow = didChangeCollection || previousWindow?.allowedKeys != nextWindow.allowedKeys
         let didChangeDecodedWindow = didChangeCollection || previousWindow?.decodedKeys != nextWindow.decodedKeys
@@ -745,7 +649,7 @@ final class DownloadableMediaCache {
         pruneForegroundTracking(allowedKeys: nextWindow.allowedKeys)
 #if !os(iOS)
         if didChangeDecodedWindow {
-            evictMemoryOutsideWindow(
+            memoryCache.evictOutsideWindow(
                 collectionId: nextWindow.collectionId,
                 allowedMediaKeys: nextWindow.decodedKeys
             )
@@ -993,7 +897,7 @@ final class DownloadableMediaCache {
         invalidateAllImageDecodes()
         foregroundKey = nil
         foregroundWorkKeys.removeAll()
-        clearDecodedImageMemory()
+        memoryCache.clear()
         activeWindow = nil
         updateDiskProtectionContributions(owners: [.activeWindow])
         exclusiveWindowRegistration = nil
@@ -1199,26 +1103,15 @@ final class DownloadableMediaCache {
                 return
             }
 
-            let cachedImageLookup = self.cachedDecodedImageLookup(
-                forKey: key,
-                variant: variant
-            )
-            if let cachedImage = cachedImageLookup.image,
-               let cachedVariant = cachedImageLookup.variant {
+            if let lookup = self.memoryCache.lookup(forKey: key, variant: variant) {
                 guard self.removeCompletion(forKey: key, requestId: request.id) else {
                     return
                 }
                 self.updateQueuedImageDecodeAfterDemandChange(forKey: key)
-                if cachedImageLookup.recordsDiskAccess {
+                if lookup.recordsDiskAccess {
                     self.markCachedFileUsed(for: descriptor)
                 }
-                self.complete(
-                    [callback],
-                    with: DownloadableMediaImageEntry(
-                        image: cachedImage,
-                        variant: cachedVariant
-                    )
-                )
+                self.complete([callback], with: lookup.entry)
                 return
             }
 
@@ -1617,40 +1510,27 @@ final class DownloadableMediaCache {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> DownloadableMediaImageEntry? {
-        let key = cacheKey(for: descriptor)
-        let lookup = cachedDecodedImageLookup(forKey: key, variant: variant)
-        guard let image = lookup.image,
-              let cachedVariant = lookup.variant else { return nil }
-
-#if os(iOS) || os(macOS)
-        if lookup.recordsDiskAccess {
-            markCachedFileUsed(for: descriptor)
-        }
-#endif
-        return DownloadableMediaImageEntry(
-            image: image,
-            variant: cachedVariant
-        )
+        cachedEntry(for: descriptor, variant: variant)
     }
 
     func anyCachedDecodedImageEntry(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> DownloadableMediaImageEntry? {
-        let lookup = anyCachedDecodedImageLookup(
-            forKey: cacheKey(for: descriptor)
-        )
-        guard let image = lookup.image,
-              let cachedVariant = lookup.variant else { return nil }
+        cachedEntry(for: descriptor, variant: nil)
+    }
 
-#if os(iOS) || os(macOS)
+    private func cachedEntry(
+        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        variant: DownloadableMediaImageDecodeVariant?
+    ) -> DownloadableMediaImageEntry? {
+        guard let lookup = memoryCache.lookup(
+            forKey: cacheKey(for: descriptor),
+            variant: variant
+        ) else { return nil }
         if lookup.recordsDiskAccess {
             markCachedFileUsed(for: descriptor)
         }
-#endif
-        return DownloadableMediaImageEntry(
-            image: image,
-            variant: cachedVariant
-        )
+        return lookup.entry
     }
 
 #if DEBUG && os(iOS)
@@ -1673,11 +1553,9 @@ final class DownloadableMediaCache {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) {
-        let key = decodedCacheKey(for: descriptor, variant: variant)
-        memoryCache.installInjectedImage(image, forKey: key)
-        synchronizeDecodedVariantIndex()
-        decodedVariantIndex.record(
-            mediaKey: cacheKey(for: descriptor),
+        memoryCache.installInjectedImage(
+            image,
+            forKey: cacheKey(for: descriptor),
             collectionId: descriptor.collectionId,
             variant: variant
         )
@@ -1700,7 +1578,8 @@ final class DownloadableMediaCache {
         variant: DownloadableMediaImageDecodeVariant = .full
     ) {
         memoryCache.removeImageForTesting(
-            forKey: decodedCacheKey(for: descriptor, variant: variant)
+            forKey: cacheKey(for: descriptor),
+            variant: variant
         )
     }
 
@@ -1708,12 +1587,11 @@ final class DownloadableMediaCache {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) {
-        let key = decodedCacheKey(for: descriptor, variant: variant)
-        memoryCache.removeInjectedImage(forKey: key)
+        memoryCache.removeInjectedImage(forKey: cacheKey(for: descriptor), variant: variant)
     }
 
     func resetDecodedImagesForTesting() {
-        clearDecodedImageMemory()
+        memoryCache.clear()
     }
 
     func waitForDecodedImageRetirementForTesting() async -> Bool? {
@@ -1781,7 +1659,7 @@ final class DownloadableMediaCache {
         count: Int,
         capacity: Int
     ) {
-        (decodedVariantIndex.count, memoryCache.metadataEntryCapacity)
+        memoryCache.metadataCountsForTesting
     }
 
     func hasForegroundFileWorkForTesting(
@@ -1919,11 +1797,6 @@ final class DownloadableMediaCache {
     }
 #endif
 
-    private func clearDecodedImageMemory() {
-        memoryCache.clear()
-        decodedVariantIndex.removeAll()
-    }
-
     var webViewHTMLDirectoryURL: URL {
         layout.webViewHTMLDirectoryURL
     }
@@ -1966,13 +1839,6 @@ final class DownloadableMediaCache {
         )
     }
 
-    private func configureDecodedImageMemoryCacheLimit(decodedDescriptorCount: Int) {
-        memoryCache.configureLimits(
-            decodedDescriptorCount: decodedDescriptorCount
-        )
-        synchronizeDecodedVariantIndex()
-    }
-
     private var activeForegroundMediaWindow: PlayerDownloadableMediaWindow? {
         if let registration = exclusiveWindowRegistration,
            !registration.isSuspended {
@@ -1992,7 +1858,7 @@ final class DownloadableMediaCache {
         cancelScheduledWindowWork()
         pendingWindowDecodeVariantsByMediaKey.removeAll(keepingCapacity: false)
         suppressesPrefetchDecodeUntilNextWindowWork = true
-        clearDecodedImageMemory()
+        memoryCache.clear()
         reconcileImageDecodeRequirements()
         cancelPrefetchDownloadsAndPendingWork(
             preservingForegroundKey: preservedForegroundKey
@@ -2993,7 +2859,7 @@ final class DownloadableMediaCache {
         let isReady: Bool
         if descriptor.isStaticImage {
             if let strongestRequiredVariant {
-                isReady = cachedDecodedImage(
+                isReady = memoryCache.image(
                     forKey: key,
                     variant: strongestRequiredVariant
                 ) != nil
@@ -3069,7 +2935,7 @@ final class DownloadableMediaCache {
             $0.variant.normalized
         })
         if let callbackVariant = orderedDecodeVariants(callbackVariants).first(where: {
-            cachedDecodedImage(forKey: key, variant: $0) == nil
+            memoryCache.image(forKey: key, variant: $0) == nil
         }) {
             return callbackVariant
         }
@@ -3089,7 +2955,7 @@ final class DownloadableMediaCache {
         guard let pendingVariants = pendingWindowDecodeVariantsByMediaKey[key]
         else { return }
         let remainingVariants = pendingVariants.filter {
-            cachedDecodedImage(forKey: key, variant: $0) == nil
+            memoryCache.image(forKey: key, variant: $0) == nil
         }
         updatePendingWindowDecodeVariants(remainingVariants, forKey: key)
     }
@@ -3400,10 +3266,7 @@ final class DownloadableMediaCache {
     }
 
     private func decodedRequestKey(for request: DecodedImageRequest) -> String {
-        decodedCacheKey(
-            for: request.descriptor,
-            variant: request.variant
-        )
+        request.variant.cacheKey(forMediaKey: cacheKey(for: request.descriptor))
     }
 
     private func prioritizedDownloadDescriptors(
@@ -3668,7 +3531,7 @@ final class DownloadableMediaCache {
         foregroundWorkKeys.removeAll()
         updateDiskProtectionContributions(owners: [.activeWindow])
 #if !os(iOS)
-        clearDecodedImageMemory()
+        memoryCache.clear()
 #endif
         cancelPrefetchDownloadsAndPendingWork()
         updateOngoingDownloadPriorities()
@@ -3770,71 +3633,20 @@ final class DownloadableMediaCache {
 
 #endif
 
-
-#if !os(iOS)
-    private func decodedMemoryKeys(
-        forMediaKeys mediaKeys: Set<String>
-    ) -> Set<String> {
-        Set(mediaKeys.flatMap { mediaKey in
-            decodedVariantIndex.variants(for: mediaKey).map {
-                decodedCacheKey(forKey: mediaKey, variant: $0)
-            }
-        })
-    }
-
-    private func evictMemoryOutsideWindow(
-        collectionId: String,
-        allowedMediaKeys: Set<String>
-    ) {
-        memoryCache.evictOutsideWindow(
-            collectionId: collectionId,
-            allowedKeys: decodedMemoryKeys(forMediaKeys: allowedMediaKeys)
-        )
-        decodedVariantIndex.removeOutsideWindow(
-            collectionId: collectionId,
-            allowedMediaKeys: allowedMediaKeys
-        )
-    }
-
-    private func evictMemoryOutsideActiveCollection(collectionId: String) {
-        memoryCache.evictOutsideActiveCollection(collectionId)
-        decodedVariantIndex.removeOutsideCollection(collectionId)
-    }
-#endif
-
     @discardableResult
     private func cache(
         _ image: DownloadableMediaImage,
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> Bool {
-        let key = decodedCacheKey(
-            for: descriptor,
-            variant: variant
-        )
-        let wasAdmitted = memoryCache.insert(
+        guard memoryCache.insert(
             image,
-            forKey: key,
-            collectionId: descriptor.collectionId
-        )
-        if wasAdmitted {
-            decodedVariantIndex.record(
-                mediaKey: cacheKey(for: descriptor),
-                collectionId: descriptor.collectionId,
-                variant: variant
-            )
-        }
-        synchronizeDecodedVariantIndex()
-        guard wasAdmitted else { return false }
+            forKey: cacheKey(for: descriptor),
+            collectionId: descriptor.collectionId,
+            variant: variant
+        ) else { return false }
         availabilityPublisher.postDecodedImageAvailable(for: descriptor)
         return true
-    }
-
-    private func synchronizeDecodedVariantIndex() {
-        for key in memoryCache.takeEvictedKeys() {
-            guard memoryCache.image(forKey: key) == nil else { continue }
-            decodedVariantIndex.remove(cacheKey: key)
-        }
     }
 
     private func isDescriptorInActiveWindow(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Bool {
@@ -3870,122 +3682,6 @@ final class DownloadableMediaCache {
 
     private func cacheKey(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> String {
         layout.cacheKey(for: descriptor)
-    }
-
-    private func cachedDecodedImage(
-        forKey key: String,
-        variant: DownloadableMediaImageDecodeVariant = .full
-    ) -> DownloadableMediaImage? {
-        cachedDecodedImageLookup(forKey: key, variant: variant).image
-    }
-
-    private func anyCachedDecodedImageLookup(
-        forKey key: String
-    ) -> (
-        image: DownloadableMediaImage?,
-        variant: DownloadableMediaImageDecodeVariant?,
-        recordsDiskAccess: Bool
-    ) {
-        let downsampledVariants = decodedVariantIndex.variants(for: key)
-            .compactMap { variant -> (Int, DownloadableMediaImageDecodeVariant)? in
-                guard case let .downsampled(maxPixelWidth) = variant else {
-                    return nil
-                }
-                return (maxPixelWidth, variant)
-            }
-            .sorted { $0.0 < $1.0 }
-        for (_, variant) in downsampledVariants {
-            let lookup = memoryCache.lookup(
-                forKey: decodedCacheKey(forKey: key, variant: variant)
-            )
-            if let image = lookup.image {
-                return (image, variant, lookup.recordsDiskAccess)
-            }
-            decodedVariantIndex.remove(mediaKey: key, variant: variant)
-        }
-        let fullLookup = memoryCache.lookup(
-            forKey: decodedCacheKey(forKey: key, variant: .full)
-        )
-        if let image = fullLookup.image {
-            return (image, .full, fullLookup.recordsDiskAccess)
-        }
-        decodedVariantIndex.remove(mediaKey: key, variant: .full)
-        return (nil, nil, fullLookup.recordsDiskAccess)
-    }
-
-    private func cachedDecodedImageLookup(
-        forKey key: String,
-        variant: DownloadableMediaImageDecodeVariant = .full
-    ) -> (
-        image: DownloadableMediaImage?,
-        variant: DownloadableMediaImageDecodeVariant?,
-        recordsDiskAccess: Bool
-    ) {
-        let normalizedVariant = variant.normalized
-        let lookup = memoryCache.lookup(
-            forKey: decodedCacheKey(forKey: key, variant: normalizedVariant)
-        )
-        if let image = lookup.image {
-            return (
-                image,
-                normalizedVariant,
-                lookup.recordsDiskAccess
-            )
-        }
-        decodedVariantIndex.remove(
-            mediaKey: key,
-            variant: normalizedVariant
-        )
-        if normalizedVariant == .full {
-            return (nil, nil, lookup.recordsDiskAccess)
-        }
-        if case let .downsampled(maxPixelWidth) = normalizedVariant {
-            let candidates = decodedVariantIndex.variants(for: key)
-                .compactMap { candidate -> (Int, DownloadableMediaImageDecodeVariant)? in
-                    guard case let .downsampled(candidateWidth) = candidate,
-                          candidateWidth >= maxPixelWidth else { return nil }
-                    return (candidateWidth, candidate)
-                }
-                .sorted { $0.0 < $1.0 }
-            for (_, candidate) in candidates {
-                let candidateLookup = memoryCache.lookup(
-                    forKey: decodedCacheKey(forKey: key, variant: candidate)
-                )
-                if let image = candidateLookup.image {
-                    return (
-                        image,
-                        candidate,
-                        candidateLookup.recordsDiskAccess
-                    )
-                }
-                decodedVariantIndex.remove(
-                    mediaKey: key,
-                    variant: candidate
-                )
-            }
-        }
-        let fullLookup = memoryCache.lookup(
-            forKey: decodedCacheKey(forKey: key, variant: .full)
-        )
-        if let image = fullLookup.image {
-            return (image, .full, fullLookup.recordsDiskAccess)
-        }
-        decodedVariantIndex.remove(mediaKey: key, variant: .full)
-        return (nil, nil, lookup.recordsDiskAccess)
-    }
-
-    private func decodedCacheKey(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        variant: DownloadableMediaImageDecodeVariant
-    ) -> String {
-        decodedCacheKey(forKey: cacheKey(for: descriptor), variant: variant)
-    }
-
-    private func decodedCacheKey(
-        forKey key: String,
-        variant: DownloadableMediaImageDecodeVariant
-    ) -> String {
-        variant.cacheKey(forMediaKey: key)
     }
 
     nonisolated private func fileURL(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> URL {
