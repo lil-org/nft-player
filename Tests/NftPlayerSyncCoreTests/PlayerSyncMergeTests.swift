@@ -755,12 +755,12 @@ final class PlayerSyncMergeTests: XCTestCase {
             )
         )
 
-        let request = try XCTUnwrap(state.beginToggle())
+        let request = try XCTUnwrap(state.beginUpdate(isBookmarked: true))
         XCTAssertEqual(request.target, target)
         XCTAssertTrue(request.isBookmarked)
         XCTAssertTrue(state.isTogglePending)
         XCTAssertFalse(state.canToggle)
-        XCTAssertNil(state.beginToggle())
+        XCTAssertNil(state.beginUpdate(isBookmarked: true))
         XCTAssertTrue(
             state.applyToggleCompletion(
                 isBookmarked: true,
@@ -889,7 +889,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             ])
         )
 
-        let request = try XCTUnwrap(presentationState.beginToggle())
+        let request = try XCTUnwrap(presentationState.beginUpdate(isBookmarked: !presentationState.isBookmarked))
         let admitted = await MainActor.run {
             PlayerBookmarksStore.enqueueBookmarkUpdate(
                 collectionId: request.target.collectionId,

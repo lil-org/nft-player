@@ -2,8 +2,7 @@
 
 import UIKit
 
-struct GridRenderTransitionImageLoad {
-    let id: UUID
+struct GridRenderTransitionImageRequest: Equatable {
     let sourceItem: Int
     let destinationItem: Int
     let planeID: UUID
@@ -12,6 +11,11 @@ struct GridRenderTransitionImageLoad {
     let requiredImageQuality: CollectionBrowseImageQuality
     let requiredImageDecodeVariant: DownloadableMediaImageDecodeVariant
     let descriptor: DownloadableMediaDescriptor
+}
+
+struct GridRenderTransitionImageLoad {
+    let id: UUID
+    let request: GridRenderTransitionImageRequest
     let cancellation: () -> Void
 }
 
@@ -340,7 +344,7 @@ final class GridSourceRepresentationStore {
     ) {
         mutate(id) {
             precondition($0.imageWork.load == nil)
-            precondition($0.itemIndex == load.sourceItem)
+            precondition($0.itemIndex == load.request.sourceItem)
             $0.imageWork = .loading(load)
             return true
         }

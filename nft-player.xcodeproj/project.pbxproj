@@ -219,6 +219,7 @@
 		2D4000022F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4000042F50000000000001 /* PlayerViewingSessionTracker.swift */; };
 		2D4000032F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4000042F50000000000001 /* PlayerViewingSessionTracker.swift */; };
 		2D4000052F50000000000001 /* PlayerBookmarksStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB01A022F01000000000001 /* PlayerBookmarksStore.swift */; };
+		5168BF0C1BB1764B88946126 /* PlayerBookmarkController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF170287D1DFD9E7A5198D0E /* PlayerBookmarkController.swift */; };
 		2D4000062F50000000000001 /* PlayerICloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF100002F20000000000001 /* PlayerICloudSync.swift */; };
 		2D5000002F60000000000001 /* WidgetDeepLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D1000012F30000000000001 /* WidgetDeepLink.swift */; };
 		2D5000012F60000000000001 /* CollectionOfTheDayWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D1000022F30000000000001 /* CollectionOfTheDayWidget.swift */; };
@@ -1779,6 +1780,7 @@
 				2CB01A062F01000000000001 /* PlayerViewingProgressStore.swift in Sources */,
 				2D4000022F50000000000001 /* PlayerViewingSessionTracker.swift in Sources */,
 				2D4000052F50000000000001 /* PlayerBookmarksStore.swift in Sources */,
+				5168BF0C1BB1764B88946126 /* PlayerBookmarkController.swift in Sources */,
 				2D5000132F60000000000001 /* WidgetDeepLink.swift in Sources */,
 				2D1000332F30000000000001 /* PlayerWidgetTokenInsertion.swift in Sources */,
 				2D3000002F40000000000001 /* CollectionCatalog.swift in Sources */,

@@ -853,16 +853,17 @@ nonisolated enum CollectionCatalog {
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
             throw PreparationFailure.unknownCollection
         }
-        guard let resourceName = SuggestedItemsService.tokenResourceName(collectionId: item.id) else { return }
+        guard let expectedCount = item.manifestTokenCount else { return }
         let tokens: CollectionTokens
         if let prepared = SuggestedItemsService.cachedTokens(collectionId: item.id) {
             tokens = prepared
         } else {
+            let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
             let data: Data
             if allowsDownloads {
-                data = try await cache.data(for: resourceName)
+                data = try await cache.data(for: resource)
             } else {
-                guard let cached = try await cache.cachedData(for: resourceName) else {
+                guard let cached = try await cache.cachedData(for: resource) else {
                     throw PreparationFailure.notCached
                 }
                 data = cached

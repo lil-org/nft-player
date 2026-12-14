@@ -2566,6 +2566,43 @@ extension DownloadableMediaCacheTests {
         XCTAssertEqual(snapshot.cancelledRequestIDs, [requestID])
     }
 
+    func testCancelAllReleasesDiskProtectionWithoutFullRebuilds() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let descriptors = (0..<5).map { makeDescriptor(name: "cancel-batch-\($0)") }
+        let tasks = descriptors.map { descriptor in
+            Task { @MainActor in await fixture.cache.file(for: descriptor) }
+        }
+        defer { tasks.forEach { $0.cancel() } }
+
+        try await waitForControlledEvent("four running and one queued download") {
+            await fixture.downloader.waitForStartedRequestCount(4)
+            while await MainActor.run(body: {
+                !descriptors.allSatisfy { fixture.cache.hasScheduledFileWorkForTesting(for: $0) }
+            }) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        let paths = Set(descriptors.flatMap { fixture.layout.diskPaths(for: $0) })
+        XCTAssertEqual(fixture.cache.protectedDiskPathsForTesting(), paths)
+        let before = fixture.cache.instrumentationCountsForTesting()
+
+        fixture.cache.cancelAllDownloads()
+
+        for task in tasks {
+            let url = try await waitForControlledTaskValue(task, event: "cancelled file request")
+            XCTAssertNil(url)
+        }
+        try await waitForControlledEvent("cancelled downloads release disk protection") {
+            while await !fixture.cache.protectedDiskPathsForTesting().isEmpty {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        let after = fixture.cache.instrumentationCountsForTesting()
+        XCTAssertEqual(after.protectionFullRebuilds, before.protectionFullRebuilds)
+    }
+
     func testCancelAllPreservesLeasedFileRequest() async throws {
         let fixture = try makeControlledCacheFixture()
         let descriptor = makeDescriptor(name: "leased-cancel-all")
@@ -3192,6 +3229,50 @@ extension DownloadableMediaCacheTests {
         )
         let snapshot = await fixture.downloader.snapshot()
         XCTAssertTrue(snapshot.activeRequestIDs.contains(requestID))
+    }
+
+    func testClearingWindowKeepsOnlyLeasedDownloadProtected() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let ownerID = UUID()
+        let current = makeAnimatedDescriptor(name: "current", collectionId: "window", tokenIndex: 0)
+        let leased = makeAnimatedDescriptor(name: "leased", collectionId: "window", tokenIndex: 1)
+        let queued = makeAnimatedDescriptor(name: "queued", collectionId: "window", tokenIndex: 2)
+        let descriptors = [current, leased, queued]
+        let lease = fixture.cache.fileLease(for: leased)
+        defer { lease.release() }
+        fixture.cache.prepareWindow(
+            PlayerDownloadableMediaWindow(
+                currentDescriptor: current,
+                descriptors: descriptors,
+                decodedDescriptors: [],
+                adjacentDescriptor: leased
+            ),
+            ownerId: ownerID
+        )
+        try await waitForControlledEvent("current and leased downloads") {
+            await fixture.downloader.waitForStartedRequestCount(2)
+        }
+        let leasedRequest = await fixture.downloader.startedRequest(for: leased.url)
+        let leasedID = try XCTUnwrap(leasedRequest).id
+        XCTAssertTrue(fixture.cache.hasScheduledFileWorkForTesting(for: queued))
+        let paths = Set(descriptors.flatMap { fixture.layout.diskPaths(for: $0) })
+        XCTAssertEqual(fixture.cache.protectedDiskPathsForTesting(), paths)
+
+        fixture.cache.clearActiveWindow(ownerId: ownerID)
+
+        try await waitForControlledEvent("unleased download cancellation") {
+            while await fixture.cache.hasScheduledFileWorkForTesting(for: current) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        let snapshot = await fixture.downloader.snapshot()
+        XCTAssertEqual(snapshot.startedRequestIDs.count, 2)
+        XCTAssertEqual(snapshot.activeRequestIDs, [leasedID])
+        XCTAssertEqual(
+            fixture.cache.protectedDiskPathsForTesting(),
+            Set(fixture.layout.diskPaths(for: leased))
+        )
     }
 
     func testSuspendingExclusiveWindowCancelsForegroundDownload() async throws {

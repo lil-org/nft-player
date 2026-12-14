@@ -10,10 +10,13 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const suggestedItemsDirectory = path.join(repositoryRoot, "Suggested Items");
 const stringFields = ["address", "internal_slug", "collectionId", "abId", "name", "urlPrefix", "standardThumbsBaseURL"];
 const booleanFields = ["hasMid", "standardThumbsPathsAvailable", "iosOnly", "generativeOnly"];
-const widgetFields = ["address", "internal_slug", "collectionId", "abId", "name", "urlPrefix", "hasMid",
+const widgetFields = ["address", "internal_slug", "collectionId", "abId", "name", "manifestTokenCount", "urlPrefix", "hasMid",
   "standardThumbsPathsAvailable", "standardThumbsBaseURL", "iosOnly", "generativeOnly"];
 
 function widgetMetadata(item) {
+  if (!Number.isSafeInteger(item.manifestTokenCount) || item.manifestTokenCount < 0) {
+    throw new TypeError(`${item.internal_slug}: invalid manifestTokenCount.`);
+  }
   for (const key of ["address", "internal_slug", "name"]) {
     if (typeof item[key] !== "string" || /^[\p{White_Space}\u200B]*$/u.test(item[key])) {
       throw new TypeError(`${item.internal_slug}: ${key} must be a non-empty string.`);

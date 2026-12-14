@@ -281,9 +281,7 @@ private final class VisionPlayerModel {
     private let dataSource: PlayerTokenPagingDataSource
     private let viewingSessionTracker: PlayerViewingSessionTracker
     private var displayState: VisionPlayerDisplayState
-    private var bookmarkPresentationState = PlayerBookmarkPresentationState()
-    @ObservationIgnored private var bookmarkStateTask: Task<Void, Never>?
-    @ObservationIgnored private var bookmarkChangesObserver: NSObjectProtocol?
+    private let bookmarkController = PlayerBookmarkController()
     @ObservationIgnored private var restartRequestGeneration: UInt = 0
 
     init(config: VisionPlayerConfig) {
@@ -315,15 +313,8 @@ private final class VisionPlayerModel {
                 await tracker.markViewed(progress)
             }
         }
-        installBookmarkChangesObserver()
-        scheduleBookmarkStateRefresh()
-    }
-
-    isolated deinit {
-        bookmarkStateTask?.cancel()
-        if let bookmarkChangesObserver {
-            NotificationCenter.default.removeObserver(bookmarkChangesObserver)
-        }
+        updateBookmarkTarget()
+        bookmarkController.start()
     }
 
     var currentToken: GeneratedToken {
@@ -351,11 +342,11 @@ private final class VisionPlayerModel {
     }
 
     var canToggleCurrentTokenBookmark: Bool {
-        canBookmarkCurrentToken && bookmarkPresentationState.canToggle
+        canBookmarkCurrentToken && bookmarkController.canToggle
     }
 
     var isCurrentTokenBookmarked: Bool {
-        bookmarkPresentationState.isBookmarked
+        bookmarkController.isBookmarked
     }
 
     var canGoBack: Bool {
@@ -393,7 +384,7 @@ private final class VisionPlayerModel {
                 await tracker.markViewed(progress)
             }
         }
-        scheduleBookmarkStateRefresh()
+        updateBookmarkTarget()
     }
 
     func restartCollection() {
@@ -431,26 +422,14 @@ private final class VisionPlayerModel {
     }
 
     func toggleCurrentTokenBookmark() {
-        guard let request = bookmarkPresentationState.beginToggle() else { return }
+        bookmarkController.toggle()
+    }
 
-        bookmarkStateTask?.cancel()
-        bookmarkStateTask = nil
-        PlayerBookmarksStore.enqueueBookmarkUpdate(
-            collectionId: request.target.collectionId,
-            tokenId: request.target.tokenId,
-            isBookmarked: request.isBookmarked
-        ) { [weak self] isBookmarked in
-            guard let self else { return }
-            let storedState = PlayerBookmarksStore.storedBookmarkState(
-                collectionId: request.target.collectionId,
-                tokenId: request.target.tokenId
-            )
-            bookmarkPresentationState.applyToggleCompletion(
-                isBookmarked: isBookmarked,
-                for: request.target,
-                isTogglePending: storedState.isTogglePending
-            )
-        }
+    private func updateBookmarkTarget() {
+        bookmarkController.updateTarget(.init(
+            collectionId: currentToken.fullCollectionId,
+            tokenId: currentToken.id
+        ))
     }
 
     private func canRender(offset: Int) -> Bool {
@@ -475,64 +454,6 @@ private final class VisionPlayerModel {
             progress: progress,
             pageLabel: dataSource.pageLabel(pagePosition: pagePosition) ?? "",
             preferredPrefetchDirection: direction
-        )
-    }
-
-    private static func isBookmarked(
-        target: PlayerBookmarkPresentationState.Target
-    ) async -> Bool {
-        return await PlayerBookmarksStore.shared.isBookmarked(
-            collectionId: target.collectionId,
-            tokenId: target.tokenId
-        )
-    }
-
-    private func scheduleBookmarkStateRefresh() {
-        guard let request = beginBookmarkStateRequest() else { return }
-        bookmarkStateTask = Task { [weak self] in
-            let isBookmarked = await Self.isBookmarked(target: request.target)
-            guard !Task.isCancelled else { return }
-            self?.bookmarkPresentationState.applyLoadedState(
-                isBookmarked: isBookmarked,
-                for: request
-            )
-        }
-    }
-
-    private func installBookmarkChangesObserver() {
-        bookmarkChangesObserver = NotificationCenter.default.addObserver(
-            forName: .playerBookmarksDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.scheduleBookmarkStateRefresh()
-            }
-        }
-    }
-
-    private func beginBookmarkStateRequest() -> PlayerBookmarkPresentationState.LoadRequest? {
-        bookmarkStateTask?.cancel()
-        bookmarkStateTask = nil
-        let target: PlayerBookmarkPresentationState.Target? = canBookmarkCurrentToken
-            ? PlayerBookmarkPresentationState.Target(
-                collectionId: currentToken.fullCollectionId,
-                tokenId: currentToken.id
-            )
-            : nil
-        let storedState = target.map {
-            PlayerBookmarksStore.storedBookmarkState(
-                collectionId: $0.collectionId,
-                tokenId: $0.tokenId
-            )
-        } ?? PlayerStoredBookmarkState(
-            isBookmarked: false,
-            isTogglePending: false,
-            isReady: true
-        )
-        return bookmarkPresentationState.beginLoading(
-            target: target,
-            storedState: storedState
         )
     }
 }

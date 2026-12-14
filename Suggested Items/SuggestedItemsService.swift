@@ -160,12 +160,6 @@ nonisolated enum SuggestedItemsService {
     }
 #endif
 
-    static func tokenResourceName(collectionId: String) -> String? {
-        guard let item = scriptItem(collectionId: collectionId),
-              item.script?.kind != .cardNft2Native else { return nil }
-        return item.resourceName
-    }
-
     @discardableResult
     static func installTokens(_ data: Data, collectionId: String) throws -> CollectionTokens {
         guard let item = scriptItem(collectionId: collectionId) else {

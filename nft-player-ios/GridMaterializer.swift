@@ -240,18 +240,10 @@ final class GridMaterializer {
     typealias GridModeTransitionImageLoad = GridRenderTransitionImageLoad
 
     struct GridModeTransitionImageCompletion {
-        let planeID: UUID
-        let contentGeneration: UInt
         let loadID: UUID
         let representationID: ObjectIdentifier
-        let sourceItem: Int
-        let destinationItem: Int
-        let contentIdentity: MobilePlayerBrowserContentIdentity
-        let requiredImageQuality: CollectionBrowseImageQuality
-        let requiredImageDecodeVariant: DownloadableMediaImageDecodeVariant
-        let imageDecodeVariant: DownloadableMediaImageDecodeVariant
-        let descriptor: DownloadableMediaDescriptor
-        let image: UIImage?
+        let request: GridRenderTransitionImageRequest
+        let loadedImage: ImageAccess.LoadedImage?
     }
 
     struct PromotionRepresentationKey: Hashable {
@@ -3803,9 +3795,7 @@ final class GridMaterializer {
             cancelTransitionImageLoad(session: session, for: cell)
             return .ready
         }
-        let generation = session.transitionContentGeneration
         let sessionID = session.id
-        let planeID = plane.id
         guard let descriptor = imageSources.descriptor(
             for: requiredQuality
         ) else {
@@ -3815,6 +3805,16 @@ final class GridMaterializer {
                 ? .ready
                 : .unavailable
         }
+        let request = GridRenderTransitionImageRequest(
+            sourceItem: fromItem,
+            destinationItem: toItem,
+            planeID: plane.id,
+            contentGeneration: session.transitionContentGeneration,
+            contentIdentity: contentIdentity,
+            requiredImageQuality: requiredQuality,
+            requiredImageDecodeVariant: requiredImageDecodeVariant,
+            descriptor: descriptor
+        )
         let loadEligibility = foregroundDestinationEligibility(
             destinationItem: toItem,
             cell: cell,
@@ -3824,15 +3824,7 @@ final class GridMaterializer {
             )
         )
         if let load = session.sourceRepresentations.transitionImageLoads[cellID] {
-            if load.sourceItem == fromItem,
-               load.destinationItem == toItem,
-               load.planeID == planeID,
-               load.contentGeneration == generation,
-               load.contentIdentity == contentIdentity,
-               load.requiredImageQuality == requiredQuality,
-               load.requiredImageDecodeVariant == requiredImageDecodeVariant,
-               load.descriptor == descriptor,
-               loadEligibility != nil {
+            if load.request == request, loadEligibility != nil {
                 return installedCachedContent
                     || retainedTransitionContentQuality != nil
                     ? .ready
@@ -3863,14 +3855,14 @@ final class GridMaterializer {
                 }
                 let completionPriority: MaterializationPriority
                 if let activePlane = activeSession.plane,
-                   activePlane.id == planeID,
+                   activePlane.id == request.planeID,
                    let activeCell = self.sourceRepresentation(
                        session: activeSession,
                        id: cellID,
-                       itemIndex: fromItem
+                       itemIndex: request.sourceItem
                    ),
                    self.foregroundDestinationEligibility(
-                       destinationItem: toItem,
+                       destinationItem: request.destinationItem,
                        cell: activeCell,
                        context: self
                            .cachedForegroundDestinationEligibilityContext(
@@ -3887,21 +3879,10 @@ final class GridMaterializer {
                     priority: completionPriority,
                     kind: .transitionImageCompletion(
                         GridModeTransitionImageCompletion(
-                            planeID: planeID,
-                            contentGeneration: generation,
                             loadID: loadID,
                             representationID: cellID,
-                            sourceItem: fromItem,
-                            destinationItem: toItem,
-                            contentIdentity: contentIdentity,
-                            requiredImageQuality: requiredQuality,
-                            requiredImageDecodeVariant:
-                                requiredImageDecodeVariant,
-                            imageDecodeVariant:
-                                loadedImage?.variant
-                                    ?? requiredImageDecodeVariant,
-                            descriptor: descriptor,
-                            image: loadedImage?.image
+                            request: request,
+                            loadedImage: loadedImage
                         )
                     )
                 )
@@ -3911,8 +3892,8 @@ final class GridMaterializer {
             guard let activeSession,
                   activeSession.id == sessionID,
                   let activePlane = activeSession.plane,
-                  activePlane.id == planeID,
-                  activeSession.transitionContentGeneration == generation,
+                  activePlane.id == request.planeID,
+                  activeSession.transitionContentGeneration == request.contentGeneration,
                   cell.represents(tokenIndex: fromItem),
                   contentAccess.contentIdentity(toItem) == contentIdentity,
                   contentAccess.imageSources(toItem)?.descriptor(
@@ -3934,14 +3915,7 @@ final class GridMaterializer {
             }
             session.sourceRepresentations.installImageLoad(GridModeTransitionImageLoad(
                 id: loadID,
-                sourceItem: fromItem,
-                destinationItem: toItem,
-                planeID: planeID,
-                contentGeneration: generation,
-                contentIdentity: contentIdentity,
-                requiredImageQuality: requiredQuality,
-                requiredImageDecodeVariant: requiredImageDecodeVariant,
-                descriptor: descriptor,
+                request: request,
                 cancellation: cancellation
             ), for: cellID)
             return installedCachedContent
@@ -4306,14 +4280,14 @@ final class GridMaterializer {
             session.sourceRepresentations.clearImageSourcesWaiter(for: cellID)
         }
         guard let load = session.sourceRepresentations.transitionImageLoads[cellID],
-              sourceItem == nil || load.sourceItem == sourceItem else {
+              sourceItem == nil || load.request.sourceItem == sourceItem else {
             return
         }
         invalidateTransitionWork(
             session: session,
             scope: .representationKeys([TransitionRepresentationKey(
                 representationID: cellID,
-                sourceItem: load.sourceItem
+                sourceItem: load.request.sourceItem
             )]),
             removePendingDetails: false
         )
@@ -4362,7 +4336,7 @@ final class GridMaterializer {
             }
         case let .sourceItems(sourceItems):
             for (representationID, load) in session.sourceRepresentations.transitionImageLoads
-            where sourceItems.contains(load.sourceItem) {
+            where sourceItems.contains(load.request.sourceItem) {
                 loads.append((representationID, load))
             }
         case let .representationKeys(representationKeys):
@@ -4371,7 +4345,7 @@ final class GridMaterializer {
                 guard let load = session.sourceRepresentations.transitionImageLoads[
                     representationKey.representationID
                 ],
-                load.sourceItem == representationKey.sourceItem else {
+                load.request.sourceItem == representationKey.sourceItem else {
                     continue
                 }
                 loads.append((representationKey.representationID, load))
@@ -4874,46 +4848,32 @@ final class GridMaterializer {
         _ completion: GridModeTransitionImageCompletion,
         session: Session
     ) {
-        guard session.transitionContentGeneration
-                == completion.contentGeneration,
+        let request = completion.request
+        guard session.transitionContentGeneration == request.contentGeneration,
               let plane = session.plane,
-              plane.id == completion.planeID,
+              plane.id == request.planeID,
+              plane.imageDecodeVariant == request.requiredImageDecodeVariant,
               let load = session.sourceRepresentations.transitionImageLoads[
                   completion.representationID
               ],
               load.id == completion.loadID,
-              load.sourceItem == completion.sourceItem,
-              load.destinationItem == completion.destinationItem,
-              load.planeID == completion.planeID,
-              load.contentGeneration == completion.contentGeneration,
-              load.contentIdentity == completion.contentIdentity,
-              load.requiredImageQuality == completion.requiredImageQuality,
-              load.requiredImageDecodeVariant
-                == completion.requiredImageDecodeVariant,
-              plane.imageDecodeVariant
-                == completion.requiredImageDecodeVariant,
-              load.descriptor == completion.descriptor else {
+              load.request == request else {
             return
         }
         session.sourceRepresentations.takeImageLoad(for: completion.representationID)
-        guard session.selectedSourceItems.contains(completion.sourceItem),
+        guard session.selectedSourceItems.contains(request.sourceItem),
               let cell = sourceRepresentation(
                   session: session,
                   id: completion.representationID,
-                  itemIndex: completion.sourceItem
+                  itemIndex: request.sourceItem
               ),
-              contentAccess.contentIdentity(completion.destinationItem)
-                == completion.contentIdentity,
-              contentAccess.imageSources(
-                  completion.destinationItem
-              )?.descriptor(for: completion.requiredImageQuality)
-                == completion.descriptor else {
+              contentAccess.contentIdentity(request.destinationItem) == request.contentIdentity,
+              contentAccess.imageSources(request.destinationItem)?
+                .descriptor(for: request.requiredImageQuality) == request.descriptor else {
             return
         }
-        guard let image = completion.image,
-              completion.imageDecodeVariant.satisfies(
-                  completion.requiredImageDecodeVariant
-              ) else {
+        guard let loadedImage = completion.loadedImage,
+              loadedImage.variant.satisfies(request.requiredImageDecodeVariant) else {
             cell.installDeferredBaseImageIfNoIncomingOverlay()
             return
         }
@@ -4929,7 +4889,7 @@ final class GridMaterializer {
                 completion.representationID
             ) && session.sourceCoverage.readyDestinationByRepresentation[
                 completion.representationID
-            ] == completion.destinationItem
+            ] == request.destinationItem
                 && !session.sourceRepresentations.lockedFallbackRepresentationIDs.contains(
                     completion.representationID
                 )
@@ -4942,18 +4902,18 @@ final class GridMaterializer {
                 return
             }
             cell.installTransitionContent(
-                image: image,
-                descriptor: completion.descriptor,
-                imageDecodeVariant: completion.imageDecodeVariant,
+                image: loadedImage.image,
+                descriptor: request.descriptor,
+                imageDecodeVariant: loadedImage.variant,
                 usesNativeMetalCardCornerMask:
-                    completion.descriptor.usesNativeMetalCardPresentation,
+                    request.descriptor.usesNativeMetalCardPresentation,
                 targetAlpha: sourceTransitionContentTargetAlpha(
                     session: session,
                     representationID: completion.representationID,
                     alpha: session.lastContentFadeAlpha
                 ),
                 animated: true,
-                identity: completion.contentIdentity
+                identity: request.contentIdentity
             )
             return
         }
@@ -4963,14 +4923,14 @@ final class GridMaterializer {
             return
         }
         cell.installTransitionContent(
-            image: image,
-            descriptor: completion.descriptor,
-            imageDecodeVariant: completion.imageDecodeVariant,
+            image: loadedImage.image,
+            descriptor: request.descriptor,
+            imageDecodeVariant: loadedImage.variant,
             usesNativeMetalCardCornerMask:
-                completion.descriptor.usesNativeMetalCardPresentation,
+                request.descriptor.usesNativeMetalCardPresentation,
             targetAlpha: session.lastContentFadeAlpha,
             animated: false,
-            identity: completion.contentIdentity
+            identity: request.contentIdentity
         )
         let changesSourceCoverage = session.sourceRepresentations.markPrepared(
             completion.representationID
@@ -4978,7 +4938,7 @@ final class GridMaterializer {
         registerCellFrameCorrection(
             session: session,
             cell: cell,
-            destinationItem: completion.destinationItem,
+            destinationItem: request.destinationItem,
             plane: plane
         )
         if changesSourceCoverage {

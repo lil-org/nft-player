@@ -2097,6 +2097,11 @@ final class DownloadableMediaCache {
     private func updateDiskProtectionContributions(
         owners: Set<DiskProtectionOwner> = Set(DiskProtectionOwner.allCases)
     ) {
+#if DEBUG && os(iOS)
+        if owners.count == DiskProtectionOwner.allCases.count {
+            protectionFullRebuildCountForTesting += 1
+        }
+#endif
         let nextCountsByOwner = Dictionary(
             uniqueKeysWithValues: owners.map {
                 ($0, diskProtectionPathCounts(for: $0))
@@ -2128,19 +2133,7 @@ final class DownloadableMediaCache {
             }
             diskProtectionPathCountsByOwner[owner] = nextCounts
         }
-        guard !addedPaths.isEmpty || !removedPaths.isEmpty else {
-            return
-        }
-        diskProtectionRevision &+= 1
-        diskStore.applyProtectedPathDelta(
-            adding: addedPaths,
-            removing: removedPaths,
-            revision: diskProtectionRevision
-        )
-#if DEBUG && os(iOS)
-        protectionDeltaCountForTesting += 1
-#endif
-        Self.signposter.emitEvent("Protection Delta", id: .exclusive)
+        applyDiskProtectionDelta(adding: addedPaths, removing: removedPaths)
     }
 
     private func retainDiskProtection(
@@ -3569,23 +3562,10 @@ final class DownloadableMediaCache {
     private func cancelUnneededDownloads(
         where matchesScope: (String, CollectionCatalogDownloadableMediaDescriptor) -> Bool
     ) {
-        let removedEntries = pendingDownloads.removeAll { entry in
-            matchesScope(entry.key, entry.descriptor)
-                && !hasDemandCallbacksOrRetainedFile(forKey: entry.key)
-        }
-        for entry in removedEntries {
-            complete(completions.removeValue(forKey: entry.key) ?? [:], with: nil)
-            completeFile(fileCompletions.removeValue(forKey: entry.key) ?? [:], with: nil)
-        }
-
-        let keysToCancel = ongoingDownloads.compactMap { key, download in
-            matchesScope(key, download.descriptor)
+        cancelPendingAndOngoingDownloads { key, descriptor in
+            matchesScope(key, descriptor)
                 && !hasDemandCallbacksOrRetainedFile(forKey: key)
-                ? key
-                : nil
         }
-        keysToCancel.forEach(cancelDownload)
-        updateDiskProtectionContributions()
     }
 
     private func cancelDownload(forKey key: String) {
@@ -3593,25 +3573,19 @@ final class DownloadableMediaCache {
               !download.isCancelling else {
             return
         }
-        if download.isFinalizing {
-            complete(completions.removeValue(forKey: key) ?? [:], with: nil)
-            completeFile(fileCompletions.removeValue(forKey: key) ?? [:], with: nil)
-            updateDiskProtectionContributions()
-            return
-        }
+        complete(detachImageCallbacks(forKey: key), with: nil)
+        completeFile(detachFileCallbacks(forKey: key), with: nil)
+        guard !download.isFinalizing else { return }
         download.isCancelling = true
         ongoingDownloads[key] = download
         download.operation.cancel()
-        complete(completions.removeValue(forKey: key) ?? [:], with: nil)
-        completeFile(fileCompletions.removeValue(forKey: key) ?? [:], with: nil)
-        updateDiskProtectionContributions()
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.downloader.cancel(requestID: download.id)
-            guard self.ongoingDownloads[key]?.id == download.id else {
-                return
-            }
-            self.ongoingDownloads.removeValue(forKey: key)
+            guard self.removeOngoingDownloadState(
+                forKey: key,
+                downloadId: download.id
+            ) else { return }
             let hasDemand = self.hasDemandCallbacksOrRetainedFile(
                 forKey: key
             )
@@ -3623,7 +3597,6 @@ final class DownloadableMediaCache {
                     hasFile: false
                 )
             }
-            self.updateDiskProtectionContributions()
             self.startDownloadsIfNeeded()
         }
     }
@@ -3641,8 +3614,9 @@ final class DownloadableMediaCache {
         markForegroundWorkFinished(forKey: key)
 
         if !isDescriptorInActiveWindow(descriptor) {
-            pendingDownloads.remove(forKey: key)
-            updateDiskProtectionContributions()
+            if let entry = pendingDownloads.remove(forKey: key) {
+                releaseDiskProtection(owner: .pendingDescriptors, descriptor: entry.descriptor)
+            }
             cancelDownload(forKey: key)
         } else if !foregroundWorkKeys.isEmpty {
             cancelOngoingPrefetchDownloadForForeground(forKey: key)
@@ -3655,13 +3629,13 @@ final class DownloadableMediaCache {
     private func cancelUnretainedDownloadsAndPendingWork() {
         let retainedKeys = Set(retainedFileKeys.keys)
 
-        cancelPendingAndOngoingDownloads { !retainedKeys.contains($0) }
+        cancelPendingAndOngoingDownloads { key, _ in !retainedKeys.contains(key) }
 
         let imageCallbacks = removeAllCallbacks(from: &completions)
         let fileCallbacks = unretainedCallbacks(from: &fileCompletions, retainedKeys: retainedKeys)
         complete(imageCallbacks, with: nil)
         completeFile(fileCallbacks, with: nil)
-        updateDiskProtectionContributions()
+        updateDiskProtectionContributions(owners: [.imageDemands, .fileDemands])
     }
 
     private func removeAllCallbacks<Callback>(
@@ -3688,18 +3662,20 @@ final class DownloadableMediaCache {
     private func cancelPrefetchDownloadsAndPendingWork(
         preservingForegroundKey: String? = nil
     ) {
-        cancelPendingAndOngoingDownloads { key in
-            key != preservingForegroundKey
-                && !hasDemandCallbacksOrRetainedFile(forKey: key)
-        }
+        cancelUnneededDownloads { key, _ in key != preservingForegroundKey }
     }
 
-    private func cancelPendingAndOngoingDownloads(where shouldCancelKey: (String) -> Bool) {
-        pendingDownloads.removeAll { shouldCancelKey($0.key) }
-
-        let keysToCancel = ongoingDownloads.keys.filter(shouldCancelKey)
+    private func cancelPendingAndOngoingDownloads(
+        where shouldCancel: (String, CollectionCatalogDownloadableMediaDescriptor) -> Bool
+    ) {
+        let removed = pendingDownloads.removeAll { shouldCancel($0.key, $0.descriptor) }
+        if !removed.isEmpty {
+            updateDiskProtectionContributions(owners: [.pendingDescriptors])
+        }
+        let keysToCancel = ongoingDownloads.compactMap { key, download in
+            shouldCancel(key, download.descriptor) ? key : nil
+        }
         keysToCancel.forEach(cancelDownload)
-        updateDiskProtectionContributions()
     }
 
     private func clearActiveWindowState() {
@@ -3715,7 +3691,7 @@ final class DownloadableMediaCache {
         windowPreparationSequence = 0
         foregroundKey = nil
         foregroundWorkKeys.removeAll()
-        updateDiskProtectionContributions()
+        updateDiskProtectionContributions(owners: [.activeWindow])
 #if !os(iOS)
         clearDecodedImageMemory()
 #endif

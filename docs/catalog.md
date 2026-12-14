@@ -10,7 +10,7 @@ The collection's `aspectRatio` supplies the default for browser layout and fitte
 
 Every manifest-backed collection requires generated catalog fields that support layout before a manifest loads:
 
-- `manifestTokenCount` includes every source row. For downloadable collections, `tokenCount` counts only supported media.
+- `manifestTokenCount` includes every source row. Apps and widgets check this count before saving or reusing a manifest. For downloadable collections, `tokenCount` counts only supported media.
 - `hasUniformAspectRatio` is true only for a nonempty manifest whose effective token ratios all equal the normalized collection default. It is false when the default is missing or the manifest is empty.
 
 The native ranged `card_nft_2` collection has no manifest and omits these generated fields. Collection destinations open before loading finishes. They show static placeholders only when catalog metadata guarantees a uniform ratio; otherwise the content area stays empty. Failed loads offer Retry, Back cancels the opening, and playback and saved-position restoration begin once the manifest is ready.
@@ -69,7 +69,7 @@ Remote artwork assets and redirects must use HTTPS on `cdn.lil.org`. Terraforms 
 
 ## Widgets
 
-Widgets use the same manifests and retain source IDs for deep links and URL suffixes for media. Their generated catalog includes only identity, name, media settings, availability flags, and the script kind. They display mid WebP images, including static previews of video and animated artwork, or original static images when `hasMid` is `false`. Mid filenames preserve the original source stem, including zero padding. For web generative collections without token URL suffixes, widgets use `https://cdn.lil.org/player/<internal_slug>/mid/<zero-based-manifest-index>.webp`.
+Widgets use the same manifests and retain source IDs for deep links and URL suffixes for media. Their generated catalog includes identity, name, `manifestTokenCount`, media settings, availability flags, and the script kind. They display mid WebP images, including static previews of video and animated artwork, or original static images when `hasMid` is `false`. Mid filenames preserve the original source stem, including zero padding. For web generative collections without token URL suffixes, widgets use `https://cdn.lil.org/player/<internal_slug>/mid/<zero-based-manifest-index>.webp`.
 
 If an image cannot load, widgets retain an image cached under the current policy or show a black placeholder and retry after 30 minutes. Downloaded artwork is resized and cached locally as PNG. Widget choices and daily rotation follow platform availability rules. Each refresh resolves randomly sampled entries until it finds a supported image, without retaining arrays of token objects or image URLs. The shared manifest remains cached on disk.
 

@@ -30,6 +30,7 @@ final class WidgetArtworkTests: XCTestCase {
         XCTAssertEqual(collection.id, "contract123")
         XCTAssertEqual(collection.name, "Artwork")
         XCTAssertEqual(collection.resourceName, "artwork")
+        XCTAssertEqual(collection.manifestTokenCount, 3)
 
         let otherCollection = try self.collection([
             "address": "contract",
@@ -44,7 +45,7 @@ final class WidgetArtworkTests: XCTestCase {
                 XCTAssertThrowsError(try collection([field: value]), "\(field): \(value)")
             }
             var fields: [String: Any] = [
-                "address": "contract", "name": "Artwork", "internal_slug": "artwork",
+                "address": "contract", "name": "Artwork", "internal_slug": "artwork", "manifestTokenCount": 3,
             ]
             fields.removeValue(forKey: field)
             XCTAssertThrowsError(try JSONDecoder().decode(
@@ -386,6 +387,7 @@ final class WidgetArtworkTests: XCTestCase {
             "address": "collection",
             "name": "Artwork",
             "internal_slug": "artwork",
+            "manifestTokenCount": 3,
             "chain": "solana",
             "urlPrefix": "https://cdn.lil.org/artwork/",
         ]

@@ -15,16 +15,16 @@ nonisolated enum CollectionTokenFixtures {
     }
 
     static func url(collectionId: String) -> URL? {
-        guard let name = SuggestedItemsService.tokenResourceName(collectionId: collectionId) else { return nil }
+        guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId),
+              item.manifestTokenCount != nil else { return nil }
         return Bundle(for: CollectionTokenFixtureTestCase.self).url(
-            forResource: name, withExtension: "json", subdirectory: "CollectionManifests"
+            forResource: item.resourceName, withExtension: "json", subdirectory: "CollectionManifests"
         )
     }
 
     private static let preparation = Result<Void, Error> {
-        for item in SuggestedItemsService.allItems {
-            guard let name = SuggestedItemsService.tokenResourceName(collectionId: item.id) else { continue }
-            guard let url = url(collectionId: item.id) else { throw Failure.missingManifest(name) }
+        for item in SuggestedItemsService.allItems where item.manifestTokenCount != nil {
+            guard let url = url(collectionId: item.id) else { throw Failure.missingManifest(item.resourceName) }
             try CollectionCatalog.installPreparedTokens(Data(contentsOf: url), collectionId: item.id)
         }
     }
@@ -223,7 +223,8 @@ extension CollectionTokenColdPreparationTests {
         let bytes = Data(#"{"version":2,"count":1,"firstId":"0"}"#.utf8)
         let first = CollectionPreparationTransportProbe(data: bytes)
         let cache = PersistentCollectionTokenCache(transport: { try await first.fetch($0) })
-        let downloaded = try await cache.data(for: resourceName)
+        let resource = PersistentCollectionTokenCache.Resource(name: resourceName, expectedCount: 1)
+        let downloaded = try await cache.data(for: resource)
         XCTAssertEqual(downloaded, bytes)
         XCTAssertEqual(try Data(contentsOf: file), bytes)
         XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
@@ -232,7 +233,7 @@ extension CollectionTokenColdPreparationTests {
 
         let offline = CollectionPreparationTransportProbe(data: Data(), offline: true)
         let recreated = PersistentCollectionTokenCache(transport: { try await offline.fetch($0) })
-        let restored = try await recreated.data(for: resourceName)
+        let restored = try await recreated.data(for: resource)
         XCTAssertEqual(restored, bytes)
         let offlineURLs = await offline.urls
         XCTAssertTrue(offlineURLs.isEmpty)

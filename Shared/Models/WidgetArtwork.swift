@@ -3,6 +3,7 @@ import Foundation
 nonisolated struct WidgetCollection: Decodable, Hashable, Sendable {
     let address: String
     let internalSlug: String
+    let manifestTokenCount: Int
     let collectionId: String?
     let abId: String?
     let name: String
@@ -17,6 +18,7 @@ nonisolated struct WidgetCollection: Decodable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case address
         case internalSlug = "internal_slug"
+        case manifestTokenCount
         case collectionId
         case abId
         case name
@@ -33,6 +35,7 @@ nonisolated struct WidgetCollection: Decodable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         address = try container.decode(String.self, forKey: .address)
         internalSlug = try container.decode(String.self, forKey: .internalSlug)
+        manifestTokenCount = try container.decode(Int.self, forKey: .manifestTokenCount)
         guard !internalSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DecodingError.dataCorruptedError(
                 forKey: .internalSlug,

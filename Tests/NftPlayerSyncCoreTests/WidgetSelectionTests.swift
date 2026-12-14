@@ -86,6 +86,7 @@ final class WidgetSelectionTests: XCTestCase {
             "name": "Artwork",
             "chain": "solana",
             "internal_slug": "artwork",
+            "manifestTokenCount": 3,
             "script": ["kind": "js"],
         ]
         values.merge(fields) { _, replacement in replacement }

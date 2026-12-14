@@ -14,9 +14,9 @@ async function fixture(t) {
       standardThumbsPathsAvailable: false, standardThumbsBaseURL: "https://cdn.lil.org/previews/",
       iosOnly: false, generativeOnly: true, artists: ["artist"],
       script: { kind: "js", sha256: "hash", expectedByteCount: 10, projectId: "7" } },
-    { address: "0xsecond", internal_slug: "second", name: "Second", tokenCount: 3,
+    { address: "0xsecond", internal_slug: "second", name: "Second", tokenCount: 3, manifestTokenCount: 4,
       urlPrefix: "https://cdn.lil.org/player/second/", hasMid: false },
-    { address: "0xthird", internal_slug: "third", name: "Third" },
+    { address: "0xthird", internal_slug: "third", name: "Third", manifestTokenCount: 0 },
   ];
   await fs.writeFile(path.join(directory, "items.json"), JSON.stringify(items));
   await fs.writeFile(path.join(directory, "widget-eligible-collections.json"), '["second","first"]');
@@ -27,9 +27,10 @@ test("widget generation projects the exact runtime fields in eligibility order w
   const { directory, items, outputPath } = await fixture(t);
   await generateWidgetResources(directory);
   const expected = [
-    { address: "0xsecond", internal_slug: "second", name: "Second",
+    { address: "0xsecond", internal_slug: "second", name: "Second", manifestTokenCount: 4,
       urlPrefix: "https://cdn.lil.org/player/second/", hasMid: false },
     { address: "0xfirst", internal_slug: "first", collectionId: "collection", abId: "7", name: "First",
+      manifestTokenCount: 2,
       standardThumbsPathsAvailable: false, standardThumbsBaseURL: "https://cdn.lil.org/previews/",
       iosOnly: false, generativeOnly: true, script: { kind: "js" } },
   ];
@@ -43,7 +44,7 @@ test("widget generation projects the exact runtime fields in eligibility order w
 test("unused app metadata does not stale widget output, while runtime metadata does", async (t) => {
   const { directory, items } = await fixture(t);
   await generateWidgetResources(directory);
-  items[0].manifestTokenCount = 100;
+  items[0].hasUniformAspectRatio = false;
   items[0].script.sha256 = "changed";
   items[0].script.sourceURL = "https://cdn.lil.org/new-version.js";
   items[1].artists = ["new artist"];
@@ -92,6 +93,7 @@ test("invalid widget runtime fields fail before replacing output", async (t) => 
     { address: "" }, { name: null }, { name: 1 }, { name: "   " }, { name: "\t\n\r" },
     { name: "\u0085" }, { name: "\u200B" }, { name: "\u200B \t\u0085\n\u200B" },
     { abId: 7 }, { collectionId: [] },
+    { manifestTokenCount: undefined }, { manifestTokenCount: -1 }, { manifestTokenCount: 1.5 },
     { urlPrefix: {} }, { hasMid: "false" }, { standardThumbsPathsAvailable: 0 },
     { standardThumbsBaseURL: true }, { iosOnly: 1 }, { generativeOnly: "true" },
     { script: [] }, { script: {} }, { script: { kind: "" } },

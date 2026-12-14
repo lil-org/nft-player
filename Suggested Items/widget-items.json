@@ -5,6 +5,7 @@
     "collectionId": "62fed6de62ee3c66ac30cbab9fd8a77d",
     "abId": "23",
     "name": "Archetype",
+    "manifestTokenCount": 600,
     "urlPrefix": "https://cdn.lil.org/player/archetype/",
     "standardThumbsPathsAvailable": true,
     "script": {
@@ -17,6 +18,7 @@
     "collectionId": "c2ae8375f7ef9579d1004c829f126abf",
     "abId": "159",
     "name": "Fragments of an Infinite Field",
+    "manifestTokenCount": 1024,
     "urlPrefix": "https://cdn.lil.org/player/fragments_of_an_infinite_field/",
     "standardThumbsPathsAvailable": true
   },
@@ -26,6 +28,7 @@
     "collectionId": "fa3e8df7a7bc8c6eaed5c2e64e329884",
     "abId": "22",
     "name": "The Eternal Pump",
+    "manifestTokenCount": 50,
     "urlPrefix": "https://cdn.lil.org/player/the_eternal_pump/",
     "standardThumbsPathsAvailable": true,
     "script": {
@@ -37,6 +40,7 @@
     "internal_slug": "math_art",
     "collectionId": "f09dc93e48530b0803410a2b32c56cbf",
     "name": "Math Art",
+    "manifestTokenCount": 100,
     "urlPrefix": "https://cdn.lil.org/player/math_art/",
     "standardThumbsPathsAvailable": true
   },
@@ -45,6 +49,7 @@
     "internal_slug": "tokyo_nude",
     "collectionId": "2b0b7d3bb471c1e4580baed3a35067cf",
     "name": "Tokyo Nude",
+    "manifestTokenCount": 55,
     "urlPrefix": "https://cdn.lil.org/player/tokyo_nude/",
     "standardThumbsPathsAvailable": true
   },
@@ -52,6 +57,7 @@
     "address": "0x17abd4cc1382397ec2b675f98621c3ba809897de",
     "internal_slug": "super_metal_mons_2",
     "name": "Super Metal Mons!!",
+    "manifestTokenCount": 777,
     "urlPrefix": "https://cdn.lil.org/nft/smm2/",
     "standardThumbsPathsAvailable": true
   },
@@ -59,6 +65,7 @@
     "address": "0x32d6ba9aa1b06fbcaeb3f6c5ff05cd6a77dcf387",
     "internal_slug": "super_sofubi",
     "name": "Super Sofubi",
+    "manifestTokenCount": 300,
     "urlPrefix": "https://cdn.lil.org/player/super_sofubi/",
     "standardThumbsPathsAvailable": true
   },
@@ -66,6 +73,7 @@
     "address": "0x0c640779dbd6cda40d54350344dfd37d99aed8aa",
     "internal_slug": "very_internet_printout",
     "name": "Very Internet Printout",
+    "manifestTokenCount": 24,
     "urlPrefix": "https://cdn.lil.org/player/very_internet_printout/",
     "standardThumbsPathsAvailable": true
   },
@@ -73,6 +81,7 @@
     "address": "0x1ee3bcc37b747c29a0583352b3d9541f393cea82",
     "internal_slug": "gushies",
     "name": "Gushies",
+    "manifestTokenCount": 545,
     "urlPrefix": "https://cdn.lil.org/player/gushies/",
     "standardThumbsPathsAvailable": true
   },
@@ -81,6 +90,7 @@
     "internal_slug": "babes",
     "collectionId": "eeb4d062d7c79f1145c10a7d200781b1",
     "name": "Babes",
+    "manifestTokenCount": 339,
     "urlPrefix": "https://cdn.lil.org/player/babes/",
     "standardThumbsPathsAvailable": true
   },
@@ -88,6 +98,7 @@
     "address": "3dWnCTx5gY3F9hVhiMu7b5we6WSKnyzL9CYdE1rW1HUm",
     "internal_slug": "tojiba_disc_buddies",
     "name": "Tojiba Disc Buddies",
+    "manifestTokenCount": 4998,
     "urlPrefix": "https://cdn.lil.org/player/tojiba_disc_buddies/",
     "standardThumbsPathsAvailable": true
   },
@@ -95,6 +106,7 @@
     "address": "4rWMqk4PXKrWdmA9QSJB27CYwThYmDvZ9rwcZsQfnJ6K",
     "internal_slug": "bricks",
     "name": "BRICKS",
+    "manifestTokenCount": 1499,
     "urlPrefix": "https://cdn.lil.org/player/bricks/",
     "standardThumbsPathsAvailable": true
   },
@@ -102,6 +114,7 @@
     "address": "5AVocDEamuwaZf3bXP6tcg52w7cgBvMNJAYvG9rmouCh",
     "internal_slug": "little_fellow",
     "name": "Little Fellow",
+    "manifestTokenCount": 2024,
     "urlPrefix": "https://cdn.lil.org/player/little_fellow/",
     "standardThumbsPathsAvailable": true
   },
@@ -109,6 +122,7 @@
     "address": "JDmZF2EsfWHcq9evTLDfqqUhAHh3zTYMy2rTeEfhx9hy",
     "internal_slug": "heavy_liquid_graphic",
     "name": "Heavy Liquid Graphic",
+    "manifestTokenCount": 999,
     "urlPrefix": "https://cdn.lil.org/player/heavy_liquid_graphic/",
     "standardThumbsPathsAvailable": true
   },
@@ -116,6 +130,7 @@
     "address": "Bkp4sEpGBgHkjtXpBdZiCxiMhAnx2aY6m3a5E8RdgY6S",
     "internal_slug": "edible_kawaii_demonz",
     "name": "EDIBLE KAWAII DEMONZ®",
+    "manifestTokenCount": 3330,
     "urlPrefix": "https://cdn.lil.org/player/edible_kawaii_demonz/",
     "standardThumbsPathsAvailable": true
   },
@@ -123,6 +138,7 @@
     "address": "r1pCPYkbbpZWv7RCvuCMtpA3NSQY3fzVFo6HL43A4ot",
     "internal_slug": "john",
     "name": "John",
+    "manifestTokenCount": 3210,
     "urlPrefix": "https://cdn.lil.org/player/john/",
     "standardThumbsPathsAvailable": true
   },
@@ -130,6 +146,7 @@
     "address": "21nXQ4m9zfTsqAHADNjFHRJBxnoynMsL9HRSpdwqKHQH",
     "internal_slug": "blume",
     "name": "Blume™",
+    "manifestTokenCount": 368,
     "urlPrefix": "https://cdn.lil.org/player/blume/",
     "standardThumbsPathsAvailable": true
   },
@@ -137,6 +154,7 @@
     "address": "GVQ4Zsd7jLZbVCxq9QsmQySuKekwT1XbMSjGbwt8UtcB",
     "internal_slug": "flopawrettes",
     "name": "Flopawrettes",
+    "manifestTokenCount": 4439,
     "urlPrefix": "https://cdn.lil.org/player/flopawrettes/",
     "standardThumbsPathsAvailable": true
   },
@@ -144,6 +162,7 @@
     "address": "BBkMWyu4RRrNSdjGDV27FGgZZ58o7jfvQY1MrD2iTfs6",
     "internal_slug": "vehicle_wammin",
     "name": "Vehicle Wammin",
+    "manifestTokenCount": 1283,
     "urlPrefix": "https://cdn.lil.org/player/vehicle_wammin/",
     "standardThumbsPathsAvailable": true
   },
@@ -151,6 +170,7 @@
     "address": "HCWQe6eVmzawiQTf58kM795eGTvvqNZSUrbvnEYokd4B",
     "internal_slug": "foodiez",
     "name": "FOODIEZ",
+    "manifestTokenCount": 4424,
     "urlPrefix": "https://cdn.lil.org/player/foodiez/",
     "standardThumbsPathsAvailable": true
   },
@@ -158,6 +178,7 @@
     "address": "8bP9cNrTrwuMnmUsSHZ9ReTiJhKVmyjXUfUUrjkqEmef",
     "internal_slug": "yeche_lunch",
     "name": "Yeche Lunch",
+    "manifestTokenCount": 32,
     "urlPrefix": "https://cdn.lil.org/player/yeche_lunch/",
     "standardThumbsPathsAvailable": true
   },
@@ -165,6 +186,7 @@
     "address": "CjL5WpAmf4cMEEGwZGTfTDKWok9a92ykq9aLZrEK2D5H",
     "internal_slug": "little_swag_world",
     "name": "little swag world",
+    "manifestTokenCount": 3327,
     "urlPrefix": "https://cdn.lil.org/player/little_swag_world/",
     "standardThumbsPathsAvailable": true
   },
@@ -172,6 +194,7 @@
     "address": "2W68ofaUBEQYoFUwEWWHoYq8MBauPbxhZtv71vqZsyhp",
     "internal_slug": "organic_evolution",
     "name": "Organic Evolution",
+    "manifestTokenCount": 72,
     "urlPrefix": "https://cdn.lil.org/player/organic_evolution/",
     "standardThumbsPathsAvailable": true
   },
@@ -179,6 +202,7 @@
     "address": "9xAjzT43stvxq8fNLtWxYu3sBYWdbZP22fQqzQdNYMzY",
     "internal_slug": "tojia",
     "name": "TOJIA",
+    "manifestTokenCount": 4438,
     "urlPrefix": "https://cdn.lil.org/player/tojia/",
     "standardThumbsPathsAvailable": true
   },
@@ -186,6 +210,7 @@
     "address": "AU9F91RsrqQEeN8sshErtQnT8CgYxrg9YD9n4AHHvus7",
     "internal_slug": "tojiba_cpu_corp",
     "name": "Tojiba CPU Corp",
+    "manifestTokenCount": 2220,
     "urlPrefix": "https://cdn.lil.org/player/tojiba_cpu_corp/",
     "standardThumbsPathsAvailable": true
   },
@@ -193,6 +218,7 @@
     "address": "CHuQxKgso7sGagfakRPeii6xQGByJtnMm3V3ho7ZTJBn",
     "internal_slug": "the_same_old_gag",
     "name": "The Same Old Gag",
+    "manifestTokenCount": 616,
     "urlPrefix": "https://cdn.lil.org/player/the_same_old_gag/",
     "standardThumbsPathsAvailable": true
   },
@@ -200,6 +226,7 @@
     "address": "0x30f9efa712dde239a13a5fef1a8c7a6ac530a26d",
     "internal_slug": "milady_aura2_after_death",
     "name": "MILADY AURA2 AFTER DEATH",
+    "manifestTokenCount": 1369,
     "urlPrefix": "https://cdn.lil.org/player/milady_aura2_after_death/",
     "standardThumbsPathsAvailable": true,
     "iosOnly": true
@@ -208,6 +235,7 @@
     "address": "0xd497a414bb00803e846b53d07fcb742831b24906",
     "internal_slug": "tigerbob",
     "name": "Tigerbob",
+    "manifestTokenCount": 1000,
     "urlPrefix": "https://cdn.lil.org/player/tigerbob/",
     "standardThumbsPathsAvailable": true,
     "iosOnly": true
@@ -216,6 +244,7 @@
     "address": "0x6873e99fb85de770cc89fa37bc9c859fc2ebaf60",
     "internal_slug": "shishi",
     "name": "Shishi",
+    "manifestTokenCount": 3520,
     "urlPrefix": "https://cdn.lil.org/player/shishi/",
     "standardThumbsPathsAvailable": true,
     "iosOnly": true
@@ -224,6 +253,7 @@
     "address": "0xEC0a7A26456B8451aefc4b00393ce1BefF5eB3e9",
     "internal_slug": "allstarz",
     "name": "Allstarz",
+    "manifestTokenCount": 10000,
     "urlPrefix": "https://cdn.lil.org/player/allstarz/",
     "standardThumbsPathsAvailable": true
   },
@@ -231,6 +261,7 @@
     "address": "0xc62e3fd5b02618f90dd07d1e478963038fa9089c",
     "internal_slug": "milady_aura_petz",
     "name": "milady aura petz",
+    "manifestTokenCount": 1884,
     "urlPrefix": "https://cdn.lil.org/player/milady_aura_petz/",
     "standardThumbsPathsAvailable": true
   },
@@ -238,6 +269,7 @@
     "address": "0x44096d6de5d17020ce0c41d75ce27b33c6d28e1a",
     "internal_slug": "tubbypxgan",
     "name": "tubbypxgan",
+    "manifestTokenCount": 1335,
     "urlPrefix": "https://cdn.lil.org/player/tubbypxgan/",
     "standardThumbsPathsAvailable": true
   },
@@ -246,6 +278,7 @@
     "internal_slug": "memory_loss",
     "abId": "13",
     "name": "Memory Loss",
+    "manifestTokenCount": 256,
     "urlPrefix": "https://cdn.lil.org/player/memory_loss/",
     "hasMid": true,
     "standardThumbsPathsAvailable": true
@@ -255,6 +288,7 @@
     "internal_slug": "whispering_sands",
     "abId": "28",
     "name": "Whispering Sands",
+    "manifestTokenCount": 100,
     "urlPrefix": "https://cdn.lil.org/player/whispering_sands/",
     "hasMid": true,
     "standardThumbsPathsAvailable": true
@@ -265,6 +299,7 @@
     "collectionId": "2dc162ffdcd9a05b1250dd1d69c69be6",
     "abId": "11",
     "name": "HyperHash",
+    "manifestTokenCount": 369,
     "script": {
       "kind": "p5js100"
     }
@@ -275,6 +310,7 @@
     "collectionId": "aded45d3a6625cdeefcab7546c7549e5",
     "abId": "9",
     "name": "Ignition",
+    "manifestTokenCount": 512,
     "script": {
       "kind": "js"
     }
@@ -285,6 +321,7 @@
     "collectionId": "b40893f9f33124f7e983ba1fdef15c92",
     "abId": "29",
     "name": "Inspirals",
+    "manifestTokenCount": 1000,
     "script": {
       "kind": "p5js100"
     }
@@ -295,6 +332,7 @@
     "collectionId": "b22836540fa4e773a3309425fef939c8",
     "abId": "64",
     "name": "AlgoRhythms",
+    "manifestTokenCount": 1000,
     "script": {
       "kind": "tone"
     }
@@ -305,6 +343,7 @@
     "collectionId": "41c03cf17f1dfe76f8a906e20f694042",
     "abId": "120",
     "name": "Endless Nameless",
+    "manifestTokenCount": 1000,
     "script": {
       "kind": "js"
     }
@@ -315,6 +354,7 @@
     "collectionId": "f8b5ccc12f09eeb512f5535b560e27cd",
     "abId": "53",
     "name": "Subscapes",
+    "manifestTokenCount": 650,
     "script": {
       "kind": "js"
     }
@@ -325,6 +365,7 @@
     "collectionId": "64e084408d0f8e0d5d6b1b78d0330a37",
     "abId": "373",
     "name": "Intersections",
+    "manifestTokenCount": 300,
     "script": {
       "kind": "js"
     }
@@ -335,6 +376,7 @@
     "collectionId": "29c56e84d2ca065ee7b6a829059b3128",
     "abId": "44",
     "name": "CryptoGodKing",
+    "manifestTokenCount": 180,
     "script": {
       "kind": "p5js100"
     }
@@ -345,6 +387,7 @@
     "collectionId": "82b70bec3ba2be999edfdbfd8bcb3fd1",
     "abId": "264",
     "name": "Thereidoscope",
+    "manifestTokenCount": 630,
     "script": {
       "kind": "p5js100"
     }
@@ -355,6 +398,7 @@
     "collectionId": "169a7228f7db2ae7c0566e78f85a7866",
     "abId": "117",
     "name": "Transitions",
+    "manifestTokenCount": 4712,
     "script": {
       "kind": "three"
     }
@@ -365,6 +409,7 @@
     "collectionId": "354d0e03b3f1005e6eb18251aacd5a84",
     "abId": "14",
     "name": "KERNELS",
+    "manifestTokenCount": 190,
     "script": {
       "kind": "p5js100"
     }
@@ -375,6 +420,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "12",
     "name": "Passing",
+    "manifestTokenCount": 27,
     "script": {
       "kind": "js"
     }
@@ -385,6 +431,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "19",
     "name": "Volume",
+    "manifestTokenCount": 20,
     "script": {
       "kind": "js"
     }
@@ -395,6 +442,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "2",
     "name": "Traffic",
+    "manifestTokenCount": 12,
     "script": {
       "kind": "js"
     }
@@ -405,6 +453,7 @@
     "collectionId": "3c81d24374b1a7915144c94da35e48bb",
     "abId": "287",
     "name": "Zoologic",
+    "manifestTokenCount": 300,
     "script": {
       "kind": "js"
     }
@@ -415,6 +464,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "20",
     "name": "Radial",
+    "manifestTokenCount": 34,
     "script": {
       "kind": "js"
     }
@@ -425,6 +475,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "22",
     "name": "Fiber",
+    "manifestTokenCount": 16,
     "script": {
       "kind": "js"
     }
@@ -435,6 +486,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "8",
     "name": "Through",
+    "manifestTokenCount": 36,
     "script": {
       "kind": "js"
     }
@@ -445,6 +497,7 @@
     "collectionId": "934a910e709523a1d8a300538945e2a0",
     "abId": "293",
     "name": "Túnel Dimensional",
+    "manifestTokenCount": 320,
     "script": {
       "kind": "p5js100"
     }
@@ -455,6 +508,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "25",
     "name": "Clash",
+    "manifestTokenCount": 10,
     "script": {
       "kind": "js"
     }
@@ -465,6 +519,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "26",
     "name": "Rio",
+    "manifestTokenCount": 25,
     "script": {
       "kind": "js"
     }
@@ -475,6 +530,7 @@
     "collectionId": "348a7054e0988dfe64d1f8b02453e660",
     "abId": "123",
     "name": "Nucleus",
+    "manifestTokenCount": 512,
     "script": {
       "kind": "p5js100"
     }
@@ -485,6 +541,7 @@
     "collectionId": "04f3a9cbc997ba32887823aebc5d4f15",
     "abId": "323",
     "name": "GHOST IN THE CODE",
+    "manifestTokenCount": 404,
     "script": {
       "kind": "p5js100"
     }
@@ -495,6 +552,7 @@
     "collectionId": "d04e074fbe4bbf3bd78721fb98228592",
     "abId": "338",
     "name": "undead wyverns",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "three"
     }
@@ -505,6 +563,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "9",
     "name": "Staring",
+    "manifestTokenCount": 24,
     "script": {
       "kind": "js"
     }
@@ -515,6 +574,7 @@
     "collectionId": "b21d7ada5df674f9f2a460c9eada70f9",
     "abId": "490",
     "name": "Twist",
+    "manifestTokenCount": 250,
     "script": {
       "kind": "js"
     }
@@ -525,6 +585,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "10",
     "name": "No Idea",
+    "manifestTokenCount": 32,
     "script": {
       "kind": "js"
     }
@@ -535,6 +596,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "16",
     "name": "Inner",
+    "manifestTokenCount": 14,
     "script": {
       "kind": "js"
     }
@@ -545,6 +607,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "17",
     "name": "Stripes",
+    "manifestTokenCount": 16,
     "script": {
       "kind": "js"
     }
@@ -555,6 +618,7 @@
     "collectionId": "39df24fe53de1b33fbb3a3fcfe794ee7",
     "abId": "426",
     "name": "Cargo",
+    "manifestTokenCount": 1000,
     "script": {
       "kind": "js"
     }
@@ -565,6 +629,7 @@
     "collectionId": "4bb2d4d02830fabd91efd86eb4bdbb0d",
     "abId": "151",
     "name": "High Tide",
+    "manifestTokenCount": 745,
     "script": {
       "kind": "p5js100"
     }
@@ -575,6 +640,7 @@
     "collectionId": "a3b63b3b8fa42245a26f371f5b7234d7",
     "abId": "158",
     "name": "a heart and a soul",
+    "manifestTokenCount": 1024,
     "script": {
       "kind": "p5js100"
     }
@@ -585,6 +651,7 @@
     "collectionId": "fdddfda5096d65de673c9a7f655c845c",
     "abId": "480",
     "name": "Axo",
+    "manifestTokenCount": 400,
     "script": {
       "kind": "js"
     }
@@ -595,6 +662,7 @@
     "collectionId": "268724b7bbfd1c8f86903028efe453d7",
     "abId": "175",
     "name": "mono no aware",
+    "manifestTokenCount": 414,
     "script": {
       "kind": "p5js100"
     }
@@ -605,6 +673,7 @@
     "collectionId": "cab43901e288f51fcc054959db06fe86",
     "abId": "182",
     "name": "Amoeba",
+    "manifestTokenCount": 213,
     "script": {
       "kind": "p5js100"
     }
@@ -615,6 +684,7 @@
     "collectionId": "73fd8fe864e01a4a2038b65976bc23a3",
     "abId": "3",
     "name": "Inflection",
+    "manifestTokenCount": 96,
     "script": {
       "kind": "p5js100"
     }
@@ -625,6 +695,7 @@
     "collectionId": "1082ac3c45e965b5353114db31d92ef3",
     "abId": "35",
     "name": "Cage",
+    "manifestTokenCount": 162,
     "script": {
       "kind": "js"
     }
@@ -635,6 +706,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "29",
     "name": "Push",
+    "manifestTokenCount": 5,
     "script": {
       "kind": "js"
     }
@@ -645,6 +717,7 @@
     "collectionId": "0b8cfd2706187fc99ea72079591a5f00",
     "abId": "54",
     "name": "Square Symphony",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "p5js100"
     }
@@ -655,6 +728,7 @@
     "collectionId": "39daa9f150ba6adf00b699804a2b9691",
     "abId": "168",
     "name": "Bloom",
+    "manifestTokenCount": 285,
     "script": {
       "kind": "js"
     }
@@ -665,6 +739,7 @@
     "collectionId": "eb0f41783e463c22a9f0d1643077d303",
     "abId": "260",
     "name": "Non Either",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "js"
     }
@@ -675,6 +750,7 @@
     "collectionId": "fa84d8fbbebe8ab9e7711755518789dc",
     "abId": "205",
     "name": "Placement",
+    "manifestTokenCount": 500,
     "script": {
       "kind": "js"
     }
@@ -685,6 +761,7 @@
     "collectionId": "c2ff5587dd8c91e48678d6ecbea91219",
     "abId": "3",
     "name": "7 Factorial",
+    "manifestTokenCount": 19,
     "script": {
       "kind": "js"
     }
@@ -695,6 +772,7 @@
     "collectionId": "dc0fe0481c0f0d8f1fba348eb932919e",
     "abId": "4",
     "name": "Kaleidoscope",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "js"
     }
@@ -705,6 +783,7 @@
     "collectionId": "f9f91cab7772d260ce62ab969fe49127",
     "abId": "336",
     "name": "Polychrome Music",
+    "manifestTokenCount": 400,
     "script": {
       "kind": "tone"
     }
@@ -715,6 +794,7 @@
     "collectionId": "8bf7c944dd7da09799809ff8795bd8ff",
     "abId": "44",
     "name": "Event Horizon",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "js"
     }
@@ -725,6 +805,7 @@
     "collectionId": "8bbc3be9fa0713af762c5c23681fa5ce",
     "abId": "26",
     "name": "lūmen",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "p5js100"
     }
@@ -735,6 +816,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "15",
     "name": "Stereo",
+    "manifestTokenCount": 24,
     "script": {
       "kind": "js"
     }
@@ -745,6 +827,7 @@
     "collectionId": "ce6676996eed4a952f252de7cbd65ecf",
     "abId": "280",
     "name": "Window",
+    "manifestTokenCount": 404,
     "script": {
       "kind": "js"
     }
@@ -755,6 +838,7 @@
     "collectionId": "16f7f6da1fd0b5346563f7bb73662061",
     "abId": "233",
     "name": "Chimera",
+    "manifestTokenCount": 987,
     "script": {
       "kind": "three"
     }
@@ -765,6 +849,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "4",
     "name": "Melting",
+    "manifestTokenCount": 6,
     "script": {
       "kind": "js"
     }
@@ -775,6 +860,7 @@
     "collectionId": "9b7ff2ab2bb537c6ebad7adbb7ca2aee",
     "abId": "356",
     "name": "Essenza",
+    "manifestTokenCount": 444,
     "script": {
       "kind": "js"
     }
@@ -785,6 +871,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "5",
     "name": "Implosion",
+    "manifestTokenCount": 16,
     "script": {
       "kind": "js"
     }
@@ -795,6 +882,7 @@
     "collectionId": "a98d925c2ade3926b27258313370e0ca",
     "abId": "3",
     "name": "Diatom",
+    "manifestTokenCount": 102,
     "script": {
       "kind": "p5js100"
     }
@@ -805,6 +893,7 @@
     "collectionId": "f7aeb07a3cafd0d385cb3c7273c0771c",
     "abId": "57",
     "name": "Epiphanies",
+    "manifestTokenCount": 201,
     "script": {
       "kind": "p5js100"
     }
@@ -815,6 +904,7 @@
     "collectionId": "8d4b676042305a74b08b1843cc728eb7",
     "abId": "432",
     "name": "Divergence",
+    "manifestTokenCount": 100,
     "script": {
       "kind": "tone"
     }
@@ -825,6 +915,7 @@
     "collectionId": "21327f467415c4679401741d053f2d1a",
     "abId": "32",
     "name": "Light Beams",
+    "manifestTokenCount": 150,
     "script": {
       "kind": "regl"
     }
@@ -835,6 +926,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "6",
     "name": "Quadrant",
+    "manifestTokenCount": 22,
     "script": {
       "kind": "js"
     }
@@ -845,6 +937,7 @@
     "collectionId": "f21ac5fd7bdb4006dc867ba982578321",
     "abId": "15",
     "name": "Gravity",
+    "manifestTokenCount": 47,
     "script": {
       "kind": "js"
     }
@@ -855,6 +948,7 @@
     "collectionId": "54c9b7ec466f332e58304a1a580266a9",
     "abId": "479",
     "name": "Bakhoor Assandal",
+    "manifestTokenCount": 200,
     "script": {
       "kind": "js"
     }
@@ -865,6 +959,7 @@
     "collectionId": "ef2492fb1fc4054a2f76b2ff99575639",
     "abId": "18",
     "name": "Overlay",
+    "manifestTokenCount": 16,
     "script": {
       "kind": "js"
     }
@@ -875,6 +970,7 @@
     "collectionId": "c7bef60eb9e0cf81c6b2439ef2b6383d",
     "abId": "249",
     "name": "Facets",
+    "manifestTokenCount": 267,
     "script": {
       "kind": "regl"
     }
@@ -885,6 +981,7 @@
     "collectionId": "e815cc32a10e64a529e84f64402ae1b4",
     "abId": "3",
     "name": "Contractions",
+    "manifestTokenCount": 280,
     "script": {
       "kind": "js"
     }
@@ -895,6 +992,7 @@
     "collectionId": "43fafd24b529b42ff4c069b78ad3eca3",
     "abId": "19",
     "name": "R3sonance",
+    "manifestTokenCount": 512,
     "script": {
       "kind": "js"
     }
@@ -905,6 +1003,7 @@
     "collectionId": "91d1b2a2c340b28be530620ff22c5c84",
     "abId": "212",
     "name": "Dive",
+    "manifestTokenCount": 333,
     "script": {
       "kind": "js"
     }
@@ -915,6 +1014,7 @@
     "collectionId": "f0f2fe73c86dc262035a8d9ecf06d38a",
     "abId": "26",
     "name": "Energy Sculpture",
+    "manifestTokenCount": 369,
     "script": {
       "kind": "p5js100"
     }
@@ -925,6 +1025,7 @@
     "collectionId": "5411bf000012cd0580c7b9a5a6c6c997",
     "abId": "56",
     "name": "Aurora IV",
+    "manifestTokenCount": 128,
     "script": {
       "kind": "js"
     }
@@ -935,6 +1036,7 @@
     "collectionId": "32ffc19d2d2fbe376a64ecd65030d07a",
     "abId": "1",
     "name": "EMPTY ROOMS",
+    "manifestTokenCount": 924,
     "script": {
       "kind": "p5js100"
     }
@@ -945,6 +1047,7 @@
     "collectionId": "c3814f0bc9f890c4d32a26f4c2e2f5d7",
     "abId": "377",
     "name": "Ingress",
+    "manifestTokenCount": 256,
     "script": {
       "kind": "p5js100"
     }
@@ -955,6 +1058,7 @@
     "collectionId": "8da8f87a831b5ae57695411ade574ef3",
     "abId": "132",
     "name": "Tangled",
+    "manifestTokenCount": 384,
     "script": {
       "kind": "p5js100"
     }
@@ -965,6 +1069,7 @@
     "collectionId": "8da8f87a831b5ae57695411ade574ef3",
     "abId": "133",
     "name": "Organized Disruption",
+    "manifestTokenCount": 1000,
     "script": {
       "kind": "p5js100"
     }
@@ -975,6 +1080,7 @@
     "collectionId": "27746f2b37cc2f8a70d2305b576100e7",
     "abId": "250",
     "name": "Cosmic Reef",
+    "manifestTokenCount": 1024,
     "script": {
       "kind": "three"
     }
@@ -985,6 +1091,7 @@
     "collectionId": "8da8f87a831b5ae57695411ade574ef3",
     "abId": "279",
     "name": "Neophyte MMXXII",
+    "manifestTokenCount": 168,
     "script": {
       "kind": "three"
     }
@@ -995,6 +1102,7 @@
     "collectionId": "8da8f87a831b5ae57695411ade574ef3",
     "abId": "300",
     "name": "Assemblage",
+    "manifestTokenCount": 361,
     "script": {
       "kind": "three"
     }
@@ -1005,6 +1113,7 @@
     "collectionId": "8da8f87a831b5ae57695411ade574ef3",
     "abId": "369",
     "name": "CENTURY 2052",
+    "manifestTokenCount": 50,
     "script": {
       "kind": "p5js100"
     }
@@ -1015,6 +1124,7 @@
     "collectionId": "0817750cb3f67f3645eeea2847dc02cb",
     "abId": "371",
     "name": "JPEG",
+    "manifestTokenCount": 275,
     "script": {
       "kind": "js"
     }
@@ -1025,6 +1135,7 @@
     "collectionId": "426098ee77a965a0e0ed7dd56d8f8dac",
     "abId": "72",
     "name": "Frammenti",
+    "manifestTokenCount": 555,
     "script": {
       "kind": "p5js100"
     }
@@ -1034,6 +1145,7 @@
     "internal_slug": "finiliar",
     "collectionId": "001b77228ac834941166157c70965a86",
     "name": "Finiliar",
+    "manifestTokenCount": 10000,
     "urlPrefix": "https://cdn.lil.org/player/finiliar/",
     "standardThumbsPathsAvailable": true
   },
@@ -1043,6 +1155,7 @@
     "collectionId": "3cbb5aefcaba02af25a1deb7f8c9143a",
     "abId": "13",
     "name": "Ringers",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "script": {
       "kind": "p5js100"
@@ -1054,6 +1167,7 @@
     "collectionId": "72ddc3e2981c2b29ba0edf9e6eb7c7ac",
     "abId": "174",
     "name": "Letters to My Future Self",
+    "manifestTokenCount": 1000,
     "urlPrefix": "https://cdn.lil.org/player/letters_to_my_future_self/",
     "standardThumbsPathsAvailable": true
   },
@@ -1062,6 +1176,7 @@
     "internal_slug": "0xmons",
     "collectionId": "871b7d328998282360628407aaf03f65",
     "name": "0xmons",
+    "manifestTokenCount": 341,
     "urlPrefix": "https://cdn.lil.org/player/0xmons/",
     "standardThumbsPathsAvailable": true
   },
@@ -1070,6 +1185,7 @@
     "internal_slug": "cosmos",
     "collectionId": "418936174274cf2fb348f0458d37b5d5",
     "name": "COSMOS",
+    "manifestTokenCount": 60,
     "urlPrefix": "https://cdn.lil.org/player/cosmos/",
     "standardThumbsPathsAvailable": true
   },
@@ -1078,6 +1194,7 @@
     "internal_slug": "super_metal_mons",
     "collectionId": "smm",
     "name": "Super Metal Mons!",
+    "manifestTokenCount": 144,
     "urlPrefix": "https://cdn.lil.org/nft/smm/",
     "standardThumbsPathsAvailable": true
   },
@@ -1086,6 +1203,7 @@
     "internal_slug": "bibos",
     "collectionId": "80e308cf1a65bcb4fcc194d208ada0c5",
     "name": "Bibos",
+    "manifestTokenCount": 1111,
     "urlPrefix": "https://cdn.lil.org/player/bibos/",
     "standardThumbsPathsAvailable": true
   },
@@ -1093,6 +1211,7 @@
     "address": "0xc2276a4a03e7c2e2fa122692b07a870eff43cf51",
     "internal_slug": "all_my_files",
     "name": "All My Files",
+    "manifestTokenCount": 1935,
     "urlPrefix": "https://cdn.lil.org/player/all_my_files/",
     "standardThumbsPathsAvailable": true
   },
@@ -1100,6 +1219,7 @@
     "address": "0x160ee826cb805d9109005250e18e5371107c2e1f",
     "internal_slug": "everything_i_own",
     "name": "Everything I Own",
+    "manifestTokenCount": 1026,
     "urlPrefix": "https://cdn.lil.org/player/everything_i_own/",
     "standardThumbsPathsAvailable": true
   },
@@ -1107,6 +1227,7 @@
     "address": "0x6120991c423f3566753d3c6c91a5b50d7d2461b4",
     "internal_slug": "allstarz_psx",
     "name": "Allstarz PSX",
+    "manifestTokenCount": 2500,
     "urlPrefix": "https://cdn.lil.org/player/allstarz_psx/",
     "standardThumbsPathsAvailable": true
   },
@@ -1114,6 +1235,7 @@
     "address": "0x91680cf5f9071cafae21b90ebf2c9cc9e480fb93",
     "internal_slug": "frank",
     "name": "frank",
+    "manifestTokenCount": 1957,
     "urlPrefix": "https://cdn.lil.org/player/frank/",
     "standardThumbsPathsAvailable": true
   },
@@ -1121,6 +1243,7 @@
     "address": "0x9c8ff314c9bc7f6e59a9d9225fb22946427edc03",
     "internal_slug": "nouns",
     "name": "Nouns",
+    "manifestTokenCount": 1933,
     "urlPrefix": "https://cdn.lil.org/player/nouns/",
     "standardThumbsPathsAvailable": true
   },
@@ -1128,6 +1251,7 @@
     "address": "0xf694002c6d990036916013e8562fe6a26d44586d",
     "internal_slug": "ladies",
     "name": "Ladies",
+    "manifestTokenCount": 500,
     "urlPrefix": "https://cdn.lil.org/player/ladies/",
     "standardThumbsPathsAvailable": true
   },
@@ -1135,6 +1259,7 @@
     "address": "0xeeca64ea9fcf99a22806cd99b3d29cf6e8d54925",
     "internal_slug": "sproto_gremlins",
     "name": "Sproto Gremlins",
+    "manifestTokenCount": 3333,
     "urlPrefix": "https://cdn.lil.org/player/sproto_gremlins/",
     "standardThumbsPathsAvailable": true
   },
@@ -1142,6 +1267,7 @@
     "address": "0x181cde16170fac94c27584492cc9842e2cb3bd54",
     "internal_slug": "pfpplus",
     "name": "pfp+",
+    "manifestTokenCount": 376,
     "urlPrefix": "https://cdn.lil.org/player/pfpplus/",
     "standardThumbsPathsAvailable": true
   },
@@ -1149,6 +1275,7 @@
     "address": "0x9d09df7143ed764baa9427c05ca504d4241e2dba",
     "internal_slug": "bloomers",
     "name": "Bloomers",
+    "manifestTokenCount": 502,
     "urlPrefix": "https://cdn.lil.org/player/bloomers/",
     "standardThumbsPathsAvailable": true
   },
@@ -1157,6 +1284,7 @@
     "internal_slug": "constant",
     "collectionId": "814722f021add634f952ac39cf6923ad",
     "name": "Constant",
+    "manifestTokenCount": 38,
     "urlPrefix": "https://cdn.lil.org/player/constant/",
     "standardThumbsPathsAvailable": true
   },
@@ -1164,6 +1292,7 @@
     "address": "4sx77DrZ4ia5kVdx3THTv68QgPsSvorNSdwX3F5m75Bs",
     "internal_slug": "owee",
     "name": "owee",
+    "manifestTokenCount": 333,
     "urlPrefix": "https://cdn.lil.org/player/owee/",
     "standardThumbsPathsAvailable": true
   },
@@ -1171,6 +1300,7 @@
     "address": "5fCjwvmjJ8gCnYbGBVuUhiCFHMtATo19MdBAxNGsirnS",
     "internal_slug": "hyperwarhaul",
     "name": "hyperwarhaul",
+    "manifestTokenCount": 143,
     "urlPrefix": "https://cdn.lil.org/player/hyperwarhaul/",
     "standardThumbsPathsAvailable": true
   },
@@ -1178,6 +1308,7 @@
     "address": "9NmKayqk56p3w8cMThW5H5CkECdLNCmfU8sAfcDXjuu6",
     "internal_slug": "artifact_magazine_2",
     "name": "Artifact Magazine #2",
+    "manifestTokenCount": 99,
     "urlPrefix": "https://cdn.lil.org/player/artifact_magazine_2/",
     "standardThumbsPathsAvailable": true
   },
@@ -1185,6 +1316,7 @@
     "address": "BF3jqDHp4sbhcu6pwDH6TWhrYb681a8fusowjRMEYABj",
     "internal_slug": "chomsky_honks",
     "name": "CHOMSKY HONKS",
+    "manifestTokenCount": 1337,
     "urlPrefix": "https://cdn.lil.org/player/chomsky_honks/",
     "standardThumbsPathsAvailable": true
   },
@@ -1192,6 +1324,7 @@
     "address": "DxTsszf3urr69ffd7FB5CL3DKhr6es885GuW3eBArMVf",
     "internal_slug": "imagined",
     "name": "imagined",
+    "manifestTokenCount": 84,
     "urlPrefix": "https://cdn.lil.org/player/imagined/",
     "standardThumbsPathsAvailable": true
   },
@@ -1199,6 +1332,7 @@
     "address": "7EwqvvuojMQHAvjE8xsdSJuBkqz692pm6Kg3UjyJocMM",
     "internal_slug": "lucky_13_pixel_fairies",
     "name": "Lucky 13 Pixel Fairies",
+    "manifestTokenCount": 89,
     "urlPrefix": "https://cdn.lil.org/player/lucky_13_pixel_fairies/",
     "standardThumbsPathsAvailable": true
   },
@@ -1206,6 +1340,7 @@
     "address": "6UTLD74x8gefsWqP7oDNm3MM1VJ5CQe31MKdpHo19vcT",
     "internal_slug": "record_of_hyperwar",
     "name": "Record of Hyperwar",
+    "manifestTokenCount": 548,
     "urlPrefix": "https://cdn.lil.org/player/record_of_hyperwar/",
     "standardThumbsPathsAvailable": true
   },
@@ -1213,6 +1348,7 @@
     "address": "C22esis7kQMbX9JGWsMaKvsh1X5GeBmHPju28jiKDyAP",
     "internal_slug": "swag_pack",
     "name": "swag pack",
+    "manifestTokenCount": 467,
     "urlPrefix": "https://cdn.lil.org/player/swag_pack/",
     "standardThumbsPathsAvailable": true
   },
@@ -1220,6 +1356,7 @@
     "address": "Gzzo24jJSDzXYGnWx6sgesWRVumNayM1vwvKWWruZbzs",
     "internal_slug": "little_swag_world_hexp",
     "name": "Little Swag World: HEXP",
+    "manifestTokenCount": 332,
     "urlPrefix": "https://cdn.lil.org/player/little_swag_world_hexp/",
     "standardThumbsPathsAvailable": true
   },
@@ -1227,6 +1364,7 @@
     "address": "KT1PkEhFLSvvsw9wwf6mxvVJ7Q633FrYAyX6",
     "internal_slug": "bestiary",
     "name": "BESTIARY",
+    "manifestTokenCount": 23,
     "urlPrefix": "https://cdn.lil.org/player/bestiary/",
     "standardThumbsPathsAvailable": true
   },
@@ -1234,6 +1372,7 @@
     "address": "KT1W8veemEfwiZZveFW3ktaz2x3tvEz8Tx3q",
     "internal_slug": "fratze",
     "name": "FRATZE",
+    "manifestTokenCount": 51,
     "urlPrefix": "https://cdn.lil.org/player/fratze/",
     "standardThumbsPathsAvailable": true
   },
@@ -1241,6 +1380,7 @@
     "address": "0x23b72f7458a204446983f544d655df10f70533e9",
     "internal_slug": "quantizer",
     "name": "Quantizer",
+    "manifestTokenCount": 256,
     "urlPrefix": "https://cdn.lil.org/player/quantizer/",
     "standardThumbsPathsAvailable": true,
     "iosOnly": true
@@ -1249,6 +1389,7 @@
     "address": "0xcde288d791b10b38eca62e6e82a609541fab94e0",
     "internal_slug": "chair_nft",
     "name": "Chair NFT",
+    "manifestTokenCount": 1999,
     "urlPrefix": "https://cdn.lil.org/player/chair_nft/",
     "standardThumbsPathsAvailable": true
   },
@@ -1256,6 +1397,7 @@
     "address": "36NQDyvCBqg4N1z5mZi2i4nW1K9ELdzmntMMKnqbChVZ",
     "internal_slug": "artifact_magazine_3",
     "name": "Artifact Magazine 3",
+    "manifestTokenCount": 593,
     "urlPrefix": "https://cdn.lil.org/player/artifact_magazine_3/",
     "standardThumbsPathsAvailable": true
   },
@@ -1263,6 +1405,7 @@
     "address": "3Rb9mG22dkAFVA8PVRgD76SiHUwUTK38Kq55NkrZuR2k",
     "internal_slug": "rare_weitsmans",
     "name": "Rare Weitsmans",
+    "manifestTokenCount": 1968,
     "urlPrefix": "https://cdn.lil.org/player/rare_weitsmans/",
     "standardThumbsPathsAvailable": true
   },
@@ -1270,6 +1413,7 @@
     "address": "Es6NZcYQpyo8wukzvznTHXbFXsGMWAP7YbyohEe77poo",
     "internal_slug": "tomodachi_void_club",
     "name": "Tomodachi Void Club",
+    "manifestTokenCount": 192,
     "urlPrefix": "https://cdn.lil.org/player/tomodachi_void_club/",
     "standardThumbsPathsAvailable": true
   },
@@ -1277,6 +1421,7 @@
     "address": "KT1LiZ9cFA9fRQdKkbJtfz1djC7AkrTkTcDE",
     "internal_slug": "friedeberg",
     "name": "Friedeberg",
+    "manifestTokenCount": 94,
     "urlPrefix": "https://cdn.lil.org/player/friedeberg/",
     "standardThumbsPathsAvailable": true
   },
@@ -1284,6 +1429,7 @@
     "address": "KT1MSEve3ZVZWH1MVeWHTeafWq3sq2GYwMwC",
     "internal_slug": "matchstick",
     "name": "Matchstick",
+    "manifestTokenCount": 415,
     "urlPrefix": "https://cdn.lil.org/player/matchstick/",
     "standardThumbsPathsAvailable": true
   },
@@ -1291,6 +1437,7 @@
     "address": "9irtKRLZkY4MjFFQNZPX3o6ZTszfR8kXFJXPBUvEDo9v",
     "internal_slug": "planet_peppa",
     "name": "Planet Peppa",
+    "manifestTokenCount": 14997,
     "urlPrefix": "https://cdn.lil.org/player/planet_peppa/",
     "hasMid": false,
     "standardThumbsPathsAvailable": true
@@ -1300,6 +1447,7 @@
     "internal_slug": "logoria",
     "abId": "1",
     "name": " Logoria",
+    "manifestTokenCount": 28,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1312,6 +1460,7 @@
     "internal_slug": "micro",
     "abId": "3",
     "name": "{MICRO¹}",
+    "manifestTokenCount": 2325,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1324,6 +1473,7 @@
     "internal_slug": "8",
     "abId": "179",
     "name": "8",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1336,6 +1486,7 @@
     "internal_slug": "70s_pop_series_one",
     "abId": "46",
     "name": "70s Pop Series One",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1348,6 +1499,7 @@
     "internal_slug": "70s_pop_series_two",
     "abId": "85",
     "name": "70s Pop Series Two",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1360,6 +1512,7 @@
     "internal_slug": "720_minutes",
     "abId": "27",
     "name": "720 Minutes",
+    "manifestTokenCount": 720,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1372,6 +1525,7 @@
     "internal_slug": "aceleraciones",
     "abId": "43",
     "name": "Aceleraciones",
+    "manifestTokenCount": 32,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1384,6 +1538,7 @@
     "internal_slug": "afterimage",
     "abId": "3",
     "name": "Afterimage",
+    "manifestTokenCount": 24,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1396,6 +1551,7 @@
     "internal_slug": "aitherios",
     "abId": "196",
     "name": "Aithérios",
+    "manifestTokenCount": 961,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1408,6 +1564,7 @@
     "internal_slug": "alchimie",
     "abId": "0",
     "name": "Alchimie",
+    "manifestTokenCount": 80,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1420,6 +1577,7 @@
     "internal_slug": "aleph0",
     "abId": "0",
     "name": "Aleph-0",
+    "manifestTokenCount": 392,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1432,6 +1590,7 @@
     "internal_slug": "all_our_faces",
     "abId": "7",
     "name": "All Our Faces",
+    "manifestTokenCount": 100,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1444,6 +1603,7 @@
     "internal_slug": "all_the_time",
     "abId": "23",
     "name": "All The Time",
+    "manifestTokenCount": 21,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1456,6 +1616,7 @@
     "internal_slug": "ancient_courses_of_fictional_rivers",
     "abId": "284",
     "name": "Ancient Courses of Fictional Rivers",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1468,6 +1629,7 @@
     "internal_slug": "andradite",
     "abId": "71",
     "name": "Andradite",
+    "manifestTokenCount": 222,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1480,6 +1642,7 @@
     "internal_slug": "aodach",
     "abId": "92",
     "name": "Aodach",
+    "manifestTokenCount": 40,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1492,6 +1655,7 @@
     "internal_slug": "asterisms",
     "abId": "47",
     "name": "Asterisms",
+    "manifestTokenCount": 100,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1504,6 +1668,7 @@
     "internal_slug": "autology",
     "abId": "209",
     "name": "Autology",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1516,6 +1681,7 @@
     "internal_slug": "autopoiesis",
     "abId": "80",
     "name": "Autopoiesis ",
+    "manifestTokenCount": 35,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1528,6 +1694,7 @@
     "internal_slug": "balance",
     "abId": "33",
     "name": "Balance",
+    "manifestTokenCount": 24,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1540,6 +1707,7 @@
     "internal_slug": "bauhaus_synthesis",
     "abId": "278",
     "name": "Bauhaus Synthesis",
+    "manifestTokenCount": 75,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1552,6 +1720,7 @@
     "internal_slug": "beauty_in_the_hurting",
     "abId": "178",
     "name": "Beauty in the Hurting",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1564,6 +1733,7 @@
     "internal_slug": "blaschke_ballet",
     "abId": "167",
     "name": "Blaschke Ballet",
+    "manifestTokenCount": 600,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1576,6 +1746,7 @@
     "internal_slug": "blockbob_rorschach",
     "abId": "188",
     "name": "Blockbob Rorschach",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1588,6 +1759,7 @@
     "internal_slug": "box",
     "abId": "38",
     "name": "Box",
+    "manifestTokenCount": 11,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1600,6 +1772,7 @@
     "internal_slug": "brava",
     "abId": "80",
     "name": "Brava",
+    "manifestTokenCount": 100,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1612,6 +1785,7 @@
     "internal_slug": "breathe_you",
     "abId": "75",
     "name": "Breathe You",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1624,6 +1798,7 @@
     "internal_slug": "bright",
     "abId": "448",
     "name": "Bright",
+    "manifestTokenCount": 360,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1636,6 +1811,7 @@
     "internal_slug": "bubble_blobby",
     "abId": "62",
     "name": "Bubble Blobby",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1648,6 +1824,7 @@
     "internal_slug": "calendart",
     "abId": "125",
     "name": "Calendart",
+    "manifestTokenCount": 365,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1660,6 +1837,7 @@
     "internal_slug": "calian",
     "abId": "416",
     "name": "Calian",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1672,6 +1850,7 @@
     "internal_slug": "can_you_see_it",
     "abId": "315",
     "name": "Can you see it",
+    "manifestTokenCount": 13,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1684,6 +1863,7 @@
     "internal_slug": "cells",
     "abId": "122",
     "name": "Cells",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1696,6 +1876,7 @@
     "internal_slug": "chroma_genesis",
     "abId": "0",
     "name": "Chroma Genesis",
+    "manifestTokenCount": 87,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1708,6 +1889,7 @@
     "internal_slug": "chroma_theory",
     "abId": "170",
     "name": "Chroma Theory",
+    "manifestTokenCount": 106,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1720,6 +1902,7 @@
     "internal_slug": "circulate",
     "abId": "31",
     "name": "Circulate",
+    "manifestTokenCount": 11,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1732,6 +1915,7 @@
     "internal_slug": "cityzen",
     "abId": "275",
     "name": "CityZen",
+    "manifestTokenCount": 82,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1744,6 +1928,7 @@
     "internal_slug": "classical_revival",
     "abId": "0",
     "name": "Classical Revival",
+    "manifestTokenCount": 46,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1756,6 +1941,7 @@
     "internal_slug": "cohesion",
     "abId": "17",
     "name": "Cohesion",
+    "manifestTokenCount": 111,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1768,6 +1954,7 @@
     "internal_slug": "color_study",
     "abId": "16",
     "name": "Color Study",
+    "manifestTokenCount": 2000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1780,6 +1967,7 @@
     "internal_slug": "complexcity_20002023",
     "abId": "1",
     "name": "ComplexCity (2000/2023)",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1792,6 +1980,7 @@
     "internal_slug": "construction_token",
     "abId": "2",
     "name": "Construction Token",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1804,6 +1993,7 @@
     "internal_slug": "contours",
     "abId": "1",
     "name": "Contours",
+    "manifestTokenCount": 44,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1816,6 +2006,7 @@
     "internal_slug": "corners",
     "abId": "292",
     "name": "Corners",
+    "manifestTokenCount": 64,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1828,6 +2019,7 @@
     "internal_slug": "creative_chaos",
     "abId": "186",
     "name": "Creative Chaos",
+    "manifestTokenCount": 32,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1840,6 +2032,7 @@
     "internal_slug": "culmination",
     "abId": "84",
     "name": "Culmination",
+    "manifestTokenCount": 100,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1852,6 +2045,7 @@
     "internal_slug": "cushions",
     "abId": "231",
     "name": "Cushions",
+    "manifestTokenCount": 200,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1864,6 +2058,7 @@
     "internal_slug": "cyber_cities",
     "abId": "14",
     "name": "Cyber Cities",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1876,6 +2071,7 @@
     "internal_slug": "dear_hash",
     "abId": "49",
     "name": "Dear Hash,",
+    "manifestTokenCount": 365,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1888,6 +2084,7 @@
     "internal_slug": "deconstructed_city_plans",
     "abId": "1",
     "name": "Deconstructed City Plans",
+    "manifestTokenCount": 38,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1900,6 +2097,7 @@
     "internal_slug": "delights",
     "abId": "82",
     "name": "Delights",
+    "manifestTokenCount": 115,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1912,6 +2110,7 @@
     "internal_slug": "descent",
     "abId": "74",
     "name": "Descent",
+    "manifestTokenCount": 100,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1924,6 +2123,7 @@
     "internal_slug": "directions",
     "abId": "11",
     "name": "Directions",
+    "manifestTokenCount": 16,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1936,6 +2136,7 @@
     "internal_slug": "downtown",
     "abId": "30",
     "name": "Downtown ",
+    "manifestTokenCount": 200,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1948,6 +2149,7 @@
     "internal_slug": "dreams",
     "abId": "89",
     "name": "Dreams",
+    "manifestTokenCount": 700,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1960,6 +2162,7 @@
     "internal_slug": "dynamic_slices",
     "abId": "4",
     "name": "Dynamic Slices",
+    "manifestTokenCount": 512,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1972,6 +2175,7 @@
     "internal_slug": "eccentrics",
     "abId": "104",
     "name": "Eccentrics",
+    "manifestTokenCount": 400,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1984,6 +2188,7 @@
     "internal_slug": "eccentrics_2_orbits",
     "abId": "139",
     "name": "Eccentrics 2: Orbits",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -1996,6 +2201,7 @@
     "internal_slug": "enchiridion",
     "abId": "101",
     "name": "Enchiridion",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2008,6 +2214,7 @@
     "internal_slug": "ensemble",
     "abId": "0",
     "name": "Ensemble",
+    "manifestTokenCount": 404,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2020,6 +2227,7 @@
     "internal_slug": "field_impact",
     "abId": "1",
     "name": "Field Impact",
+    "manifestTokenCount": 56,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2032,6 +2240,7 @@
     "internal_slug": "flood",
     "abId": "3",
     "name": "Flood",
+    "manifestTokenCount": 36,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2044,6 +2253,7 @@
     "internal_slug": "flowers",
     "abId": "116",
     "name": "Flowers",
+    "manifestTokenCount": 6158,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2056,6 +2266,7 @@
     "internal_slug": "fluiroso",
     "abId": "473",
     "name": "Fluiroso",
+    "manifestTokenCount": 106,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2068,6 +2279,7 @@
     "internal_slug": "fold",
     "abId": "7",
     "name": "Fold",
+    "manifestTokenCount": 21,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2080,6 +2292,7 @@
     "internal_slug": "gazers",
     "abId": "215",
     "name": "Gazers",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2092,6 +2305,7 @@
     "internal_slug": "geophylla",
     "abId": "1",
     "name": "Geophylla",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2104,6 +2318,7 @@
     "internal_slug": "gravity_16",
     "abId": "165",
     "name": "Gravity 16",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2116,6 +2331,7 @@
     "internal_slug": "gravity_grid",
     "abId": "45",
     "name": "Gravity Grid",
+    "manifestTokenCount": 81,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2128,6 +2344,7 @@
     "internal_slug": "grit",
     "abId": "37",
     "name": "Grit",
+    "manifestTokenCount": 12,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2140,6 +2357,7 @@
     "internal_slug": "half_half_half",
     "abId": "21",
     "name": "Half Half Half",
+    "manifestTokenCount": 18,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2152,6 +2370,7 @@
     "internal_slug": "hash",
     "abId": "95",
     "name": "Hash",
+    "manifestTokenCount": 32,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2164,6 +2383,7 @@
     "internal_slug": "hashcrash",
     "abId": "248",
     "name": "HashCrash",
+    "manifestTokenCount": 369,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2176,6 +2396,7 @@
     "internal_slug": "haywire_cafe",
     "abId": "262",
     "name": "Haywire Café ",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2188,6 +2409,7 @@
     "internal_slug": "hieroglyphs",
     "abId": "30",
     "name": "Hieroglyphs",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2200,6 +2422,7 @@
     "internal_slug": "home",
     "abId": "30",
     "name": "Home",
+    "manifestTokenCount": 18,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2212,6 +2435,7 @@
     "internal_slug": "house",
     "abId": "35",
     "name": "House",
+    "manifestTokenCount": 42,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2224,6 +2448,7 @@
     "internal_slug": "i_saw_it_in_a_dream",
     "abId": "102",
     "name": "I Saw It in a Dream",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2236,6 +2461,7 @@
     "internal_slug": "ieva",
     "abId": "339",
     "name": "Ieva",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2248,6 +2474,7 @@
     "internal_slug": "imperfections",
     "abId": "303",
     "name": "Imperfections",
+    "manifestTokenCount": 450,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2260,6 +2487,7 @@
     "internal_slug": "implications",
     "abId": "395",
     "name": "Implications",
+    "manifestTokenCount": 300,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2272,6 +2500,7 @@
     "internal_slug": "incantation",
     "abId": "82",
     "name": "Incantation",
+    "manifestTokenCount": 85,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2284,6 +2513,7 @@
     "internal_slug": "integration",
     "abId": "16",
     "name": "Integration",
+    "manifestTokenCount": 86,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2296,6 +2526,7 @@
     "internal_slug": "into_the_light",
     "abId": "0",
     "name": "Into the Light",
+    "manifestTokenCount": 16,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2308,6 +2539,7 @@
     "internal_slug": "isodream",
     "abId": "274",
     "name": "Isodream",
+    "manifestTokenCount": 186,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2320,6 +2552,7 @@
     "internal_slug": "labyrometry",
     "abId": "127",
     "name": "Labyrometry",
+    "manifestTokenCount": 800,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2332,6 +2565,7 @@
     "internal_slug": "lacunae",
     "abId": "269",
     "name": "Lacunae",
+    "manifestTokenCount": 111,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2344,6 +2578,7 @@
     "internal_slug": "large_shape",
     "abId": "14",
     "name": "Large Shape",
+    "manifestTokenCount": 33,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2356,6 +2591,7 @@
     "internal_slug": "latent_spirits",
     "abId": "329",
     "name": "Latent Spirits",
+    "manifestTokenCount": 400,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2368,6 +2604,7 @@
     "internal_slug": "lewitt_generator_generator",
     "abId": "118",
     "name": "LeWitt Generator Generator",
+    "manifestTokenCount": 750,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2380,6 +2617,7 @@
     "internal_slug": "libra",
     "abId": "398",
     "name": "Libra",
+    "manifestTokenCount": 50,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2392,6 +2630,7 @@
     "internal_slug": "lightweight_reconstruction",
     "abId": "0",
     "name": "Lightweight Reconstruction",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2404,6 +2643,7 @@
     "internal_slug": "liquid_ruminations",
     "abId": "278",
     "name": "Liquid Ruminations",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2416,6 +2656,7 @@
     "internal_slug": "little_boxes_on_the_hillsides_child",
     "abId": "185",
     "name": "little boxes on the hillsides, child",
+    "manifestTokenCount": 777,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2428,6 +2669,7 @@
     "internal_slug": "loom",
     "abId": "213",
     "name": "Loom",
+    "manifestTokenCount": 200,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2440,6 +2682,7 @@
     "internal_slug": "love",
     "abId": "0",
     "name": "LOVE",
+    "manifestTokenCount": 300,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2452,6 +2695,7 @@
     "internal_slug": "mental_entanglement",
     "abId": "231",
     "name": "Mental Entanglement",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2464,6 +2708,7 @@
     "internal_slug": "mental_pathways",
     "abId": "190",
     "name": "Mental pathways",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2476,6 +2721,7 @@
     "internal_slug": "miragem",
     "abId": "389",
     "name": "Miragem",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2488,6 +2734,7 @@
     "internal_slug": "mister_shifty_and_the_drifty_dudes",
     "abId": "0",
     "name": "Mister Shifty and the Drifty Dudes",
+    "manifestTokenCount": 250,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2500,6 +2747,7 @@
     "internal_slug": "murano_fantasy",
     "abId": "193",
     "name": "Murano Fantasy",
+    "manifestTokenCount": 41,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2512,6 +2760,7 @@
     "internal_slug": "nausea",
     "abId": "27",
     "name": "Nausea",
+    "manifestTokenCount": 16,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2524,6 +2773,7 @@
     "internal_slug": "nebula",
     "abId": "210",
     "name": "Nebula",
+    "manifestTokenCount": 154,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2536,6 +2786,7 @@
     "internal_slug": "net_net_net",
     "abId": "441",
     "name": "Net Net Net",
+    "manifestTokenCount": 33,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2548,6 +2799,7 @@
     "internal_slug": "ode_to_roy",
     "abId": "63",
     "name": "Ode to Roy",
+    "manifestTokenCount": 906,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2560,6 +2812,7 @@
     "internal_slug": "ode_to_untitled",
     "abId": "359",
     "name": "Ode to Untitled",
+    "manifestTokenCount": 240,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2572,6 +2825,7 @@
     "internal_slug": "onchainchain",
     "abId": "283",
     "name": "OnChainChain",
+    "manifestTokenCount": 2000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2584,6 +2838,7 @@
     "internal_slug": "open_close",
     "abId": "24",
     "name": "Open Close",
+    "manifestTokenCount": 16,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2596,6 +2851,7 @@
     "internal_slug": "pages",
     "abId": "1",
     "name": "Pages",
+    "manifestTokenCount": 44,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2608,6 +2864,7 @@
     "internal_slug": "parade",
     "abId": "197",
     "name": "Parade",
+    "manifestTokenCount": 400,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2620,6 +2877,7 @@
     "internal_slug": "patchwork_saguaros",
     "abId": "66",
     "name": "Patchwork Saguaros",
+    "manifestTokenCount": 72,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2632,6 +2890,7 @@
     "internal_slug": "patterns_of_life",
     "abId": "87",
     "name": "Patterns of Life",
+    "manifestTokenCount": 512,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2644,6 +2903,7 @@
     "internal_slug": "pigs_tail",
     "abId": "12",
     "name": "Pig's Tail",
+    "manifestTokenCount": 47,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2656,6 +2916,7 @@
     "internal_slug": "pixel_glass",
     "abId": "24",
     "name": "Pixel Glass",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2668,6 +2929,7 @@
     "internal_slug": "pool_party",
     "abId": "0",
     "name": "pool party",
+    "manifestTokenCount": 20,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2680,6 +2942,7 @@
     "internal_slug": "portal",
     "abId": "94",
     "name": "Portal",
+    "manifestTokenCount": 10,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2692,6 +2955,7 @@
     "internal_slug": "progression",
     "abId": "3",
     "name": "Progression",
+    "manifestTokenCount": 777,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2704,6 +2968,7 @@
     "internal_slug": "pulse",
     "abId": "36",
     "name": "Pulse",
+    "manifestTokenCount": 21,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2716,6 +2981,7 @@
     "internal_slug": "quantum_collapses",
     "abId": "275",
     "name": "Quantum Collapses",
+    "manifestTokenCount": 404,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2728,6 +2994,7 @@
     "internal_slug": "quantumcirclet",
     "abId": "277",
     "name": "QuantumCirclet ",
+    "manifestTokenCount": 24,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2740,6 +3007,7 @@
     "internal_slug": "quarantine",
     "abId": "183",
     "name": "Quarantine",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2752,6 +3020,7 @@
     "internal_slug": "qwerty",
     "abId": "2",
     "name": "QWERTY",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2764,6 +3033,7 @@
     "internal_slug": "rapture",
     "abId": "141",
     "name": "Rapture",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2776,6 +3046,7 @@
     "internal_slug": "ratio",
     "abId": "0",
     "name": "Ratio",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2788,6 +3059,7 @@
     "internal_slug": "retrometrix",
     "abId": "51",
     "name": "Retrometrix",
+    "manifestTokenCount": 44,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2800,6 +3072,7 @@
     "internal_slug": "rhythm",
     "abId": "57",
     "name": "Rhythm",
+    "manifestTokenCount": 334,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2812,6 +3085,7 @@
     "internal_slug": "ripple",
     "abId": "34",
     "name": "Ripple",
+    "manifestTokenCount": 30,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2824,6 +3098,7 @@
     "internal_slug": "rooms",
     "abId": "40",
     "name": "Rooms",
+    "manifestTokenCount": 44,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2836,6 +3111,7 @@
     "internal_slug": "rotae",
     "abId": "194",
     "name": "Rotae",
+    "manifestTokenCount": 529,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2848,6 +3124,7 @@
     "internal_slug": "rotor",
     "abId": "315",
     "name": "Rotor",
+    "manifestTokenCount": 285,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2860,6 +3137,7 @@
     "internal_slug": "scribbled_boundaries",
     "abId": "131",
     "name": "Scribbled Boundaries",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2872,6 +3150,7 @@
     "internal_slug": "sigils",
     "abId": "93",
     "name": "Sigils",
+    "manifestTokenCount": 133,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2884,6 +3163,7 @@
     "internal_slug": "sinking",
     "abId": "0",
     "name": "Sinking",
+    "manifestTokenCount": 16,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2896,6 +3176,7 @@
     "internal_slug": "sonoran_roadways",
     "abId": "461",
     "name": "Sonoran Roadways",
+    "manifestTokenCount": 54,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2908,6 +3189,7 @@
     "internal_slug": "space_birds",
     "abId": "177",
     "name": "Space Birds",
+    "manifestTokenCount": 48,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2920,6 +3202,7 @@
     "internal_slug": "space_debris_maider",
     "abId": "79",
     "name": "Space Debris [m'aider]",
+    "manifestTokenCount": 93,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2932,6 +3215,7 @@
     "internal_slug": "spaghettification",
     "abId": "99",
     "name": "Spaghettification",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2944,6 +3228,7 @@
     "internal_slug": "speckled_summits",
     "abId": "109",
     "name": "Speckled Summits",
+    "manifestTokenCount": 72,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2956,6 +3241,7 @@
     "internal_slug": "spiroflakes",
     "abId": "136",
     "name": "SpiroFlakes",
+    "manifestTokenCount": 1024,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2968,6 +3254,7 @@
     "internal_slug": "star_flower",
     "abId": "52",
     "name": "Star Flower",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2980,6 +3267,7 @@
     "internal_slug": "stellaraum",
     "abId": "1",
     "name": "Stellaraum",
+    "manifestTokenCount": 66,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -2992,6 +3280,7 @@
     "internal_slug": "stipple_sunsets",
     "abId": "51",
     "name": "Stipple Sunsets",
+    "manifestTokenCount": 360,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3004,6 +3293,7 @@
     "internal_slug": "stretch",
     "abId": "28",
     "name": "Stretch",
+    "manifestTokenCount": 12,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3016,6 +3306,7 @@
     "internal_slug": "striation",
     "abId": "75",
     "name": "striation",
+    "manifestTokenCount": 200,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3028,6 +3319,7 @@
     "internal_slug": "such_a_lovely_time",
     "abId": "400",
     "name": "Such A Lovely Time",
+    "manifestTokenCount": 325,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3040,6 +3332,7 @@
     "internal_slug": "summoning_ritual",
     "abId": "236",
     "name": "Summoning Ritual",
+    "manifestTokenCount": 110,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3052,6 +3345,7 @@
     "internal_slug": "synapses",
     "abId": "39",
     "name": "Synapses",
+    "manifestTokenCount": 700,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3064,6 +3358,7 @@
     "internal_slug": "systems_madness",
     "abId": "442",
     "name": "Systems Madness",
+    "manifestTokenCount": 42,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3076,6 +3371,7 @@
     "internal_slug": "the_collectors_room",
     "abId": "14",
     "name": "The Collector's Room",
+    "manifestTokenCount": 260,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3088,6 +3384,7 @@
     "internal_slug": "the_nursery",
     "abId": "7",
     "name": "The Nursery",
+    "manifestTokenCount": 100,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3100,6 +3397,7 @@
     "internal_slug": "themes_and_variations",
     "abId": "0",
     "name": "Themes and Variations",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3112,6 +3410,7 @@
     "internal_slug": "theoretical_townships",
     "abId": "2",
     "name": "Theoretical Townships",
+    "manifestTokenCount": 196,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3124,6 +3423,7 @@
     "internal_slug": "thread",
     "abId": "0",
     "name": "Thread",
+    "manifestTokenCount": 111,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3136,6 +3436,7 @@
     "internal_slug": "through_my_windshield",
     "abId": "38",
     "name": "Through my windshield",
+    "manifestTokenCount": 48,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3148,6 +3449,7 @@
     "internal_slug": "through_the_window",
     "abId": "207",
     "name": "Through the Window",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3160,6 +3462,7 @@
     "internal_slug": "tide_predictor",
     "abId": "376",
     "name": "Tide Predictor",
+    "manifestTokenCount": 400,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3172,6 +3475,7 @@
     "internal_slug": "time_squared",
     "abId": "237",
     "name": "Time Squared",
+    "manifestTokenCount": 212,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3184,6 +3488,7 @@
     "internal_slug": "time_travel_in_a_subconscious_mind",
     "abId": "271",
     "name": "Time travel in a subconscious mind",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3196,6 +3501,7 @@
     "internal_slug": "trademark",
     "abId": "4",
     "name": "Trademark",
+    "manifestTokenCount": 10000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3208,6 +3514,7 @@
     "internal_slug": "transformations_du_champ",
     "abId": "0",
     "name": "Transformations du Champ",
+    "manifestTokenCount": 28,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3220,6 +3527,7 @@
     "internal_slug": "transit_2",
     "abId": "39",
     "name": "Transit",
+    "manifestTokenCount": 16,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3232,6 +3540,7 @@
     "internal_slug": "transit",
     "abId": "90",
     "name": "Transit",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3244,6 +3553,7 @@
     "internal_slug": "turner_in_the_light",
     "abId": "108",
     "name": "Turner in the Light",
+    "manifestTokenCount": 13,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3256,6 +3566,7 @@
     "internal_slug": "ultrawave_369",
     "abId": "157",
     "name": "UltraWave 369",
+    "manifestTokenCount": 369,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3268,6 +3579,7 @@
     "internal_slug": "uniqueness",
     "abId": "310",
     "name": "Uniqueness",
+    "manifestTokenCount": 114,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3280,6 +3592,7 @@
     "internal_slug": "utopia",
     "abId": "15",
     "name": "Utopia",
+    "manifestTokenCount": 256,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3292,6 +3605,7 @@
     "internal_slug": "vessel",
     "abId": "255",
     "name": "vessel",
+    "manifestTokenCount": 128,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3304,6 +3618,7 @@
     "internal_slug": "vivoteca",
     "abId": "0",
     "name": "VIVOTECA",
+    "manifestTokenCount": 13,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3316,6 +3631,7 @@
     "internal_slug": "void",
     "abId": "42",
     "name": "Void",
+    "manifestTokenCount": 500,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3328,6 +3644,7 @@
     "internal_slug": "vortex",
     "abId": "225",
     "name": "Vortex",
+    "manifestTokenCount": 1000,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3340,6 +3657,7 @@
     "internal_slug": "warp",
     "abId": "13",
     "name": "Warp",
+    "manifestTokenCount": 36,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3352,6 +3670,7 @@
     "internal_slug": "watercolor_dreams",
     "abId": "59",
     "name": "Watercolor Dreams",
+    "manifestTokenCount": 600,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3364,6 +3683,7 @@
     "internal_slug": "while_true",
     "abId": "498",
     "name": "while true",
+    "manifestTokenCount": 60,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3376,6 +3696,7 @@
     "internal_slug": "whispers_of_motion_fiat_pass",
     "abId": "299",
     "name": "Whispers of Motion: Fiat Pass",
+    "manifestTokenCount": 17,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3388,6 +3709,7 @@
     "internal_slug": "winterkammer",
     "abId": "1",
     "name": "Winterkammer",
+    "manifestTokenCount": 34,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3400,6 +3722,7 @@
     "internal_slug": "you_are_here_part_1",
     "abId": "270",
     "name": "You Are Here (Part 1)",
+    "manifestTokenCount": 39,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,
@@ -3412,6 +3735,7 @@
     "internal_slug": "zoom",
     "abId": "32",
     "name": "Zoom",
+    "manifestTokenCount": 36,
     "standardThumbsPathsAvailable": true,
     "iosOnly": true,
     "generativeOnly": true,

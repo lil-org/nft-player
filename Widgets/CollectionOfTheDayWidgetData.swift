@@ -213,7 +213,10 @@ nonisolated enum CollectionOfTheDayWidgetData {
     @concurrent
     static func randomStaticImageReference(collection: WidgetCollection) async -> WidgetStaticImageReference? {
         do {
-            let data = try await PersistentCollectionTokenCache.shared.data(for: collection.resourceName)
+            let resource = PersistentCollectionTokenCache.Resource(
+                name: collection.resourceName, expectedCount: collection.manifestTokenCount
+            )
+            let data = try await PersistentCollectionTokenCache.shared.data(for: resource)
             let payload = try JSONDecoder().decode(WidgetTokenPayload.self, from: data)
             return payload.randomStaticImageReference(collection: collection)
         } catch {

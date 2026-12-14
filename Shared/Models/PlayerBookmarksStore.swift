@@ -89,10 +89,6 @@ nonisolated struct PlayerBookmarkPresentationState: Equatable, Sendable {
         return target.map { LoadRequest(target: $0, revision: revision) }
     }
 
-    mutating func beginToggle() -> ToggleRequest? {
-        beginUpdate(isBookmarked: !isBookmarked)
-    }
-
     mutating func beginUpdate(isBookmarked: Bool) -> ToggleRequest? {
         guard canToggle, let target else { return nil }
         revision &+= 1

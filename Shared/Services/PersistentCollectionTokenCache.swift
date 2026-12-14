@@ -59,6 +59,11 @@ actor PersistentCollectionTokenCache {
         return ArtworkAssetPolicy.makeSession(configuration: configuration)
     }()
 
+    nonisolated struct Resource: Hashable, Sendable {
+        let name: String
+        let expectedCount: Int
+    }
+
     private struct Pending {
         let id: UUID
         var waiters: [UUID: CheckedContinuation<Data, Error>]
@@ -66,8 +71,11 @@ actor PersistentCollectionTokenCache {
     }
 
     private nonisolated struct ValidatedManifest: Decodable {
+        let count: Int
+
         init(from decoder: Decoder) throws {
             let manifest = try CompactTokenManifest(from: decoder)
+            count = manifest.count
             _ = try manifest.decodeColumn(String.self, forKey: .name)
             _ = try manifest.decodeColumn(String.self, forKey: .hash)
             _ = try manifest.decodeColumn(ValidatedAspectRatio.self, forKey: .aspectRatio)
@@ -90,7 +98,7 @@ actor PersistentCollectionTokenCache {
     private let transport: Transport
     private let activity: BackgroundActivity?
     private let lockTimeout: Duration
-    private var pending: [String: Pending] = [:]
+    private var pending: [Resource: Pending] = [:]
 
     init(
         rootURL: URL? = nil,
@@ -104,28 +112,28 @@ actor PersistentCollectionTokenCache {
         self.lockTimeout = lockTimeout
     }
 
-    func data(for resourceName: String) async throws -> Data {
-        try Self.validateResourceName(resourceName)
+    func data(for resource: Resource) async throws -> Data {
+        try Self.validateResourceName(resource.name)
         let waiterID = UUID()
         let data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
                 do {
                     try Task.checkCancellation()
-                    if pending[resourceName] != nil {
-                        pending[resourceName]?.waiters[waiterID] = continuation
+                    if pending[resource] != nil {
+                        pending[resource]?.waiters[waiterID] = continuation
                         return
                     }
                     guard let rootURL else { throw Failure.sharedContainerUnavailable }
                     let requestID = UUID()
-                    pending[resourceName] = Pending(id: requestID, waiters: [waiterID: continuation])
+                    pending[resource] = Pending(id: requestID, waiters: [waiterID: continuation])
                     let transport = transport
                     let activity = activity
                     let lockTimeout = lockTimeout
-                    pending[resourceName]?.task = Task.detached(priority: .utility) {
+                    pending[resource]?.task = Task.detached(priority: .utility) {
                         let result: Result<Data, Error>
                         do {
                             result = .success(try await Self.load(
-                                resourceName,
+                                resource,
                                 rootURL: rootURL,
                                 transport: transport,
                                 activity: activity,
@@ -134,45 +142,45 @@ actor PersistentCollectionTokenCache {
                         } catch {
                             result = .failure(error)
                         }
-                        await self.finish(resourceName, requestID: requestID, result: result)
+                        await self.finish(resource, requestID: requestID, result: result)
                     }
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         } onCancel: {
-            Task { await self.cancelWaiter(waiterID, resourceName: resourceName) }
+            Task { await self.cancelWaiter(waiterID, resource: resource) }
         }
         try Task.checkCancellation()
         return data
     }
 
-    func cachedData(for resourceName: String) async throws -> Data? {
+    func cachedData(for resource: Resource) async throws -> Data? {
         try Task.checkCancellation()
-        try Self.validateResourceName(resourceName)
+        try Self.validateResourceName(resource.name)
         guard let rootURL else { throw Failure.sharedContainerUnavailable }
         let data = try await Task.detached(priority: .utility) {
-            try Self.existing(Self.file(for: resourceName, rootURL: rootURL))
+            try Self.existing(resource, rootURL: rootURL)
         }.value
         try Task.checkCancellation()
         return data
     }
 
-    private func cancelWaiter(_ id: UUID, resourceName: String) {
-        guard var request = pending[resourceName],
+    private func cancelWaiter(_ id: UUID, resource: Resource) {
+        guard var request = pending[resource],
               let waiter = request.waiters.removeValue(forKey: id) else { return }
         if request.waiters.isEmpty {
-            pending.removeValue(forKey: resourceName)
+            pending.removeValue(forKey: resource)
             request.task?.cancel()
         } else {
-            pending[resourceName] = request
+            pending[resource] = request
         }
         waiter.resume(throwing: CancellationError())
     }
 
-    private func finish(_ resourceName: String, requestID: UUID, result: Result<Data, Error>) {
-        guard pending[resourceName]?.id == requestID,
-              let request = pending.removeValue(forKey: resourceName) else { return }
+    private func finish(_ resource: Resource, requestID: UUID, result: Result<Data, Error>) {
+        guard pending[resource]?.id == requestID,
+              let request = pending.removeValue(forKey: resource) else { return }
         for waiter in request.waiters.values { waiter.resume(with: result) }
     }
 
@@ -198,10 +206,9 @@ actor PersistentCollectionTokenCache {
         }) else { throw Failure.invalidResourceName }
     }
 
-    private nonisolated static func validate(_ data: Data) throws {
-        do {
-            _ = try JSONDecoder().decode(ValidatedManifest.self, from: data)
-        } catch {
+    private nonisolated static func validate(_ data: Data, expectedCount: Int) throws {
+        guard let manifest = try? JSONDecoder().decode(ValidatedManifest.self, from: data),
+              manifest.count == expectedCount else {
             throw Failure.invalidManifest
         }
     }
@@ -210,15 +217,16 @@ actor PersistentCollectionTokenCache {
         rootURL.appendingPathComponent(resourceName + ".json")
     }
 
-    private nonisolated static func existing(_ file: URL) throws -> Data? {
+    private nonisolated static func existing(_ resource: Resource, rootURL: URL) throws -> Data? {
+        let url = file(for: resource.name, rootURL: rootURL)
         var info = stat()
-        guard lstat(file.path, &info) == 0 else {
+        guard lstat(url.path, &info) == 0 else {
             if errno == ENOENT { return nil }
             throw posixError()
         }
         guard info.st_mode & S_IFMT == S_IFREG else { throw Failure.unsafeCacheFile }
-        let data = try Data(contentsOf: file)
-        guard (try? validate(data)) != nil else { return nil }
+        let data = try Data(contentsOf: url)
+        guard (try? validate(data, expectedCount: resource.expectedCount)) != nil else { return nil }
         return data
     }
 
@@ -263,37 +271,37 @@ actor PersistentCollectionTokenCache {
     }
 
     private nonisolated static func load(
-        _ resourceName: String,
+        _ resource: Resource,
         rootURL: URL,
         transport: @escaping Transport,
         activity: BackgroundActivity?,
         lockTimeout: Duration
     ) async throws -> Data {
         try Task.checkCancellation()
-        let destination = file(for: resourceName, rootURL: rootURL)
-        if let data = try existing(destination) { return data }
+        if let data = try existing(resource, rootURL: rootURL) { return data }
         if let activity {
             let operation = ExpiringLoad()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     operation.start(continuation: continuation, activity: activity) {
-                        try await loadLocked(resourceName, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout)
+                        try await loadLocked(resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout)
                     }
                 }
             } onCancel: {
                 operation.cancel()
             }
         }
-        return try await loadLocked(resourceName, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout)
+        return try await loadLocked(resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout)
     }
 
     private nonisolated static func loadLocked(
-        _ resourceName: String,
+        _ resource: Resource,
         rootURL: URL,
         transport: Transport,
         lockTimeout: Duration
     ) async throws -> Data {
         try Task.checkCancellation()
+        let resourceName = resource.name
         let destination = file(for: resourceName, rootURL: rootURL)
         let manager = FileManager.default
         try manager.createDirectory(at: rootURL, withIntermediateDirectories: true)
@@ -307,7 +315,7 @@ actor PersistentCollectionTokenCache {
             close(descriptor)
         }
         try Task.checkCancellation()
-        if let data = try existing(destination) { return data }
+        if let data = try existing(resource, rootURL: rootURL) { return data }
         let stagingPrefix = ".\(resourceName)."
         for file in try manager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
         where file.lastPathComponent.hasPrefix(stagingPrefix) && file.pathExtension == "partial" {
@@ -316,7 +324,7 @@ actor PersistentCollectionTokenCache {
         let response = try await transport(baseURL.appendingPathComponent(resourceName + ".json"))
         try Task.checkCancellation()
         guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
-        try validate(response.data)
+        try validate(response.data, expectedCount: resource.expectedCount)
         let staging = rootURL.appendingPathComponent(stagingPrefix + UUID().uuidString + ".partial")
         defer { try? manager.removeItem(at: staging) }
         try response.data.write(to: staging, options: .withoutOverwriting)

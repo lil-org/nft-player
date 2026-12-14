@@ -1038,9 +1038,8 @@ extension MobileCollectionsSessionCoordinatorTests {
 
 #if DEBUG
     func testColdManifestDestinationDoesNotConstructPlayerUntilCanonicalTokensAreInstalled() async throws {
-        let item = try XCTUnwrap(MobileCollectionCatalog.allItems.first {
-            SuggestedItemsService.tokenResourceName(collectionId: $0.id) == "fidenza"
-        })
+        let fidenza = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let item = try XCTUnwrap(MobileCollectionCatalog.allItems.first { $0.id == fidenza.id })
         let data = try Data(contentsOf: XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id)))
         let tokens = try CollectionTokens(data: data)
         let tokenIndex = 4
