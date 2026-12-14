@@ -1,20 +1,63 @@
+import CoreGraphics
 import Foundation
 
-nonisolated struct CompactTokenManifest {
+nonisolated struct AspectRatio: Codable, Hashable, Sendable {
+    let width: Int
+    let height: Int
+
+    init(width: Int, height: Int) {
+        precondition(width > 0 && height > 0, "Aspect-ratio dimensions must be positive")
+        let divisor = Self.greatestCommonDivisor(width, height)
+        self.width = width / divisor
+        self.height = height / divisor
+    }
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        let width = try container.decode(Int.self)
+        let height = try container.decode(Int.self)
+        guard width > 0, height > 0, container.isAtEnd else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Aspect ratio must be a [positiveWidth, positiveHeight] pair"
+            )
+        }
+        self.init(width: width, height: height)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.unkeyedContainer()
+        try container.encode(width)
+        try container.encode(height)
+    }
+
+    var size: CGSize {
+        CGSize(width: width, height: height)
+    }
+
+    var value: CGFloat {
+        CGFloat(width) / CGFloat(height)
+    }
+
+    private static func greatestCommonDivisor(_ left: Int, _ right: Int) -> Int {
+        var a = left
+        var b = right
+        while b != 0 {
+            (a, b) = (b, a % b)
+        }
+        return a
+    }
+}
+
+nonisolated struct CompactTokenManifest: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, count, firstId, ids, items
         case name, hash, urlSuffix, aspectRatio, contractParameters
         case urlTemplate, excludedMediaIndices
     }
 
-    enum Column: String, CaseIterable {
-        case name, hash, urlSuffix, aspectRatio, contractParameters
-
-        var codingKey: CodingKeys { CodingKeys(rawValue: rawValue)! }
-    }
-
-    struct URLTemplate: Codable {
-        enum Value: String, Codable {
+    struct URLTemplate: Decodable, Sendable {
+        enum Value: String, Decodable, Sendable {
             case id, index0, index1
         }
 
@@ -30,17 +73,39 @@ nonisolated struct CompactTokenManifest {
         }
     }
 
-    let count: Int
+    struct Media: Sendable {
+        enum IDs: Sendable {
+            case range(first: Int64)
+            case explicit([String])
+        }
+
+        let count: Int
+        fileprivate let ids: IDs
+        fileprivate let urlSuffixes: [String?]?
+        fileprivate let urlTemplate: URLTemplate?
+
+        func id(at index: Int) -> String {
+            switch ids {
+            case let .range(first): String(first + Int64(index))
+            case let .explicit(values): values[index]
+            }
+        }
+
+        func urlSuffix(at index: Int, id: String) -> String? {
+            if let urlTemplate { return urlTemplate.resolve(id: id, index: index) }
+            return urlSuffixes?[index]
+        }
+    }
+
+    let media: Media
+    let names: [String?]?
+    let hashes: [String?]?
+    let aspectRatios: [AspectRatio?]?
+    let contractParameters: [[String: String]?]?
     let excludedMediaIndices: [Int]
-    private let firstId: Int64?
-    private let ids: [String]?
-    private let urlSuffixes: [String?]?
-    private let urlTemplate: URLTemplate?
-    private let container: KeyedDecodingContainer<CodingKeys>
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.container = container
         guard try container.decode(Int.self, forKey: .version) == 2 else {
             throw Self.invalid(.version, in: container, "Unsupported token manifest version")
         }
@@ -51,7 +116,7 @@ nonisolated struct CompactTokenManifest {
         guard count >= 0 else {
             throw Self.invalid(.count, in: container, "Token count must be nonnegative")
         }
-        self.count = count
+        let ids: Media.IDs
         guard container.contains(.firstId) != container.contains(.ids) else {
             throw Self.invalid(.ids, in: container, "Provide exactly one of firstId and ids")
         }
@@ -61,31 +126,37 @@ nonisolated struct CompactTokenManifest {
                   count == 0 || !firstId.addingReportingOverflow(Int64(count - 1)).overflow else {
                 throw Self.invalid(.firstId, in: container, "ID range must contain canonical nonnegative Int64 values")
             }
-            self.firstId = firstId
-            ids = nil
+            ids = .range(first: firstId)
         } else {
-            let ids = try container.decode([String].self, forKey: .ids)
-            guard ids.count == count, ids.allSatisfy({ !$0.isEmpty }) else {
+            let values = try container.decode([String].self, forKey: .ids)
+            guard values.count == count, values.allSatisfy({ !$0.isEmpty }) else {
                 throw Self.invalid(.ids, in: container, "IDs must be nonempty and match token count")
             }
-            self.ids = ids
-            firstId = nil
+            ids = .explicit(values)
         }
-        for column in Column.allCases where container.contains(column.codingKey) {
-            let values = try container.nestedUnkeyedContainer(forKey: column.codingKey)
-            guard values.count == count else {
-                throw Self.invalid(column.codingKey, in: container, "Column length does not match token count")
+
+        func column<T: Decodable>(_ key: CodingKeys) throws -> [T?]? {
+            guard container.contains(key) else { return nil }
+            let column = try container.nestedUnkeyedContainer(forKey: key)
+            guard column.count == count else {
+                throw Self.invalid(key, in: container, "Column length does not match token count")
             }
+            return try container.decode([T?].self, forKey: key)
         }
+
         guard !container.contains(.urlTemplate) || !container.contains(.urlSuffix) else {
             throw Self.invalid(.urlTemplate, in: container, "URL templates and URL suffix columns are mutually exclusive")
         }
-        urlTemplate = container.contains(.urlTemplate)
-            ? try container.decode(URLTemplate.self, forKey: .urlTemplate)
-            : nil
-        urlSuffixes = container.contains(.urlSuffix)
-            ? try container.decode([String?].self, forKey: .urlSuffix)
-            : nil
+        media = Media(
+            count: count,
+            ids: ids,
+            urlSuffixes: try column(.urlSuffix),
+            urlTemplate: container.contains(.urlTemplate) ? try container.decode(URLTemplate.self, forKey: .urlTemplate) : nil
+        )
+        names = try column(.name)
+        hashes = try column(.hash)
+        aspectRatios = try column(.aspectRatio)
+        contractParameters = try column(.contractParameters)
         let exclusions = container.contains(.excludedMediaIndices)
             ? try container.decode([Int].self, forKey: .excludedMediaIndices)
             : []
@@ -99,22 +170,7 @@ nonisolated struct CompactTokenManifest {
         excludedMediaIndices = exclusions
     }
 
-    func id(at index: Int) -> String {
-        if let firstId { return String(firstId + Int64(index)) }
-        return ids![index]
-    }
-
-    func urlSuffix(at index: Int, id: String) -> String? {
-        if let urlTemplate { return urlTemplate.resolve(id: id, index: index) }
-        return urlSuffixes?[index]
-    }
-
-    func decodeColumn<T: Decodable>(_ type: T.Type, forKey column: Column) throws -> [T?]? {
-        guard container.contains(column.codingKey) else { return nil }
-        return try container.decode([T?].self, forKey: column.codingKey)
-    }
-
-    static func rangeStart(_ value: String) -> Int64? {
+    private static func rangeStart(_ value: String) -> Int64? {
         guard !value.isEmpty,
               value == "0" || value.first != "0",
               value.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),

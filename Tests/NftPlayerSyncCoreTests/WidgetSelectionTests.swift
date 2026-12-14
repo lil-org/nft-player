@@ -76,8 +76,8 @@ final class WidgetSelectionTests: XCTestCase {
         XCTAssertEqual(reference.url.absoluteString, "https://cdn.lil.org/player/artwork/mid/38964.webp")
     }
 
-    private func payload(_ json: String) throws -> WidgetTokenPayload {
-        try JSONDecoder().decode(WidgetTokenPayload.self, from: Data(json.utf8))
+    private func payload(_ json: String) throws -> CompactTokenManifest.Media {
+        try JSONDecoder().decode(CompactTokenManifest.self, from: Data(json.utf8)).media
     }
 
     private func collection(_ fields: [String: Any] = [:]) throws -> WidgetCollection {

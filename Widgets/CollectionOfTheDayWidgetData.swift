@@ -216,8 +216,7 @@ nonisolated enum CollectionOfTheDayWidgetData {
             let resource = PersistentCollectionTokenCache.Resource(
                 name: collection.resourceName, expectedCount: collection.manifestTokenCount
             )
-            let data = try await PersistentCollectionTokenCache.shared.data(for: resource)
-            let payload = try JSONDecoder().decode(WidgetTokenPayload.self, from: data)
+            let payload = try await PersistentCollectionTokenCache.shared.manifest(for: resource).media
             return payload.randomStaticImageReference(collection: collection)
         } catch {
             return nil

@@ -1,55 +1,6 @@
 // ∅ 2026 lil org
 
-import CoreGraphics
 import Foundation
-
-nonisolated struct AspectRatio: Codable, Hashable, Sendable {
-    let width: Int
-    let height: Int
-
-    init(width: Int, height: Int) {
-        precondition(width > 0 && height > 0, "Aspect-ratio dimensions must be positive")
-        let divisor = Self.greatestCommonDivisor(width, height)
-        self.width = width / divisor
-        self.height = height / divisor
-    }
-
-    init(from decoder: Decoder) throws {
-        var container = try decoder.unkeyedContainer()
-        let width = try container.decode(Int.self)
-        let height = try container.decode(Int.self)
-        guard width > 0, height > 0, container.isAtEnd else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Aspect ratio must be a [positiveWidth, positiveHeight] pair"
-            )
-        }
-        self.init(width: width, height: height)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.unkeyedContainer()
-        try container.encode(width)
-        try container.encode(height)
-    }
-
-    var size: CGSize {
-        CGSize(width: width, height: height)
-    }
-
-    var value: CGFloat {
-        CGFloat(width) / CGFloat(height)
-    }
-
-    private static func greatestCommonDivisor(_ left: Int, _ right: Int) -> Int {
-        var a = left
-        var b = right
-        while b != 0 {
-            (a, b) = (b, a % b)
-        }
-        return a
-    }
-}
 
 nonisolated enum AspectRatioProfile: Hashable, Sendable {
     case uniform(AspectRatio)
@@ -202,22 +153,22 @@ nonisolated struct CollectionTokens: Codable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        let manifest = try CompactTokenManifest(from: decoder)
-        let names = try manifest.decodeColumn(String.self, forKey: .name)
-        let hashes = try manifest.decodeColumn(String.self, forKey: .hash)
-        let aspectRatios = try manifest.decodeColumn(AspectRatio.self, forKey: .aspectRatio)
-        let parameters = try manifest.decodeColumn([String: String].self, forKey: .contractParameters)
+        try self.init(manifest: CompactTokenManifest(from: decoder))
+    }
+
+    init(manifest: CompactTokenManifest) {
+        let media = manifest.media
         var items: [Item] = []
-        items.reserveCapacity(manifest.count)
-        for index in 0..<manifest.count {
-            let id = manifest.id(at: index)
+        items.reserveCapacity(media.count)
+        for index in 0..<media.count {
+            let id = media.id(at: index)
             items.append(Item(
                 id: id,
-                name: names?[index],
-                hash: hashes?[index],
-                aspectRatio: aspectRatios?[index],
-                contractParameters: parameters?[index],
-                urlSuffix: manifest.urlSuffix(at: index, id: id)
+                name: manifest.names?[index],
+                hash: manifest.hashes?[index],
+                aspectRatio: manifest.aspectRatios?[index],
+                contractParameters: manifest.contractParameters?[index],
+                urlSuffix: media.urlSuffix(at: index, id: id)
             ))
         }
         self.items = items

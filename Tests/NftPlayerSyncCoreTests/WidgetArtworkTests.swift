@@ -213,9 +213,9 @@ final class WidgetArtworkTests: XCTestCase {
     }
 
     func testCompactPayloadRetainsIDsWhenTemplateUsesIndex() throws {
-        let payload = try JSONDecoder().decode(WidgetTokenPayload.self, from: Data("""
+        let payload = try JSONDecoder().decode(CompactTokenManifest.self, from: Data("""
             {"version":2,"count":2,"ids":["token-a","token-b"],"urlTemplate":{"value":"index1","suffix":".gif"}}
-            """.utf8))
+            """.utf8)).media
         let collection = try collection(["standardThumbsPathsAvailable": true])
         let items = (0..<payload.count).map { payload.item(at: $0) }
         XCTAssertEqual(items.map(\.id), ["token-a", "token-b"])
@@ -229,9 +229,9 @@ final class WidgetArtworkTests: XCTestCase {
     }
 
     func testCompactPayloadPreservesPaddedExplicitFilename() throws {
-        let payload = try JSONDecoder().decode(WidgetTokenPayload.self, from: Data("""
+        let payload = try JSONDecoder().decode(CompactTokenManifest.self, from: Data("""
             {"version":2,"count":1,"firstId":"1000000","urlSuffix":["0007.png"]}
-            """.utf8))
+            """.utf8)).media
         let collection = try collection(["standardThumbsPathsAvailable": true])
         XCTAssertEqual(payload.count, 1)
         let reference = try XCTUnwrap(payload.item(at: 0).staticImageReference(collection: collection))
@@ -249,7 +249,7 @@ final class WidgetArtworkTests: XCTestCase {
             (#"{"version":2,"count":2,"ids":["mint-b","mint-a"],"urlSuffix":[null,null]}"#, ["mint-b", "mint-a"]),
         ]
         for (json, ids) in cases {
-            let payload = try JSONDecoder().decode(WidgetTokenPayload.self, from: Data(json.utf8))
+            let payload = try JSONDecoder().decode(CompactTokenManifest.self, from: Data(json.utf8)).media
             let items = (0..<payload.count).map { payload.item(at: $0) }
             let references = items.compactMap { $0.staticImageReference(collection: collection) }
             XCTAssertEqual(items.map(\.sourceIndex), [0, 1])
@@ -268,10 +268,10 @@ final class WidgetArtworkTests: XCTestCase {
             "script": ["kind": "js"],
             "standardThumbsPathsAvailable": true,
         ])
-        let payload = try JSONDecoder().decode(WidgetTokenPayload.self, from: Data("""
+        let payload = try JSONDecoder().decode(CompactTokenManifest.self, from: Data("""
             {"version":2,"count":3,"ids":["explicit","invalid","generated"],
             "urlSuffix":["https://cdn.lil.org/artwork/0007.png","file:///0008.png",null]}
-            """.utf8))
+            """.utf8)).media
         XCTAssertNil(payload.item(at: 1).staticImageReference(collection: collection))
         let references = (0..<payload.count).compactMap {
             payload.item(at: $0).staticImageReference(collection: collection)

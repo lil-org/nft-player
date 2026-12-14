@@ -107,8 +107,9 @@ struct TvPlayerView: View {
 
     private func navigateBack() {
         DispatchQueue.main.async { @MainActor in
-            preferredPrefetchDirection = .backward
-            playerModel.goBack()
+            if playerModel.goBack() {
+                preferredPrefetchDirection = .backward
+            }
         }
     }
 
@@ -119,8 +120,9 @@ struct TvPlayerView: View {
                 return
             }
 
-            preferredPrefetchDirection = .forward
-            playerModel.goForward()
+            if playerModel.goForward() {
+                preferredPrefetchDirection = .forward
+            }
         }
     }
 

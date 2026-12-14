@@ -14,7 +14,7 @@ nonisolated enum RawHtmlGenerator {
 
     static func requiredDependencies(for script: Script) -> [PersistentArtworkDependency] {
         guard !script.kind.isNativeRenderer else { return [] }
-        var kinds = (script.additionalLibraries ?? []).filter { $0 != script.kind && $0 != .three167 && $0 != .twemoji }
+        var kinds = additionalLibraries(for: script)
         if script.kind == .html, script.value.range(of: embeddedP5Pattern, options: .regularExpression) != nil {
             kinds.append(.p5js140)
         } else if script.kind != .twemoji {
@@ -30,424 +30,232 @@ nonisolated enum RawHtmlGenerator {
         return dependencies
     }
 
+    private static let viewport = #"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"/>"#
+    private static let charset = #"<meta charset="utf-8">"#
+    private static let canvas = "<canvas></canvas>"
+
+    private static func additionalLibraries(for script: Script) -> [Script.Kind] {
+        (script.additionalLibraries ?? []).filter { $0 != script.kind && $0 != .three167 && $0 != .twemoji }
+    }
+
     static func createHtml(
         script: Script,
         token: CollectionTokens.Item,
         forceLibScript: String? = nil,
         libraryScriptProvider: ((Script.Kind) -> String?)? = nil
     ) -> String {
-        guard !script.kind.isNativeRenderer else { return "" }
-        guard let hash = token.hash else { return "" }
+        guard !script.kind.isNativeRenderer, let hash = token.hash else { return "" }
 
-        let id = token.id
-        let libraryScript: (Script.Kind) -> String = { kind in
-            kind == .twemoji ? "" : libraryScriptProvider?(kind) ?? Self.libScript(kind)
+        func librarySource(_ kind: Script.Kind) -> String {
+            kind == .twemoji ? "" : libraryScriptProvider?(kind) ?? libScript(kind)
         }
-        let libScript = forceLibScript ?? libraryScript(script.kind)
-        let viewport =
-            """
-            <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"/>
-            """
+        let source = forceLibScript ?? librarySource(script.kind)
+        let library = scriptTag(source)
+        let data = scriptTag(tokenData(script: script, token: token, hash: hash))
+        let tuning = script.nftPlayerDisplayTuning.map { "\n\(scriptTag($0))\n" } ?? ""
+        let extraLibraries = additionalLibraries(for: script).map { scriptTag(librarySource($0)) }.joined(separator: "\n")
+        let prelude = startupScripts(script: script, tokenId: token.id) + extraLibraries
+        let initialCanvas = script.requiresInitialCanvas == false ? "" : canvas
+        var artist: String { artistScripts(script) + tuning }
 
-        let tuning = {
-            if let nftPlayerDisplayTuning = script.nftPlayerDisplayTuning {
-                return "\n<script>\(nftPlayerDisplayTuning)</script>\n"
-            } else {
-                return ""
-            }
-        }()
-        
-        let tokenData: String
-        if script.usesArtBlocksRenderer {
-            tokenData = artBlocksTokenData(script: script, token: token, hash: hash)
-        } else if script.address == "0x059edd72cd353df5106d2b9cc5ab83a52287ac3a" {
-            tokenData =
-                """
-                let tokenData = {"tokenId": "\(id)", "hashes": ["\(hash)"]}
-                """
-        } else {
-            tokenData =
-                """
-                let tokenData = {"tokenId": "\(id)", "hash": "\(hash)"}
-                """
-        }
-        
         let html: String
         switch script.kind {
         case .html:
             var document = script.value
-            if let libraryTag = document.range(
-                of: embeddedP5Pattern,
-                options: .regularExpression
-            ) {
-                document.replaceSubrange(
-                    libraryTag,
-                    with: "<script>\(escapedInlineLibrary(libraryScript(.p5js140)))</script>"
-                )
+            if let libraryTag = document.range(of: embeddedP5Pattern, options: .regularExpression) {
+                document.replaceSubrange(libraryTag, with: scriptTag(escapedInlineLibrary(librarySource(.p5js140))))
             }
-            html = insertingInHead(
-                """
-                \(viewport)
-                <style>html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; } canvas { display: block; position: absolute; inset: 0; margin: auto; max-width: 100vw; max-height: 100vh; object-fit: contain; }</style>
-                <script>\(tokenData)</script>\(tuning)
-                """,
-                into: document
-            )
+            let head = [prelude, viewport, embeddedCanvasStyle, data + tuning].filter { !$0.isEmpty }
+            html = insertingInHead(head.joined(separator: "\n"), into: document)
         case .svg:
-            html =
-            """
-            <html>
-            <head>
-              \(viewport)
-              <meta charset="utf-8">
-              <style type="text/css">
-                body {
-                  min-height: 100%;
-                  margin: 0;
-                  padding: 0;
-                }
-                svg {
-                  padding: 0;
-                  margin: auto;
-                  display: block;
-                  position: absolute;
-                  top: 0;
-                  bottom: 0;
-                  left: 0;
-                  right: 0;
-                }
-              </style>
-            </head>
-            <body></body>
-            <script>\(tokenData)</script>
-            <script>\(script.value)</script>\(tuning)
-            </html>
-            """
+            html = page(prelude, head: [charset, svgStyle], body: [], afterBody: [data, artist])
         case .js:
-            html =
-            """
-            <html>
-            <head>
-              \(viewport)
-              <meta charset="utf-8">
-              <script>\(tokenData)</script>
-              <style type="text/css">
-                body {
-                  margin: 0;
-                  padding: 0;
-                }
-                canvas {
-                  padding: 0;
-                  margin: auto;
-                  display: block;
-                  position: absolute;
-                  top: 0;
-                  bottom: 0;
-                  left: 0;
-                  right: 0;
-                }
-              </style>
-            </head>
-            <body>
-              \(script.requiresInitialCanvas == false ? "" : "<canvas></canvas>")
-              <script>\(script.value)</script>\(tuning)
-            </body>
-            </html>
-            """
+            html = page(prelude, head: [charset, data, canvasStyle], body: [initialCanvas, artist])
         case .processingjs146:
-            html =
-            """
-            <html>
-            <head>
-              \(viewport)
-              <meta charset="utf-8">
-              <script>\(libScript)</script>
-              <script>\(tokenData)</script>
-              <style>
-                html { height: 100%; }
-                body { min-height: 100%; margin: 0; padding: 0; }
-                canvas { display: block; margin: auto; padding: 0; position: absolute; inset: 0; }
-              </style>
-            </head>
-            <body>
-              <script type="application/processing">\(script.value)</script>
-              <canvas></canvas>\(tuning)
-            </body>
-            </html>
-            """
+            html = page(
+                prelude, head: [charset, library, data, processingStyle],
+                body: [artistScripts(script, type: "application/processing"), canvas + tuning]
+            )
         case .p5js100, .p5js190, .p5js140, .p5js11111, .p5js160:
-            html =
-            """
-            <html>
-            <head>
-              \(viewport)
-              <meta charset="utf-8">
-              <script>\(libScript)</script>
-              <script>\(tokenData)</script>
-              <script>\(script.value)</script>\(tuning)
-              <style type="text/css">
-                html {
-                  height: 100%;
-                }
-                body {
-                  min-height: 100%;
-                  margin: 0;
-                  padding: 0;
-                }
-                canvas {
-                  padding: 0;
-                  margin: auto;
-                  display: block;
-                  position: absolute;
-                  top: 0;
-                  bottom: 0;
-                  left: 0;
-                  right: 0;
-                }
-              </style>
-            </head>
-            </html>
-            """
-        case .paper:
-            html =
-            """
-            <html>
-            <head>
-                \(viewport)
-                <meta charset="utf-8"/>
-                <script>\(libScript)</script>
-                <script>\(tokenData)</script>
-                <script>\(script.value)</script>\(tuning)
-                    <style type="text/css">
-                    html {
-                        height: 100%;
-                    }
-
-                    body {
-                        min-height: 100%;
-                        margin: 0;
-                        padding: 0;
-                    }
-
-                    canvas {
-                        padding: 0;
-                        margin: auto;
-                        display: block;
-                        position: absolute;
-                        top: 0;
-                        bottom: 0;
-                        left: 0;
-                        right: 0;
-                    }
-                    </style>
-                </head>
-                </html>
-            """
+            html = page(prelude, head: [charset, library, data, artist, p5Style])
+        case .paper, .twemoji:
+            let setup = script.kind == .twemoji ? scriptTag("window.twemoji = undefined;") : library
+            html = headOnlyPage(prelude, scripts: [setup, data, artist], isPaper: script.kind == .paper)
         case .three, .three160, .three155:
-            html =
-            """
-            <html>
-              <head>
-                \(viewport)
-                <script>\(libScript)</script>
-                <meta charset="utf-8">
-                <style type="text/css">
-                  body {
-                    margin: 0;
-                    padding: 0;
-                  }
-                  canvas {
-                    padding: 0;
-                    margin: auto;
-                    display: block;
-                    position: absolute;
-                    top: 0;
-                    bottom: 0;
-                    left: 0;
-                    right: 0;
-                  }
-                </style>
-              </head>
-              <body></body>
-              <script>\(tokenData)</script>
-              <script>\(script.value)</script>\(tuning)
-            </html>
-            """
+            html = page(
+                prelude, head: [library, charset, nestedCanvasStyle],
+                body: [], afterBody: [data, artist], indent: "  "
+            )
         case .three167:
-            html =
-            """
-            <html>
-            <head>
-              \(viewport)
-              <meta charset="utf-8">
-              <script>\(tokenData)</script>
-              \(moduleImportMap(script: script, threeLibrary: libScript))
-              <style>html, body { margin: 0; padding: 0; min-height: 100%; } canvas { display: block; margin: auto; padding: 0; position: absolute; inset: 0; }</style>
-            </head>
-            <body>
-              <script\(script.isModule == true ? " type=\"module\"" : "")>\(script.value)</script>\(tuning)
-            </body>
-            </html>
-            """
+            let imports = moduleImportMap(script: script, threeLibrary: source)
+            let module = artistScripts(script, type: script.isModule == true ? "module" : nil)
+            html = page(prelude, head: [charset, data, imports, moduleStyle], body: [module + tuning])
         case .babylon500:
-            html =
-            """
-            <html>
-            <head>
-              \(viewport)
-              <meta charset="utf-8">
-              <script>\(libScript)</script>
-              <script>\(tokenData)</script>
-              <style>html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; } #babylon-canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }</style>
-            </head>
-            <body>
-              \(script.requiresInitialCanvas == false ? "" : "<canvas id=\"babylon-canvas\"></canvas>")
-              <script>\(script.value)</script>\(tuning)
-            </body>
-            </html>
-            """
-        case .twemoji:
-            html =
-            """
-            <html>
-            <head>
-                \(viewport)
-                <meta charset="utf-8"/>
-                <script>window.twemoji = undefined;</script>
-                <script>\(tokenData)</script>
-                <script>\(script.value)</script>\(tuning)
-                <style type="text/css">
-                    html {
-                        height: 100%;
-                    }
-
-                    body {
-                        min-height: 100%;
-                        margin: 0;
-                        padding: 0;
-                    }
-
-                    canvas {
-                        padding: 0;
-                        margin: auto;
-                        display: block;
-                        position: absolute;
-                        top: 0;
-                        bottom: 0;
-                        left: 0;
-                        right: 0;
-                    }
-                    </style>
-                </head>
-                </html>
-            """
+            let babylonCanvas = script.requiresInitialCanvas == false ? "" : #"<canvas id="babylon-canvas"></canvas>"#
+            html = page(prelude, head: [charset, library, data, babylonStyle], body: [babylonCanvas, artist])
         case .regl:
-            html =
-            """
-            <html>
-              <head>
-                \(viewport)
-                <script>\(libScript)</script>
-                <script>\(tokenData)</script>
-                <meta charset="utf-8">
-                <style type="text/css">
-                  body {
-                    margin: 0;
-                    padding: 0;
-                  }
-                  canvas {
-                    padding: 0;
-                    margin: auto;
-                    display: block;
-                    position: absolute;
-                    top: 0;
-                    bottom: 0;
-                    left: 0;
-                    right: 0;
-                  }
-                </style>
-              </head>
-              <body>
-                <script>\(script.value)</script>\(tuning)
-              </body>
-            </html>
-            """
+            html = page(prelude, head: [library, data, charset, nestedCanvasStyle], body: [artist], indent: "  ")
         case .tone, .tone1504:
-            html =
-            """
-            <html>
-              <head>
-                \(viewport)
-                <script>\(libScript)</script>
-                <meta charset="utf-8">
-                <style type="text/css">
-                  body {
-                    margin: 0;
-                    padding: 0;
-                  }
-                  canvas {
-                    padding: 0;
-                    margin: auto;
-                    display: block;
-                    position: absolute;
-                    top: 0;
-                    bottom: 0;
-                    left: 0;
-                    right: 0;
-                  }
-                </style>
-              </head>
-              <body>
-                \(script.requiresInitialCanvas == false ? "" : "<canvas></canvas>")
-              </body>
-              <script>\(tokenData)</script>
-              <script>\(script.value)</script>\(tuning)
-            </html>
-            """
+            html = page(
+                prelude, head: [library, charset, nestedCanvasStyle],
+                body: [initialCanvas], afterBody: [data, artist], indent: "  "
+            )
         case .ort1140, .seedrandom305, .p5svg, .ponchoDrifellaNative, .cardNft2Native:
-            html = ""
+            html = prelude.isEmpty ? "" : prelude + "\n"
         }
-        var resolvedHTML = html
-        let beforeArtist = [
+        return ArtworkAssetPolicy.protectHTML(html)
+    }
+
+    private static func scriptTag(_ source: String, type: String? = nil) -> String {
+        let attribute = type.map { " type=\"\($0)\"" } ?? ""
+        return "<script\(attribute)>\(source)</script>"
+    }
+
+    private static func artistScripts(_ script: Script, type: String? = nil) -> String {
+        func hooks(_ sources: [String]) -> String {
+            let source = sources.filter { !$0.isEmpty }.joined(separator: "\n")
+            return source.isEmpty ? "" : scriptTag(source)
+        }
+        let before = hooks([
             ArtBlocksRenderingResolutionOverrides.beforeArtist(script),
             persistentHypertypeDependency(script),
             ArtBlocksRenderingStartupProfiles.beforeArtist(script)
-        ].filter { !$0.isEmpty }.joined(separator: "\n")
-        let afterArtist = [ArtBlocksRenderingResolutionOverrides.afterArtist(script),
-                           ArtBlocksRenderingStartupProfiles.afterArtist(script)]
-            .filter { !$0.isEmpty }.joined(separator: "\n")
-        if !beforeArtist.isEmpty || !afterArtist.isEmpty {
-            let artistType = script.kind == .processingjs146 ? " type=\"application/processing\"" : ""
-            let artistTag = "<script\(artistType)>\(script.value)</script>"
-            let before = beforeArtist.isEmpty ? "" : "<script>\(beforeArtist)</script>"
-            let after = afterArtist.isEmpty ? "" : "<script>\(afterArtist)</script>"
-            resolvedHTML = resolvedHTML.replacingOccurrences(of: artistTag, with: before + artistTag + after)
-        }
-        let additionalLibraries = (script.additionalLibraries ?? [])
-            .filter { $0 != script.kind && $0 != .three167 && $0 != .twemoji }
-            .map { "<script>\(libraryScript($0))</script>" }
-            .joined(separator: "\n")
-        let startupProfile = ArtBlocksRenderingStartupProfiles.startupProfile(script)
-        let bootstrap = script.usesArtBlocksRenderer
-            ? artworkErrorBootstrap(
-                collectionId: script.id,
-                tokenId: token.id,
-                measuresProcessingSampling: ArtBlocksRenderingResolutionOverrides.usesProcessingRetinaCanvas(script),
-                frameDrivenPresentation: startupProfile != nil
-            )
-            : ""
-        let startup = startupProfile.map { profile in
-            var fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as! [String: Any]
-            fields["collectionId"] = script.id
-            fields["tokenId"] = token.id
-            let data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
-            return "<meta name=\"artblocks-review-startup\" content=\"\(data.base64EncodedString())\">" + artworkPresentationBootstrap
-        } ?? ""
-        if !additionalLibraries.isEmpty || !bootstrap.isEmpty || !startup.isEmpty {
-            resolvedHTML = insertingInHead(bootstrap + startup + additionalLibraries, into: resolvedHTML)
-        }
-        return ArtworkAssetPolicy.protectHTML(resolvedHTML)
+        ])
+        let after = hooks([
+            ArtBlocksRenderingResolutionOverrides.afterArtist(script),
+            ArtBlocksRenderingStartupProfiles.afterArtist(script)
+        ])
+        return before + scriptTag(script.value, type: type) + after
     }
+
+    private static func startupScripts(script: Script, tokenId: String) -> String {
+        guard script.usesArtBlocksRenderer else { return "" }
+        let profile = ArtBlocksRenderingStartupProfiles.startupProfile(script)
+        let bootstrap = artworkErrorBootstrap(
+            collectionId: script.id,
+            tokenId: tokenId,
+            measuresProcessingSampling: ArtBlocksRenderingResolutionOverrides.usesProcessingRetinaCanvas(script),
+            frameDrivenPresentation: profile != nil
+        )
+        guard let profile else { return bootstrap }
+        var fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as! [String: Any]
+        fields["collectionId"] = script.id
+        fields["tokenId"] = tokenId
+        let data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
+        let metadata = "<meta name=\"artblocks-review-startup\" content=\"\(data.base64EncodedString())\">"
+        return bootstrap + metadata + artworkPresentationBootstrap
+    }
+
+    private static func tokenData(script: Script, token: CollectionTokens.Item, hash: String) -> String {
+        if script.usesArtBlocksRenderer {
+            return artBlocksTokenData(script: script, token: token, hash: hash)
+        }
+        if script.address == "0x059edd72cd353df5106d2b9cc5ab83a52287ac3a" {
+            return #"let tokenData = {"tokenId": "\#(token.id)", "hashes": ["\#(hash)"]}"#
+        }
+        return #"let tokenData = {"tokenId": "\#(token.id)", "hash": "\#(hash)"}"#
+    }
+
+    private static func page(
+        _ prelude: String,
+        head: [String],
+        body: [String]? = nil,
+        afterBody: [String] = [],
+        indent: String = ""
+    ) -> String {
+        let childIndent = indent + "  "
+        var lines = ["<html>", indent + "<head>"]
+        if !prelude.isEmpty { lines.append(prelude) }
+        lines.append(childIndent + viewport)
+        lines += head.map { childIndent + $0 }
+        lines.append(indent + "</head>")
+        if let body {
+            if body.isEmpty {
+                lines.append(indent + "<body></body>")
+            } else {
+                lines.append(indent + "<body>")
+                lines += body.map { childIndent + $0 }
+                lines.append(indent + "</body>")
+            }
+        }
+        lines += afterBody.map { indent + $0 }
+        lines.append("</html>")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func headOnlyPage(_ prelude: String, scripts: [String], isPaper: Bool) -> String {
+        """
+        <html>
+        <head>\(prelude.isEmpty ? "" : "\n" + prelude)
+            \(viewport)
+            <meta charset="utf-8"/>
+            \(scripts.joined(separator: "\n    "))
+            \(isPaper ? "    " : "")<style type="text/css">
+                html {
+                    height: 100%;
+                }
+
+                body {
+                    min-height: 100%;
+                    margin: 0;
+                    padding: 0;
+                }
+
+                canvas {
+                    padding: 0;
+                    margin: auto;
+                    display: block;
+                    position: absolute;
+                    top: 0;
+                    bottom: 0;
+                    left: 0;
+                    right: 0;
+                }
+                </style>
+            </head>
+            </html>
+        """
+    }
+
+    private static let svgStyle = centeredStyle(element: "svg")
+    private static let canvasStyle = centeredStyle(element: "canvas")
+    private static let p5Style = centeredStyle(element: "canvas", fullHeight: true)
+    private static let nestedCanvasStyle = canvasStyle.split(separator: "\n").joined(separator: "\n  ")
+
+    private static func centeredStyle(element: String, fullHeight: Bool = false) -> String {
+        var lines = [#"<style type="text/css">"#]
+        if fullHeight { lines += ["  html {", "    height: 100%;", "  }"] }
+        lines.append("  body {")
+        if fullHeight || element == "svg" { lines.append("    min-height: 100%;") }
+        lines += [
+            "    margin: 0;", "    padding: 0;", "  }",
+            "  \(element) {",
+            "    padding: 0;", "    margin: auto;", "    display: block;", "    position: absolute;",
+            "    top: 0;", "    bottom: 0;", "    left: 0;", "    right: 0;",
+            "  }", "</style>"
+        ]
+        return lines.joined(separator: "\n  ")
+    }
+
+    private static let processingStyle = """
+    <style>
+        html { height: 100%; }
+        body { min-height: 100%; margin: 0; padding: 0; }
+        canvas { display: block; margin: auto; padding: 0; position: absolute; inset: 0; }
+      </style>
+    """
+
+    private static let embeddedCanvasStyle = """
+    <style>html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; } canvas { display: block; position: absolute; inset: 0; margin: auto; max-width: 100vw; max-height: 100vh; object-fit: contain; }</style>
+    """
+
+    private static let moduleStyle = """
+    <style>html, body { margin: 0; padding: 0; min-height: 100%; } canvas { display: block; margin: auto; padding: 0; position: absolute; inset: 0; }</style>
+    """
+
+    private static let babylonStyle = """
+    <style>html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; } #babylon-canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }</style>
+    """
 
     private static let artworkPresentationBootstrap = """
     <script>
@@ -691,7 +499,10 @@ nonisolated enum RawHtmlGenerator {
         ], options: [.sortedKeys])
         let identity = String(decoding: identityData, as: UTF8.self)
             .replacingOccurrences(of: "<", with: "\\u003c")
-        let bootstrap = """
+        let resolutionListener = frameDrivenPresentation
+            ? "window.addEventListener(\"artBlocksPreviewInspectResolution\", inspectResolution);\n          "
+            : ""
+        return """
         <script>
         (function () {
           const identity = \(identity);
@@ -991,7 +802,7 @@ nonisolated enum RawHtmlGenerator {
             reportedResolution = signature;
             post("artBlocksPreviewResolution", window.__artBlocksPreviewResolution);
           }
-          function scheduleResolutionInspection() {
+          \(resolutionListener)function scheduleResolutionInspection() {
             inspectResolution();
             if (!pageIsHidden) resolutionTimer = setTimeout(scheduleResolutionInspection, reportedResolution ? 1000 : 250);
           }
@@ -1002,11 +813,5 @@ nonisolated enum RawHtmlGenerator {
         }());
         </script>
         """
-        guard frameDrivenPresentation else { return bootstrap }
-        return bootstrap.replacingOccurrences(
-            of: "function scheduleResolutionInspection() {",
-            with: "window.addEventListener(\"artBlocksPreviewInspectResolution\", inspectResolution);\n          function scheduleResolutionInspection() {"
-        )
     }
-    
 }

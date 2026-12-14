@@ -99,20 +99,12 @@ nonisolated private struct WidgetCollectionScript: Decodable, Hashable, Sendable
     let kind: String
 }
 
-nonisolated struct WidgetTokenPayload: Decodable {
-    private let manifest: CompactTokenManifest
-
-    init(from decoder: Decoder) throws {
-        manifest = try CompactTokenManifest(from: decoder)
-    }
-
-    var count: Int { manifest.count }
-
+nonisolated extension CompactTokenManifest.Media {
     func item(at index: Int) -> WidgetTokenItem {
-        let id = manifest.id(at: index)
+        let id = id(at: index)
         return WidgetTokenItem(
             id: id,
-            urlSuffix: manifest.urlSuffix(at: index, id: id),
+            urlSuffix: urlSuffix(at: index, id: id),
             sourceIndex: index
         )
     }

@@ -79,7 +79,21 @@ private actor TokenManifestTransportProbe {
 @MainActor
 final class PersistentCollectionTokenCacheTests: XCTestCase {
     private let fidenza = PersistentCollectionTokenCache.Resource(name: "fidenza", expectedCount: 2)
-    private let manifest = Data(#"{"version":2,"count":2,"firstId":"100","name":["First",null],"hash":["0xabc",null],"aspectRatio":[[3,4],null],"contractParameters":[{"seed":"42"},null],"urlTemplate":{"value":"id","suffix":".png"},"excludedMediaIndices":[1]}"#.utf8)
+    private let manifest = Data(#"{"version":2,"count":2,"firstId":"100","name":["First",null],"hash":["0xabc",null],"aspectRatio":[[6,8],null],"contractParameters":[{"seed":"42"},null],"urlTemplate":{"value":"id","suffix":".png"},"excludedMediaIndices":[1]}"#.utf8)
+
+    private func assertManifest(_ manifest: CompactTokenManifest?, file: StaticString = #filePath, line: UInt = #line) {
+        guard let manifest else { return XCTFail("Missing manifest", file: file, line: line) }
+        let media = manifest.media
+        let ids = (0..<media.count).map { media.id(at: $0) }
+        let suffixes = ids.enumerated().map { media.urlSuffix(at: $0.offset, id: $0.element) }
+        XCTAssertEqual(ids, ["100", "101"], file: file, line: line)
+        XCTAssertEqual(suffixes, ["100.png", "101.png"], file: file, line: line)
+        XCTAssertEqual(manifest.names, ["First", nil], file: file, line: line)
+        XCTAssertEqual(manifest.hashes, ["0xabc", nil], file: file, line: line)
+        XCTAssertEqual(manifest.aspectRatios, [AspectRatio(width: 3, height: 4), nil], file: file, line: line)
+        XCTAssertEqual(manifest.contractParameters, [["seed": "42"], nil], file: file, line: line)
+        XCTAssertEqual(manifest.excludedMediaIndices, [1], file: file, line: line)
+    }
 
     private func directory() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("CollectionTokensTests-\(UUID().uuidString)")
@@ -93,8 +107,8 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let probe = TokenManifestTransportProbe(bytes: manifest)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
         let resource = PersistentCollectionTokenCache.Resource(name: "chromie_squiggle", expectedCount: 2)
-        let loaded = try await cache.data(for: resource)
-        XCTAssertEqual(loaded, manifest)
+        let loaded = try await cache.manifest(for: resource)
+        assertManifest(loaded)
         let file = root.appendingPathComponent("chromie_squiggle.json")
         XCTAssertEqual(try Data(contentsOf: file), manifest)
         for url in [root, file] {
@@ -106,10 +120,10 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: file.path)
         let offline = TokenManifestTransportProbe(bytes: Data(), offline: true)
         let recreated = PersistentCollectionTokenCache(rootURL: root, transport: { try await offline.fetch($0) })
-        let reloaded = try await recreated.data(for: resource)
-        let cached = try await recreated.cachedData(for: resource)
-        XCTAssertEqual(reloaded, manifest)
-        XCTAssertEqual(cached, manifest)
+        let reloaded = try await recreated.manifest(for: resource)
+        let cached = try await recreated.cachedManifest(for: resource)
+        assertManifest(reloaded)
+        assertManifest(cached)
         let calls = await offline.calls
         XCTAssertEqual(calls, 0)
         XCTAssertEqual(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, oldDate)
@@ -121,21 +135,21 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
         let stopped = expectation(description: "Canceled reader stops before download finishes")
         let canceled = Task {
-            do { _ = try await cache.data(for: fidenza); XCTFail("Canceled reader should stop") }
+            do { _ = try await cache.manifest(for: fidenza); XCTFail("Canceled reader should stop") }
             catch is CancellationError { stopped.fulfill() }
             catch { XCTFail("Unexpected error: \(error)") }
         }
         await probe.waitUntilCalled()
-        let readers = (0..<20).map { _ in Task { try await cache.data(for: fidenza) } }
-        let whileDownloading = try await cache.cachedData(for: fidenza)
+        let readers = (0..<20).map { _ in Task { try await cache.manifest(for: fidenza) } }
+        let whileDownloading = try await cache.cachedManifest(for: fidenza)
         XCTAssertNil(whileDownloading)
         canceled.cancel()
         await fulfillment(of: [stopped], timeout: 2)
         await probe.release()
         await canceled.value
         for reader in readers {
-            let data = try await reader.value
-            XCTAssertEqual(data, manifest)
+            let loaded = try await reader.value
+            assertManifest(loaded)
         }
         let calls = await probe.calls
         XCTAssertEqual(calls, 1)
@@ -147,17 +161,17 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let probe = TokenManifestTransportProbe(bytes: manifest, held: true)
         let first = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
         let second = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
-        let firstReader = Task { try await first.data(for: fidenza) }
+        let firstReader = Task { try await first.manifest(for: fidenza) }
         await probe.waitUntilCalled()
-        let secondReader = Task { try await second.data(for: fidenza) }
+        let secondReader = Task { try await second.manifest(for: fidenza) }
         try await Task.sleep(for: .milliseconds(100))
         let beforeRelease = await probe.calls
         XCTAssertEqual(beforeRelease, 1)
         await probe.release()
-        let firstData = try await firstReader.value
-        let secondData = try await secondReader.value
-        XCTAssertEqual(firstData, manifest)
-        XCTAssertEqual(secondData, manifest)
+        let firstManifest = try await firstReader.value
+        let secondManifest = try await secondReader.value
+        assertManifest(firstManifest)
+        assertManifest(secondManifest)
         let calls = await probe.calls
         XCTAssertEqual(calls, 1)
     }
@@ -172,7 +186,7 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             try await Task.sleep(for: .seconds(60))
             return (Data(), 200)
         }
-        let reader = Task { try await cache.data(for: fidenza) }
+        let reader = Task { try await cache.manifest(for: fidenza) }
         await fulfillment(of: [started], timeout: 2)
         await activity.expire()
         await fulfillment(of: [finished], timeout: 2)
@@ -187,8 +201,8 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         XCTAssertEqual(flock(descriptor, LOCK_UN), 0)
         let bytes = manifest
         let independent = PersistentCollectionTokenCache(rootURL: root) { _ in (bytes, 200) }
-        let retried = try await independent.data(for: fidenza)
-        XCTAssertEqual(retried, bytes)
+        let retried = try await independent.manifest(for: fidenza)
+        assertManifest(retried)
     }
 
     func testDeniedActivityDoesNotAcquireLockOrDownload() async throws {
@@ -200,7 +214,7 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             XCTFail("Denied background activity must not start a download")
             return (Data(), 200)
         }
-        do { _ = try await cache.data(for: fidenza); XCTFail("Denied activity should fail") }
+        do { _ = try await cache.manifest(for: fidenza); XCTFail("Denied activity should fail") }
         catch is CancellationError {}
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
@@ -215,7 +229,7 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             try await Task.sleep(for: .seconds(60))
             return (Data(), 200)
         }
-        let reader = Task { try await cache.data(for: fidenza) }
+        let reader = Task { try await cache.manifest(for: fidenza) }
         await fulfillment(of: [started], timeout: 2)
         reader.cancel()
         do { _ = try await reader.value; XCTFail("Cancelled reader should fail") }
@@ -230,19 +244,19 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let activity = TokenCacheActivityProbe { finished.fulfill() }
         let bytes = manifest
         let cache = PersistentCollectionTokenCache(rootURL: root, activity: .init(perform: activity.begin)) { _ in (bytes, 200) }
-        let data = try await cache.data(for: fidenza)
+        let loaded = try await cache.manifest(for: fidenza)
         await fulfillment(of: [finished], timeout: 2)
-        XCTAssertEqual(data, manifest)
+        assertManifest(loaded)
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("fidenza.json")), manifest)
-        let cached = try await cache.data(for: fidenza)
-        XCTAssertEqual(cached, manifest)
+        let cached = try await cache.manifest(for: fidenza)
+        assertManifest(cached)
     }
 
     func testCancelingFinalReaderReleasesLockWithoutPublishing() async throws {
         let root = try directory()
         let probe = TokenManifestTransportProbe(bytes: manifest, held: true)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
-        let reader = Task { try await cache.data(for: fidenza) }
+        let reader = Task { try await cache.manifest(for: fidenza) }
         await probe.waitUntilCalled()
         reader.cancel()
         do { _ = try await reader.value; XCTFail("Canceled reader should stop") }
@@ -254,14 +268,14 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             transport: { try await offline.fetch($0) },
             lockTimeout: .seconds(2)
         )
-        do { _ = try await independent.data(for: fidenza); XCTFail("Canceled download should not publish") }
+        do { _ = try await independent.manifest(for: fidenza); XCTFail("Canceled download should not publish") }
         catch TokenManifestTransportProbe.Failure.offline {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("fidenza.json").path))
         let calls = await offline.calls
         XCTAssertEqual(calls, 1)
         await offline.replace(bytes: manifest)
-        let retried = try await independent.data(for: fidenza)
-        XCTAssertEqual(retried, manifest)
+        let retried = try await independent.manifest(for: fidenza)
+        assertManifest(retried)
     }
 
     func testContendedLockTimesOutWithoutDownloadingAndCanRetry() async throws {
@@ -278,13 +292,13 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             transport: { try await probe.fetch($0) },
             lockTimeout: .milliseconds(25)
         )
-        do { _ = try await cache.data(for: fidenza); XCTFail("Held lock should time out") }
+        do { _ = try await cache.manifest(for: fidenza); XCTFail("Held lock should time out") }
         catch let failure as PersistentCollectionTokenCache.Failure { XCTAssertEqual(failure, .lockTimeout) }
         let blockedCalls = await probe.calls
         XCTAssertEqual(blockedCalls, 0)
         XCTAssertEqual(flock(descriptor, LOCK_UN), 0)
-        let data = try await cache.data(for: fidenza)
-        XCTAssertEqual(data, manifest)
+        let loaded = try await cache.manifest(for: fidenza)
+        assertManifest(loaded)
         let calls = await probe.calls
         XCTAssertEqual(calls, 1)
         let finalInode = try FileManager.default.attributesOfItem(atPath: lockURL.path)[.systemFileNumber] as? NSNumber
@@ -295,19 +309,19 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let root = try directory()
         let probe = TokenManifestTransportProbe(bytes: manifest, offline: true)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
-        let missing = try await cache.cachedData(for: fidenza)
+        let missing = try await cache.cachedManifest(for: fidenza)
         XCTAssertNil(missing)
         let initialCalls = await probe.calls
         XCTAssertEqual(initialCalls, 0)
         let file = root.appendingPathComponent("fidenza.json")
         try Data("broken".utf8).write(to: file)
-        let corrupt = try await cache.cachedData(for: fidenza)
+        let corrupt = try await cache.cachedManifest(for: fidenza)
         XCTAssertNil(corrupt)
-        do { _ = try await cache.data(for: fidenza); XCTFail("Offline miss should fail") }
+        do { _ = try await cache.manifest(for: fidenza); XCTFail("Offline miss should fail") }
         catch TokenManifestTransportProbe.Failure.offline {}
         await probe.replace(bytes: manifest)
-        let repaired = try await cache.data(for: fidenza)
-        XCTAssertEqual(repaired, manifest)
+        let repaired = try await cache.manifest(for: fidenza)
+        assertManifest(repaired)
         XCTAssertEqual(try Data(contentsOf: file), manifest)
         let calls = await probe.calls
         XCTAssertEqual(calls, 2)
@@ -320,13 +334,29 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let probe = TokenManifestTransportProbe(bytes: manifest)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
 
-        let cached = try await cache.cachedData(for: fidenza)
+        let cached = try await cache.cachedManifest(for: fidenza)
         XCTAssertNil(cached)
-        let repaired = try await cache.data(for: fidenza)
-        XCTAssertEqual(repaired, manifest)
+        let repaired = try await cache.manifest(for: fidenza)
+        assertManifest(repaired)
         XCTAssertEqual(try Data(contentsOf: file), manifest)
         let calls = await probe.calls
         XCTAssertEqual(calls, 1)
+    }
+
+    func testCorruptMetadataInvalidatesOtherwiseUsableMediaOnDisk() async throws {
+        let root = try directory()
+        let file = root.appendingPathComponent("fidenza.json")
+        let corrupt = Data(#"{"version":2,"count":2,"ids":["a","b"],"urlSuffix":["a.png","b.png"],"aspectRatio":[null,[3,0]]}"#.utf8)
+        try corrupt.write(to: file)
+        let probe = TokenManifestTransportProbe(bytes: manifest)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let cached = try await cache.cachedManifest(for: fidenza)
+        XCTAssertNil(cached)
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
+
+        let repaired = try await cache.manifest(for: fidenza)
+        assertManifest(repaired)
+        XCTAssertEqual(try Data(contentsOf: file), manifest)
     }
 
     func testHTTPAndSchemaFailuresAreNeverPublishedAndRemainRetryable() async throws {
@@ -335,6 +365,8 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             #"{"version":2,"count":3,"firstId":"0"}"#,
             #"{"version":1,"count":2,"firstId":"0"}"#,
             #"{"version":2,"count":2,"ids":["0"]}"#,
+            #"{"version":2,"count":2,"firstId":"0","name":null}"#,
+            #"{"version":2,"count":2,"firstId":"0","name":[null]}"#,
             #"{"version":2,"count":2,"firstId":"0","name":[4,null]}"#,
             #"{"version":2,"count":2,"firstId":"0","hash":[false,null]}"#,
             #"{"version":2,"count":2,"firstId":"0","urlSuffix":[4,null]}"#,
@@ -349,12 +381,12 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             let root = try directory()
             let probe = TokenManifestTransportProbe(bytes: bytes, statusCode: status)
             let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
-            do { _ = try await cache.data(for: fidenza); XCTFail("Invalid payload should fail") }
+            do { _ = try await cache.manifest(for: fidenza); XCTFail("Invalid payload should fail") }
             catch let failure as PersistentCollectionTokenCache.Failure { XCTAssertEqual(failure, expected) }
             XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("fidenza.json").path))
             await probe.replace(bytes: manifest)
-            let repaired = try await cache.data(for: fidenza)
-            XCTAssertEqual(repaired, manifest)
+            let repaired = try await cache.manifest(for: fidenza)
+            assertManifest(repaired)
             let calls = await probe.calls
             XCTAssertEqual(calls, 2)
         }
@@ -365,9 +397,9 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         let cache = PersistentCollectionTokenCache(rootURL: try directory(), transport: { try await probe.fetch($0) })
         for name in ["", ".", "..", "../fidenza", "a/b", "a\\b", "fidenza.json", "fidenza?x=1"] {
             let resource = PersistentCollectionTokenCache.Resource(name: name, expectedCount: 2)
-            do { _ = try await cache.data(for: resource); XCTFail("Unsafe resource name should fail") }
+            do { _ = try await cache.manifest(for: resource); XCTFail("Unsafe resource name should fail") }
             catch let failure as PersistentCollectionTokenCache.Failure { XCTAssertEqual(failure, .invalidResourceName) }
-            do { _ = try await cache.cachedData(for: resource); XCTFail("Unsafe cached resource name should fail") }
+            do { _ = try await cache.cachedManifest(for: resource); XCTFail("Unsafe cached resource name should fail") }
             catch let failure as PersistentCollectionTokenCache.Failure { XCTAssertEqual(failure, .invalidResourceName) }
         }
         let calls = await probe.calls
@@ -382,7 +414,7 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
         let probe = TokenManifestTransportProbe(bytes: manifest)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
-        do { _ = try await cache.data(for: fidenza); XCTFail("Symlink should fail") }
+        do { _ = try await cache.manifest(for: fidenza); XCTFail("Symlink should fail") }
         catch let failure as PersistentCollectionTokenCache.Failure { XCTAssertEqual(failure, .unsafeCacheFile) }
         XCTAssertEqual(try Data(contentsOf: target), manifest)
         XCTAssertEqual(try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink, true)
@@ -395,13 +427,13 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         try Data("not a directory".utf8).write(to: root)
         let probe = TokenManifestTransportProbe(bytes: manifest)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
-        do { _ = try await cache.data(for: fidenza); XCTFail("Unusable storage should fail") }
+        do { _ = try await cache.manifest(for: fidenza); XCTFail("Unusable storage should fail") }
         catch {}
         let blockedCalls = await probe.calls
         XCTAssertEqual(blockedCalls, 0)
         try FileManager.default.removeItem(at: root)
-        let repaired = try await cache.data(for: fidenza)
-        XCTAssertEqual(repaired, manifest)
+        let repaired = try await cache.manifest(for: fidenza)
+        assertManifest(repaired)
         let calls = await probe.calls
         XCTAssertEqual(calls, 1)
     }
@@ -415,7 +447,7 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         try Data("keep".utf8).write(to: unrelated)
         try Data("active".utf8).write(to: overlappingName)
         let cache = PersistentCollectionTokenCache(rootURL: root, transport: { [manifest] _ in (manifest, 200) })
-        _ = try await cache.data(for: fidenza)
+        _ = try await cache.manifest(for: fidenza)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
         XCTAssertEqual(try Data(contentsOf: unrelated), Data("keep".utf8))
         XCTAssertEqual(try Data(contentsOf: overlappingName), Data("active".utf8))
@@ -429,12 +461,12 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
             return (manifest, 200)
         })
-        do { _ = try await cache.data(for: fidenza); XCTFail("Persistence failure should fail the request") }
+        do { _ = try await cache.manifest(for: fidenza); XCTFail("Persistence failure should fail the request") }
         catch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("fidenza.json").path))
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
         let repaired = PersistentCollectionTokenCache(rootURL: root, transport: { [manifest] _ in (manifest, 200) })
-        let data = try await repaired.data(for: fidenza)
-        XCTAssertEqual(data, manifest)
+        let loaded = try await repaired.manifest(for: fidenza)
+        assertManifest(loaded)
     }
 }

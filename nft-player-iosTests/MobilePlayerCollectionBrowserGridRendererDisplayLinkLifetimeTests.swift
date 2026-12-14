@@ -329,6 +329,30 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
     }
 
 #if DEBUG
+    func testCancellingLiveImageLoadOnlySuppressesItsOwnCacheHit() async throws {
+        let descriptor = makeImageSources().thumbnailDescriptor
+        let image = makeImage()
+        let cache = DownloadableMediaCache.shared
+        cache.installDecodedImageForTesting(image, for: descriptor)
+        defer { cache.removeDecodedImageForTesting(for: descriptor) }
+
+        let imageAccess =
+            MobilePlayerCollectionBrowserGridRenderer.ImageAccess.live
+        let cancel = try XCTUnwrap(
+            imageAccess.loadImage(descriptor, variant: .full) { _ in
+                XCTFail("Cancelled load delivered an image")
+            }
+        )
+        let replacement = Box<UIImage?>(nil)
+        _ = imageAccess.loadImage(descriptor, variant: .full) { entry in
+            replacement.value = entry?.image
+        }
+        cancel()
+
+        await runOnNextMainQueueTurn()
+        XCTAssertTrue(replacement.value === image)
+    }
+
     func testExpiredTransitionFrameDoesNotCommitDirtyPhantomMask() throws {
         let fixture = try makeFixture(clock: { 2 })
         begin(fixture)

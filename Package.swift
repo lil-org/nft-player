@@ -40,6 +40,7 @@ let package = Package(
                 "Services/CardNft2AssetCache.swift",
                 "Services/NativeMetalCardAssetCache.swift",
                 "Services/NativeMetalCardRendererCore.swift",
+                "Services/PlayerMediaLoader.swift",
                 "Services/PlayerTokenPrewarmer.swift",
                 "Services/PlayerWebContentLoadCoordinator.swift",
                 "Services/PonchoDrifellaAssetCache.swift"

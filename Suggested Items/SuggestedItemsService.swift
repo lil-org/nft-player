@@ -160,13 +160,8 @@ nonisolated enum SuggestedItemsService {
     }
 #endif
 
-    @discardableResult
-    static func installTokens(_ data: Data, collectionId: String) throws -> CollectionTokens {
-        guard let item = scriptItem(collectionId: collectionId) else {
-            throw CollectionCatalog.PreparationFailure.unknownCollection
-        }
-        let tokens = try CollectionTokens(data: data)
-        return preparedTokens.withLock { cache in
+    static func installTokens(_ tokens: CollectionTokens, for item: SuggestedItem) -> CollectionTokens {
+        preparedTokens.withLock { cache in
             if let existing = cache[item.id] { return existing }
             cache[item.id] = tokens
             return tokens

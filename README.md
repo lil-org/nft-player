@@ -34,7 +34,7 @@ node scripts/hydrate-collection-test-manifests.mjs
 
 Both hydrators support an offline `--check` mode. Rendering tests use the prepared fixtures; Swift package tests generate their own.
 
-With a visionOS simulator installed, run the widget playback and media cache tests separately. The widget tests use an in-memory token manifest and isolated viewing progress.
+The visionOS suite covers widget playback, the media cache, and the media loader shared with tvOS. The widget tests use an in-memory token manifest and isolated viewing progress. Run the suite with a visionOS simulator installed.
 
 ```sh
 xcodebuild test -project nft-player.xcodeproj -scheme nft-player-vision \

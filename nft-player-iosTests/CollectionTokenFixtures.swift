@@ -224,8 +224,8 @@ extension CollectionTokenColdPreparationTests {
         let first = CollectionPreparationTransportProbe(data: bytes)
         let cache = PersistentCollectionTokenCache(transport: { try await first.fetch($0) })
         let resource = PersistentCollectionTokenCache.Resource(name: resourceName, expectedCount: 1)
-        let downloaded = try await cache.data(for: resource)
-        XCTAssertEqual(downloaded, bytes)
+        let downloaded = try await cache.manifest(for: resource)
+        XCTAssertEqual(downloaded.media.id(at: 0), "0")
         XCTAssertEqual(try Data(contentsOf: file), bytes)
         XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         let firstURLs = await first.urls
@@ -233,8 +233,8 @@ extension CollectionTokenColdPreparationTests {
 
         let offline = CollectionPreparationTransportProbe(data: Data(), offline: true)
         let recreated = PersistentCollectionTokenCache(transport: { try await offline.fetch($0) })
-        let restored = try await recreated.data(for: resource)
-        XCTAssertEqual(restored, bytes)
+        let restored = try await recreated.manifest(for: resource)
+        XCTAssertEqual(restored.media.id(at: 0), "0")
         let offlineURLs = await offline.urls
         XCTAssertTrue(offlineURLs.isEmpty)
     }

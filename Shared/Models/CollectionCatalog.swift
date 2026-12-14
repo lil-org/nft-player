@@ -859,17 +859,17 @@ nonisolated enum CollectionCatalog {
             tokens = prepared
         } else {
             let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
-            let data: Data
+            let manifest: CompactTokenManifest
             if allowsDownloads {
-                data = try await cache.data(for: resource)
+                manifest = try await cache.manifest(for: resource)
             } else {
-                guard let cached = try await cache.cachedData(for: resource) else {
+                guard let cached = try await cache.cachedManifest(for: resource) else {
                     throw PreparationFailure.notCached
                 }
-                data = cached
+                manifest = cached
             }
             try Task.checkCancellation()
-            tokens = try SuggestedItemsService.installTokens(data, collectionId: item.id)
+            tokens = SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
         }
         try Task.checkCancellation()
         prepareTokenModels(tokens, collectionId: item.id)
@@ -879,7 +879,7 @@ nonisolated enum CollectionCatalog {
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
             throw PreparationFailure.unknownCollection
         }
-        let tokens = try SuggestedItemsService.installTokens(data, collectionId: item.id)
+        let tokens = try SuggestedItemsService.installTokens(CollectionTokens(data: data), for: item)
         prepareTokenModels(tokens, collectionId: item.id)
     }
 
@@ -1619,7 +1619,20 @@ nonisolated enum DownloadableTokenHTML {
     }
 
     static func createVideoHTML(videoURL: String) -> String {
-        ArtworkAssetPolicy.protectHTML("""
+#if os(tvOS) && targetEnvironment(simulator)
+        // WebCore crashes during the native loop seek on the tvOS 27.2 simulator.
+        let loopAttribute = ""
+        let loopSetup = """
+        tokenVideo.addEventListener("ended", () => {
+            tokenVideo.load();
+            playTokenVideo();
+        });
+        """
+#else
+        let loopAttribute = " loop"
+        let loopSetup = "tokenVideo.loop = true;"
+#endif
+        return ArtworkAssetPolicy.protectHTML("""
         <!doctype html>
         <html>
         <head>
@@ -1648,12 +1661,12 @@ nonisolated enum DownloadableTokenHTML {
         </style>
         </head>
         <body>
-        <video id="\(videoElementId)" autoplay loop muted playsinline webkit-playsinline preload="auto"></video>
+        <video id="\(videoElementId)" autoplay\(loopAttribute) muted playsinline webkit-playsinline preload="auto"></video>
         <script>
         const videoURL = \(javaScriptStringLiteral(videoURL));
         const tokenVideo = document.getElementById(\(javaScriptStringLiteral(videoElementId)));
         tokenVideo.muted = true;
-        tokenVideo.loop = true;
+        \(loopSetup)
         tokenVideo.playsInline = true;
         tokenVideo.autoplay = true;
         tokenVideo.src = videoURL;

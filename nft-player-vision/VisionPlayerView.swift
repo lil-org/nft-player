@@ -2305,20 +2305,11 @@ private struct VisionPlayerMediaView: View {
         Int
     ) -> Void
 
-    @State private var staticImage: UIImage?
-    @State private var staticImageDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-    @State private var localWebContent: VisionWebContent?
-    @State private var localWebContentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-    @State private var fallbackHTMLDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-    @State private var pendingHTMLDocumentRender: VisionHTMLDocumentRenderRequest?
-    @State private var htmlDocumentRenderTask: Task<Void, Never>?
-    @State private var activeLoadTask: Task<Void, Never>?
-    @State private var activeLoadID: UUID?
-    @State private var imageLayoutTask: Task<Void, Never>?
-    @State private var imageLayoutRequest: VisionImageLayoutRequest?
+    @State private var loader = PlayerMediaLoader()
     @State private var fileAvailabilityGeneration = 0
 
     var body: some View {
+        let request = zoomRequest
         content
             .onAppear(perform: renderCurrentContent)
             .onChange(of: renderKey) { _, _ in
@@ -2335,32 +2326,33 @@ private struct VisionPlayerMediaView: View {
                     handleFileAvailabilityChange(notification)
                 }
             }
-            .onDisappear(perform: cleanup)
+            .task(id: request) {
+                await updateZoom(for: request)
+            }
+            .onDisappear {
+                loader.reset()
+                onZoomContentLayoutChange(.viewport, layoutGeneration)
+            }
     }
 
     @ViewBuilder
     private var content: some View {
         if let descriptor = media.descriptor {
-            if descriptor.isStaticImage,
-               staticImageDescriptor == descriptor,
-               let staticImage {
+            switch loader.content(for: descriptor) {
+            case let .image(staticImage):
                 Image(uiImage: staticImage)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black)
-            } else if !descriptor.isStaticImage,
-                      localWebContentDescriptor == descriptor,
-                      let localWebContent {
+            case let .web(page):
                 VisionWebView(
-                    content: localWebContent,
-                    onLocalLoadFailure: {
-                        handleLocalWebContentLoadFailure(for: descriptor)
-                    }
+                    content: localWebContent(for: descriptor, page: page),
+                    onLocalLoadFailure: { loader.webPageDidFail(page.id) }
                 )
-            } else if fallbackHTMLDescriptor == descriptor {
+            case .fallback:
                 VisionWebView(htmlString: media.fallbackHTML, allowsDependencyDownloads: allowsDependencyDownloads)
-            } else {
+            case .loading:
                 Color.black
             }
         } else {
@@ -2379,11 +2371,19 @@ private struct VisionPlayerMediaView: View {
     }
 
     private func renderCurrentContent() {
-        renderCurrentContent(shouldPrepareWindow: true)
-    }
-
-    private func renderAvailableContent() {
-        renderCurrentContent(shouldPrepareWindow: false)
+        if media.ownsWindow {
+            let cache = DownloadableMediaCache.shared
+            if let window = media.window {
+                cache.prepareWindow(window, ownerId: ownerId)
+            } else {
+                cache.clearActiveWindow(ownerId: ownerId)
+            }
+        }
+        if let descriptor = media.descriptor {
+            loader.load(descriptor, adjacentImage: media.adjacentImage)
+        } else {
+            loader.reset()
+        }
     }
 
     private func handleFileAvailabilityChange(_ notification: Notification) {
@@ -2401,463 +2401,72 @@ private struct VisionPlayerMediaView: View {
 
         if affectsCurrent {
             fileAvailabilityGeneration &+= 1
-            renderAvailableContent()
+            loader.load(descriptor, adjacentImage: media.adjacentImage)
         }
         if affectsAdjacent {
-            refreshAdjacentLocalWebContent(for: descriptor)
-        }
-    }
-
-    private func renderCurrentContent(shouldPrepareWindow: Bool) {
-        let descriptor = shouldPrepareWindow
-            ? prepareCurrentDownloadableMediaWindow()
-            : media.descriptor
-
-        guard let descriptor else {
-            cleanup()
-            return
-        }
-
-        if descriptor.isStaticImage {
-            renderStaticImage(descriptor)
-        } else {
-            renderLocalWebMedia(descriptor)
-        }
-    }
-
-    private func prepareCurrentDownloadableMediaWindow() -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard media.ownsWindow else {
-            return media.descriptor
-        }
-
-        let cache = DownloadableMediaCache.shared
-        guard let mediaWindow = media.window else {
-            cache.clearActiveWindow(ownerId: ownerId)
-            return nil
-        }
-
-        return cache.prepareWindow(mediaWindow, ownerId: ownerId)
-    }
-
-    private func renderStaticImage(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) {
-        guard staticImageDescriptor != descriptor || staticImage == nil else { return }
-
-        localWebContent = nil
-        localWebContentDescriptor = nil
-        cancelHTMLDocumentRenderIfNeeded()
-        cancelImageLayoutIfNeeded()
-
-        if staticImageDescriptor != descriptor {
-            cancelActiveLoadIfNeeded()
-            staticImage = nil
-            staticImageDescriptor = descriptor
-            updateZoomContentLayout(.viewport)
-            clearDownloadableMediaFallback()
-        }
-
-        if let cachedImage = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
-            cancelActiveLoadIfNeeded()
-            clearDownloadableMediaFallback()
-            staticImage = cachedImage
-            staticImageDescriptor = descriptor
-            updateZoomContentLayout(.intrinsicMediaSize(cachedImage.size))
-            return
-        }
-
-        guard activeLoadTask == nil else { return }
-
-        let loadID = UUID()
-        activeLoadID = loadID
-        activeLoadTask = Task {
-            let image = await DownloadableMediaCache.shared.image(for: descriptor)
-            guard !Task.isCancelled,
-                  activeLoadID == loadID,
-                  staticImageDescriptor == descriptor else { return }
-
-            activeLoadTask = nil
-            activeLoadID = nil
-            guard let image else {
-                renderDownloadableMediaFallback(for: descriptor)
-                return
-            }
-
-            clearDownloadableMediaFallback()
-            staticImage = image
-            updateZoomContentLayout(.intrinsicMediaSize(image.size))
-        }
-    }
-
-    private func renderLocalWebMedia(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) {
-        staticImage = nil
-        staticImageDescriptor = nil
-
-        if localWebContentDescriptor == descriptor,
-           localWebContent != nil {
-            if case .html = descriptor.media {
-                return
-            }
-            updateLocalWebZoomContentLayoutIfAvailable(for: descriptor)
-            return
-        }
-
-        if localWebContentDescriptor != descriptor {
-            cancelActiveLoadIfNeeded()
-            cancelHTMLDocumentRenderIfNeeded()
-            cancelImageLayoutIfNeeded()
-            localWebContent = nil
-            localWebContentDescriptor = descriptor
-            updateZoomContentLayout(.viewport)
-            clearDownloadableMediaFallback()
-        }
-
-        let cache = DownloadableMediaCache.shared
-        guard let localFileURL = cache.knownLocalFileURL(for: descriptor) else {
-            loadLocalWebMedia(descriptor)
-            return
-        }
-
-        if pendingHTMLDocumentRender == VisionHTMLDocumentRenderRequest(
-            descriptor: descriptor,
-            fileURL: localFileURL
-        ) {
-            return
-        }
-
-        cancelActiveLoadIfNeeded()
-        setLocalWebContent(
-            for: descriptor,
-            fileURL: localFileURL,
-            nextLocalFileURL: adjacentLocalFileURL(for: descriptor)
-        )
-    }
-
-    private func loadLocalWebMedia(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) {
-        guard activeLoadTask == nil else { return }
-
-        let loadID = UUID()
-        activeLoadID = loadID
-        activeLoadTask = Task {
-            let cache = DownloadableMediaCache.shared
-            var fileURL = await cache.existingFileURL(for: descriptor)
-            guard !Task.isCancelled,
-                  activeLoadID == loadID,
-                  localWebContentDescriptor == descriptor else { return }
-
-            if fileURL == nil {
-                fileURL = await cache.file(for: descriptor)
-            }
-
-            guard !Task.isCancelled,
-                  activeLoadID == loadID,
-                  localWebContentDescriptor == descriptor else { return }
-
-            activeLoadTask = nil
-            activeLoadID = nil
-            guard let fileURL else {
-                renderDownloadableMediaFallback(for: descriptor)
-                return
-            }
-
-            setLocalWebContent(
-                for: descriptor,
-                fileURL: fileURL,
-                nextLocalFileURL: adjacentLocalFileURL(for: descriptor)
-            )
-        }
-    }
-
-    private func setLocalWebContent(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL,
-        nextLocalFileURL: URL?
-    ) {
-        if case .html = descriptor.media {
-            renderLocalHTMLDocument(for: descriptor, fileURL: fileURL)
-            return
-        }
-
-        pendingHTMLDocumentRender = nil
-        htmlDocumentRenderTask?.cancel()
-        htmlDocumentRenderTask = nil
-        updateLocalWebZoomContentLayout(for: descriptor, fileURL: fileURL)
-        guard let content = localWebContent(
-            for: descriptor,
-            fileURL: fileURL,
-            nextLocalFileURL: nextLocalFileURL
-        ) else {
-            localWebContent = nil
-            renderDownloadableMediaFallback(for: descriptor)
-            return
-        }
-
-        clearDownloadableMediaFallback()
-        localWebContentDescriptor = descriptor
-        localWebContent = content
-    }
-
-    private func renderLocalHTMLDocument(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL
-    ) {
-        let request = VisionHTMLDocumentRenderRequest(descriptor: descriptor, fileURL: fileURL)
-        guard pendingHTMLDocumentRender != request else { return }
-
-        pendingHTMLDocumentRender = request
-        localWebContent = nil
-        cancelImageLayoutIfNeeded()
-        updateZoomContentLayout(.viewport)
-        clearDownloadableMediaFallback()
-
-        let htmlDirectoryURL = DownloadableMediaCache.shared.webViewHTMLDirectoryURL
-        htmlDocumentRenderTask?.cancel()
-        htmlDocumentRenderTask = Task {
-            let baseURL = await DownloadableMediaCache.shared.downloadedSourceURL(
-                for: descriptor
-            ).absoluteString
-            guard !Task.isCancelled,
-                  pendingHTMLDocumentRender == request,
-                  localWebContentDescriptor == descriptor else { return }
-
-            let renderedDocument = await DownloadableTokenHTML.renderDocument(
-                at: fileURL,
-                baseURL: baseURL
-            )
-            guard !Task.isCancelled,
-                  pendingHTMLDocumentRender == request,
-                  localWebContentDescriptor == descriptor else {
-                return
-            }
-
-            htmlDocumentRenderTask = nil
-            pendingHTMLDocumentRender = nil
-            guard let renderedDocument else {
-                localWebContent = nil
-                renderDownloadableMediaFallback(for: descriptor)
-                return
-            }
-
-            if let viewportSize = renderedDocument.viewportSize {
-                updateZoomContentLayout(.intrinsicMediaSize(viewportSize))
-            } else {
-                updateZoomContentLayout(.viewport)
-            }
-            clearDownloadableMediaFallback()
-            localWebContent = .localHTML(
-                string: renderedDocument.html,
-                htmlDirectoryURL: htmlDirectoryURL,
-                readAccessURL: htmlDirectoryURL
-            )
+            loader.refreshAdjacentImage()
         }
     }
 
     private func localWebContent(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL,
-        nextLocalFileURL: URL?
-    ) -> VisionWebContent? {
+        page: PlayerMediaLoader.WebPage
+    ) -> VisionWebContent {
         let cache = DownloadableMediaCache.shared
-        let html: String
-        let readAccessURL: URL
-
-        switch descriptor.media {
-        case .staticImage:
-            return nil
-        case .animatedImage:
-            html = DownloadableTokenHTML.createImageHTML(
-                imageURL: fileURL.absoluteString,
-                nextImageURL: nextLocalFileURL?.absoluteString
-            )
-            readAccessURL = cache.webViewReadAccessURL
-        case .video:
-            html = DownloadableTokenHTML.createVideoHTML(videoURL: fileURL.absoluteString)
-            readAccessURL = cache.webViewReadAccessURL
-        case .html:
-            return nil
+        let directory = cache.webViewHTMLDirectoryURL
+        let readAccess: URL
+        if case .html = descriptor.media {
+            readAccess = directory
+        } else {
+            readAccess = cache.webViewReadAccessURL
         }
-
-        return .localHTML(
-            string: html,
-            htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
-            readAccessURL: readAccessURL
-        )
+        return .localHTML(string: page.html, htmlDirectoryURL: directory, readAccessURL: readAccess)
     }
 
-    private func updateLocalWebZoomContentLayoutIfAvailable(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) {
-        guard let fileURL = DownloadableMediaCache.shared.knownLocalFileURL(for: descriptor) else {
-            cancelImageLayoutIfNeeded()
-            updateZoomContentLayout(.viewport)
-            return
-        }
-
-        updateLocalWebZoomContentLayout(for: descriptor, fileURL: fileURL)
+    private enum ZoomRequest: Equatable {
+        case layout(VisionPlayerZoomContentLayout)
+        case file(CollectionCatalogDownloadableMediaDescriptor, URL, Int)
     }
 
-    private func updateLocalWebZoomContentLayout(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL
-    ) {
-        switch descriptor.media {
-        case .staticImage:
-            cancelImageLayoutIfNeeded()
-            updateZoomContentLayout(.viewport)
-
-        case .animatedImage:
-            requestImageZoomContentLayout(for: descriptor, fileURL: fileURL)
-
-        case .video:
-            cancelImageLayoutIfNeeded()
-            requestVideoZoomContentLayout(for: descriptor, fileURL: fileURL)
-
-        case .html:
-            cancelImageLayoutIfNeeded()
-            updateZoomContentLayout(.viewport)
+    private var zoomRequest: ZoomRequest {
+        guard let descriptor = media.descriptor else { return .layout(.viewport) }
+        switch loader.content(for: descriptor) {
+        case let .image(image):
+            return .layout(.intrinsicMediaSize(image.size))
+        case let .web(page):
+            if case .html = descriptor.media {
+                return .layout(page.viewportSize.map(VisionPlayerZoomContentLayout.intrinsicMediaSize) ?? .viewport)
+            }
+            return .file(descriptor, page.fileURL, fileAvailabilityGeneration)
+        case .loading, .fallback:
+            return .layout(.viewport)
         }
     }
 
-    private func requestImageZoomContentLayout(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL
-    ) {
-        let request = VisionImageLayoutRequest(
-            descriptor: descriptor,
-            fileURL: fileURL,
-            layoutGeneration: layoutGeneration,
-            fileAvailabilityGeneration: fileAvailabilityGeneration
-        )
-        guard imageLayoutRequest != request else { return }
-
-        cancelImageLayoutIfNeeded()
-        imageLayoutRequest = request
-        imageLayoutTask = Task {
-            let imageSize = await VisionDownloadableMediaLayout.imageOrSVGSize(at: fileURL)
-            guard !Task.isCancelled,
-                  imageLayoutRequest == request,
-                  localWebContentDescriptor == descriptor else { return }
-
-            imageLayoutTask = nil
-            guard DownloadableMediaCache.shared.knownLocalFileURL(for: descriptor) == fileURL else {
-                imageLayoutRequest = nil
-                updateZoomContentLayout(.viewport)
+    private func updateZoom(for request: ZoomRequest) async {
+        guard !Task.isCancelled else { return }
+        switch request {
+        case let .layout(layout):
+            onZoomContentLayoutChange(layout, layoutGeneration)
+        case let .file(descriptor, url, generation):
+            let cache = DownloadableMediaCache.shared
+            guard cache.knownLocalFileURL(for: descriptor) == url else {
+                onZoomContentLayoutChange(.viewport, layoutGeneration)
                 return
             }
-            if let imageSize {
-                updateZoomContentLayout(.intrinsicMediaSize(imageSize))
+            if case .video = descriptor.media {
+                onVideoZoomContentLayoutRequest(descriptor, url, layoutGeneration, generation)
+                return
+            }
+            let size = await VisionDownloadableMediaLayout.imageOrSVGSize(at: url)
+            guard !Task.isCancelled, request == zoomRequest else { return }
+            if let size, cache.knownLocalFileURL(for: descriptor) == url {
+                onZoomContentLayoutChange(.intrinsicMediaSize(size), layoutGeneration)
             } else {
-                updateZoomContentLayout(.viewport)
+                onZoomContentLayoutChange(.viewport, layoutGeneration)
             }
         }
     }
-
-    private func requestVideoZoomContentLayout(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL
-    ) {
-        onVideoZoomContentLayoutRequest(
-            descriptor,
-            fileURL,
-            layoutGeneration,
-            fileAvailabilityGeneration
-        )
-    }
-
-    private func adjacentLocalFileURL(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> URL? {
-        guard case .animatedImage = descriptor.media,
-              let adjacentDescriptor = media.adjacentImage else {
-            return nil
-        }
-
-        return DownloadableMediaCache.shared.knownLocalFileURL(for: adjacentDescriptor)
-    }
-
-    private func refreshAdjacentLocalWebContent(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) {
-        guard case .animatedImage = descriptor.media,
-              localWebContentDescriptor == descriptor,
-              localWebContent != nil,
-              let fileURL = DownloadableMediaCache.shared.knownLocalFileURL(
-                for: descriptor
-              ),
-              let content = localWebContent(
-                for: descriptor,
-                fileURL: fileURL,
-                nextLocalFileURL: adjacentLocalFileURL(for: descriptor)
-              ) else {
-            return
-        }
-
-        localWebContent = content
-    }
-
-    private func handleLocalWebContentLoadFailure(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) {
-        guard localWebContentDescriptor == descriptor,
-              media.descriptor == descriptor else {
-            return
-        }
-
-        localWebContent = nil
-        cancelHTMLDocumentRenderIfNeeded()
-        cancelImageLayoutIfNeeded()
-        pendingHTMLDocumentRender = nil
-        renderDownloadableMediaFallback(for: descriptor)
-    }
-
-    private func clearDownloadableMediaFallback() {
-        fallbackHTMLDescriptor = nil
-    }
-
-    private func renderDownloadableMediaFallback(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) {
-        guard media.descriptor == descriptor else {
-            return
-        }
-
-        updateZoomContentLayout(.viewport)
-        fallbackHTMLDescriptor = descriptor
-    }
-
-    private func updateZoomContentLayout(_ layout: VisionPlayerZoomContentLayout) {
-        onZoomContentLayoutChange(layout, layoutGeneration)
-    }
-
-    private func cleanup() {
-        cancelActiveLoadIfNeeded()
-        cancelHTMLDocumentRenderIfNeeded()
-        cancelImageLayoutIfNeeded()
-        staticImage = nil
-        staticImageDescriptor = nil
-        localWebContent = nil
-        localWebContentDescriptor = nil
-        fallbackHTMLDescriptor = nil
-        pendingHTMLDocumentRender = nil
-        updateZoomContentLayout(.viewport)
-    }
-
-    private func cancelActiveLoadIfNeeded() {
-        activeLoadTask?.cancel()
-        activeLoadTask = nil
-        activeLoadID = nil
-    }
-
-    private func cancelHTMLDocumentRenderIfNeeded() {
-        htmlDocumentRenderTask?.cancel()
-        htmlDocumentRenderTask = nil
-        pendingHTMLDocumentRender = nil
-    }
-
-    private func cancelImageLayoutIfNeeded() {
-        imageLayoutTask?.cancel()
-        imageLayoutTask = nil
-        imageLayoutRequest = nil
-    }
-
 }
 
 private struct VisionPlayerRenderKey: Hashable {
@@ -2866,18 +2475,6 @@ private struct VisionPlayerRenderKey: Hashable {
     let descriptor: CollectionCatalogDownloadableMediaDescriptor?
     let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
-}
-
-private struct VisionHTMLDocumentRenderRequest: Hashable {
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor
-    let fileURL: URL
-}
-
-private struct VisionImageLayoutRequest: Hashable {
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor
-    let fileURL: URL
-    let layoutGeneration: Int
-    let fileAvailabilityGeneration: Int
 }
 
 nonisolated private enum VisionDownloadableMediaLayout {

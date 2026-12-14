@@ -34,7 +34,11 @@ extension ArtworkAssetHTMLTests {
 
     func testEveryHTMLTemplateStartsItsPolicyBeforeExecutableContent() throws {
         for profile: Script.RenderingProfile? in [nil, .artBlocks] {
-            for kind in [Script.Kind.js, .svg, .html, .p5js100, .twemoji, .three167] {
+            for kind in [
+                Script.Kind.js, .svg, .html, .p5js100, .p5js140, .p5js160, .p5js190, .p5js11111,
+                .paper, .twemoji, .processingjs146, .three, .three155, .three160, .three167,
+                .babylon500, .regl, .tone, .tone1504
+            ] {
                 let script = Script(
                     id: "policy-fixture", address: "0xpolicy", name: "Policy fixture", abId: "0",
                     value: kind == .html ? "<html><head><script>window.artist = true;</script></head></html>" : "window.artist = true;",
@@ -48,6 +52,81 @@ extension ArtworkAssetHTMLTests {
                 XCTAssertFalse(html.contains("https://arweave.net/"))
             }
         }
+    }
+
+    func testRendererTemplatesPreserveScriptAndCanvasOrder() throws {
+        let data = "<script>let tokenData = "
+        let library = "<script>library()</script>"
+        let artist = "<script>artist()</script>"
+        let tuning = "<script>tune()</script>"
+        let canvas = "<canvas></canvas>"
+        let templates: [(Script.Kind, [String])] = [
+            (.svg, ["</head>", "<body></body>", data, artist, tuning]),
+            (.js, [data, "</head>", "<body>", canvas, artist, tuning, "</body>"]),
+            (.processingjs146, [library, data, "<body>", #"<script type="application/processing">artist()</script>"#, canvas, tuning, "</body>"]),
+            (.p5js100, [library, data, artist, tuning, "<style", "</head>"]),
+            (.paper, [library, data, artist, tuning, "<style", "</head>"]),
+            (.twemoji, ["<script>window.twemoji = undefined;</script>", data, artist, tuning, "</head>"]),
+            (.three, [library, "<body></body>", data, artist, tuning]),
+            (.three167, [data, #"<script type="importmap">"#, "<body>", #"<script type="module">artist()</script>"#, tuning, "</body>"]),
+            (.babylon500, [library, data, "<body>", #"<canvas id="babylon-canvas"></canvas>"#, artist, tuning, "</body>"]),
+            (.regl, [library, data, "<body>", artist, tuning, "</body>"]),
+            (.tone, [library, "<body>", canvas, "</body>", data, artist, tuning])
+        ]
+        for (kind, expected) in templates {
+            let script = Script(
+                id: "order", address: "0xorder", name: "Order", value: "artist()",
+                metadata: .init(kind: kind, renderingProfile: .artBlocks, nftPlayerDisplayTuning: "tune()",
+                                additionalLibraries: [.seedrandom305, .p5svg], isModule: true)
+            )
+            let html = RawHtmlGenerator.createHtml(script: script, token: token(), forceLibScript: "library()") {
+                $0.rawValue + "()"
+            }
+            var remaining = html[...]
+            let prelude = ["window.showPreviewError =", "<script>seedrandom305()</script>", "<script>p5svg()</script>"]
+            for fragment in prelude + expected {
+                let range = try XCTUnwrap(remaining.range(of: fragment), "\(kind.rawValue) missing or misplaced \(fragment)")
+                remaining = remaining[range.upperBound...]
+            }
+        }
+    }
+
+    func testEmbeddedHTMLKeepsLibraryPositionAndEscapesInlineScriptEndTags() throws {
+        let script = Script(
+            id: "embedded", address: "0x", name: "Embedded",
+            value: """
+            <!doctype html><html><head><title>Original</title>
+            <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.min.js"></script>
+            </head><body><script>artist()</script></body></html>
+            """,
+            metadata: .init(kind: .html, nftPlayerDisplayTuning: "tune()", additionalLibraries: [.seedrandom305])
+        )
+        let html = RawHtmlGenerator.createHtml(script: script, token: token()) {
+            $0 == .p5js140 ? #"p5("</script>")"# : "seed()"
+        }
+        XCTAssertFalse(html.contains("cdnjs.cloudflare.com"))
+        var remaining = html[...]
+        for fragment in [
+            "Content-Security-Policy", "<script>seed()</script>", "<script>let tokenData = ",
+            "<script>tune()</script>", "<title>Original</title>", #"<script>p5("<\/script>")</script>"#,
+            "</head>", "<script>artist()</script>"
+        ] {
+            let range = try XCTUnwrap(remaining.range(of: fragment), "Missing or misplaced \(fragment)")
+            remaining = remaining[range.upperBound...]
+        }
+    }
+
+    func testArtistHooksOnlyWrapTheArtistWhenOtherScriptsHaveTheSameSource() throws {
+        let source = "render()"
+        let script = Script(
+            id: "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270340", address: "0x", name: "Vahria", value: source,
+            metadata: .init(kind: .three, renderingProfile: .artBlocks, nftPlayerDisplayTuning: source)
+        )
+        let hook = ArtBlocksRenderingResolutionOverrides.afterArtist(script)
+        XCTAssertFalse(hook.isEmpty)
+        let html = RawHtmlGenerator.createHtml(script: script, token: token(), forceLibScript: source)
+        XCTAssertEqual(html.components(separatedBy: hook).count, 2)
+        XCTAssertTrue(html.contains("<script>\(source)</script><script>\(hook)</script>\n<script>\(source)</script>"))
     }
 
     func testExternalRequestsAreBlockedInDocumentAndNestedHTMLWhileInlineContentRuns() async throws {

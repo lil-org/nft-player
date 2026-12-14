@@ -11,21 +11,6 @@ private let gridMaterializerSignposter = OSSignposter(
 
 @MainActor
 final class GridMaterializer {
-    private nonisolated final class ImageLoadCancellation:
-        @unchecked Sendable {
-
-        private let lock = NSLock()
-        private var cancelled = false
-
-        var isCancelled: Bool {
-            lock.withLock { cancelled }
-        }
-
-        func cancel() {
-            lock.withLock { cancelled = true }
-        }
-    }
-
     enum CarryoverRetention {
         case none
         case pendingBase
@@ -208,25 +193,16 @@ final class GridMaterializer {
                 )
             },
             loadImage: { descriptor, variant, completion in
-                let cancellation = ImageLoadCancellation()
                 let task = Task { @MainActor in
+                    guard !Task.isCancelled else { return }
                     let entry = await DownloadableMediaCache.shared.imageEntry(
                         for: descriptor,
                         variant: variant
                     )
-                    guard !Task.isCancelled,
-                          !cancellation.isCancelled else {
-                        return
-                    }
-                    Task { @MainActor in
-                        guard !cancellation.isCancelled else { return }
-                        completion(entry)
-                    }
+                    guard !Task.isCancelled else { return }
+                    completion(entry)
                 }
-                return {
-                    cancellation.cancel()
-                    task.cancel()
-                }
+                return { task.cancel() }
             }
         )
     }

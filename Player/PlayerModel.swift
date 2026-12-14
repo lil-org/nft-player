@@ -108,27 +108,31 @@ final class PlayerModel {
         }
     }
 #elseif os(tvOS)
-    func goBack() {
+    func goBack() -> Bool {
         if currentIndex > 0 {
             currentIndex -= 1
             currentToken = history[currentIndex]
-        } else if let previousToken = adjacentToken(offset: -1) {
+        } else {
+            guard let previousToken = adjacentToken(offset: -1) else { return false }
             history.insert(previousToken, at: 0)
             currentToken = previousToken
             trimHistoryAfterCurrentIfNeeded()
         }
+        return true
     }
 
-    func goForward() {
+    func goForward() -> Bool {
         if currentIndex < history.count - 1 {
             currentIndex += 1
             currentToken = history[currentIndex]
-        } else if let nextToken = adjacentToken(offset: 1) {
+        } else {
+            guard let nextToken = adjacentToken(offset: 1) else { return false }
             history.append(nextToken)
             currentIndex = history.count - 1
             currentToken = nextToken
             trimHistoryBeforeCurrentIfNeeded()
         }
+        return true
     }
 #endif
 

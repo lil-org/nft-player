@@ -66,32 +66,8 @@ actor PersistentCollectionTokenCache {
 
     private struct Pending {
         let id: UUID
-        var waiters: [UUID: CheckedContinuation<Data, Error>]
+        var waiters: [UUID: CheckedContinuation<CompactTokenManifest, Error>]
         var task: Task<Void, Never>?
-    }
-
-    private nonisolated struct ValidatedManifest: Decodable {
-        let count: Int
-
-        init(from decoder: Decoder) throws {
-            let manifest = try CompactTokenManifest(from: decoder)
-            count = manifest.count
-            _ = try manifest.decodeColumn(String.self, forKey: .name)
-            _ = try manifest.decodeColumn(String.self, forKey: .hash)
-            _ = try manifest.decodeColumn(ValidatedAspectRatio.self, forKey: .aspectRatio)
-            _ = try manifest.decodeColumn([String: String].self, forKey: .contractParameters)
-        }
-    }
-
-    private nonisolated struct ValidatedAspectRatio: Decodable {
-        init(from decoder: Decoder) throws {
-            var container = try decoder.unkeyedContainer()
-            let width = try container.decode(Int.self)
-            let height = try container.decode(Int.self)
-            guard width > 0, height > 0, container.isAtEnd else {
-                throw Failure.invalidManifest
-            }
-        }
     }
 
     private let rootURL: URL?
@@ -112,11 +88,11 @@ actor PersistentCollectionTokenCache {
         self.lockTimeout = lockTimeout
     }
 
-    func data(for resource: Resource) async throws -> Data {
+    func manifest(for resource: Resource) async throws -> CompactTokenManifest {
         try Self.validateResourceName(resource.name)
         let waiterID = UUID()
-        let data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+        let manifest = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CompactTokenManifest, Error>) in
                 do {
                     try Task.checkCancellation()
                     if pending[resource] != nil {
@@ -130,7 +106,7 @@ actor PersistentCollectionTokenCache {
                     let activity = activity
                     let lockTimeout = lockTimeout
                     pending[resource]?.task = Task.detached(priority: .utility) {
-                        let result: Result<Data, Error>
+                        let result: Result<CompactTokenManifest, Error>
                         do {
                             result = .success(try await Self.load(
                                 resource,
@@ -152,18 +128,18 @@ actor PersistentCollectionTokenCache {
             Task { await self.cancelWaiter(waiterID, resource: resource) }
         }
         try Task.checkCancellation()
-        return data
+        return manifest
     }
 
-    func cachedData(for resource: Resource) async throws -> Data? {
+    func cachedManifest(for resource: Resource) async throws -> CompactTokenManifest? {
         try Task.checkCancellation()
         try Self.validateResourceName(resource.name)
         guard let rootURL else { throw Failure.sharedContainerUnavailable }
-        let data = try await Task.detached(priority: .utility) {
+        let manifest = try await Task.detached(priority: .utility) {
             try Self.existing(resource, rootURL: rootURL)
         }.value
         try Task.checkCancellation()
-        return data
+        return manifest
     }
 
     private func cancelWaiter(_ id: UUID, resource: Resource) {
@@ -178,7 +154,7 @@ actor PersistentCollectionTokenCache {
         waiter.resume(throwing: CancellationError())
     }
 
-    private func finish(_ resource: Resource, requestID: UUID, result: Result<Data, Error>) {
+    private func finish(_ resource: Resource, requestID: UUID, result: Result<CompactTokenManifest, Error>) {
         guard pending[resource]?.id == requestID,
               let request = pending.removeValue(forKey: resource) else { return }
         for waiter in request.waiters.values { waiter.resume(with: result) }
@@ -206,18 +182,19 @@ actor PersistentCollectionTokenCache {
         }) else { throw Failure.invalidResourceName }
     }
 
-    private nonisolated static func validate(_ data: Data, expectedCount: Int) throws {
-        guard let manifest = try? JSONDecoder().decode(ValidatedManifest.self, from: data),
-              manifest.count == expectedCount else {
+    private nonisolated static func decode(_ data: Data, expectedCount: Int) throws -> CompactTokenManifest {
+        guard let manifest = try? JSONDecoder().decode(CompactTokenManifest.self, from: data),
+              manifest.media.count == expectedCount else {
             throw Failure.invalidManifest
         }
+        return manifest
     }
 
     private nonisolated static func file(for resourceName: String, rootURL: URL) -> URL {
         rootURL.appendingPathComponent(resourceName + ".json")
     }
 
-    private nonisolated static func existing(_ resource: Resource, rootURL: URL) throws -> Data? {
+    private nonisolated static func existing(_ resource: Resource, rootURL: URL) throws -> CompactTokenManifest? {
         let url = file(for: resource.name, rootURL: rootURL)
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
@@ -226,8 +203,7 @@ actor PersistentCollectionTokenCache {
         }
         guard info.st_mode & S_IFMT == S_IFREG else { throw Failure.unsafeCacheFile }
         let data = try Data(contentsOf: url)
-        guard (try? validate(data, expectedCount: resource.expectedCount)) != nil else { return nil }
-        return data
+        return try? decode(data, expectedCount: resource.expectedCount)
     }
 
     private nonisolated static func acquireLock(at url: URL, timeout: Duration) async throws -> Int32 {
@@ -276,9 +252,9 @@ actor PersistentCollectionTokenCache {
         transport: @escaping Transport,
         activity: BackgroundActivity?,
         lockTimeout: Duration
-    ) async throws -> Data {
+    ) async throws -> CompactTokenManifest {
         try Task.checkCancellation()
-        if let data = try existing(resource, rootURL: rootURL) { return data }
+        if let manifest = try existing(resource, rootURL: rootURL) { return manifest }
         if let activity {
             let operation = ExpiringLoad()
             return try await withTaskCancellationHandler {
@@ -299,7 +275,7 @@ actor PersistentCollectionTokenCache {
         rootURL: URL,
         transport: Transport,
         lockTimeout: Duration
-    ) async throws -> Data {
+    ) async throws -> CompactTokenManifest {
         try Task.checkCancellation()
         let resourceName = resource.name
         let destination = file(for: resourceName, rootURL: rootURL)
@@ -315,7 +291,7 @@ actor PersistentCollectionTokenCache {
             close(descriptor)
         }
         try Task.checkCancellation()
-        if let data = try existing(resource, rootURL: rootURL) { return data }
+        if let manifest = try existing(resource, rootURL: rootURL) { return manifest }
         let stagingPrefix = ".\(resourceName)."
         for file in try manager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
         where file.lastPathComponent.hasPrefix(stagingPrefix) && file.pathExtension == "partial" {
@@ -324,7 +300,7 @@ actor PersistentCollectionTokenCache {
         let response = try await transport(baseURL.appendingPathComponent(resourceName + ".json"))
         try Task.checkCancellation()
         guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
-        try validate(response.data, expectedCount: resource.expectedCount)
+        let manifest = try decode(response.data, expectedCount: resource.expectedCount)
         let staging = rootURL.appendingPathComponent(stagingPrefix + UUID().uuidString + ".partial")
         defer { try? manager.removeItem(at: staging) }
         try response.data.write(to: staging, options: .withoutOverwriting)
@@ -341,14 +317,14 @@ actor PersistentCollectionTokenCache {
         guard rename(staging.path, destination.path) == 0 else { throw posixError() }
         try synchronizeDirectory(rootURL)
         try synchronizeDirectory(rootURL.deletingLastPathComponent())
-        return response.data
+        return manifest
     }
 }
 
 nonisolated private final class ExpiringLoad: Sendable {
     private struct State {
         var task: Task<Void, Never>?
-        var continuation: CheckedContinuation<Data, Error>?
+        var continuation: CheckedContinuation<CompactTokenManifest, Error>?
         var isCancelled = false
     }
 
@@ -360,9 +336,9 @@ nonisolated private final class ExpiringLoad: Sendable {
     }
 
     func start(
-        continuation: CheckedContinuation<Data, Error>,
+        continuation: CheckedContinuation<CompactTokenManifest, Error>,
         activity: PersistentCollectionTokenCache.BackgroundActivity,
-        operation: @escaping @Sendable () async throws -> Data
+        operation: @escaping @Sendable () async throws -> CompactTokenManifest
     ) {
         state.withLock { $0.continuation = continuation }
         activity.perform { [self] expired in
@@ -372,7 +348,7 @@ nonisolated private final class ExpiringLoad: Sendable {
                 state.withLock { state in
                     guard !state.isCancelled, state.continuation != nil, state.task == nil else { return }
                     state.task = Task.detached(priority: .utility) {
-                        let result: Result<Data, Error>
+                        let result: Result<CompactTokenManifest, Error>
                         do { result = .success(try await operation()) }
                         catch { result = .failure(error) }
                         self.complete(result)
@@ -394,7 +370,7 @@ nonisolated private final class ExpiringLoad: Sendable {
         }
     }
 
-    private func complete(_ result: Result<Data, Error>) {
+    private func complete(_ result: Result<CompactTokenManifest, Error>) {
         let continuation = state.withLock { state in
             defer {
                 state.continuation = nil
