@@ -180,7 +180,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         case committing
     }
 
-    typealias MaterializationDrainResult = GridMaterializer.DrainResult
+    typealias MaterializationDrainResult = GridMaterializationScheduler.DrainResult
     typealias MaterializationKind = GridMaterializer.MaterializationKind
     typealias MaterializationPriority = GridMaterializer.MaterializationPriority
     typealias MaterializationJob = GridMaterializer.MaterializationJob
@@ -237,6 +237,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         GridPlaneRenderer.PhantomShapePathRenderer
 
     private let materializer: GridMaterializer
+    private var scheduler: GridMaterializationScheduler { materializer.scheduler }
     private(set) var lifecycle: Lifecycle = .idle
     private var deferredTransitionFrameDrivingState: Bool?
     private var transitionFrameState: TransitionFrameState?
@@ -271,11 +272,11 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     var independentMaterializerDisplayLinkStartCount: Int {
-        materializer.independentDisplayLinkStartCount
+        scheduler.independentDisplayLinkStartCount
     }
 
     var externalMaterializerFrameDrainCount: Int {
-        materializer.externalFrameDrainCount
+        scheduler.externalFrameDrainCount
     }
 #endif
 
@@ -306,7 +307,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     var isTransitionFrameDriving: Bool {
-        materializer.isExternallyFrameDriven
+        scheduler.isExternallyFrameDriven
     }
 
     var lifecycleName: LifecycleName {
@@ -449,13 +450,11 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     func requestGestureMaterializationBurst() {
-        materializer.requestGestureMaterializationBurst()
+        scheduler.requestGestureMaterializationBurst()
     }
 
     func cancelGestureMaterializationBurst() {
-        materializer.cancelGestureMaterializationBurst(
-            session: currentSession
-        )
+        currentSession?.pendingGestureMaterializationBurst = false
     }
 
     func setTransitionFrameDriving(_ isActive: Bool) {
@@ -463,7 +462,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
             deferredTransitionFrameDrivingState = isActive
             return
         }
-        materializer.setExternallyFrameDriven(isActive)
+        scheduler.setExternallyFrameDriven(isActive)
     }
 
     @discardableResult
@@ -501,7 +500,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         defer {
             transitionFrameState = nil
             if let deferredTransitionFrameDrivingState {
-                materializer.setExternallyFrameDriven(
+                scheduler.setExternallyFrameDriven(
                     deferredTransitionFrameDrivingState,
                     commitsPendingPhantomMask: false
                 )
@@ -519,14 +518,14 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         _ frame: GridTransitionFrame
     ) -> MaterializationDrainResult? {
         guard currentSession != nil else { return nil }
-        return materializer.drainTransitionFrame(frame)
+        return scheduler.drainTransitionFrame(frame)
     }
 
     private func flushSnapshotBarrier(
         _ frame: GridTransitionFrame
     ) -> MaterializationDrainResult? {
         guard let session = currentSession else { return nil }
-        let result = materializer.drainTransitionFrame(
+        let result = scheduler.drainTransitionFrame(
             frame,
             commitsPendingPhantomMask: false
         )
@@ -543,7 +542,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
               ) else {
             return false
         }
-        materializer.cancel()
+        scheduler.cancel()
         materializer.clearTransitionContent(
             session: session,
             carryoverRetention: .pendingBase
@@ -747,7 +746,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         let terminalContentOffsetY = plane.terminalOutgoingPlane(
             panDeltaY: session.lastPanDeltaY
         ).incomingContentOffsetY
-        materializer.cancel()
+        scheduler.cancel()
         let commit = CommitState(
             session: session,
             plane: plane,
@@ -790,7 +789,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
 
     func prepareDirectCommit() -> DirectCommitPreparation? {
         guard case let .active(session) = lifecycle else { return nil }
-        materializer.cancel()
+        scheduler.cancel()
         let commit = CommitState(
             session: session,
             plane: nil,
@@ -834,7 +833,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
               preparation == nil || preparation?.id == commit.id else {
             return
         }
-        materializer.cancel()
+        scheduler.cancel()
         materializer.tearDownPlaneRendering(session: commit.session)
         lifecycle = .active(commit.session)
         materializer.activate(session: commit.session)
@@ -855,7 +854,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
                 sourceLayout: sourceLayout
             )
         }
-        materializer.cancel()
+        scheduler.cancel()
         session.sourceLayout = sourceLayout
         session.plane = nil
         materializer.clearTransitionContent(
@@ -871,7 +870,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         let anchoredContentOffsetY = session.gestureAnchor.map {
             $0.baseContentOffsetY - session.lastPanDeltaY
         }
-        materializer.cancel()
+        scheduler.cancel()
         materializer.tearDownPlaneRendering(
             session: session,
             carryoverRetention: .pendingBase
@@ -888,7 +887,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         }
         session.gestureAnchor = nil
         session.lastPanDeltaY = 0
-        materializer.cancel()
+        scheduler.cancel()
         materializer.tearDownPlaneRendering(
             session: session,
             carryoverRetention: preservingCarryover ? .all : .none
@@ -1097,7 +1096,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         budgetOverride: (jobs: Int, time: CFTimeInterval)? = nil,
         frameDuration: CFTimeInterval? = nil
     ) -> MaterializationDrainResult {
-        materializer.drain(
+        scheduler.drain(
             budgetOverride: budgetOverride,
             frameDuration: frameDuration
         )

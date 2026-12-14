@@ -200,8 +200,7 @@ struct MacCollectionsView: View {
     private func resumeViewing(_ progress: PlayerViewingProgress) {
         Navigator.shared.requestPlayer(
             collectionId: progress.collectionId,
-            initialTokenId: progress.tokenId,
-            continueViewingCollectionId: progress.collectionId
+            initialProgress: progress
         )
     }
 

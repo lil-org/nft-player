@@ -384,8 +384,21 @@ final class PlayerTokenPagingDataSource {
     private var latestToken: GeneratedToken?
     private var latestPagePosition: PlayerPagePosition?
     private var activeWidgetTokenInsertion: PlayerWidgetTokenInsertion?
-    private var suppressesUnresolvedInitialProgress = false
+    private(set) var suppressesUnresolvedInitialProgress = false
     private var hasAcknowledgedIntentionalViewingPosition = false
+
+    convenience init(collectionId: String, initialProgress: PlayerViewingProgress?) {
+        let progress = initialProgress.flatMap { $0.collectionId == collectionId ? $0 : nil }
+        self.init(
+            initialCollectionId: collectionId,
+            specificInitialToken: PlayerTokenPrewarmer.preparedToken(
+                initialCollectionId: collectionId,
+                initialTokenId: progress?.tokenId
+            ),
+            initialTokenId: progress?.tokenId,
+            initialTokenIndex: progress?.tokenIndex
+        )
+    }
 
     init(
         initialCollectionId: String?,
@@ -397,7 +410,7 @@ final class PlayerTokenPagingDataSource {
         self.initialCollectionId = initialCollectionId
         self.specificInitialToken = specificInitialToken
         self.initialTokenId = initialTokenId
-        self.initialTokenIndex = initialTokenIndex
+        self.initialTokenIndex = initialTokenIndex ?? specificInitialToken?.tokenIndex
         self.activeWidgetTokenInsertion = widgetTokenInsertion
 
         if let widgetTokenInsertion {
@@ -407,10 +420,7 @@ final class PlayerTokenPagingDataSource {
             suppressesUnresolvedInitialProgress = !widgetTokenInsertion.isAnchorProgressResolved
         } else if let specificInitialToken {
             collectionId = specificInitialToken.fullCollectionId
-            let resolvedTokenIndex = CollectionCatalog.tokenIndex(
-                specificCollectionId: specificInitialToken.fullCollectionId,
-                tokenId: specificInitialToken.id
-            )
+            let resolvedTokenIndex = CollectionCatalog.tokenContext(for: specificInitialToken)?.tokenIndex
             let restorationTokenIndex = restorationTokenIndex(
                 collectionId: specificInitialToken.fullCollectionId,
                 requestedTokenId: specificInitialToken.id
@@ -944,7 +954,7 @@ nonisolated enum CollectionCatalog {
     static func tokenContext(for token: GeneratedToken) -> PlayerTokenContext? {
         guard !token.fullCollectionId.isEmpty,
               !token.id.isEmpty,
-              let tokenIndex = tokenIndex(
+              let tokenIndex = token.tokenIndex ?? tokenIndex(
                 specificCollectionId: token.fullCollectionId,
                 tokenId: token.id
               ) else {
@@ -952,7 +962,7 @@ nonisolated enum CollectionCatalog {
         }
 
         let tokenCount = tokenCount(specificCollectionId: token.fullCollectionId)
-        guard tokenCount > 0 else { return nil }
+        guard (0..<tokenCount).contains(tokenIndex) else { return nil }
         return PlayerTokenContext(
             collectionId: token.fullCollectionId,
             tokenIndex: tokenIndex,
@@ -1366,6 +1376,7 @@ nonisolated private enum DownloadableCollectionService {
             collectionName: collection.name,
             address: collection.address,
             id: token.id,
+            tokenIndex: tokenIndex,
             html: html,
             displayName: token.name ?? "\(collection.name) \(displayTokenId)",
             displayTokenId: displayTokenId,

@@ -41,6 +41,11 @@ protocol GridTransitionFrameDriving: AnyObject {
 @MainActor
 final class GridTransitionDisplayLinkFrameDriver:
     GridTransitionFrameDriving {
+    enum Mode {
+        case transition
+        case materialization
+    }
+
     @MainActor
     private final class DisplayLinkTarget: NSObject {
         weak var driver: GridTransitionDisplayLinkFrameDriver?
@@ -50,12 +55,14 @@ final class GridTransitionDisplayLinkFrameDriver:
         }
     }
 
+    private let mode: Mode
     private let displayLinkTarget = DisplayLinkTarget()
     private var displayLink: CADisplayLink?
     private var onFrame: (@MainActor (GridTransitionFrame) -> Void)?
     private var isInvalidated = false
 
-    init() {
+    init(mode: Mode = .transition) {
+        self.mode = mode
         displayLinkTarget.driver = self
     }
 
@@ -77,7 +84,9 @@ final class GridTransitionDisplayLinkFrameDriver:
             target: displayLinkTarget,
             selector: #selector(DisplayLinkTarget.tick(_:))
         )
-        configureMaximumFrameRate(of: displayLink)
+        if mode == .transition {
+            configureMaximumFrameRate(of: displayLink)
+        }
         displayLink.add(to: .main, forMode: .common)
         self.displayLink = displayLink
     }
@@ -101,6 +110,10 @@ final class GridTransitionDisplayLinkFrameDriver:
             timestamp: timestamp,
             targetTimestamp: displayLink.targetTimestamp
         )
+        guard mode == .transition else {
+            onFrame?(frame)
+            return
+        }
         let state = gridTransitionFrameSignposter.beginInterval(
             "TransitionFrame"
         )

@@ -1,16 +1,9 @@
 // ∅ 2026 lil org
 
-import QuartzCore
 import UIKit
-import os
-
-private let gridMaterializerSignposter = OSSignposter(
-    subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player",
-    category: "GridMaterializer"
-)
 
 @MainActor
-final class GridMaterializer {
+final class GridMaterializer: GridMaterializationWork {
     enum CarryoverRetention {
         case none
         case pendingBase
@@ -207,12 +200,6 @@ final class GridMaterializer {
         )
     }
 
-    struct DrainResult: Equatable {
-        let processedCount: Int
-        let elapsed: CFTimeInterval
-        let stoppedForTimeLimit: Bool
-    }
-
     typealias GridModeTransitionImageLoad = GridRenderTransitionImageLoad
 
     struct GridModeTransitionImageCompletion {
@@ -326,49 +313,19 @@ final class GridMaterializer {
         GridPlaneRenderer.GridModeCellFrameCorrectionGeometry
     typealias AppliedPlaneScale = GridPlaneRenderer.AppliedPlaneScale
     typealias SeamCompensation = GridPlaneRenderer.SeamCompensation
-    private final class DisplayLinkTarget: NSObject {
-        weak var materializer: GridMaterializer?
-
-        @MainActor @objc func tick(_ displayLink: CADisplayLink) {
-            materializer?.handleTick(displayLink)
-        }
-    }
-
-    private static let jobLimit = 8
-    private static let timeLimit: CFTimeInterval = 0.002
-    private static let transitionJobLimit = 32
-    private static let transitionMaximumTimeLimit: CFTimeInterval = 0.004
-    private static let transitionFrameFraction: CFTimeInterval = 0.24
-    private static let transition120HzJobLimit = 4
-    private static let transition120HzTimeLimit: CFTimeInterval = 0.001
-    private static let transition60HzJobLimit = 8
-    private static let transition60HzTimeLimit: CFTimeInterval = 0.002
-    private static let defaultFrameDuration: CFTimeInterval = 1.0 / 60
-    private static let minimumSourceBatchCapacity = 4
     private(set) weak var collectionView:
         MobilePlayerCollectionBrowserCollectionView?
     private(set) weak var viewportView: UIView?
     private let planeRenderer: GridPlaneRenderer
     private let contentAccess: ContentAccess
     private let imageAccess: ImageAccess
-    private let clock: () -> CFTimeInterval
-    private var queue = MaterializationQueue()
-    private var displayLink: CADisplayLink?
-    private let displayLinkTarget = DisplayLinkTarget()
-    private(set) var isExternallyFrameDriven = false
-    private var activeSession: Session?
-    private(set) var isDraining = false
+    let scheduler: GridMaterializationScheduler
+    private(set) var activeSession: Session?
     private(set) var transitionWorkQueueFilterPassCount: UInt = 0
     private(set) var hasTransitionPlaceholderTones = false
     private(set) var destinationPlanBuildCount = 0
     private(set) var sourceCoverageBuildCount = 0
     private(set) var foregroundEligibilityReconciliationCount = 0
-
-#if DEBUG
-    private(set) var externalFrameDrainCount = 0
-    private(set) var externalFrameDeadlineMissCount = 0
-    private(set) var independentDisplayLinkStartCount = 0
-#endif
 
     var phantomShapeStructureBuildCount: Int {
         planeRenderer.phantomShapeStructureBuildCount
@@ -399,12 +356,11 @@ final class GridMaterializer {
         )
         self.contentAccess = contentAccess
         self.imageAccess = imageAccess
-        self.clock = clock
-        displayLinkTarget.materializer = self
+        self.scheduler = GridMaterializationScheduler(clock: clock)
+        scheduler.work = self
     }
 
     isolated deinit {
-        displayLink?.invalidate()
         activeSession?.sourceRepresentations.transitionImageLoads.values.forEach {
             $0.cancellation()
         }
@@ -431,8 +387,8 @@ final class GridMaterializer {
                 )
             }
         }
-        session.defersPhantomShapeMaskCommits = isExternallyFrameDriven
-        if isExternallyFrameDriven {
+        session.defersPhantomShapeMaskCommits = scheduler.isExternallyFrameDriven
+        if scheduler.isExternallyFrameDriven {
             session.phantomShapeMaskIsDirty = true
         }
     }
@@ -745,18 +701,18 @@ final class GridMaterializer {
     }
 
     var pendingWorkCount: Int {
-        queue.count
+        scheduler.queue.count
     }
 
     var pendingDetailWorkCount: Int {
-        queue.count {
+        scheduler.queue.count {
             if case .detail = $0.kind { return true }
             return false
         }
     }
 
     var pendingDetailRepresentationIDs: Set<ObjectIdentifier> {
-        queue.representationIDs { job in
+        scheduler.queue.representationIDs { job in
             guard case let .detail(_, _, representationID, _) = job.kind
             else {
                 return nil
@@ -767,11 +723,11 @@ final class GridMaterializer {
 
     var pendingDetailRepresentationKeys:
         Set<PendingDetailRepresentationKey> {
-        queue.pendingDetailRepresentationKeys()
+        scheduler.queue.pendingDetailRepresentationKeys()
     }
 
     var pendingVisibleDetailRepresentationIDs: Set<ObjectIdentifier> {
-        queue.representationIDs { job in
+        scheduler.queue.representationIDs { job in
             guard job.priority == .visibleRepresentation,
                   case let .detail(_, _, representationID, _) = job.kind
             else {
@@ -783,18 +739,18 @@ final class GridMaterializer {
 
     var pendingPromotionRepresentationKeys:
         Set<PromotionRepresentationKey> {
-        queue.promotionRepresentationKeys()
+        scheduler.queue.promotionRepresentationKeys()
     }
 
     var pendingTransitionImageCompletionWorkCount: Int {
-        queue.count {
+        scheduler.queue.count {
             if case .transitionImageCompletion = $0.kind { return true }
             return false
         }
     }
 
     var pendingVisibleTransitionImageCompletionWorkCount: Int {
-        queue.count {
+        scheduler.queue.count {
             guard $0.priority == .visibleRepresentation,
                   case .transitionImageCompletion = $0.kind else {
                 return false
@@ -803,408 +759,6 @@ final class GridMaterializer {
         }
     }
 
-    var isEmpty: Bool {
-        queue.isEmpty
-    }
-
-    func requestGestureMaterializationBurst() {
-        guard !queue.isEmpty || hasDeferredRenderRefresh else {
-            return
-        }
-        activeSession?.pendingGestureMaterializationBurst = true
-    }
-
-    func cancelGestureMaterializationBurst(session: Session?) {
-        session?.pendingGestureMaterializationBurst = false
-    }
-
-    @discardableResult
-    func enqueue(
-        sessionID: UUID,
-        priority: MaterializationPriority,
-        kind: MaterializationKind
-    ) -> Bool {
-        let didEnqueue = queue.enqueue(
-            sessionID: sessionID,
-            priority: priority,
-            kind: kind
-        )
-        if didEnqueue {
-            startIfNeeded()
-        }
-        return didEnqueue
-    }
-
-    @discardableResult
-    func removeDetail(
-        sessionID: UUID,
-        planeID: UUID,
-        contentGeneration: UInt,
-        representationID: ObjectIdentifier,
-        sourceItem: Int
-    ) -> Bool {
-        queue.removeDetail(
-            sessionID: sessionID,
-            planeID: planeID,
-            contentGeneration: contentGeneration,
-            representationID: representationID,
-            sourceItem: sourceItem
-        )
-    }
-
-    @discardableResult
-    func removeTransitionImageCompletion(
-        sessionID: UUID,
-        loadID: UUID,
-        representationID: ObjectIdentifier
-    ) -> Bool {
-        queue.removeTransitionImageCompletion(
-            sessionID: sessionID,
-            loadID: loadID,
-            representationID: representationID
-        )
-    }
-
-    @discardableResult
-    func removePromotion(
-        sessionID: UUID,
-        contentGeneration: UInt,
-        representationID: ObjectIdentifier,
-        tokenIndex: Int
-    ) -> Bool {
-        queue.removePromotion(
-            sessionID: sessionID,
-            contentGeneration: contentGeneration,
-            representationID: representationID,
-            tokenIndex: tokenIndex
-        )
-    }
-
-    func reprioritizeDetails(
-        sessionID: UUID,
-        planeID: UUID,
-        contentGeneration: UInt,
-        representationID: ObjectIdentifier,
-        priority: MaterializationPriority
-    ) {
-        queue.reprioritizeDetails(
-            sessionID: sessionID,
-            planeID: planeID,
-            contentGeneration: contentGeneration,
-            representationID: representationID,
-            priority: priority
-        )
-    }
-
-    func reprioritizeTransitionImageCompletion(
-        sessionID: UUID,
-        loadID: UUID,
-        representationID: ObjectIdentifier,
-        priority: MaterializationPriority
-    ) {
-        queue.reprioritizeTransitionImageCompletion(
-            sessionID: sessionID,
-            loadID: loadID,
-            representationID: representationID,
-            priority: priority
-        )
-    }
-
-    func reprioritizePromotion(
-        sessionID: UUID,
-        contentGeneration: UInt,
-        representationID: ObjectIdentifier,
-        tokenIndex: Int,
-        priority: MaterializationPriority
-    ) {
-        queue.reprioritizePromotion(
-            sessionID: sessionID,
-            contentGeneration: contentGeneration,
-            representationID: representationID,
-            tokenIndex: tokenIndex,
-            priority: priority
-        )
-    }
-
-    func removeAll(where shouldRemove: (MaterializationJob) -> Bool) {
-        queue.removeAll(where: shouldRemove)
-    }
-
-    func filterTransitionWork(
-        where shouldRemove: (MaterializationJob) -> Bool
-    ) {
-        transitionWorkQueueFilterPassCount &+= 1
-        queue.removeAll(where: shouldRemove)
-    }
-
-    func startIfNeeded() {
-        guard !isExternallyFrameDriven,
-              displayLink == nil,
-              !queue.isEmpty || hasDeferredRenderRefresh else {
-            return
-        }
-        let displayLink = CADisplayLink(
-            target: displayLinkTarget,
-            selector: #selector(DisplayLinkTarget.tick(_:))
-        )
-#if DEBUG
-        independentDisplayLinkStartCount += 1
-#endif
-        displayLink.add(to: .main, forMode: .common)
-        self.displayLink = displayLink
-    }
-
-    @discardableResult
-    func drain(
-        budgetOverride: (jobs: Int, time: CFTimeInterval)? = nil,
-        frameDuration: CFTimeInterval? = nil,
-        commitsPhantomMask: Bool = true
-    ) -> DrainResult {
-        let signpostState = gridMaterializerSignposter.beginInterval(
-            "MaterializerDrain"
-        )
-        defer {
-            gridMaterializerSignposter.endInterval(
-                "MaterializerDrain",
-                signpostState
-            )
-        }
-        let start = clock()
-        if commitsPhantomMask,
-           let session = activeSession,
-           !session.defersPhantomShapeMaskCommits {
-            commitPhantomShapeExclusionMask(session: session)
-        }
-        var processedCount = 0
-        var canBatchDirtySource = false
-        isDraining = true
-        defer { isDraining = false }
-        let usesGestureBudget: Bool
-        if let session = activeSession {
-            let requestedBurst = session.pendingGestureMaterializationBurst
-            session.pendingGestureMaterializationBurst = false
-            usesGestureBudget = requestedBurst && session.plane != nil
-        } else {
-            usesGestureBudget = false
-        }
-        let jobLimit = budgetOverride?.jobs ?? (usesGestureBudget
-            ? Self.transitionJobLimit
-            : Self.jobLimit)
-        let effectiveFrameDuration = frameDuration.flatMap {
-            $0.isFinite && $0 > 0 ? $0 : nil
-        } ?? Self.defaultFrameDuration
-        let transitionTimeLimit = min(
-            Self.transitionMaximumTimeLimit,
-            effectiveFrameDuration * Self.transitionFrameFraction
-        )
-        let timeLimit = budgetOverride?.time ?? (usesGestureBudget
-            ? transitionTimeLimit
-            : Self.timeLimit)
-        while processedCount < jobLimit,
-              clock() - start < timeLimit {
-            guard let session = activeSession else { break }
-            let remainingCount = jobLimit - processedCount
-            if session.sourceCoverageRefreshIsDirty {
-                if canBatchDirtySource,
-                   let nextJob = queue.first,
-                   canBatchSourceCoverageRefresh(
-                       with: nextJob,
-                       remainingCount: remainingCount
-                   ) {
-                    queue.removeFirst()
-                    processMaterialization(nextJob)
-                    processedCount += 1
-                    continue
-                }
-                flushDeferredSourceCoverage(session: session)
-                processedCount += 1
-                canBatchDirtySource = false
-                continue
-            }
-            if let deferredRepresentationID =
-                nextDeferredClassificationRepresentationID(session: session),
-               deferredClassificationIsVisible(
-                   deferredRepresentationID,
-                   session: session
-               ), queue.first?.priority != .visibleRepresentation {
-                guard paintDeferredClassification(
-                    deferredRepresentationID,
-                    session: session
-                ) else {
-                    break
-                }
-                processedCount += 1
-                canBatchDirtySource = false
-                continue
-            }
-            let hasNonClassificationRefresh =
-                hasNonClassificationDeferredRenderRefresh(session: session)
-            if hasNonClassificationRefresh,
-               queue.isEmpty || remainingCount == 1 {
-                guard flushDeferredRenderRefresh() else { break }
-                processedCount += 1
-                continue
-            }
-            guard let nextJob = queue.first else {
-                guard let representationID =
-                    nextDeferredClassificationRepresentationID(
-                        session: session
-                    ), paintDeferredClassification(
-                        representationID,
-                        session: session
-                    )
-                else {
-                    break
-                }
-                processedCount += 1
-                canBatchDirtySource = false
-                continue
-            }
-            if case .source = nextJob.kind,
-               remainingCount < Self.minimumSourceBatchCapacity {
-                if let representationID =
-                    nextDeferredClassificationRepresentationID(
-                        session: session
-                    ) {
-                    guard paintDeferredClassification(
-                        representationID,
-                        session: session
-                    ) else {
-                        break
-                    }
-                    processedCount += 1
-                    canBatchDirtySource = false
-                    continue
-                }
-                if hasNonClassificationRefresh {
-                    guard flushDeferredRenderRefresh() else { break }
-                    processedCount += 1
-                    continue
-                }
-                break
-            }
-            queue.removeFirst()
-            processMaterialization(nextJob)
-            processedCount += 1
-            switch nextJob.kind {
-            case .detail, .source, .transitionImageCompletion:
-                canBatchDirtySource = true
-            case .destination, .promotion:
-                canBatchDirtySource = false
-            }
-        }
-        if commitsPhantomMask, processedCount > 0, let session = activeSession {
-            refreshPhantomShapeExclusionMask(session: session)
-        } else if processedCount > 0, let session = activeSession,
-                  session.defersPhantomShapeMaskCommits {
-            session.phantomShapeMaskIsDirty = true
-        }
-        let elapsed = max(clock() - start, 0)
-        let stoppedForTimeLimit = (
-            !queue.isEmpty || hasDeferredRenderRefresh
-        ) && elapsed >= timeLimit
-        if queue.isEmpty && !hasDeferredRenderRefresh {
-            displayLink?.invalidate()
-            displayLink = nil
-        }
-        return DrainResult(
-            processedCount: processedCount,
-            elapsed: elapsed,
-            stoppedForTimeLimit: stoppedForTimeLimit
-        )
-    }
-
-    func setExternallyFrameDriven(
-        _ isExternallyFrameDriven: Bool,
-        commitsPendingPhantomMask: Bool = true
-    ) {
-        guard self.isExternallyFrameDriven != isExternallyFrameDriven else {
-            return
-        }
-        self.isExternallyFrameDriven = isExternallyFrameDriven
-        activeSession?.defersPhantomShapeMaskCommits = isExternallyFrameDriven
-        if isExternallyFrameDriven {
-            activeSession?.phantomShapeMaskIsDirty = true
-            displayLink?.invalidate()
-            displayLink = nil
-            return
-        }
-        if commitsPendingPhantomMask, let activeSession {
-            commitPhantomShapeExclusionMask(session: activeSession)
-        }
-        startIfNeeded()
-    }
-
-    @discardableResult
-    func drainTransitionFrame(
-        _ frame: GridTransitionFrame,
-        commitsPendingPhantomMask: Bool = true
-    ) -> DrainResult {
-        if commitsPendingPhantomMask {
-            let remainingTime = max(frame.targetTimestamp - clock(), 0)
-            if remainingTime >= frame.adaptiveDuration / 2,
-               let activeSession {
-                commitPhantomShapeExclusionMask(session: activeSession)
-            }
-        }
-        let nominalBudget: (jobs: Int, time: CFTimeInterval)
-        if frame.adaptiveDuration <= 1.0 / 90 {
-            nominalBudget = (
-                Self.transition120HzJobLimit,
-                Self.transition120HzTimeLimit
-            )
-        } else {
-            nominalBudget = (
-                Self.transition60HzJobLimit,
-                Self.transition60HzTimeLimit
-            )
-        }
-        let budget = (
-            jobs: nominalBudget.jobs,
-            time: min(
-                nominalBudget.time,
-                max(frame.targetTimestamp - clock(), 0)
-            )
-        )
-        let result = drain(
-            budgetOverride: budget,
-            frameDuration: frame.adaptiveDuration,
-            commitsPhantomMask: false
-        )
-#if DEBUG
-        externalFrameDrainCount += 1
-        if clock() > frame.targetTimestamp {
-            externalFrameDeadlineMissCount += 1
-        }
-#endif
-        return result
-    }
-
-    func cancel() {
-        displayLink?.invalidate()
-        displayLink = nil
-        queue.removeAll(keepingCapacity: false)
-    }
-
-    private func handleTick(_ displayLink: CADisplayLink) {
-        _ = drain(
-            frameDuration: displayLink.targetTimestamp - displayLink.timestamp
-        )
-    }
-
-    private func canBatchSourceCoverageRefresh(
-        with job: MaterializationJob,
-        remainingCount: Int
-    ) -> Bool {
-        switch job.kind {
-        case .detail, .transitionImageCompletion:
-            return remainingCount >= 2
-        case .source:
-            return remainingCount >= Self.minimumSourceBatchCapacity
-        case .destination, .promotion:
-            return false
-        }
-    }
     func appliedPlaneScale() -> AppliedPlaneScale? {
         planeRenderer.appliedPlaneScale()
     }
@@ -2007,13 +1561,13 @@ final class GridMaterializer {
         if installedImmediateDestinationCoverage {
             return sourceCellEntries
         }
-        if isDraining || session.currentPhantomPlan != nil {
+        if scheduler.isDraining || session.currentPhantomPlan != nil {
             // Must not advance the plan generation: that discards every queued
             // phantom, and the replan that would re-enqueue them is the
             // lowest-priority job in the drain. installPhantomCell re-checks
             // coverage at install time, so stale queued jobs are harmless.
             session.destinationPlanRefreshIsDirty = true
-            startIfNeeded()
+            scheduler.startIfNeeded()
         } else {
             refreshDestinationPlan(session: session, plane: plane)
         }
@@ -2408,7 +1962,7 @@ final class GridMaterializer {
                 currentRepresentationIDs.contains(representationID)
                 ? .visibleRepresentation
                 : .deferred
-            reprioritizeDetails(
+            scheduler.queue.reprioritizeDetails(
                 sessionID: session.id,
                 planeID: plane.id,
                 contentGeneration: session.transitionContentGeneration,
@@ -2417,7 +1971,7 @@ final class GridMaterializer {
             )
             if eligibleRepresentationIDs.contains(representationID),
                let load = session.sourceRepresentations.transitionImageLoads[representationID] {
-                reprioritizeTransitionImageCompletion(
+                scheduler.queue.reprioritizeTransitionImageCompletion(
                         sessionID: session.id,
                         loadID: load.id,
                         representationID: representationID,
@@ -2451,7 +2005,7 @@ final class GridMaterializer {
                 cell: cell,
                 context: context
             ) else {
-                removePromotion(
+                scheduler.queue.removePromotion(
                     sessionID: session.id,
                     contentGeneration: session.transitionContentGeneration,
                     representationID: representationID,
@@ -2463,7 +2017,7 @@ final class GridMaterializer {
                 continue
             }
             if cell.usesForegroundImageLoading {
-                removePromotion(
+                scheduler.queue.removePromotion(
                     sessionID: session.id,
                     contentGeneration: session.transitionContentGeneration,
                     representationID: representationID,
@@ -2474,7 +2028,7 @@ final class GridMaterializer {
             let priority: MaterializationPriority = eligibility == .current
                 ? .visibleRepresentation
                 : .deferred
-            reprioritizePromotion(
+            scheduler.queue.reprioritizePromotion(
                 sessionID: session.id,
                 contentGeneration: session.transitionContentGeneration,
                 representationID: representationID,
@@ -2908,7 +2462,7 @@ final class GridMaterializer {
             ) else {
                 continue
             }
-            removePromotion(
+            scheduler.queue.removePromotion(
                 sessionID: session.id,
                 contentGeneration: session.transitionContentGeneration,
                 representationID: ObjectIdentifier(phantom),
@@ -2994,7 +2548,7 @@ final class GridMaterializer {
         reason: SourceRepresentationCleanupReason
     ) {
         func removePromotion(for representation: SourceCellEntry) {
-            self.removePromotion(
+            scheduler.queue.removePromotion(
                 sessionID: session.id,
                 contentGeneration: session.transitionContentGeneration,
                 representationID: ObjectIdentifier(representation.cell),
@@ -3426,7 +2980,7 @@ final class GridMaterializer {
         if let registeredItem = session.sourceRepresentations.records[
             representationID
         ]?.itemIndex, registeredItem != indexPath.item {
-            removePromotion(
+            scheduler.queue.removePromotion(
                 sessionID: session.id,
                 contentGeneration: session.transitionContentGeneration,
                 representationID: representationID,
@@ -3462,7 +3016,7 @@ final class GridMaterializer {
     private func markSourceCoverageRefreshDirty(session: Session) {
         guard session.plane != nil else { return }
         session.sourceCoverageRefreshIsDirty = true
-            startIfNeeded()
+            scheduler.startIfNeeded()
     }
 
     private func invalidateManagedCellPlans(session: Session) {
@@ -3472,13 +3026,13 @@ final class GridMaterializer {
             session.sourcePlanePriorityCoverage.reset()
             advanceSourcePlanGeneration(session: session)
             if session.currentPhantomPlan != nil {
-                startIfNeeded()
+                scheduler.startIfNeeded()
             }
         } else {
             session.sourcePlanePriorityCoverage.reset()
             session.destinationPlanePriorityCoverage.reset()
             session.destinationPlanRefreshIsDirty = true
-            startIfNeeded()
+            scheduler.startIfNeeded()
         }
         invalidateViewportPromotion(session: session)
     }
@@ -3633,7 +3187,7 @@ final class GridMaterializer {
         // rasterizations alternating per frame read as a whole-grid shimmer.
         // The settle frame's correction sweep is the authoritative painter;
         // register the correction and let that sweep show it.
-        let defersToSettleFrame = isDraining
+        let defersToSettleFrame = scheduler.isDraining
             && session.lastSettleProgress > 0
         if defersToSettleFrame {
             session.deferClassificationPaint(for: representationID)
@@ -4330,12 +3884,12 @@ final class GridMaterializer {
         }
         let loadIDs = Set(loads.map(\.load.id))
         var handledQueueInvalidationDirectly = false
-        if !isEmpty,
+        if !scheduler.queue.isEmpty,
            case let .representationKeys(representationKeys) = scope,
            let plane = session.plane {
             handledQueueInvalidationDirectly = true
             for entry in loads {
-                removeTransitionImageCompletion(
+                scheduler.queue.removeTransitionImageCompletion(
                     sessionID: session.id,
                     loadID: entry.load.id,
                     representationID: entry.representationID
@@ -4343,7 +3897,7 @@ final class GridMaterializer {
             }
             if removePendingDetails {
                 for representationKey in representationKeys {
-                    removeDetail(
+                    scheduler.queue.removeDetail(
                         sessionID: session.id,
                         planeID: plane.id,
                         contentGeneration:
@@ -4354,10 +3908,10 @@ final class GridMaterializer {
                     )
                 }
             }
-        } else if !isEmpty, !removePendingDetails {
+        } else if !scheduler.queue.isEmpty, !removePendingDetails {
             handledQueueInvalidationDirectly = true
             for entry in loads {
-                removeTransitionImageCompletion(
+                scheduler.queue.removeTransitionImageCompletion(
                     sessionID: session.id,
                     loadID: entry.load.id,
                     representationID: entry.representationID
@@ -4365,9 +3919,10 @@ final class GridMaterializer {
             }
         }
         if !handledQueueInvalidationDirectly,
-           !isEmpty,
+           !scheduler.queue.isEmpty,
            removePendingDetails || !loadIDs.isEmpty {
-            filterTransitionWork { job in
+            transitionWorkQueueFilterPassCount &+= 1
+            scheduler.queue.removeAll { job in
                 guard job.sessionID == session.id else { return false }
                 switch job.kind {
                 case let .transitionImageCompletion(completion):
@@ -4604,7 +4159,7 @@ final class GridMaterializer {
               activeSession.id == session.id else {
             return
         }
-        enqueue(
+        scheduler.enqueue(
             sessionID: session.id,
             priority: priority,
             kind: kind
@@ -4613,7 +4168,7 @@ final class GridMaterializer {
 
     private func advanceDestinationPlanGeneration(session: Session) {
         session.destinationPlaneCellPlanGeneration &+= 1
-        removeAll { job in
+        scheduler.queue.removeAll { job in
             guard job.sessionID == session.id else { return false }
             if case .destination = job.kind {
                 return true
@@ -4624,7 +4179,7 @@ final class GridMaterializer {
 
     private func advanceSourcePlanGeneration(session: Session) {
         session.sourcePlaneCellPlanGeneration &+= 1
-        removeAll { job in
+        scheduler.queue.removeAll { job in
             guard job.sessionID == session.id else { return false }
             if case .source = job.kind {
                 return true
@@ -4633,51 +4188,7 @@ final class GridMaterializer {
         }
     }
 
-    private var hasDeferredRenderRefresh: Bool {
-        guard let session = activeSession else { return false }
-        return !session.sourceRepresentations.deferredClassificationPaintRepresentationIDs.isEmpty
-            || hasNonClassificationDeferredRenderRefresh(session: session)
-            || (!session.defersPhantomShapeMaskCommits
-                && session.phantomShapeMaskIsDirty)
-    }
-
-    private func hasNonClassificationDeferredRenderRefresh(
-        session: Session
-    ) -> Bool {
-        let needsNoPlaneManagedCellPlanRefresh = session.plane == nil
-            && session.managedCellPlanRefreshIsPending
-            && session.currentPhantomPlan != nil
-        return session.sourceCoverageRefreshIsDirty
-            || session.destinationPlanRefreshIsDirty
-            || session.phantomShapeRefreshIsDirty
-            || needsNoPlaneManagedCellPlanRefresh
-    }
-
-    private func nextDeferredClassificationRepresentationID(
-        session: Session
-    ) -> ObjectIdentifier? {
-        session.sourceRepresentations.deferredClassificationPaintRepresentationIDs.min { lhs, rhs in
-            let lhsItem = session.sourceRepresentations.records[lhs]?.itemIndex
-                ?? Int.max
-            let rhsItem = session.sourceRepresentations.records[rhs]?.itemIndex
-                ?? Int.max
-            return session.sourceItemPrecedes(lhsItem, rhsItem)
-        }
-    }
-
-    private func deferredClassificationIsVisible(
-        _ representationID: ObjectIdentifier,
-        session: Session
-    ) -> Bool {
-        guard let itemIndex = session.sourceRepresentations.records[
-            representationID
-        ]?.itemIndex else {
-            return false
-        }
-        return session.viewportSelectedSourceItems.contains(itemIndex)
-    }
-
-    private func paintDeferredClassification(
+    func paintDeferredClassification(
         _ representationID: ObjectIdentifier,
         session: Session
     ) -> Bool {
@@ -4716,7 +4227,7 @@ final class GridMaterializer {
         return true
     }
 
-    private func processMaterialization(_ job: MaterializationJob) {
+    func processMaterialization(_ job: MaterializationJob) {
         guard let session = activeSession,
               session.id == job.sessionID else {
             return
@@ -4931,7 +4442,7 @@ final class GridMaterializer {
         markSourceCoverageRefreshDirty(session: session)
     }
 
-    private func flushDeferredRenderRefresh() -> Bool {
+    func flushDeferredRenderRefresh() -> Bool {
         guard let session = activeSession else { return false }
         if session.managedCellPlanRefreshIsPending,
            session.currentPhantomPlan != nil,
@@ -4979,7 +4490,7 @@ final class GridMaterializer {
         )
     }
 
-    private func flushDeferredSourceCoverage(session: Session) {
+    func flushDeferredSourceCoverage(session: Session) {
         guard let plane = session.plane else { return }
         refreshDetailedSourceRepresentations(
             session: session,

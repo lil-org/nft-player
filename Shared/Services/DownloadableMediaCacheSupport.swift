@@ -319,11 +319,9 @@ nonisolated enum DownloadableMediaDownloadFailure: Sendable {
     case staging
 }
 
-nonisolated struct DownloadableMediaDownloadResult: Sendable {
-    let requestID: UUID
-    let stagedURL: URL?
-    let sourceURL: URL?
-    let failure: DownloadableMediaDownloadFailure?
+nonisolated enum DownloadableMediaDownloadResult: Sendable {
+    case success(stagedURL: URL, sourceURL: URL)
+    case failure(DownloadableMediaDownloadFailure)
 }
 
 nonisolated final class DownloadableMediaImageDecodeGeneration:

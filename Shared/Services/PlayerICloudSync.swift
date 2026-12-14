@@ -64,7 +64,7 @@ private let playerICloudSyncLogger = Logger(
 @MainActor
 final class PlayerICloudSync {
 
-    static let shared = PlayerICloudSync()
+    static let shared = PlayerICloudSync(progressStore: .shared, bookmarksStore: .shared)
 
     private static let containerIdentifier = "iCloud.org.lil.nft-folder"
     private static let recordType = "PlayerSyncState"
@@ -97,9 +97,9 @@ final class PlayerICloudSync {
     private var retryAttempt = 0
     private var flushCompletionHandlers: [@MainActor () -> Void] = []
 
-    private init(
-        progressStore: PlayerViewingProgressStore = .shared,
-        bookmarksStore: PlayerBookmarksStore = .shared
+    init(
+        progressStore: PlayerViewingProgressStore,
+        bookmarksStore: PlayerBookmarksStore
     ) {
         self.progressStore = progressStore
         self.bookmarksStore = bookmarksStore
@@ -357,20 +357,12 @@ final class PlayerICloudSync {
                 return fetchResult.failedDomains
             }
 
-            let domainsNeedingUpload = await applyRemoteRecords(
+            let failedUploadDomains = await syncFetchedRecords(
                 fetchResult.records,
-                fetchedDomains: fetchedDomains
-            )
-            let domainsMissingCloudPayload = Set(fetchedDomains.filter { domain in
-                fetchResult.records[domain].flatMap { payloadData(from: $0) } == nil
-            })
-            let uploadDomains = domainsNeedingUpload.union(
-                domainsMissingCloudPayload
-            )
-            let failedUploadDomains = await uploadLocalSnapshot(
-                for: uploadDomains,
-                existingRecords: fetchResult.records
-            )
+                for: fetchedDomains
+            ) { record in
+                _ = try await database.save(record)
+            }
             return fetchResult.failedDomains.union(failedUploadDomains)
         } catch {
             playerICloudSyncLogger.warning(
@@ -420,58 +412,22 @@ final class PlayerICloudSync {
         }
     }
 
-    private func applyRemoteRecords(
+    func syncFetchedRecords(
         _ records: [PlayerSyncDomain: CKRecord],
-        fetchedDomains: Set<PlayerSyncDomain>
+        for fetchedDomains: Set<PlayerSyncDomain>,
+        save: (CKRecord) async throws -> Void
     ) async -> Set<PlayerSyncDomain> {
-        var domainsNeedingUpload = Set<PlayerSyncDomain>()
-
+        var domainsNeedingUpload = [PlayerSyncDomain]()
         for domain in PlayerSyncDomain.allCases where fetchedDomains.contains(domain) {
-            let result = await mergeRemotePayload(
-                records[domain].flatMap { payloadData(from: $0) },
-                for: domain
-            )
-            if result.shouldMirrorLocalValue {
-                domainsNeedingUpload.insert(domain)
+            if await shouldUpload(afterMerging: records[domain], for: domain) {
+                domainsNeedingUpload.append(domain)
             }
         }
 
-        return domainsNeedingUpload
-    }
-
-    private func mergeRemotePayload(
-        _ data: Data?,
-        for domain: PlayerSyncDomain
-    ) async -> PlayerSyncMergeResult {
-        switch domain {
-        case .viewingProgress:
-            return await progressStore.mergeSyncedProgressData(data)
-        case .continueViewingState:
-            return await progressStore.mergeSyncedContinueViewingStateData(data)
-        case .bookmarks:
-            return await bookmarksStore.mergeSyncedBookmarksData(data)
-        }
-    }
-
-    private func uploadLocalSnapshot(
-        for domains: Set<PlayerSyncDomain>,
-        existingRecords: [PlayerSyncDomain: CKRecord]
-    ) async -> Set<PlayerSyncDomain> {
         var failedDomains = Set<PlayerSyncDomain>()
-        for domain in PlayerSyncDomain.allCases where domains.contains(domain) {
-            guard let payload = await localPayload(for: domain) else { continue }
-
-            let existingRecord = existingRecords[domain]
-            guard existingRecord.flatMap({ payloadData(from: $0) }) != payload else {
-                continue
-            }
-
+        for domain in domainsNeedingUpload {
             do {
-                try await saveLocalPayload(
-                    payload,
-                    for: domain,
-                    existingRecord: existingRecord
-                )
+                try await uploadLocalSnapshot(for: domain, replacing: records[domain], save: save)
             } catch {
                 failedDomains.insert(domain)
                 playerICloudSyncLogger.warning(
@@ -482,57 +438,68 @@ final class PlayerICloudSync {
         return failedDomains
     }
 
-    private func saveLocalPayload(
-        _ payload: Data,
-        for domain: PlayerSyncDomain,
-        existingRecord: CKRecord?
-    ) async throws {
-        let record = cloudRecord(
-            for: domain,
-            payload: payload,
-            existingRecord: existingRecord
-        )
-
-        do {
-            _ = try await database.save(record)
-        } catch let error as CKError where error.code == .serverRecordChanged {
-            guard let serverRecord = error.serverRecord else {
-                throw error
+    private func shouldUpload(
+        afterMerging record: CKRecord?,
+        for domain: PlayerSyncDomain
+    ) async -> Bool {
+        let data = record?[Self.payloadDataField] as? Data
+        if let record {
+            guard record.recordType == Self.recordType,
+                  record.recordID == recordID(for: domain),
+                  record[Self.schemaVersionField] as? Int == Self.schemaVersion,
+                  record[Self.domainField] as? String == domain.key,
+                  record[Self.updatedAtField] is Date,
+                  data != nil else {
+                playerICloudSyncLogger.warning(
+                    "Skipping incompatible \(domain.logLabel, privacy: .public) CloudKit record"
+                )
+                return false
             }
-
-            let mergeResult = await mergeRemotePayload(
-                payloadData(from: serverRecord),
-                for: domain
-            )
-            guard !mergeResult.blocksConflictingUpload else { throw error }
-
-            guard let mergedPayload = await localPayload(for: domain) else { return }
-
-            let retryRecord = cloudRecord(
-                for: domain,
-                payload: mergedPayload,
-                existingRecord: serverRecord
-            )
-            _ = try await database.save(retryRecord)
         }
-    }
 
-    private func localPayload(for domain: PlayerSyncDomain) async -> Data? {
+        let result: PlayerSyncMergeResult
         switch domain {
         case .viewingProgress:
-            return await progressStore.syncedProgressData
+            result = await progressStore.mergeSyncedProgressData(data)
         case .continueViewingState:
-            return await progressStore.syncedContinueViewingStateData
+            result = await progressStore.mergeSyncedContinueViewingStateData(data)
         case .bookmarks:
-            return await bookmarksStore.syncedBookmarksData
+            result = await bookmarksStore.mergeSyncedBookmarksData(data)
+        }
+        return record == nil || result.shouldMirrorLocalValue
+    }
+
+    private func uploadLocalSnapshot(
+        for domain: PlayerSyncDomain,
+        replacing existingRecord: CKRecord?,
+        save: (CKRecord) async throws -> Void
+    ) async throws {
+        guard let record = await cloudRecord(for: domain, replacing: existingRecord) else { return }
+        do {
+            try await save(record)
+        } catch let error as CKError where error.code == .serverRecordChanged {
+            guard let serverRecord = error.serverRecord else { throw error }
+            guard await shouldUpload(afterMerging: serverRecord, for: domain),
+                  let retryRecord = await cloudRecord(for: domain, replacing: serverRecord) else { return }
+            try await save(retryRecord)
         }
     }
 
     private func cloudRecord(
         for domain: PlayerSyncDomain,
-        payload: Data,
-        existingRecord: CKRecord?
-    ) -> CKRecord {
+        replacing existingRecord: CKRecord?
+    ) async -> CKRecord? {
+        let remote = existingRecord?[Self.payloadDataField] as? Data
+        let payload: Data?
+        switch domain {
+        case .viewingProgress:
+            payload = await progressStore.syncedProgressData(ifDifferentFrom: remote)
+        case .continueViewingState:
+            payload = await progressStore.syncedContinueViewingStateData(ifDifferentFrom: remote)
+        case .bookmarks:
+            payload = await bookmarksStore.syncedBookmarksData(ifDifferentFrom: remote)
+        }
+        guard let payload else { return nil }
         let record = existingRecord ?? CKRecord(
             recordType: Self.recordType,
             recordID: recordID(for: domain)
@@ -546,18 +513,6 @@ final class PlayerICloudSync {
 
     private func recordID(for domain: PlayerSyncDomain) -> CKRecord.ID {
         CKRecord.ID(recordName: domain.cloudKitRecordName)
-    }
-
-    private func payloadData(from record: CKRecord) -> Data? {
-        if let data = record[Self.payloadDataField] as? Data {
-            return data
-        }
-
-        if let data = record[Self.payloadDataField] as? NSData {
-            return data as Data
-        }
-
-        return nil
     }
 
     private func logUnavailableAccountStatus(_ status: CKAccountStatus) {

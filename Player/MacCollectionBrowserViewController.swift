@@ -549,6 +549,9 @@ final class MacCollectionBrowserViewController: NSViewController,
             )
             if abs(offsetDelta) > Self.boundaryEpsilon {
                 lastPrefetchDirection = offsetDelta > 0 ? .forward : .backward
+                if !view.inLiveResize, scrollView.contentView.bounds.size == lastViewportSize {
+                    session.playerModel.acknowledgeIntentionalViewingPosition()
+                }
             }
         }
 
@@ -652,7 +655,8 @@ final class MacCollectionBrowserViewController: NSViewController,
     }
 
     private func flushSettledPosition() {
-        guard let focusedTokenIndex,
+        guard !session.playerModel.suppressesUnresolvedInitialProgress,
+              let focusedTokenIndex,
               var publicationState,
               let layout = browserLayout.browserLayout else {
             return
@@ -918,7 +922,9 @@ final class MacCollectionBrowserViewController: NSViewController,
     }
 
     private func focusFor(tokenIndex: Int) {
+        session.playerModel.acknowledgeIntentionalViewingPosition()
         scroll(toTokenIndex: tokenIndex, animated: false)
+        scheduleSettle()
     }
 
     private func updateFocusRing(at tokenIndex: Int?) {

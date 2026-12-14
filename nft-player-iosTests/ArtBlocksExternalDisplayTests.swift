@@ -18,8 +18,8 @@ private actor ExternalDisplayHTMLDownloader: DownloadableMediaDownloading {
     func cancel(requestID: UUID) {}
 
     func cancelAll() {
-        for (id, continuation) in pending {
-            continuation.resume(returning: .init(requestID: id, stagedURL: nil, sourceURL: nil, failure: .cancelled))
+        for continuation in pending.values {
+            continuation.resume(returning: .failure(.cancelled))
         }
         pending.removeAll()
     }
@@ -35,8 +35,8 @@ private actor ExternalDisplayHTMLDownloader: DownloadableMediaDownloading {
         try FileManager.default.createDirectory(at: request.stagingRoot, withIntermediateDirectories: true)
         let file = request.stagingRoot.appendingPathComponent(UUID().uuidString)
         try source.write(to: file, atomically: true, encoding: .utf8)
-        pending.removeValue(forKey: request.id)?.resume(returning: .init(
-            requestID: request.id, stagedURL: file, sourceURL: request.sourceURL, failure: nil
+        pending.removeValue(forKey: request.id)?.resume(returning: .success(
+            stagedURL: file, sourceURL: request.sourceURL
         ))
     }
 }
@@ -253,6 +253,23 @@ private final class ExternalDisplayIntegrationFixture {
 
 @MainActor
 extension ArtBlocksExternalDisplayTests {
+    func testDuplicateTokenIDsDisplayEachRowsArtwork() async throws {
+        func token(at index: Int) -> GeneratedToken {
+            GeneratedToken(
+                fullCollectionId: "fixture", collectionName: "Fixture", address: "",
+                id: "duplicate", tokenIndex: index,
+                html: "<script>window.tokenData = {tokenId: 'duplicate', hash: 'row-\(index)'}</script>",
+                displayName: "", displayTokenId: "", url: nil
+            )
+        }
+
+        let fixture = try ExternalDisplayIntegrationFixture(token: token(at: 1), size: CGSize(width: 360, height: 480))
+        defer { fixture.close() }
+        try await waitUntil { try await fixture.snapshot()["hash"] as? String == "row-1" }
+        updateExternalDisplayToken(token(at: 3))
+        try await waitUntil { try await fixture.snapshot()["hash"] as? String == "row-3" }
+    }
+
     func testTerraformsLoadsProtectedInlineHTMLAndSurvivesResize() async throws {
         updateExternalDisplayToken(.empty)
         let (cache, downloader) = try htmlCache()

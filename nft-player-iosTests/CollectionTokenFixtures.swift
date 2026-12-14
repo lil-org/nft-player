@@ -179,6 +179,39 @@ extension CollectionTokenColdPreparationTests {
         XCTAssertTrue(offlineURLs.isEmpty)
     }
 
+    func testDuplicateIDsKeepTheRestoredIndexThroughPagingAndRendering() async throws {
+        for slug in ["nouns", "fidenza"] {
+            let fixture = try fixture(slug)
+            defer { restore(fixture) }
+            let collectionId = fixture.item.id
+            var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.data) as? [String: Any])
+            var ids = fixture.tokens.items.map(\.id)
+            ids[3] = ids[1]
+            payload["firstId"] = nil
+            payload["ids"] = ids
+            CollectionCatalog.resetPreparedCollectionForTesting(collectionId: collectionId)
+            try CollectionCatalog.installPreparedTokens(JSONSerialization.data(withJSONObject: payload), collectionId: collectionId)
+
+            let source = PlayerTokenPagingDataSource(
+                initialCollectionId: collectionId, specificInitialToken: nil, initialTokenId: ids[3], initialTokenIndex: 3
+            )
+            let token = source.getToken(pagePosition: .initial)
+            let context = try XCTUnwrap(CollectionCatalog.tokenContext(for: token))
+            XCTAssertEqual(context.tokenIndex, 3)
+            let pager = PlayerTokenPagingDataSource(
+                initialCollectionId: collectionId, specificInitialToken: token, initialTokenId: token.id
+            )
+            XCTAssertEqual(pager.progress(pagePosition: .initial)?.tokenIndex, 3)
+            XCTAssertEqual(pager.getToken(pagePosition: .initial.advanced(by: 1)).id, ids[4])
+            if let hash = fixture.tokens.items[3].hash {
+                let html = try await ArtworkContentResolver.resolve(token.html, cache: JavaScriptLibraryFixtures.cache)
+                XCTAssertTrue(html.contains(hash))
+            } else {
+                XCTAssertEqual(CollectionCatalog.downloadableMediaDescriptor(for: context)?.tokenIndex, 3)
+            }
+        }
+    }
+
     func testColdDownloadablePreparationPreservesIDsMediaAndExclusions() async throws {
         let fixture = try fixture("terraforms")
         defer { restore(fixture) }

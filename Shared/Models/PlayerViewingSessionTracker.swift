@@ -179,10 +179,7 @@ actor PlayerViewingSessionTracker {
 
     private struct RestartSuppression {
         let generation: UInt
-        let collectionId: String
-        var update: PlayerContinueViewingUpdate? = nil
-        var shouldClearWhenPrepared = false
-        var didMoveWhilePreparing = false
+        var update: PlayerContinueViewingUpdate
     }
 
     private let progressStore: PlayerViewingProgressStore
@@ -207,42 +204,6 @@ actor PlayerViewingSessionTracker {
         await updateContinueViewingCollection(for: progress)
     }
 
-    func beginRestart(collectionId: String?) async {
-        updateGeneration &+= 1
-        guard let collectionId, !collectionId.isEmpty else {
-            restartSuppression = nil
-            return
-        }
-
-        restartGeneration &+= 1
-        let generation = restartGeneration
-        restartSuppression = RestartSuppression(
-            generation: generation,
-            collectionId: collectionId
-        )
-        guard let update = await progressStore.prepareContinueViewingUpdate(
-            collectionId: collectionId,
-            isRemoved: true
-        ) else { return }
-        guard restartSuppression?.generation == generation else {
-            return
-        }
-        let committedUpdate = await progressStore.rebasedRestartContinueViewingUpdate(update)
-        guard var restartSuppression,
-              restartSuppression.generation == generation else {
-            return
-        }
-        guard !restartSuppression.didMoveWhilePreparing else {
-            self.restartSuppression = nil
-            return
-        }
-        restartSuppression.update = committedUpdate
-        self.restartSuppression = restartSuppression.shouldClearWhenPrepared
-            ? nil
-            : restartSuppression
-        await progressStore.applyContinueViewingUpdate(committedUpdate)
-    }
-
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? {
         guard let collectionId, !collectionId.isEmpty else { return nil }
         return await progressStore.prepareContinueViewingUpdate(
@@ -262,7 +223,6 @@ actor PlayerViewingSessionTracker {
         let generation = restartGeneration
         restartSuppression = RestartSuppression(
             generation: generation,
-            collectionId: update.collectionId,
             update: update
         )
         let committedUpdate = await progressStore.rebasedRestartContinueViewingUpdate(update)
@@ -278,43 +238,25 @@ actor PlayerViewingSessionTracker {
     private func updateContinueViewingCollection(for progress: PlayerViewingProgress) async {
         var restartUpdatedAt: Date?
         if let restartSuppression {
-            guard progress.collectionId == restartSuppression.collectionId else {
-                if let update = restartSuppression.update {
-                    self.restartSuppression = nil
-                    let committedUpdate = await progressStore
-                        .rebasedRestartContinueViewingUpdate(update)
-                    await progressStore.applyContinueViewingUpdate(committedUpdate)
-                } else {
-                    self.restartSuppression?.shouldClearWhenPrepared = true
-                }
-                return
-            }
-
-            guard progress.tokenIndex > 0 else {
-                if let update = restartSuppression.update {
-                    let committedUpdate = await progressStore
-                        .rebasedRestartContinueViewingUpdate(update)
-                    guard self.restartSuppression?.generation == restartSuppression.generation else {
-                        return
-                    }
-                    self.restartSuppression?.update = committedUpdate
-                    await progressStore.applyContinueViewingUpdate(committedUpdate)
-                }
-                return
-            }
-
-            if let update = restartSuppression.update {
-                let committedUpdate = await progressStore
-                    .rebasedRestartContinueViewingUpdate(update)
-                guard self.restartSuppression?.generation == restartSuppression.generation else {
-                    return
-                }
-                restartUpdatedAt = committedUpdate.updatedAt
+            let update = restartSuppression.update
+            guard progress.collectionId == update.collectionId else {
                 self.restartSuppression = nil
-            } else {
-                self.restartSuppression?.shouldClearWhenPrepared = true
-                self.restartSuppression?.didMoveWhilePreparing = true
+                let removal = await progressStore.rebasedRestartContinueViewingUpdate(update)
+                await progressStore.applyContinueViewingUpdate(removal)
+                return
             }
+
+            let removal = await progressStore.rebasedRestartContinueViewingUpdate(update)
+            guard self.restartSuppression?.generation == restartSuppression.generation else {
+                return
+            }
+            guard progress.tokenIndex > 0 else {
+                self.restartSuppression?.update = removal
+                await progressStore.applyContinueViewingUpdate(removal)
+                return
+            }
+            restartUpdatedAt = removal.updatedAt
+            self.restartSuppression = nil
         }
 
         await progressStore.updateContinueViewingCollection(

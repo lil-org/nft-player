@@ -253,16 +253,16 @@ actor PlayerViewingProgressStore {
         return true
     }
 
-    var syncedProgressData: Data? {
+    func syncedProgressData(ifDifferentFrom remote: Data? = nil) -> Data? {
         let progress = allProgressByCollectionId().merging(
             quarantinedRemoteProgress,
             uniquingKeysWith: { _, quarantined in quarantined }
         )
-        guard !progress.isEmpty else { return nil }
+        guard !progress.isEmpty, progress != decodeProgress(from: remote) else { return nil }
         return encodeProgress(progress)
     }
 
-    var syncedContinueViewingStateData: Data? {
+    func syncedContinueViewingStateData(ifDifferentFrom remote: Data? = nil) -> Data? {
         let localState = continueViewingState()
         guard localState != nil || !quarantinedRemoteContinueViewingEntries.isEmpty else {
             return nil
@@ -273,12 +273,12 @@ actor PlayerViewingProgressStore {
         let localEntries = localState?.entries.filter {
             !quarantinedCollectionIds.contains($0.collectionId)
         } ?? []
-        return encodeContinueViewingState(
-            PlayerContinueViewingState(
-                entries: quarantinedRemoteContinueViewingEntries + localEntries,
-                updatedAt: localState?.updatedAt
-            )
+        let state = PlayerContinueViewingState(
+            entries: quarantinedRemoteContinueViewingEntries + localEntries,
+            updatedAt: localState?.updatedAt
         )
+        guard state != decodeContinueViewingState(from: remote) else { return nil }
+        return encodeContinueViewingState(state)
     }
 
     func progressSnapshot() -> PlayerViewingProgressSnapshot {
@@ -419,10 +419,7 @@ actor PlayerViewingProgressStore {
             replaceQuarantinedRemoteProgress(with: [:])
             return .ignored
         }
-        guard let decodedRemoteProgress = decodeProgress(from: data) else {
-            replaceQuarantinedRemoteProgress(with: [:])
-            return .ignored
-        }
+        guard let decodedRemoteProgress = decodeProgress(from: data) else { return .ignored }
         let localProgress = allProgressByCollectionId()
         let remotePayload = filteredRemoteProgress(
             decodedRemoteProgress,
@@ -463,13 +460,7 @@ actor PlayerViewingProgressStore {
             localReferenceState?.entries.map(\.collectionId) ?? []
         )
         if let data {
-            guard let decodedRemoteState = decodeContinueViewingState(from: data) else {
-                replaceQuarantinedRemoteContinueViewing(
-                    entries: [],
-                    clear: nil
-                )
-                return .ignored
-            }
+            guard let decodedRemoteState = decodeContinueViewingState(from: data) else { return .ignored }
             remotePayload = filteredRemoteContinueViewingState(
                 decodedRemoteState,
                 relativeTo: PlayerSyncTimestampPolicy.currentDate,

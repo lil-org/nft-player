@@ -186,6 +186,7 @@
 		2E4000023000000000000001 /* GridRenderSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4000013000000000000001 /* GridRenderSession.swift */; };
 		2E4000043000000000000001 /* GridPlaneRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4000033000000000000001 /* GridPlaneRenderer.swift */; };
 		2E4000063000000000000001 /* GridMaterializer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4000053000000000000001 /* GridMaterializer.swift */; };
+		AF49051701F05605149BC352 /* GridMaterializationScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF49051701F05605149BC351 /* GridMaterializationScheduler.swift */; };
 		2CF08AAA2D2A937400D82ACA /* MobileHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF08AA52D2A937400D82ACA /* MobileHelpers.swift */; };
 		2CF08AAB2D2A937400D82ACA /* nft_player_iosApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF08AA72D2A937400D82ACA /* nft_player_iosApp.swift */; };
 		2CF08AAC2D2A937400D82ACA /* MobilePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF08AA82D2A937400D82ACA /* MobilePlayerView.swift */; };
@@ -301,6 +302,7 @@
 		2DA600032FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA600132FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift */; };
 		2DA600042FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA600142FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift */; };
 		2DA600052FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA600152FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift */; };
+		AF49051701F05605149BC354 /* GridMaterializationSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF49051701F05605149BC353 /* GridMaterializationSchedulerTests.swift */; };
 		2DA600062FF2000000000001 /* MobileCollectionBrowserGridTransitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA600162FF2000000000001 /* MobileCollectionBrowserGridTransitionTests.swift */; };
 		2DA600072FF2000000000001 /* MobileCollectionBrowserScrollingPrefetchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA600172FF2000000000001 /* MobileCollectionBrowserScrollingPrefetchTests.swift */; };
 		2DA600082FF2000000000001 /* MobileCollectionBrowserLifecycleDisplayChangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA600182FF2000000000001 /* MobileCollectionBrowserLifecycleDisplayChangeTests.swift */; };
@@ -609,6 +611,7 @@
 		2E4000013000000000000001 /* GridRenderSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridRenderSession.swift; sourceTree = "<group>"; };
 		2E4000033000000000000001 /* GridPlaneRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridPlaneRenderer.swift; sourceTree = "<group>"; };
 		2E4000053000000000000001 /* GridMaterializer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridMaterializer.swift; sourceTree = "<group>"; };
+		AF49051701F05605149BC351 /* GridMaterializationScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridMaterializationScheduler.swift; sourceTree = "<group>"; };
 		2CF08AA52D2A937400D82ACA /* MobileHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileHelpers.swift; sourceTree = "<group>"; };
 		2CF08AA62D2A937400D82ACA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		2CF08AA72D2A937400D82ACA /* nft_player_iosApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = nft_player_iosApp.swift; sourceTree = "<group>"; };
@@ -687,6 +690,7 @@
 		2DA600132FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift; sourceTree = "<group>"; };
 		2DA600142FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift; sourceTree = "<group>"; };
 		2DA600152FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift; sourceTree = "<group>"; };
+		AF49051701F05605149BC353 /* GridMaterializationSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridMaterializationSchedulerTests.swift; sourceTree = "<group>"; };
 		2DA600162FF2000000000001 /* MobileCollectionBrowserGridTransitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCollectionBrowserGridTransitionTests.swift; sourceTree = "<group>"; };
 		2DA600172FF2000000000001 /* MobileCollectionBrowserScrollingPrefetchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCollectionBrowserScrollingPrefetchTests.swift; sourceTree = "<group>"; };
 		2DA600182FF2000000000001 /* MobileCollectionBrowserLifecycleDisplayChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCollectionBrowserLifecycleDisplayChangeTests.swift; sourceTree = "<group>"; };
@@ -1129,6 +1133,7 @@
 				2E4000013000000000000001 /* GridRenderSession.swift */,
 				2E4000033000000000000001 /* GridPlaneRenderer.swift */,
 				2E4000053000000000000001 /* GridMaterializer.swift */,
+				AF49051701F05605149BC351 /* GridMaterializationScheduler.swift */,
 				2DA500162FF1000000000001 /* MobilePlayerCollectionBrowserGridMaterializationQueue.swift */,
 				2DA500172FF1000000000001 /* MobilePlayerCollectionBrowserGridPhantomShape.swift */,
 				2DA500192FF1000000000001 /* MobilePlayerCollectionBrowserImagePipeline.swift */,
@@ -1193,6 +1198,7 @@
 				2DA600132FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift */,
 				2DA600142FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift */,
 				2DA600152FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift */,
+				AF49051701F05605149BC353 /* GridMaterializationSchedulerTests.swift */,
 			);
 			path = "nft-player-iosTests";
 			sourceTree = "<group>";
@@ -1728,6 +1734,7 @@
 				2DA600032FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift in Sources */,
 				2DA600042FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift in Sources */,
 				2DA600052FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift in Sources */,
+				AF49051701F05605149BC354 /* GridMaterializationSchedulerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1844,6 +1851,7 @@
 				2E4000023000000000000001 /* GridRenderSession.swift in Sources */,
 				2E4000043000000000000001 /* GridPlaneRenderer.swift in Sources */,
 				2E4000063000000000000001 /* GridMaterializer.swift in Sources */,
+				AF49051701F05605149BC352 /* GridMaterializationScheduler.swift in Sources */,
 				2DA500062FF1000000000001 /* MobilePlayerCollectionBrowserGridMaterializationQueue.swift in Sources */,
 				2DA500072FF1000000000001 /* MobilePlayerCollectionBrowserGridPhantomShape.swift in Sources */,
 				2DA500092FF1000000000001 /* MobilePlayerCollectionBrowserImagePipeline.swift in Sources */,

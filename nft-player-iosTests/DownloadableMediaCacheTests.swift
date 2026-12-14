@@ -2582,6 +2582,31 @@ extension DownloadableMediaCacheTests {
         )
     }
 
+    func testDownloaderCancellationCompletesSharedFileAndImageRequests() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let descriptor = makeDescriptor(name: "cancelled-download")
+        let fileTask = Task { await fixture.cache.file(for: descriptor) }
+        try await waitForControlledEvent("file download") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let imageTask = Task { await fixture.cache.image(for: descriptor) }
+        try await waitForControlledEvent("image request joins download") {
+            await fixture.downloader.waitForPriorityUpdateCount(1)
+        }
+
+        let requestID = await fixture.downloader.startedRequest(at: 0).id
+        await fixture.downloader.cancel(requestID: requestID)
+
+        let fileURL = try await waitForControlledTaskValue(fileTask, event: "cancelled file result")
+        let image = try await waitForControlledTaskValue(imageTask, event: "cancelled image result")
+        XCTAssertNil(fileURL)
+        XCTAssertNil(image)
+        XCTAssertNil(fixture.cache.knownLocalFileURL(for: descriptor))
+        XCTAssertFalse(fixture.cache.hasScheduledFileWorkForTesting(for: descriptor))
+        XCTAssertFalse(fixture.cache.hasForegroundWorkForTesting(for: descriptor))
+        XCTAssertTrue(fixture.cache.protectedDiskPathsForTesting().isEmpty)
+    }
+
     func testCancellingLastDemandCancelsDownloader() async throws {
         let fixture = try makeControlledCacheFixture()
         let descriptor = makeDescriptor(name: "last-demand")
@@ -3351,7 +3376,7 @@ extension DownloadableMediaCacheTests {
             downloadTask,
             event: "cancelled stale-priority download"
         )
-        guard case .cancelled? = result.failure else {
+        guard case .failure(.cancelled) = result else {
             XCTFail("Expected the controlled download to be cancelled")
             return
         }
@@ -4049,7 +4074,7 @@ private actor ControlledDownloadableMediaDownloader:
     ) async -> DownloadableMediaDownloadResult {
         guard !Task.isCancelled,
               !cancelledRequestIDs.contains(request.id) else {
-            return cancelledResult(requestID: request.id)
+            return .failure(.cancelled)
         }
         return await withCheckedContinuation { continuation in
             activeRequests[request.id] = ActiveRequest(
@@ -4098,14 +4123,7 @@ private actor ControlledDownloadableMediaDownloader:
     func cancel(requestID: UUID) {
         guard cancelledRequestIDs.insert(requestID).inserted else { return }
         if let activeRequest = activeRequests.removeValue(forKey: requestID) {
-            activeRequest.continuation.resume(
-                returning: DownloadableMediaDownloadResult(
-                    requestID: requestID,
-                    stagedURL: nil,
-                    sourceURL: nil,
-                    failure: .cancelled
-                )
-            )
+            activeRequest.continuation.resume(returning: .failure(.cancelled))
         }
         cancellationWaiters.removeValue(forKey: requestID)?.forEach {
             $0.request.finish(())
@@ -4116,17 +4134,6 @@ private actor ControlledDownloadableMediaDownloader:
         for requestID in Array(activeRequests.keys) {
             cancel(requestID: requestID)
         }
-    }
-
-    private func cancelledResult(
-        requestID: UUID
-    ) -> DownloadableMediaDownloadResult {
-        DownloadableMediaDownloadResult(
-            requestID: requestID,
-            stagedURL: nil,
-            sourceURL: nil,
-            failure: .cancelled
-        )
     }
 
     func waitForStartedRequestCount(_ count: Int) async {
@@ -4251,23 +4258,14 @@ private actor ControlledDownloadableMediaDownloader:
             )
             try data.write(to: stagedURL)
             activeRequest.continuation.resume(
-                returning: DownloadableMediaDownloadResult(
-                    requestID: requestID,
+                returning: .success(
                     stagedURL: stagedURL,
-                    sourceURL: activeRequest.request.sourceURL,
-                    failure: nil
+                    sourceURL: activeRequest.request.sourceURL
                 )
             )
             return true
         } catch {
-            activeRequest.continuation.resume(
-                returning: DownloadableMediaDownloadResult(
-                    requestID: requestID,
-                    stagedURL: nil,
-                    sourceURL: nil,
-                    failure: .staging
-                )
-            )
+            activeRequest.continuation.resume(returning: .failure(.staging))
             return false
         }
     }

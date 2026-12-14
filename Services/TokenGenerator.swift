@@ -170,7 +170,7 @@ nonisolated enum TokenGenerator {
         ) else {
             return nil
         }
-        return generateToken(source.token, item: source.item)
+        return generateToken(source.token, item: source.item, tokenIndex: tokenIndex)
     }
     
     static func generateRandomToken(specificCollectionId: String, notTokenId: String?) -> GeneratedToken? {
@@ -178,17 +178,16 @@ nonisolated enum TokenGenerator {
             guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
             guard let item = generativeItem(specificCollectionId: specificCollectionId),
                   let token = collection.randomToken(notTokenId: notTokenId) else { return nil }
-            return generateToken(token, item: item)
+            return generateToken(token, item: item, tokenIndex: collection.tokenIndex(for: token.id))
         }
 
-        guard let collectionData = collectionData(specificCollectionId: specificCollectionId),
-              var randomToken = collectionData.index.tokens.randomElement() else { return nil }
-        
-        if randomToken.id == notTokenId, let another = collectionData.index.tokens.randomElement() {
-            randomToken = another
+        guard let collectionData = collectionData(specificCollectionId: specificCollectionId) else { return nil }
+        let tokens = collectionData.index.tokens
+        guard var index = tokens.indices.randomElement() else { return nil }
+        if tokens[index].id == notTokenId, let another = tokens.indices.randomElement() {
+            index = another
         }
-        
-        return generateToken(randomToken, item: collectionData.item)
+        return generateToken(tokens[index], item: collectionData.item, tokenIndex: index)
     }
 
     static func collectionWebURL(specificCollectionId: String) -> URL? {
@@ -278,7 +277,7 @@ nonisolated enum TokenGenerator {
         return SuggestedItemsService.item(id: specificCollectionId)
     }
     
-    private static func generateToken(_ token: CollectionTokens.Item, item: SuggestedItem) -> GeneratedToken? {
+    private static func generateToken(_ token: CollectionTokens.Item, item: SuggestedItem, tokenIndex: Int?) -> GeneratedToken? {
         guard let metadata = item.script else { return nil }
         let renderKind = metadata.kind.generatedTokenRenderKind
         let html: String
@@ -286,7 +285,9 @@ nonisolated enum TokenGenerator {
             html = ""
         } else {
             guard let dependency = item.scriptDependency else { return nil }
-            html = ArtworkContentResolver.reference(collectionId: item.id, tokenId: token.id, sha256: dependency.sha256)
+            html = ArtworkContentResolver.reference(
+                collectionId: item.id, tokenId: token.id, tokenIndex: tokenIndex, sha256: dependency.sha256
+            )
         }
         let projectId = item.scriptProjectId
         let cleanId = (token.id.hasPrefix(projectId) && token.id != projectId) ? String(token.id.dropFirst(projectId.count).drop(while: { $0 == "0" })) : token.id
@@ -298,6 +299,7 @@ nonisolated enum TokenGenerator {
                                             collectionName: item.name,
                                             address: item.address,
                                             id: token.id,
+                                            tokenIndex: tokenIndex,
                                             html: html,
                                             displayName: name,
                                             displayTokenId: displayTokenId,

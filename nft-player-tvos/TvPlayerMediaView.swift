@@ -225,25 +225,4 @@ enum TvPlayerPrewarmer {
             initialCollectionIds: initialCollectionIds
         )
     }
-
-    static func preparedModel(
-        initialItemId: String?,
-        initialTokenId: String? = nil,
-        continueViewingCollectionId: String? = nil
-    ) -> PlayerModel {
-        if let preparedToken = PlayerTokenPrewarmer.preparedToken(
-            initialCollectionId: initialItemId,
-            initialTokenId: initialTokenId
-        ) {
-            return PlayerModel(token: preparedToken)
-        }
-        if let initialItemId {
-            return PlayerModel(
-                collectionId: initialItemId,
-                initialTokenId: initialTokenId,
-                continueViewingCollectionId: continueViewingCollectionId ?? initialItemId
-            )
-        }
-        return PlayerModel(specificCollectionId: nil, notTokenId: nil)
-    }
 }

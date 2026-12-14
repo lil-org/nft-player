@@ -11,6 +11,7 @@ nonisolated enum ArtworkContentResolver {
     private struct Request: Codable {
         let collectionId: String
         let tokenId: String
+        let tokenIndex: Int?
         let sha256: String
     }
 
@@ -25,10 +26,10 @@ nonisolated enum ArtworkContentResolver {
         )
     }
 
-    static func reference(collectionId: String, tokenId: String, sha256: String) -> String {
+    static func reference(collectionId: String, tokenId: String, tokenIndex: Int? = nil, sha256: String) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let request = Request(collectionId: collectionId, tokenId: tokenId, sha256: sha256)
+        let request = Request(collectionId: collectionId, tokenId: tokenId, tokenIndex: tokenIndex, sha256: sha256)
         return versionedReferencePrefix + (try! encoder.encode(request)).base64EncodedString()
     }
 
@@ -59,8 +60,9 @@ nonisolated enum ArtworkContentResolver {
             try await CollectionCatalog.prepareCollection(
                 collectionId: item.id, allowsDownloads: allowsDownloads
             )
-            guard let tokenIndex = TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: request.tokenId),
-                  let token = TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: tokenIndex) else {
+            guard let tokenIndex = request.tokenIndex ?? TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: request.tokenId),
+                  let token = TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: tokenIndex),
+                  token.id == request.tokenId else {
                 throw Failure.unavailableToken
             }
             let script = try await script(collectionId: item.id, cache: cache, allowsDownloads: allowsDownloads)

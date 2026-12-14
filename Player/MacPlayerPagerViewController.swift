@@ -32,7 +32,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
 
     private var completionControlsView: NSHostingView<MacPlayerCompletionControls>?
     private var completionControlsFadeGeneration = 0
-    private var observedToken: GeneratedToken
+    private var observedPage: (token: GeneratedToken, isInserted: Bool)
     private var navigationKeysEventMonitor: Any?
     private var mouseMoveEventMonitor: Any?
     private var cursorHideTimer: Timer?
@@ -57,7 +57,10 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
         self.session = session
         self.model = model
         self.mediaActions = mediaActions
-        self.observedToken = session.playerModel.currentToken
+        self.observedPage = (
+            session.playerModel.currentToken,
+            session.playerModel.isCurrentTokenInsertedWidgetToken
+        )
         self.pageController = MacPlayerPageController(
             playerModel: session.playerModel,
             playerMenuDelegate: nil
@@ -146,12 +149,12 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     }
 
     private func handlePlayerModelChange() {
-        let token = playerModel.currentToken
-        if observedToken != token {
-            observedToken = token
+        let page = (playerModel.currentToken, playerModel.isCurrentTokenInsertedWidgetToken)
+        if observedPage != page {
+            observedPage = page
             pageController.syncSelection()
             let playerModel = self.playerModel
-            if let progress = playerModel.viewingProgress(for: token) {
+            if let progress = playerModel.currentProgress {
                 PlayerPersistenceUpdates.enqueue {
                     await playerModel.markViewed(progress)
                 }
@@ -220,6 +223,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
               ) else {
             return false
         }
+        playerModel.acknowledgeIntentionalViewingPosition()
         playerModel.showPagedToken(token)
         pageController.activateContent()
         return true
@@ -295,9 +299,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     // MARK: - Completion controls
 
     private func updateCompletionControls() {
-        let isComplete = playerModel.currentProgress?.isComplete == true
-            && !playerModel.isCurrentTokenInsertedWidgetToken
-        guard isComplete else {
+        guard playerModel.isCurrentCollectionComplete else {
             guard let completionControlsView else { return }
             completionControlsFadeGeneration += 1
             let generation = completionControlsFadeGeneration

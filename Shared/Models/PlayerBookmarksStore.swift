@@ -248,7 +248,7 @@ actor PlayerBookmarksStore {
         _ = bookmarkRecordsByCollectionId()
     }
 
-    var syncedBookmarksData: Data? {
+    func syncedBookmarksData(ifDifferentFrom remote: Data? = nil) -> Data? {
         var bookmarkRecords = bookmarkRecordsByCollectionId()
         for (collectionId, recordsByTokenId) in quarantinedRemoteBookmarkRecords {
             for (tokenId, bookmark) in recordsByTokenId {
@@ -256,7 +256,8 @@ actor PlayerBookmarksStore {
             }
         }
         let compactedBookmarkRecords = compactBookmarkRecords(bookmarkRecords)
-        guard !compactedBookmarkRecords.isEmpty else { return nil }
+        guard !compactedBookmarkRecords.isEmpty,
+              compactedBookmarkRecords != decodeBookmarkRecords(from: remote) else { return nil }
         return encodeBookmarkRecords(compactedBookmarkRecords)
     }
 
@@ -288,10 +289,7 @@ actor PlayerBookmarksStore {
             replaceQuarantinedRemoteBookmarks(with: [:])
             return .ignored
         }
-        guard let decodedRemoteBookmarkRecords = decodeBookmarkRecords(from: data) else {
-            replaceQuarantinedRemoteBookmarks(with: [:])
-            return .ignored
-        }
+        guard let decodedRemoteBookmarkRecords = decodeBookmarkRecords(from: data) else { return .ignored }
         let localBookmarkRecords = bookmarkRecordsByCollectionId()
         let compactedLocalBookmarkRecords = compactBookmarkRecords(localBookmarkRecords)
         let remotePayload = filteredRemoteBookmarkRecords(

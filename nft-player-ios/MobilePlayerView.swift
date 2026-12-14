@@ -543,10 +543,7 @@ struct MobilePlayerView: View {
         }
 
         if TokenGenerator.usesArtBlocksRenderer(collectionId: currentToken.fullCollectionId) {
-            guard let tokenIndex = TokenGenerator.tokenIndex(
-                    specificCollectionId: currentToken.fullCollectionId,
-                    tokenId: currentToken.id
-                  ),
+            guard let tokenIndex = CollectionCatalog.tokenContext(for: currentToken)?.tokenIndex,
                   let token = TokenGenerator.webGenerativeToken(
                     specificCollectionId: currentToken.fullCollectionId,
                     tokenIndex: tokenIndex

@@ -22,7 +22,7 @@ struct TvCollectionsView: View {
     @State private var gridPassCount: Int
     @State private var gridScrollMemoryTracker: CollectionsGridScrollMemoryTracker
     @State private var hasRestoredInitialGridScrollPosition: Bool
-    @State private var playerNavigationRequest: TvPlayerNavigationRequest?
+    @State private var playerModel: PlayerModel?
     @State private var openingDestination: CollectionOpeningDestination?
     @State private var isNavigatingToPlayer = false
     @State private var showPreferencesAlert = false
@@ -140,13 +140,9 @@ struct TvCollectionsView: View {
     private var playerDestination: some View {
         ZStack {
             Color.black
-            if let playerNavigationRequest {
-                TvPlayerView(
-                    initialItemId: playerNavigationRequest.initialItemId,
-                    initialTokenId: playerNavigationRequest.initialTokenId,
-                    continueViewingCollectionId: playerNavigationRequest.continueViewingCollectionId
-                )
-                .id(playerNavigationRequest.id)
+            if let playerModel {
+                TvPlayerView(playerModel: playerModel)
+                    .id(ObjectIdentifier(playerModel))
             } else if let openingDestination {
                 CollectionOpeningView(
                     destination: openingDestination,
@@ -157,7 +153,7 @@ struct TvCollectionsView: View {
         }
         .ignoresSafeArea()
         .navigationTitle(openingDestination?.title ?? "")
-        .navigationBarHidden(playerNavigationRequest != nil)
+        .navigationBarHidden(playerModel != nil)
     }
 
     private var playerPresentationBinding: Binding<Bool> {
@@ -298,21 +294,10 @@ struct TvCollectionsView: View {
     private func didSelectCollectionItem(_ item: CollectionCatalogItem) {
         guard isPlayableCollectionItem(item) else { return }
 
-        let request = beginPlayerPresentation(collectionId: item.id)
-        Task {
-            await PlayerPersistenceUpdates.flush()
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            let progress = await PlayerViewingProgressStore.shared.progress(collectionId: item.id)
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            await openPlayer(
-                initialItemId: item.id,
-                initialTokenId: progress?.tokenId,
-                continueViewingCollectionId: item.id,
-                request: request
-            )
-        }
+        let progress = progressRefresh.snapshot.progress(collectionId: item.id)
+        beginOpening(collectionId: item.id, progress: progress)
     }
-    
+
     private func showRandomPlayer() {
         collectionPreparation.cancel()
         let request = playerPresentationGate.begin()
@@ -324,19 +309,18 @@ struct TvCollectionsView: View {
             guard let item = randomCollectionItemPreferringUnfinishedCollections(
                 progressSnapshot: snapshot
             ) else { return }
-            let progress = snapshot.progress(collectionId: item.id)
-            let initialTokenId = progress?.isComplete == false ? progress?.tokenId : nil
+            let savedProgress = snapshot.progress(collectionId: item.id)
+            let progress = savedProgress?.isComplete == false ? savedProgress : nil
 
-            playerNavigationRequest = nil
+            playerModel = nil
             openingDestination = CollectionOpeningDestination(
                 collectionId: item.id,
-                initialTokenIndex: progress?.isComplete == false ? progress?.tokenIndex : nil
+                initialTokenIndex: progress?.tokenIndex
             )
             isNavigatingToPlayer = true
             await openPlayer(
-                initialItemId: item.id,
-                initialTokenId: initialTokenId,
-                continueViewingCollectionId: item.id,
+                collectionId: item.id,
+                opening: .shuffle,
                 request: request
             )
         }
@@ -351,82 +335,59 @@ struct TvCollectionsView: View {
             progress.collectionId,
             collectionItems: collectionItems
         ) else { return }
-        let request = beginPlayerPresentation(
-            collectionId: progress.collectionId,
-            initialTokenIndex: progress.tokenIndex
-        )
-        Task { await resumeViewing(progress, request: request) }
+        beginOpening(collectionId: progress.collectionId, progress: progress)
     }
 
-    private func resumeViewing(
-        _ progress: PlayerViewingProgress,
-        request: PlayerPresentationRequestGate.Request
-    ) async {
-        await PlayerPersistenceUpdates.flush()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard Self.isVisiblePlayableCollection(
-            progress.collectionId,
-            collectionItems: collectionItems
-        ) else {
-            progressRefresh.request()
-            return
+    private func beginOpening(collectionId: String, progress: PlayerViewingProgress?) {
+        let request = beginPlayerPresentation(
+            collectionId: collectionId,
+            initialTokenIndex: progress?.tokenIndex
+        )
+        Task {
+            await openPlayer(
+                collectionId: collectionId,
+                opening: .resume(fallback: progress),
+                request: request
+            )
         }
-
-        let latestProgress = await PlayerViewingProgressStore.shared.progress(
-            collectionId: progress.collectionId
-        )
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        await openPlayer(
-            initialItemId: progress.collectionId,
-            initialTokenId: latestProgress?.tokenId,
-            continueViewingCollectionId: progress.collectionId,
-            request: request
-        )
     }
 
     private func openPlayer(
-        initialItemId: String,
-        initialTokenId: String? = nil,
-        continueViewingCollectionId: String,
+        collectionId: String,
+        opening: PlayerModel.Opening,
         request: PlayerPresentationRequestGate.Request
     ) async {
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard CollectionCatalog.canOpenCollection(specificCollectionId: initialItemId) else { return }
+        guard CollectionCatalog.canOpenCollection(specificCollectionId: collectionId) else { return }
         guard await collectionPreparation.prepare(
-            collectionId: initialItemId,
+            collectionId: collectionId,
             isCurrent: { playerPresentationGate.isPending(request) },
             retry: {
                 Task {
                     await openPlayer(
-                        initialItemId: initialItemId,
-                        initialTokenId: initialTokenId,
-                        continueViewingCollectionId: continueViewingCollectionId,
+                        collectionId: collectionId,
+                        opening: opening,
                         request: request
                     )
                 }
             }
         ) else { return }
 
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard let continueViewingUpdate = await PlayerViewingProgressStore.shared
-            .prepareContinueViewingUpdate(collectionId: continueViewingCollectionId),
-              playerPresentationGate.isPending(request), !Task.isCancelled else {
-            return
-        }
-        let navigationRequest = TvPlayerNavigationRequest(
-            initialItemId: initialItemId,
-            initialTokenId: initialTokenId,
-            continueViewingCollectionId: continueViewingCollectionId
-        )
+        guard let model = await PlayerModel.restore(
+            collectionId: collectionId,
+            opening: opening,
+            isCurrent: { playerPresentationGate.isPending(request) }
+        ) else { return }
+        let openingProgress = model.currentProgress
         playerPresentationGate.commit(
             request,
             present: {
-                playerNavigationRequest = navigationRequest
+                playerModel = model
             },
             persist: {
-                await PlayerViewingProgressStore.shared.applyContinueViewingUpdate(
-                    continueViewingUpdate
-                )
+                if let openingProgress {
+                    await model.markViewed(openingProgress)
+                }
             }
         )
     }
@@ -434,7 +395,7 @@ struct TvCollectionsView: View {
     private func cancelPendingPlayerPresentation() {
         collectionPreparation.cancel()
         playerPresentationGate.cancel()
-        if playerNavigationRequest == nil {
+        if playerModel == nil {
             openingDestination = nil
             isNavigatingToPlayer = false
         }
@@ -446,7 +407,7 @@ struct TvCollectionsView: View {
     ) -> PlayerPresentationRequestGate.Request {
         collectionPreparation.cancel()
         let request = playerPresentationGate.begin()
-        playerNavigationRequest = nil
+        playerModel = nil
         openingDestination = CollectionOpeningDestination(
             collectionId: collectionId,
             initialTokenIndex: initialTokenIndex
@@ -457,7 +418,7 @@ struct TvCollectionsView: View {
 
     private func dismissPlayerDestination() {
         cancelPendingPlayerPresentation()
-        playerNavigationRequest = nil
+        playerModel = nil
         openingDestination = nil
         isNavigatingToPlayer = false
     }
@@ -503,13 +464,6 @@ struct TvCollectionsView: View {
             && CollectionCatalog.canOpenCollection(specificCollectionId: collectionId)
     }
     
-}
-
-private struct TvPlayerNavigationRequest: Identifiable {
-    let id = UUID()
-    let initialItemId: String
-    let initialTokenId: String?
-    let continueViewingCollectionId: String
 }
 
 private struct TvCollectionGridItemButton: View {

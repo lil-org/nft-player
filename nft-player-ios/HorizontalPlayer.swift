@@ -1635,7 +1635,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         }
 
         if TokenGenerator.usesArtBlocksRenderer(collectionId: token.fullCollectionId),
-           let index = TokenGenerator.tokenIndex(specificCollectionId: token.fullCollectionId, tokenId: token.id) {
+           let index = CollectionCatalog.tokenContext(for: token)?.tokenIndex {
             return TokenGenerator.webGenerativeToken(
                 specificCollectionId: token.fullCollectionId,
                 tokenIndex: index

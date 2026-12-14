@@ -16,6 +16,7 @@ final class PlayerModel {
     private(set) var isCurrentTokenInsertedWidgetToken = false
     private let bookmarkController = PlayerBookmarkController()
     private let viewingSessionTracker: PlayerViewingSessionTracker
+    @ObservationIgnored private(set) var suppressesUnresolvedInitialProgress: Bool
 
 #if os(tvOS)
     @ObservationIgnored private lazy var history = [currentToken]
@@ -26,36 +27,40 @@ final class PlayerModel {
     @ObservationIgnored private var restartRequestGeneration: UInt = 0
 #endif
 
-    init(specificCollectionId: String?, notTokenId: String?) {
-        let token = Self.generateRandomToken(
-            specificCollectionId: specificCollectionId,
-            notTokenId: notTokenId
-        ) ?? GeneratedToken.empty
-        self.currentToken = token
-        self.widgetTokenInsertion = nil
-        self.viewingSessionTracker = PlayerViewingSessionTracker(continueViewingCollectionId: specificCollectionId)
-        configureBookmarkState()
+    enum Opening {
+        case resume(fallback: PlayerViewingProgress?)
+        case shuffle
     }
 
-    init(
+    static func restore(
         collectionId: String,
-        initialTokenId: String? = nil,
-        continueViewingCollectionId: String? = nil
-    ) {
-        let token = Self.initialToken(collectionId: collectionId, initialTokenId: initialTokenId) ?? GeneratedToken.empty
-        self.currentToken = token
-        self.widgetTokenInsertion = nil
-        self.viewingSessionTracker = PlayerViewingSessionTracker(
-            continueViewingCollectionId: continueViewingCollectionId ?? collectionId
-        )
-        configureBookmarkState()
+        opening: Opening,
+        isCurrent: () -> Bool
+    ) async -> PlayerModel? {
+        await PlayerPersistenceUpdates.flush()
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        let latest = await PlayerViewingProgressStore.shared.progress(collectionId: collectionId)
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        let progress: PlayerViewingProgress?
+        switch opening {
+        case let .resume(fallback):
+            progress = latest ?? fallback
+        case .shuffle:
+            progress = latest?.isComplete == false ? latest : nil
+        }
+        return PlayerModel(collectionId: collectionId, initialProgress: progress)
     }
-    
-    init(token: GeneratedToken) {
-        self.currentToken = token
+
+    init(collectionId: String, initialProgress: PlayerViewingProgress?) {
+        let source = PlayerTokenPagingDataSource(
+            collectionId: collectionId,
+            initialProgress: initialProgress
+        )
+        self.currentToken = source.getToken(pagePosition: .initial)
+        self.suppressesUnresolvedInitialProgress = source.suppressesUnresolvedInitialProgress
         self.widgetTokenInsertion = nil
         self.viewingSessionTracker = PlayerViewingSessionTracker(
-            continueViewingCollectionId: token.fullCollectionId
+            continueViewingCollectionId: collectionId
         )
         configureBookmarkState()
     }
@@ -64,6 +69,7 @@ final class PlayerModel {
         self.currentToken = widgetTokenInsertion.insertedToken
         self.widgetTokenInsertion = widgetTokenInsertion
         self.isCurrentTokenInsertedWidgetToken = true
+        self.suppressesUnresolvedInitialProgress = !widgetTokenInsertion.isAnchorProgressResolved
         self.viewingSessionTracker = PlayerViewingSessionTracker(
             continueViewingCollectionId: widgetTokenInsertion.collectionId
         )
@@ -102,6 +108,7 @@ final class PlayerModel {
         let tokenChanged = currentToken != token
         guard tokenChanged || isCurrentTokenInsertedWidgetToken != isInsertedWidgetToken else { return }
         cancelPendingCollectionRestart()
+        acknowledgeIntentionalViewingPosition()
         setCurrentTokenInsertedWidgetToken(isInsertedWidgetToken)
         if tokenChanged {
             currentToken = token
@@ -118,6 +125,7 @@ final class PlayerModel {
             currentToken = previousToken
             trimHistoryAfterCurrentIfNeeded()
         }
+        acknowledgeIntentionalViewingPosition()
         return true
     }
 
@@ -132,16 +140,22 @@ final class PlayerModel {
             currentToken = nextToken
             trimHistoryBeforeCurrentIfNeeded()
         }
+        acknowledgeIntentionalViewingPosition()
         return true
     }
 #endif
 
-    var currentProgress: PlayerViewingProgress? {
-        if isCurrentTokenInsertedWidgetToken,
-           let widgetTokenInsertion {
-            return widgetTokenInsertion.automaticAnchorProgress()
-        }
-        return progress(for: currentToken)
+    func acknowledgeIntentionalViewingPosition() {
+        suppressesUnresolvedInitialProgress = false
+    }
+
+    var currentContext: PlayerTokenContext? {
+        CollectionCatalog.tokenContext(for: currentToken)
+    }
+
+    var isCurrentCollectionComplete: Bool {
+        guard !isCurrentTokenInsertedWidgetToken, let currentContext else { return false }
+        return currentContext.tokenIndex == currentContext.tokenCount - 1
     }
 
     var canBookmarkCurrentToken: Bool {
@@ -166,31 +180,20 @@ final class PlayerModel {
         await bookmarkController.refresh()
     }
 
-    func progress(for token: GeneratedToken) -> PlayerViewingProgress? {
-        guard !token.fullCollectionId.isEmpty,
-              let tokenIndex = Self.tokenIndex(
-                specificCollectionId: token.fullCollectionId,
-                tokenId: token.id
-              ) else {
-            return nil
+    var currentProgress: PlayerViewingProgress? {
+        guard !suppressesUnresolvedInitialProgress else { return nil }
+        if isCurrentTokenInsertedWidgetToken, let widgetTokenInsertion {
+            return widgetTokenInsertion.automaticAnchorProgress()
         }
-
-        let tokenCount = Self.tokenCount(specificCollectionId: token.fullCollectionId)
-        guard tokenCount > 0 else { return nil }
+        guard let context = currentContext else { return nil }
         return PlayerViewingProgress(
-            collectionId: token.fullCollectionId,
-            collectionName: token.collectionName,
-            tokenId: token.id,
-            tokenIndex: tokenIndex,
-            tokenCount: tokenCount,
+            collectionId: context.collectionId,
+            collectionName: currentToken.collectionName,
+            tokenId: currentToken.id,
+            tokenIndex: context.tokenIndex,
+            tokenCount: context.tokenCount,
             updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress)
         )
-    }
-
-    func viewingProgress(for token: GeneratedToken) -> PlayerViewingProgress? {
-        shouldRecordAnchorProgress(for: token)
-            ? widgetTokenInsertion?.automaticAnchorProgress()
-            : progress(for: token)
     }
 
     func markViewed(_ progress: PlayerViewingProgress) async {
@@ -203,7 +206,7 @@ final class PlayerModel {
         tokenIndex: Int,
         hasViewedToEnd: Bool
     ) -> PlayerViewingProgress? {
-        guard !collectionId.isEmpty else { return nil }
+        guard !suppressesUnresolvedInitialProgress, !collectionId.isEmpty else { return nil }
         let tokenCount = Self.tokenCount(specificCollectionId: collectionId)
         guard tokenCount > 0,
               (0..<tokenCount).contains(tokenIndex),
@@ -251,6 +254,7 @@ final class PlayerModel {
             PlayerPersistenceUpdates.enqueue {
                 await viewingSessionTracker.beginRestart(update: update)
             }
+            acknowledgeIntentionalViewingPosition()
             clearWidgetTokenInsertion()
             currentToken = firstToken
             onCommit()
@@ -273,6 +277,7 @@ final class PlayerModel {
             return false
         }
 
+        acknowledgeIntentionalViewingPosition()
         clearWidgetTokenInsertion()
         showPagedToken(token)
         return true
@@ -322,33 +327,12 @@ final class PlayerModel {
             return Self.generateToken(specificCollectionId: widgetTokenInsertion.collectionId, tokenIndex: targetIndex)
         }
 
-        guard let currentProgress else { return nil }
-        let targetIndex = currentProgress.tokenIndex + offset
-        guard targetIndex >= 0, targetIndex < currentProgress.tokenCount else { return nil }
-        return Self.generateToken(specificCollectionId: currentProgress.collectionId, tokenIndex: targetIndex)
+        guard let currentContext else { return nil }
+        let targetIndex = currentContext.tokenIndex + offset
+        guard targetIndex >= 0, targetIndex < currentContext.tokenCount else { return nil }
+        return Self.generateToken(specificCollectionId: currentContext.collectionId, tokenIndex: targetIndex)
     }
 #endif
-
-    private func shouldRecordAnchorProgress(for token: GeneratedToken) -> Bool {
-        isCurrentTokenInsertedWidgetToken && currentToken == token
-    }
-
-    private static func generateRandomToken(specificCollectionId: String?, notTokenId: String?) -> GeneratedToken? {
-        CollectionCatalog.generateRandomToken(specificCollectionId: specificCollectionId, notTokenId: notTokenId)
-    }
-
-    private static func initialToken(collectionId: String, initialTokenId: String?) -> GeneratedToken? {
-        if let initialTokenId,
-           let tokenIndex = tokenIndex(specificCollectionId: collectionId, tokenId: initialTokenId) {
-            return generateToken(specificCollectionId: collectionId, tokenIndex: tokenIndex)
-        }
-
-        return generateToken(specificCollectionId: collectionId, tokenIndex: 0)
-    }
-
-    private static func tokenIndex(specificCollectionId: String, tokenId: String) -> Int? {
-        CollectionCatalog.tokenIndex(specificCollectionId: specificCollectionId, tokenId: tokenId)
-    }
 
     private static func tokenCount(specificCollectionId: String) -> Int {
         CollectionCatalog.tokenCount(specificCollectionId: specificCollectionId)

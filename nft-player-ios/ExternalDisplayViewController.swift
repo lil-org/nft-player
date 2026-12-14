@@ -221,7 +221,7 @@ class ExternalDisplayViewController: UIViewController {
     }
 
     private func renderKey(for token: GeneratedToken) -> String {
-        "\(token.fullCollectionId)|\(token.id)"
+        "\(token.fullCollectionId)|\(token.tokenIndex ?? -1)|\(token.id)"
     }
     
 }

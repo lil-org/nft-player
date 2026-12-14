@@ -237,6 +237,52 @@ extension MobilePlaybackSessionTests {
         XCTAssertTrue(requests.isEmpty)
     }
 
+    func testRestoringProgressUsesSavedIndexThenTokenIdentity() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let first = try XCTUnwrap(tokens.first)
+        let last = try XCTUnwrap(tokens.last)
+        XCTAssertNotEqual(first.id, last.id)
+
+        for (index, expectedID) in [(0, first.id), (tokens.count, last.id)] {
+            let progress = PlayerViewingProgress(
+                collectionId: item.id,
+                collectionName: item.name,
+                tokenId: last.id,
+                tokenIndex: index,
+                tokenCount: tokens.count + 1,
+                updatedAt: .distantPast
+            )
+            let source = PlayerTokenPagingDataSource(collectionId: item.id, initialProgress: progress)
+            XCTAssertEqual(source.getToken(pagePosition: .initial).id, expectedID)
+            XCTAssertFalse(source.suppressesUnresolvedInitialProgress)
+            XCTAssertEqual(source.progress(pagePosition: .initial)?.tokenId, expectedID)
+        }
+    }
+
+    func testUnresolvedRestoreDisplaysFirstTokenWithoutRecordingItUntilNavigation() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let first = try XCTUnwrap(tokens.first)
+        let progress = PlayerViewingProgress(
+            collectionId: item.id,
+            collectionName: item.name,
+            tokenId: "removed-token",
+            tokenIndex: tokens.count,
+            tokenCount: tokens.count + 1,
+            updatedAt: .distantPast
+        )
+        let source = PlayerTokenPagingDataSource(collectionId: item.id, initialProgress: progress)
+        XCTAssertEqual(source.getToken(pagePosition: .initial).id, first.id)
+        XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
+        XCTAssertNil(source.progress(pagePosition: .initial))
+        XCTAssertTrue(source.canRender(pagePosition: .initial.advanced(by: 1)))
+        XCTAssertNil(source.progress(pagePosition: .initial, hasViewedToEnd: true))
+        source.acknowledgeIntentionalViewingPosition()
+        XCTAssertFalse(source.suppressesUnresolvedInitialProgress)
+        XCTAssertEqual(source.progress(pagePosition: .initial)?.tokenId, first.id)
+    }
+
     func testWidgetPagePrefetchesTheSavedLastPageAndPreservesItsProgress() throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
         let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items

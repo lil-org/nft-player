@@ -160,10 +160,6 @@ nonisolated enum PlayerSyncMergeResult: Equatable, Sendable {
             false
         }
     }
-
-    var blocksConflictingUpload: Bool {
-        self == .remoteWasUntrusted
-    }
 }
 
 nonisolated enum PlayerSyncDomain: CaseIterable, Hashable, Sendable {

@@ -1000,14 +1000,8 @@ final class DownloadableMediaCache {
         priority: DownloadableMediaRequestPriority = .foreground,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) async -> DownloadableMediaImageEntry? {
-        guard let tokenIndex = CollectionCatalog.tokenIndex(
-            specificCollectionId: token.fullCollectionId,
-            tokenId: token.id
-        ),
-        let descriptor = CollectionCatalog.downloadableMediaDescriptor(
-            specificCollectionId: token.fullCollectionId,
-            tokenIndex: tokenIndex
-        ) else {
+        let context = CollectionCatalog.tokenContext(for: token)
+        guard let descriptor = CollectionCatalog.downloadableMediaDescriptor(for: context) else {
             return nil
         }
         return await imageEntry(
@@ -2281,22 +2275,14 @@ final class DownloadableMediaCache {
         guard let download = ongoingDownloads[key],
               download.id == downloadId,
               !download.isCancelling else {
-            if let stagedURL = result.stagedURL {
+            if case let .success(stagedURL, _) = result {
                 await diskStore.discardStagedFile(at: stagedURL)
             }
             return
         }
 
-        guard result.failure == nil else {
+        guard case let .success(stagedURL, sourceURL) = result else {
             finishFailedDownload(forKey: key, downloadId: downloadId)
-            return
-        }
-        guard let stagedURL = result.stagedURL else {
-            finishFailedDownload(
-                forKey: key,
-                downloadId: downloadId,
-                rescanningDiskFor: descriptor
-            )
             return
         }
 
@@ -2319,7 +2305,7 @@ final class DownloadableMediaCache {
         let finalization = await diskStore.finalizeDownload(
             at: stagedURL,
             location: location,
-            sourceURL: result.sourceURL ?? descriptor.url
+            sourceURL: sourceURL
         )
         await applyDownloadFinalization(finalization, at: location, downloadId: downloadId)
     }
@@ -2452,18 +2438,12 @@ final class DownloadableMediaCache {
 
     private func finishFailedDownload(
         forKey key: String,
-        downloadId: UUID,
-        rescanningDiskFor descriptor: CollectionCatalogDownloadableMediaDescriptor? = nil
+        downloadId: UUID
     ) {
         guard let (callbacks, fileCallbacks) = removeDownloadState(
             forKey: key,
             downloadId: downloadId
         ) else { return }
-#if os(iOS) || os(macOS)
-        if let descriptor {
-            scheduleDiskPruneCheck(protecting: [descriptor], reason: .afterWrite)
-        }
-#endif
         completeFile(fileCallbacks, with: nil)
         finishForegroundWork(forKey: key, callbacks: callbacks)
     }

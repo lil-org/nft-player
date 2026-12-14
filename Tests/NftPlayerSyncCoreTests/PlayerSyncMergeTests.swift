@@ -348,7 +348,6 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertFalse(result.blocksConflictingUpload)
         let storedLocalProgress = await progressStore.progress(
             collectionId: localCollectionId
         )
@@ -357,7 +356,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         XCTAssertEqual(storedLocalProgress, localProgress)
         XCTAssertEqual(storedRemoteProgress, validRemoteProgress)
-        let encodedSyncedProgress = await progressStore.syncedProgressData
+        let encodedSyncedProgress = await progressStore.syncedProgressData()
         let syncedData = try XCTUnwrap(encodedSyncedProgress)
         let syncedProgress = try JSONDecoder().decode(
             [String: PlayerViewingProgress].self,
@@ -379,7 +378,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let result = await progressStore.mergeSyncedProgressData(
             try encodedProgress(["collection": invalidRemoteProgress])
         )
-        let syncedData = await progressStore.syncedProgressData
+        let syncedData = await progressStore.syncedProgressData()
         let data = try XCTUnwrap(syncedData)
         let syncedProgress = try JSONDecoder().decode(
             [String: PlayerViewingProgress].self,
@@ -391,7 +390,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertEqual(syncedProgress["collection"], invalidRemoteProgress)
 
         _ = await progressStore.mergeSyncedProgressData(try encodedProgress([:]))
-        let releasedProgressData = await progressStore.syncedProgressData
+        let releasedProgressData = await progressStore.syncedProgressData()
         XCTAssertNil(releasedProgressData)
 
         _ = await progressStore.mergeSyncedProgressData(
@@ -435,7 +434,7 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(fastNow)
         _ = await sourceStore.save(rejectedProgress)
-        let encodedInitialSource = await sourceStore.syncedProgressData
+        let encodedInitialSource = await sourceStore.syncedProgressData()
         let initialSourceData = try XCTUnwrap(encodedInitialSource)
 
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(actualNow)
@@ -443,19 +442,19 @@ final class PlayerSyncMergeTests: XCTestCase {
         let destinationResult = await progressStore.mergeSyncedProgressData(
             initialSourceData
         )
-        let encodedDestination = await progressStore.syncedProgressData
+        let encodedDestination = await progressStore.syncedProgressData()
         let destinationData = try XCTUnwrap(encodedDestination)
 
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(fastNow)
         let sourceResult = await sourceStore.mergeSyncedProgressData(destinationData)
-        let encodedSource = await sourceStore.syncedProgressData
+        let encodedSource = await sourceStore.syncedProgressData()
         let sourceData = try XCTUnwrap(encodedSource)
 
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(actualNow)
         let repeatedDestinationResult = await progressStore.mergeSyncedProgressData(
             sourceData
         )
-        let encodedRepeatedDestination = await progressStore.syncedProgressData
+        let encodedRepeatedDestination = await progressStore.syncedProgressData()
         let repeatedDestinationData = try XCTUnwrap(encodedRepeatedDestination)
 
         XCTAssertEqual(destinationResult, .remoteWasStale)
@@ -499,7 +498,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             try encodedProgress(["collection": rejectedProgress])
         )
         let storedProgress = await restartedStore.progress(collectionId: "collection")
-        let encodedProgress = await restartedStore.syncedProgressData
+        let encodedProgress = await restartedStore.syncedProgressData()
         let data = try XCTUnwrap(encodedProgress)
         let outboundProgress = try JSONDecoder().decode(
             [String: PlayerViewingProgress].self,
@@ -508,7 +507,6 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertFalse(result.blocksConflictingUpload)
         XCTAssertEqual(repeatedResult, .remoteWasPartiallyUntrusted)
         XCTAssertEqual(storedProgress, localProgress)
         XCTAssertEqual(outboundProgress["collection"], rejectedProgress)
@@ -956,7 +954,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             collectionId: collectionId,
             tokenId: tokenId
         )
-        let syncedData = await PlayerBookmarksStore.shared.syncedBookmarksData
+        let syncedData = await PlayerBookmarksStore.shared.syncedBookmarksData()
         let data = try XCTUnwrap(syncedData)
         let bookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -992,7 +990,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             collectionId: collectionId,
             tokenId: tokenId
         )
-        let encodedBookmarks = await bookmarksStore.syncedBookmarksData
+        let encodedBookmarks = await bookmarksStore.syncedBookmarksData()
         let syncedData = try XCTUnwrap(encodedBookmarks)
         let bookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1035,7 +1033,6 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertFalse(result.blocksConflictingUpload)
         let isLocalBookmarked = await bookmarksStore.isBookmarked(
             collectionId: localCollectionId,
             tokenId: localTokenId
@@ -1046,7 +1043,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         XCTAssertTrue(isLocalBookmarked)
         XCTAssertTrue(isRemoteBookmarked)
-        let encodedSyncedBookmarks = await bookmarksStore.syncedBookmarksData
+        let encodedSyncedBookmarks = await bookmarksStore.syncedBookmarksData()
         let syncedData = try XCTUnwrap(encodedSyncedBookmarks)
         let syncedBookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1073,7 +1070,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let result = await bookmarksStore.mergeSyncedBookmarksData(
             try encodedBookmarks(["collection": ["token": invalidRemoteBookmark]])
         )
-        let syncedData = await bookmarksStore.syncedBookmarksData
+        let syncedData = await bookmarksStore.syncedBookmarksData()
         let data = try XCTUnwrap(syncedData)
         let syncedBookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1088,7 +1085,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
 
         _ = await bookmarksStore.mergeSyncedBookmarksData(try encodedBookmarks([:]))
-        let releasedBookmarkData = await bookmarksStore.syncedBookmarksData
+        let releasedBookmarkData = await bookmarksStore.syncedBookmarksData()
         XCTAssertNil(releasedBookmarkData)
 
         _ = await bookmarksStore.mergeSyncedBookmarksData(
@@ -1128,7 +1125,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(futureTimestamp)
         let repeatedResult = await restartedStore.mergeSyncedBookmarksData(remoteData)
-        let encodedBookmarks = await restartedStore.syncedBookmarksData
+        let encodedBookmarks = await restartedStore.syncedBookmarksData()
         let data = try XCTUnwrap(encodedBookmarks)
         let outboundBookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1138,7 +1135,6 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertTrue(isBookmarked)
         XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertFalse(result.blocksConflictingUpload)
         XCTAssertEqual(repeatedResult, .remoteWasPartiallyUntrusted)
         XCTAssertEqual(outboundBookmarks["collection"]?["token"], rejectedBookmark)
     }
@@ -1169,7 +1165,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             ])
         )
 
-        let syncedData = await bookmarksStore.syncedBookmarksData
+        let syncedData = await bookmarksStore.syncedBookmarksData()
         let data = try XCTUnwrap(syncedData)
         let bookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1200,7 +1196,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             ])
         )
 
-        let encodedBookmarks = await bookmarksStore.syncedBookmarksData
+        let encodedBookmarks = await bookmarksStore.syncedBookmarksData()
         let data = try XCTUnwrap(encodedBookmarks)
         let bookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1278,7 +1274,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
 
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(-1))
-        let syncedData = await bookmarksStore.syncedBookmarksData
+        let syncedData = await bookmarksStore.syncedBookmarksData()
         let records = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
             from: XCTUnwrap(syncedData)
@@ -1311,7 +1307,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         await gate.open()
         await PlayerPersistenceUpdates.flush()
 
-        let syncedData = await PlayerBookmarksStore.shared.syncedBookmarksData
+        let syncedData = await PlayerBookmarksStore.shared.syncedBookmarksData()
         let data = try XCTUnwrap(syncedData)
         let bookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1355,7 +1351,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         await gate.open()
         await PlayerPersistenceUpdates.flush()
 
-        let syncedData = await PlayerBookmarksStore.shared.syncedBookmarksData
+        let syncedData = await PlayerBookmarksStore.shared.syncedBookmarksData()
         let data = try XCTUnwrap(syncedData)
         let bookmarks = try JSONDecoder().decode(
             [String: [String: PlayerBookmark]].self,
@@ -1379,7 +1375,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         writeBookmarks([collectionId: [tokenId: deletedBookmark]])
 
-        let syncedData = await bookmarksStore.syncedBookmarksData
+        let syncedData = await bookmarksStore.syncedBookmarksData()
         let data = try XCTUnwrap(syncedData)
         let bookmarks = try JSONDecoder().decode([String: [String: PlayerBookmark]].self, from: data)
         XCTAssertEqual(bookmarks[collectionId]?[tokenId], deletedBookmark)
@@ -1463,7 +1459,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         writeContinueViewing(clearedState)
 
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(syncedData)
         let state = try JSONDecoder().decode(PlayerContinueViewingState.self, from: data)
         XCTAssertEqual(state, clearedState)
@@ -1541,7 +1537,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let recentCollectionIds = await continueViewingCollectionIds()
         XCTAssertEqual(recentCollectionIds, expectedCollectionIds)
 
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(syncedData)
         let state = try JSONDecoder().decode(PlayerContinueViewingState.self, from: data)
         XCTAssertEqual(state.entries.filter { !$0.isRemoved }.map(\.collectionId), expectedCollectionIds)
@@ -1919,7 +1915,6 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertEqual(result, .remoteWasUntrusted)
         XCTAssertEqual(repeatedResult, .remoteWasUntrusted)
         XCTAssertFalse(result.shouldMirrorLocalValue)
-        XCTAssertTrue(result.blocksConflictingUpload)
         XCTAssertEqual(state.entries, [localEntry])
     }
 
@@ -1933,7 +1928,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let result = await progressStore.mergeSyncedContinueViewingStateData(
             try JSONEncoder().encode(invalidRemoteClear)
         )
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
 
         XCTAssertEqual(result, .ignored)
         XCTAssertFalse(result.shouldMirrorLocalValue)
@@ -1976,7 +1971,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertEqual(result, .localChanged)
         XCTAssertTrue(result.shouldMirrorLocalValue)
         XCTAssertEqual(storedState.entries, [validEntry])
-        let encodedSyncedState = await progressStore.syncedContinueViewingStateData
+        let encodedSyncedState = await progressStore.syncedContinueViewingStateData()
         let syncedData = try XCTUnwrap(encodedSyncedState)
         let syncedState = try JSONDecoder().decode(
             PlayerContinueViewingState.self,
@@ -2022,7 +2017,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let repeatedResult = await restartedStore.mergeSyncedContinueViewingStateData(
             remoteData
         )
-        let encodedState = await restartedStore.syncedContinueViewingStateData
+        let encodedState = await restartedStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(encodedState)
         let outboundState = try JSONDecoder().decode(
             PlayerContinueViewingState.self,
@@ -2031,7 +2026,6 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertFalse(result.blocksConflictingUpload)
         XCTAssertEqual(repeatedResult, .remoteWasPartiallyUntrusted)
         XCTAssertEqual(outboundState.entries, [rejectedEntry])
     }
@@ -2139,7 +2133,8 @@ final class PlayerSyncMergeTests: XCTestCase {
             progressStore: progressStore
         )
 
-        await tracker.beginRestart(collectionId: collectionId)
+        let preparedUpdate = await tracker.prepareRestartUpdate(collectionId: collectionId)
+        await tracker.beginRestart(update: try XCTUnwrap(preparedUpdate))
 
         let state = try await syncedContinueViewingState()
         let entry = try XCTUnwrap(
@@ -2345,7 +2340,7 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         await progressStore.removeContinueViewingCollectionId(collectionId)
 
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(syncedData)
         let state = try JSONDecoder().decode(PlayerContinueViewingState.self, from: data)
         let refreshedEntry = try XCTUnwrap(state.entries.first)
@@ -2449,7 +2444,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let collectionIds = await continueViewingCollectionIds()
         XCTAssertEqual(collectionIds, [])
 
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(syncedData)
         let state = try JSONDecoder().decode(PlayerContinueViewingState.self, from: data)
         XCTAssertTrue(state.entries.isEmpty)
@@ -2500,7 +2495,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         }
         writeContinueViewing(PlayerContinueViewingState(entries: entries))
 
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(syncedData)
         let state = try JSONDecoder().decode(PlayerContinueViewingState.self, from: data)
 
@@ -2656,7 +2651,8 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         await tracker.markViewed(viewedProgress)
 
-        await tracker.beginRestart(collectionId: viewedProgress.collectionId)
+        let preparedUpdate = await tracker.prepareRestartUpdate(collectionId: collectionId)
+        await tracker.beginRestart(update: try XCTUnwrap(preparedUpdate))
         await tracker.markViewed(
             progress(
                 collectionId: collectionId,
@@ -2680,7 +2676,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws -> PlayerContinueViewingState {
-        let syncedData = await progressStore.syncedContinueViewingStateData
+        let syncedData = await progressStore.syncedContinueViewingStateData()
         let data = try XCTUnwrap(
             syncedData,
             file: file,

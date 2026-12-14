@@ -5,51 +5,16 @@ import UIKit
 
 struct TvPlayerView: View {
     
-    @State private var playerModelOwner: TvPlayerModelOwner
+    let playerModel: PlayerModel
     @State private var isChromeVisible = false
     @State private var hasDependencyFailure = false
     @State private var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
     @State private var bookmarkHUDState: TvBookmarkHUDState?
 
-    private var playerModel: PlayerModel {
-        playerModelOwner.model
-    }
-    
-    init(
-        initialItemId: String?,
-        initialTokenId: String? = nil,
-        continueViewingCollectionId: String? = nil
-    ) {
-        _playerModelOwner = State(
-            initialValue: TvPlayerModelOwner(
-                initialItemId: initialItemId,
-                initialTokenId: initialTokenId,
-                continueViewingCollectionId: continueViewingCollectionId
-            )
-        )
-    }
-    
     var body: some View {
         ZStack {
             mediaView(for: playerModel.currentToken)
                 .edgesIgnoringSafeArea(.all)
-                .onAppear {
-                    let token = playerModel.currentToken
-                    if let progress = playerModel.viewingProgress(for: token) {
-                        PlayerPersistenceUpdates.enqueue {
-                            await playerModel.markViewed(progress)
-                        }
-                    }
-                    Task { await playerModel.refreshCurrentTokenBookmarkState() }
-                }
-                .onChange(of: playerModel.currentToken) { _, token in
-                    hasDependencyFailure = false
-                    if let progress = playerModel.viewingProgress(for: token) {
-                        PlayerPersistenceUpdates.enqueue {
-                            await playerModel.markViewed(progress)
-                        }
-                    }
-                }
 
             if !hasDependencyFailure {
                 TvPlayerInputSurface(
@@ -77,6 +42,17 @@ struct TvPlayerView: View {
                     .transition(.scale(scale: 0.86).combined(with: .opacity))
             }
         }
+        .task {
+            await playerModel.refreshCurrentTokenBookmarkState()
+        }
+        .onChange(of: playerModel.currentToken) {
+            hasDependencyFailure = false
+            if let progress = playerModel.currentProgress {
+                PlayerPersistenceUpdates.enqueue {
+                    await playerModel.markViewed(progress)
+                }
+            }
+        }
         .onMoveCommand(perform: hasDependencyFailure ? { handleMoveCommand($0) } : nil)
         .onPlayPauseCommand(perform: hasDependencyFailure ? { toggleChromeVisibility() } : nil)
         .task(id: playerModel.currentToken.fullCollectionId) {
@@ -97,8 +73,7 @@ struct TvPlayerView: View {
             context: context,
             preferredPrefetchDirection: preferredPrefetchDirection,
             onDependencyFailureChange: { failed in
-                guard playerModel.currentToken.fullCollectionId == token.fullCollectionId,
-                      playerModel.currentToken.id == token.id else { return }
+                guard playerModel.currentToken == token else { return }
                 hasDependencyFailure = failed
             }
         )
@@ -115,7 +90,7 @@ struct TvPlayerView: View {
 
     private func navigateForward() {
         DispatchQueue.main.async { @MainActor in
-            guard !isCurrentCollectionComplete else {
+            guard !playerModel.isCurrentCollectionComplete else {
                 showChrome()
                 return
             }
@@ -192,9 +167,8 @@ struct TvPlayerView: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.78)
 
-                if let pageLabel = playerModel.currentProgress?.pageLabel,
-                   !pageLabel.isEmpty {
-                    Text(pageLabel)
+                if let context = playerModel.currentContext {
+                    Text(Strings.pagePosition(current: context.tokenIndex + 1, total: context.tokenCount))
                         .font(.headline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -225,35 +199,6 @@ struct TvPlayerView: View {
         }
         return Strings.nftPlayer
     }
-
-    private var isCurrentCollectionComplete: Bool {
-        playerModel.currentProgress?.isComplete == true && !playerModel.isCurrentTokenInsertedWidgetToken
-    }
-    
-}
-
-@MainActor
-private final class TvPlayerModelOwner {
-
-    private let initialItemId: String?
-    private let initialTokenId: String?
-    private let continueViewingCollectionId: String?
-
-    init(
-        initialItemId: String?,
-        initialTokenId: String?,
-        continueViewingCollectionId: String?
-    ) {
-        self.initialItemId = initialItemId
-        self.initialTokenId = initialTokenId
-        self.continueViewingCollectionId = continueViewingCollectionId
-    }
-
-    lazy var model = TvPlayerPrewarmer.preparedModel(
-        initialItemId: initialItemId,
-        initialTokenId: initialTokenId,
-        continueViewingCollectionId: continueViewingCollectionId
-    )
 
 }
 

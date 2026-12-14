@@ -78,6 +78,7 @@ nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
     let collectionName: String
     let address: String
     let id: String
+    let tokenIndex: Int?
     let html: String
     let displayName: String
     let displayTokenId: String
@@ -94,6 +95,7 @@ nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
         collectionName: String,
         address: String,
         id: String,
+        tokenIndex: Int? = nil,
         html: String,
         displayName: String,
         displayTokenId: String,
@@ -105,6 +107,7 @@ nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
         self.collectionName = collectionName
         self.address = address
         self.id = id
+        self.tokenIndex = tokenIndex
         self.html = html
         self.displayName = displayName
         self.displayTokenId = displayTokenId

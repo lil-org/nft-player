@@ -31,7 +31,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
     ) async -> DownloadableMediaDownloadResult {
         await withTaskCancellationHandler {
             guard !Task.isCancelled else {
-                return Self.cancelledResult(requestID: request.id)
+                return .failure(.cancelled)
             }
 
             return await withCheckedContinuation { continuation in
@@ -75,9 +75,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         }
         markTerminal(requestID)
         download.task.cancel()
-        download.continuation.resume(
-            returning: Self.cancelledResult(requestID: requestID)
-        )
+        download.continuation.resume(returning: .failure(.cancelled))
     }
 
     func cancelAll() {
@@ -86,9 +84,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         for (requestID, download) in downloads {
             markTerminal(requestID)
             download.task.cancel()
-            download.continuation.resume(
-                returning: Self.cancelledResult(requestID: requestID)
-            )
+            download.continuation.resume(returning: .failure(.cancelled))
         }
     }
 
@@ -98,19 +94,12 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
     ) {
         if let previousDownload = activeDownloads.removeValue(forKey: request.id) {
             previousDownload.task.cancel()
-            previousDownload.continuation.resume(
-                returning: Self.cancelledResult(requestID: request.id)
-            )
+            previousDownload.continuation.resume(returning: .failure(.cancelled))
         }
 
         guard ArtworkAssetPolicy.allowsRemoteURL(request.sourceURL, allowsTerraforms: true) else {
             markTerminal(request.id)
-            continuation.resume(returning: DownloadableMediaDownloadResult(
-                requestID: request.id,
-                stagedURL: nil,
-                sourceURL: nil,
-                failure: .invalidResponse
-            ))
+            continuation.resume(returning: .failure(.invalidResponse))
             return
         }
 
@@ -152,7 +141,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
     ) {
         guard activeDownloads[requestID]?.completionID == completionID,
               let download = activeDownloads.removeValue(forKey: requestID) else {
-            if let stagedURL = result.stagedURL {
+            if case let .success(stagedURL, _) = result {
                 try? FileManager.default.removeItem(at: stagedURL)
             }
             return
@@ -180,46 +169,20 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         error: Error?
     ) -> DownloadableMediaDownloadResult {
         if let error {
-            let failure: DownloadableMediaDownloadFailure = isCancellation(error)
-                ? .cancelled
-                : .transport
-            return DownloadableMediaDownloadResult(
-                requestID: request.id,
-                stagedURL: nil,
-                sourceURL: nil,
-                failure: failure
-            )
+            return .failure(isCancellation(error) ? .cancelled : .transport)
         }
 
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
-            return DownloadableMediaDownloadResult(
-                requestID: request.id,
-                stagedURL: nil,
-                sourceURL: nil,
-                failure: .invalidResponse
-            )
+            return .failure(.invalidResponse)
         }
 
         guard let temporaryURL,
-              let stagedURL = stageDownloadFile(
-            temporaryURL,
-            stagingRoot: request.stagingRoot
-        ) else {
-            return DownloadableMediaDownloadResult(
-                requestID: request.id,
-                stagedURL: nil,
-                sourceURL: nil,
-                failure: .staging
-            )
+              let stagedURL = stageDownloadFile(temporaryURL, stagingRoot: request.stagingRoot) else {
+            return .failure(.staging)
         }
 
-        return DownloadableMediaDownloadResult(
-            requestID: request.id,
-            stagedURL: stagedURL,
-            sourceURL: httpResponse.url ?? request.sourceURL,
-            failure: nil
-        )
+        return .success(stagedURL: stagedURL, sourceURL: httpResponse.url ?? request.sourceURL)
     }
 
     nonisolated private static func isCancellation(_ error: Error) -> Bool {
@@ -258,16 +221,5 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
                 return nil
             }
         }
-    }
-
-    nonisolated private static func cancelledResult(
-        requestID: UUID
-    ) -> DownloadableMediaDownloadResult {
-        DownloadableMediaDownloadResult(
-            requestID: requestID,
-            stagedURL: nil,
-            sourceURL: nil,
-            failure: .cancelled
-        )
     }
 }
