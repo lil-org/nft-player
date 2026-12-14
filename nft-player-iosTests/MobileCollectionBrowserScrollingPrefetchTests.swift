@@ -1356,11 +1356,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 let data = Data("""
                     {"version":2,"count":1,"ids":["unminted-1502"],"urlSuffix":["\(format.suffix)"]}
                     """.utf8)
-                let payload = try DownloadableCollectionTokensPayload(data: data)
-                let token = try XCTUnwrap(payload.items.first)
+                let tokens = try CollectionTokens(data: data).downloadableItems
+                let token = try XCTUnwrap(tokens.first)
 
                 XCTAssertEqual(collection.hasMid, entry.expected)
-                XCTAssertEqual(payload.items.count, 1)
+                XCTAssertEqual(tokens.count, 1)
                 XCTAssertEqual(token.id, "unminted-1502")
                 XCTAssertEqual(token.resolvedURLString(collection: collection), "https://example.com/1502.webp")
                 XCTAssertEqual(

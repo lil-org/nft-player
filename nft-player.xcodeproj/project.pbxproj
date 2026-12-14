@@ -248,6 +248,7 @@
 		2DA1000C2FC0000000000001 /* PlayerBrowserGridSourceCoverage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA1000E2FC0000000000001 /* PlayerBrowserGridSourceCoverage.swift */; };
 		2DA300012FE0000000000001 /* MobilePlayerCollectionBrowserTransitionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA300022FE0000000000001 /* MobilePlayerCollectionBrowserTransitionSupport.swift */; };
 		2DA200012FD0000000000001 /* MobilePlayerCollectionBrowserTransitionPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA200072FD0000000000001 /* MobilePlayerCollectionBrowserTransitionPresentationTests.swift */; };
+		2DB900012FD0000000000001 /* VisionPlayerWidgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DB900072FD0000000000001 /* VisionPlayerWidgetTests.swift */; };
 		2DA200022FD0000000000001 /* MobilePlayerCollectionBrowserCachedImagePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA200082FD0000000000001 /* MobilePlayerCollectionBrowserCachedImagePolicyTests.swift */; };
 		2DA200042FD0000000000001 /* MobilePlayerCollectionBrowserGridRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA2000A2FD0000000000001 /* MobilePlayerCollectionBrowserGridRendererTests.swift */; };
 		2DA400012FF0000000000001 /* MobileCollectionBrowserGridModePresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA400022FF0000000000001 /* MobileCollectionBrowserGridModePresentationTests.swift */; };
@@ -415,6 +416,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 2C2CB47B2D29545F00042E74;
 			remoteInfo = "nft-player-ios";
+		};
+		2DB900052FD0000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2CA4CF492B07F75E00CC75F4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2C5A59962C51073F00788870;
+			remoteInfo = "nft-player-vision";
 		};
 		2D1000292F30000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -613,7 +621,9 @@
 		2DA1000E2FC0000000000001 /* PlayerBrowserGridSourceCoverage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerBrowserGridSourceCoverage.swift; sourceTree = "<group>"; };
 		2DA300022FE0000000000001 /* MobilePlayerCollectionBrowserTransitionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserTransitionSupport.swift; sourceTree = "<group>"; };
 		2DA200062FD0000000000001 /* nft-player-iosTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "nft-player-iosTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		2DB900062FD0000000000001 /* nft-player-visionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "nft-player-visionTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		2DA200072FD0000000000001 /* MobilePlayerCollectionBrowserTransitionPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserTransitionPresentationTests.swift; sourceTree = "<group>"; };
+		2DB900072FD0000000000001 /* VisionPlayerWidgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionPlayerWidgetTests.swift; sourceTree = "<group>"; };
 		2DA200082FD0000000000001 /* MobilePlayerCollectionBrowserCachedImagePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserCachedImagePolicyTests.swift; sourceTree = "<group>"; };
 		2DA2000A2FD0000000000001 /* MobilePlayerCollectionBrowserGridRendererTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayerCollectionBrowserGridRendererTests.swift; sourceTree = "<group>"; };
 		2DA400022FF0000000000001 /* MobileCollectionBrowserGridModePresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCollectionBrowserGridModePresentationTests.swift; sourceTree = "<group>"; };
@@ -704,6 +714,13 @@
 
 /* Begin PBXFrameworksBuildPhase section */
 		2DA2000B2FD0000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2DB9000B2FD0000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -984,6 +1001,7 @@
 				2D10000A2F30000000000001 /* nft-player-ios-widget */,
 				2D10000B2F30000000000001 /* nft-player-widget */,
 				2C5A59982C51073F00788870 /* nft-player-vision */,
+				2DB9000C2FD0000000000001 /* nft-player-visionTests */,
 				2D50000B2F60000000000001 /* nft-player-vision-widget */,
 				2C5A59AF2C51400100788870 /* nft-player-tvos */,
 				2CA4CF522B07F75F00CC75F4 /* Products */,
@@ -1001,6 +1019,7 @@
 				2D1000082F30000000000001 /* nft-player-widget.appex */,
 				2D5000092F60000000000001 /* nft-player-vision-widget.appex */,
 				2DA200062FD0000000000001 /* nft-player-iosTests.xctest */,
+				2DB900062FD0000000000001 /* nft-player-visionTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1137,6 +1156,14 @@
 			path = "nft-player-iosTests";
 			sourceTree = "<group>";
 		};
+		2DB9000C2FD0000000000001 /* nft-player-visionTests */ = {
+			isa = PBXGroup;
+			children = (
+				2DB900072FD0000000000001 /* VisionPlayerWidgetTests.swift */,
+			);
+			path = "nft-player-visionTests";
+			sourceTree = "<group>";
+		};
 		2D1000092F30000000000001 /* Widgets */ = {
 			isa = PBXGroup;
 			children = (
@@ -1258,6 +1285,25 @@
 			productReference = 2C5A59972C51073F00788870 /* nft-player-vision.app */;
 			productType = "com.apple.product-type.application";
 		};
+		2DB9000D2FD0000000000001 /* nft-player-visionTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2DB900122FD0000000000001 /* Build configuration list for PBXNativeTarget "nft-player-visionTests" */;
+			buildPhases = (
+				2DB9000E2FD0000000000001 /* Sources */,
+				2DB9000B2FD0000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2DB9000F2FD0000000000001 /* PBXTargetDependency */,
+			);
+			name = "nft-player-visionTests";
+			packageProductDependencies = (
+			);
+			productName = "nft-player-visionTests";
+			productReference = 2DB900062FD0000000000001 /* nft-player-visionTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		2C5A59AD2C51400100788870 /* nft-player-tvos */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 2C5A59B92C51400300788870 /* Build configuration list for PBXNativeTarget "nft-player-tvos" */;
@@ -1374,6 +1420,10 @@
 					2DA2000D2FD0000000000001 = {
 						CreatedOnToolsVersion = 26.0;
 						TestTargetID = 2C2CB47B2D29545F00042E74;
+					};
+					2DB9000D2FD0000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+						TestTargetID = 2C5A59962C51073F00788870;
 					};
 					2C5A59962C51073F00788870 = {
 						CreatedOnToolsVersion = 15.4;
@@ -1494,6 +1544,7 @@
 			targets = (
 				2CA4CF502B07F75E00CC75F4 /* nft-player */,
 				2C5A59962C51073F00788870 /* nft-player-vision */,
+				2DB9000D2FD0000000000001 /* nft-player-visionTests */,
 				2C5A59AD2C51400100788870 /* nft-player-tvos */,
 				2C2CB47B2D29545F00042E74 /* nft-player-ios */,
 				2DA2000D2FD0000000000001 /* nft-player-iosTests */,
@@ -1631,6 +1682,14 @@
 				2DA600032FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererCoverageMaterializationTests.swift in Sources */,
 				2DA600042FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererImageCarryoverTests.swift in Sources */,
 				2DA600052FF2000000000001 /* MobilePlayerCollectionBrowserGridRendererDisplayLinkLifetimeTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2DB9000E2FD0000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2DB900012FD0000000000001 /* VisionPlayerWidgetTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2024,6 +2083,11 @@
 			target = 2C2CB47B2D29545F00042E74 /* nft-player-ios */;
 			targetProxy = 2DA200052FD0000000000001 /* PBXContainerItemProxy */;
 		};
+		2DB9000F2FD0000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2C5A59962C51073F00788870 /* nft-player-vision */;
+			targetProxy = 2DB900052FD0000000000001 /* PBXContainerItemProxy */;
+		};
 		2D10002B2F30000000000001 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 2D1000122F30000000000001 /* nft-player-ios-widget */;
@@ -2173,6 +2237,7 @@
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 8DXC3N7E7P;
 				ENABLE_PREVIEWS = YES;
+				"ENABLE_TESTABILITY[sdk=xrsimulator*]" = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "$(TARGET_NAME)/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "NFT Player";
@@ -2747,6 +2812,47 @@
 			};
 			name = Release;
 		};
+		2DB900102FD0000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8DXC3N7E7P;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder.visionTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = xros;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "xros xrsimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 7;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nft-player-vision.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nft-player-vision";
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		2DB900112FD0000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8DXC3N7E7P;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder.visionTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = xros;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "xros xrsimulator";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 7;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nft-player-vision.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nft-player-vision";
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -2764,6 +2870,15 @@
 			buildConfigurations = (
 				2DA200102FD0000000000001 /* Debug */,
 				2DA200112FD0000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		2DB900122FD0000000000001 /* Build configuration list for PBXNativeTarget "nft-player-visionTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2DB900102FD0000000000001 /* Debug */,
+				2DB900112FD0000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

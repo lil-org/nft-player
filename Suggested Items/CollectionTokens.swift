@@ -126,7 +126,7 @@ nonisolated struct AspectRatioProfileBuilder: Sendable {
 
 nonisolated struct CollectionTokens: Codable, Sendable {
     
-    struct Item: Codable, Sendable {
+    struct Item: Codable, Equatable, Sendable {
         let id: String
         let name: String?
         let urlSuffix: String?
@@ -165,6 +165,17 @@ nonisolated struct CollectionTokens: Codable, Sendable {
 
     let items: [Item]
     let excludedMediaIndices: [Int]
+
+    var downloadableItems: [Item] {
+        guard !excludedMediaIndices.isEmpty else { return items }
+        var nextExcluded = 0
+        return items.enumerated().compactMap { index, item in
+            guard nextExcluded < excludedMediaIndices.count,
+                  excludedMediaIndices[nextExcluded] == index else { return item }
+            nextExcluded += 1
+            return nil
+        }
+    }
 
     init(from decoder: Decoder) throws {
         let manifest = try CompactTokenManifest(from: decoder)

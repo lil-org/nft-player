@@ -103,15 +103,15 @@ extension ArtBlocksCatalogTests {
         let collection = try XCTUnwrap(DownloadableCollectionIndexItem(item: collectionFixture(
             metadata: ["urlPrefix": "https://example.com/", "aspectRatio": [3, 4]]
         )))
-        let tokens = try DownloadableCollectionTokensPayload(data: tokenFixture)
-        XCTAssertEqual(tokens.items.map(\.id), ["legacy", "extension", "named-hash", "named-extension", "hash-only"])
-        XCTAssertEqual(tokens.items.map(\.name), [nil, nil, "Named artwork", "Extension artwork", nil])
-        XCTAssertEqual(tokens.items.map { $0.resolvedFileExtension(collection: collection) }, ["png", "jpg", "png", "webp", "png"])
-        XCTAssertEqual(tokens.items[2].resolvedURLString(collection: collection), "https://example.com/named.png")
-        XCTAssertEqual(tokens.items[4].resolvedURLString(collection: collection), "https://example.com/art.png")
-        XCTAssertEqual(tokens.items[2].aspectRatio, AspectRatio(width: 16, height: 9))
-        XCTAssertNil(tokens.items[0].aspectRatio)
-        XCTAssertEqual(tokens.items[0].resolvedAspectRatio(collection: collection), AspectRatio(width: 3, height: 4))
+        let tokens = try CollectionTokens(data: tokenFixture).downloadableItems
+        XCTAssertEqual(tokens.map(\.id), ["legacy", "extension", "named-hash", "named-extension", "hash-only"])
+        XCTAssertEqual(tokens.map(\.name), [nil, nil, "Named artwork", "Extension artwork", nil])
+        XCTAssertEqual(tokens.map { $0.resolvedFileExtension(collection: collection) }, ["png", "jpg", "png", "webp", "png"])
+        XCTAssertEqual(tokens[2].resolvedURLString(collection: collection), "https://example.com/named.png")
+        XCTAssertEqual(tokens[4].resolvedURLString(collection: collection), "https://example.com/art.png")
+        XCTAssertEqual(tokens[2].aspectRatio, AspectRatio(width: 16, height: 9))
+        XCTAssertNil(tokens[0].aspectRatio)
+        XCTAssertEqual(tokens[0].resolvedAspectRatio(collection: collection), AspectRatio(width: 3, height: 4))
     }
 
     func testDownloadableMediaExtensionsUseURLPathsThenFirstQueryHint() throws {
@@ -139,8 +139,8 @@ extension ArtBlocksCatalogTests {
         let data = try tokenData(items: cases.enumerated().map {
             ["id": String($0.offset), "urlSuffix": $0.element.suffix]
         })
-        let payload = try DownloadableCollectionTokensPayload(data: data)
-        for (token, entry) in zip(payload.items, cases) {
+        let payload = try CollectionTokens(data: data)
+        for (token, entry) in zip(payload.downloadableItems, cases) {
             XCTAssertEqual(token.resolvedFileExtension(collection: collection), entry.expected, entry.suffix)
         }
     }
@@ -156,16 +156,15 @@ extension ArtBlocksCatalogTests {
         ]
         """)
         let bundled = try CollectionTokens(data: data)
-        let downloadable = try DownloadableCollectionTokensPayload(data: data)
+        let downloadable = bundled.downloadableItems
         XCTAssertEqual(
-            downloadable.items.map { $0.resolvedFileExtension(collection: downloadableCollection) },
+            downloadable.map { $0.resolvedFileExtension(collection: downloadableCollection) },
             [nil, "jpg", "html"]
         )
-        for encoded in [try JSONEncoder().encode(bundled.items), try JSONEncoder().encode(downloadable.items)] {
-            let items = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
-            for item in items {
-                XCTAssertEqual(Set(item.keys), ["id", "urlSuffix"])
-            }
+        let encoded = try JSONEncoder().encode(downloadable)
+        let items = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        for item in items {
+            XCTAssertEqual(Set(item.keys), ["id", "urlSuffix"])
         }
     }
 
@@ -178,8 +177,7 @@ extension ArtBlocksCatalogTests {
 
         let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == "terraforms" })
         let collection = try XCTUnwrap(DownloadableCollectionIndexItem(item: item))
-        let downloadable = try JSONDecoder().decode(DownloadableCollectionTokensPayload.self, from: data)
-        XCTAssertNil(try XCTUnwrap(downloadable.items.first).resolvedFileExtension(collection: collection))
+        XCTAssertNil(try XCTUnwrap(bundled.downloadableItems.first).resolvedFileExtension(collection: collection))
     }
 
     func testTerraformsURLHintsPreserveHTMLMediaAndThumbnails() throws {
@@ -226,11 +224,11 @@ extension ArtBlocksCatalogTests {
                 ["id": "2", "urlSuffix": urls[1]]
             ])
             let bundled = try CollectionTokens(data: data)
-            let downloadable = try DownloadableCollectionTokensPayload(data: data)
+            let downloadable = bundled.downloadableItems
             XCTAssertEqual(bundled.items.compactMap(\.urlSuffix), urls)
-            XCTAssertEqual(downloadable.items.compactMap { $0.resolvedURLString(collection: downloadableCollection) }, urls)
+            XCTAssertEqual(downloadable.compactMap { $0.resolvedURLString(collection: downloadableCollection) }, urls)
             XCTAssertEqual(bundled.items[0].hash, "0xabc")
-            XCTAssertEqual(downloadable.items[1].resolvedFileExtension(collection: downloadableCollection), "jpg")
+            XCTAssertEqual(downloadable[1].resolvedFileExtension(collection: downloadableCollection), "jpg")
         }
     }
 
@@ -248,22 +246,21 @@ extension ArtBlocksCatalogTests {
         ]
         """)
         let bundled = try CollectionTokens(data: data)
-        let downloadable = try DownloadableCollectionTokensPayload(data: data)
+        let downloadable = bundled.downloadableItems
         XCTAssertEqual(bundled.items.map(\.urlSuffix), ["a.png", nil, nil])
-        XCTAssertEqual(downloadable.items.map { $0.resolvedURLString(collection: downloadableCollection) }, [
+        XCTAssertEqual(downloadable.map { $0.resolvedURLString(collection: downloadableCollection) }, [
             "https://prefix.example/a.png",
             nil,
             nil
         ])
-        for item in downloadable.items.dropFirst() {
+        for item in downloadable.dropFirst() {
             XCTAssertNil(item.resolvedMedia(collection: downloadableCollection))
         }
         XCTAssertNil(bundled.items[0].contractParameters)
         XCTAssertNil(bundled.items[0].aspectRatio)
-        for encoded in [try JSONEncoder().encode(bundled.items[0]), try JSONEncoder().encode(downloadable.items[0])] {
-            let item = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-            XCTAssertEqual(Set(item.keys), ["id", "urlSuffix"])
-        }
+        let encoded = try JSONEncoder().encode(downloadable[0])
+        let item = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(Set(item.keys), ["id", "urlSuffix"])
         let restored = try CollectionTokens(data: JSONEncoder().encode(bundled))
         XCTAssertEqual(restored.items.map(\.urlSuffix), bundled.items.map(\.urlSuffix))
     }
@@ -297,11 +294,11 @@ extension ArtBlocksCatalogTests {
         let data = try tokenData(rows: #"[{"id":"a"},{"id":"b","aspectRatio":[6,8]},{"id":"c","aspectRatio":[64,36]}]"#)
         let expected = [AspectRatio(width: 16, height: 9), AspectRatio(width: 3, height: 4), AspectRatio(width: 16, height: 9)]
         let bundled = try CollectionTokens(data: data)
-        let downloadable = try DownloadableCollectionTokensPayload(data: data)
+        let downloadable = bundled.downloadableItems
         XCTAssertNil(bundled.items[0].aspectRatio)
-        XCTAssertNil(downloadable.items[0].aspectRatio)
+        XCTAssertNil(downloadable[0].aspectRatio)
         XCTAssertEqual(bundled.items.resolvingAspectRatios(default: collection.aspectRatio).compactMap(\.aspectRatio), expected)
-        XCTAssertEqual(downloadable.items.compactMap { $0.resolvedAspectRatio(collection: downloadableCollection) }, expected)
+        XCTAssertEqual(downloadable.compactMap { $0.resolvedAspectRatio(collection: downloadableCollection) }, expected)
         let encoded = try JSONEncoder().encode(bundled)
         let restored = try CollectionTokens(data: encoded)
         XCTAssertEqual(restored.items.resolvingAspectRatios(default: collection.aspectRatio).compactMap(\.aspectRatio), expected)
@@ -315,12 +312,12 @@ extension ArtBlocksCatalogTests {
         let downloadableCollection = try XCTUnwrap(DownloadableCollectionIndexItem(item: collection))
         let data = try tokenData(rows: #"[{"id":"a","aspectRatio":[4,3]},{"id":"b"}]"#)
         let bundled = try CollectionTokens(data: data)
-        let downloadable = try DownloadableCollectionTokensPayload(data: data)
+        let downloadable = bundled.downloadableItems
         let expected: [AspectRatio?] = [AspectRatio(width: 4, height: 3), nil]
         XCTAssertEqual(bundled.items.map(\.aspectRatio), expected)
-        XCTAssertEqual(downloadable.items.map(\.aspectRatio), expected)
+        XCTAssertEqual(downloadable.map(\.aspectRatio), expected)
         XCTAssertEqual(bundled.items.resolvingAspectRatios(default: collection.aspectRatio).map(\.aspectRatio), expected)
-        XCTAssertEqual(downloadable.items.map { $0.resolvedAspectRatio(collection: downloadableCollection) }, expected)
+        XCTAssertEqual(downloadable.map { $0.resolvedAspectRatio(collection: downloadableCollection) }, expected)
         let encoded = try JSONEncoder().encode(bundled)
         let restored = try JSONDecoder().decode(CollectionTokens.self, from: encoded)
         XCTAssertEqual(restored.items.map(\.aspectRatio), expected)
@@ -332,11 +329,11 @@ extension ArtBlocksCatalogTests {
             let downloadableCollection = try XCTUnwrap(DownloadableCollectionIndexItem(item: collection))
             let data = try tokenData(rows: #"[{"id":"a","aspectRatio":null,"urlSuffix":"https://example.com/a.png"}]"#)
             let bundled = try CollectionTokens(data: data)
-            let downloadable = try DownloadableCollectionTokensPayload(data: data)
+            let downloadable = bundled.downloadableItems
             XCTAssertNil(try XCTUnwrap(bundled.items.first).aspectRatio)
-            XCTAssertNil(try XCTUnwrap(downloadable.items.first).aspectRatio)
+            XCTAssertNil(try XCTUnwrap(downloadable.first).aspectRatio)
             XCTAssertEqual(bundled.items.first?.urlSuffix, "https://example.com/a.png")
-            XCTAssertEqual(downloadable.items.first?.resolvedURLString(collection: downloadableCollection), "https://example.com/a.png")
+            XCTAssertEqual(downloadable.first?.resolvedURLString(collection: downloadableCollection), "https://example.com/a.png")
             XCTAssertTrue(downloadableCollection.hasMid)
         }
     }
@@ -347,11 +344,10 @@ extension ArtBlocksCatalogTests {
             XCTAssertThrowsError(try collectionFixture(metadata: ["aspectRatio": ratio]))
             let data = try tokenData(items: [["id": "a", "aspectRatio": ratio]])
             XCTAssertThrowsError(try JSONDecoder().decode(CollectionTokens.self, from: data))
-            XCTAssertThrowsError(try JSONDecoder().decode(DownloadableCollectionTokensPayload.self, from: data))
         }
     }
 
-    func testBothTokenDecodersRequireCompactManifests() throws {
+    func testCollectionTokensRequireCompactManifests() throws {
         for json in [
             #"{"items":[["a","a.png"]]}"#,
             #"{"items":[{"id":"a","urlSuffix":"a.png"}]}"#,
@@ -359,11 +355,11 @@ extension ArtBlocksCatalogTests {
         ] {
             let data = Data(json.utf8)
             XCTAssertThrowsError(try CollectionTokens(data: data), json)
-            XCTAssertThrowsError(try DownloadableCollectionTokensPayload(data: data), json)
         }
         let item = Data(#"{"id":"a","urlSuffix":"a.png"}"#.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(CollectionTokens.Item.self, from: item).id, "a")
-        XCTAssertEqual(try JSONDecoder().decode(DownloadableTokenItem.self, from: item).urlSuffix, "a.png")
+        let token = try JSONDecoder().decode(CollectionTokens.Item.self, from: item)
+        XCTAssertEqual(token.id, "a")
+        XCTAssertEqual(token.urlSuffix, "a.png")
     }
 
     func testCompactTokenRangesAndExplicitIdentifiersPreserveExactValues() throws {
@@ -376,8 +372,9 @@ extension ArtBlocksCatalogTests {
         ]
         for entry in cases {
             let data = Data(entry.json.utf8)
-            XCTAssertEqual(try CollectionTokens(data: data).items.map(\.id), entry.ids)
-            XCTAssertEqual(try DownloadableCollectionTokensPayload(data: data).items.map(\.id), entry.ids)
+            let tokens = try CollectionTokens(data: data)
+            XCTAssertEqual(tokens.items.map(\.id), entry.ids)
+            XCTAssertEqual(tokens.downloadableItems, tokens.items)
         }
     }
 
@@ -411,15 +408,15 @@ extension ArtBlocksCatalogTests {
                 "version": 2, "count": 3, "ids": ["mint-a", "mint-b", "mint-c"],
                 "urlTemplate": ["value": value, "suffix": ".png"], "excludedMediaIndices": [0, 2]
             ])
-            XCTAssertEqual(try CollectionTokens(data: data).items.map(\.urlSuffix), suffixes)
-            let downloadable = try DownloadableCollectionTokensPayload(data: data)
-            XCTAssertEqual(downloadable.items.map(\.urlSuffix), suffixes)
-            XCTAssertEqual(downloadable.downloadableItems.map(\.id), ["mint-b"])
-            XCTAssertEqual(downloadable.downloadableItems.map(\.urlSuffix), [suffixes[1]])
+            let tokens = try CollectionTokens(data: data)
+            XCTAssertEqual(tokens.items.map(\.urlSuffix), suffixes)
+            let downloadable = tokens.downloadableItems
+            XCTAssertEqual(downloadable.map(\.id), ["mint-b"])
+            XCTAssertEqual(downloadable.map(\.urlSuffix), [suffixes[1]])
         }
     }
 
-    func testCompactDecodersRejectMalformedRepresentations() throws {
+    func testCompactDecoderRejectsMalformedRepresentations() throws {
         let invalid: [String] = [
             #"{"version":3,"count":1,"ids":["0"]}"#,
             #"{"version":2,"count":-1,"ids":[]}"#,
@@ -453,7 +450,6 @@ extension ArtBlocksCatalogTests {
         for json in invalid {
             let data = Data(json.utf8)
             XCTAssertThrowsError(try CollectionTokens(data: data), json)
-            XCTAssertThrowsError(try DownloadableCollectionTokensPayload(data: data), json)
         }
     }
 
@@ -472,20 +468,21 @@ extension ArtBlocksCatalogTests {
                 "version": 2, "count": ids.count, "ids": ids,
                 "urlSuffix": entry.suffixes, "excludedMediaIndices": entry.exclusions
             ])
-            let payload = try DownloadableCollectionTokensPayload(data: data)
+            let payload = try CollectionTokens(data: data)
             let accepted = payload.items.filter { $0.resolvedMedia(collection: collection) != nil }
-            XCTAssertEqual(payload.downloadableItems, accepted)
+            let downloadable = payload.downloadableItems
+            XCTAssertEqual(downloadable, accepted)
             XCTAssertEqual(payload.items.count, ids.count)
             if entry.exclusions == [0, 2] {
-                XCTAssertEqual(payload.downloadableItems.map(\.id), ["duplicate", "3", "4"])
-                XCTAssertEqual(payload.downloadableItems.first?.urlSuffix, "b.png")
+                XCTAssertEqual(downloadable.map(\.id), ["duplicate", "3", "4"])
+                XCTAssertEqual(downloadable.first?.urlSuffix, "b.png")
             }
         }
     }
 
     func testDownloadableSelectionDoesNotResolveMediaUntilRequested() throws {
         let data = Data(#"{"version":2,"count":2,"firstId":"0","urlSuffix":["art.txt","missing"]}"#.utf8)
-        let payload = try DownloadableCollectionTokensPayload(data: data)
+        let payload = try CollectionTokens(data: data)
         XCTAssertEqual(payload.downloadableItems, payload.items)
         let collection = try XCTUnwrap(DownloadableCollectionIndexItem(item: collectionFixture(
             metadata: ["urlPrefix": "https://example.com/"]
@@ -585,9 +582,8 @@ extension ArtBlocksCatalogTests {
             }
             XCTAssertEqual(item.hasUniformAspectRatio, expectedUniform, item.name)
             if let collection = DownloadableCollectionIndexItem(item: item) {
-                let downloadable = try DownloadableCollectionTokensPayload(data: data)
-                let accepted = downloadable.items.filter { $0.resolvedMedia(collection: collection) != nil }
-                XCTAssertEqual(downloadable.downloadableItems, accepted, item.name)
+                let accepted = payload.items.filter { $0.resolvedMedia(collection: collection) != nil }
+                XCTAssertEqual(payload.downloadableItems, accepted, item.name)
                 XCTAssertEqual(item.tokenCount, accepted.count, item.name)
             }
         }

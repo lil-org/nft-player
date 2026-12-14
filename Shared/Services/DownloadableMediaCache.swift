@@ -25,9 +25,6 @@ final class DownloadableMediaCache {
 
     typealias PrefetchDirection = PlayerMediaPrefetchDirection
 
-    private typealias FileAvailabilityScope =
-        DownloadableMediaAvailabilityPublisher.Scope
-
     nonisolated enum WindowOwnership: Hashable, Sendable {
         nonisolated enum CooperativeGroup: Hashable, Sendable {
             case macPlayerPager
@@ -962,7 +959,7 @@ final class DownloadableMediaCache {
             }
         }
         if discoveredAvailableFile {
-            notifyFileAvailabilityChanged(.becameAvailable)
+            availabilityPublisher.post(.becameAvailable)
         }
         prioritizeForegroundImageIfNeeded(
             plan.foregroundDescriptor,
@@ -1935,29 +1932,6 @@ final class DownloadableMediaCache {
         layout.webViewReadAccessURL
     }
 
-    private func notifyFileAvailabilityChanged(
-        _ change: DownloadableMediaCacheFileAvailabilityChange,
-        scope: FileAvailabilityScope = .all
-    ) {
-        if change == .becameUnavailable {
-            switch scope {
-            case let .file(fileURL):
-                knownAvailableFileURLs = knownAvailableFileURLs.filter {
-                    $0.value.standardizedFileURL
-                        != fileURL.standardizedFileURL
-                }
-            case let .collection(directoryURL):
-                knownAvailableFileURLs = knownAvailableFileURLs.filter {
-                    $0.value.deletingLastPathComponent().standardizedFileURL
-                        != directoryURL.standardizedFileURL
-                }
-            case .all:
-                knownAvailableFileURLs.removeAll(keepingCapacity: true)
-            }
-        }
-        availabilityPublisher.post(change, scope: scope)
-    }
-
     private func makeFileRemovalToken() -> CancellableFileRemovalToken {
         CancellableFileRemovalToken()
     }
@@ -2326,12 +2300,13 @@ final class DownloadableMediaCache {
         }
     }
 
-    private func invalidateKnownAvailability(for mediaURLs: Set<URL>) {
-        for mediaURL in mediaURLs {
-            notifyFileAvailabilityChanged(
-                .becameUnavailable,
-                scope: .file(mediaURL)
-            )
+    private func invalidateKnownAvailability(for standardizedURLs: Set<URL>) {
+        guard !standardizedURLs.isEmpty else { return }
+        knownAvailableFileURLs = knownAvailableFileURLs.filter {
+            !standardizedURLs.contains($0.value.standardizedFileURL)
+        }
+        for mediaURL in standardizedURLs {
+            availabilityPublisher.post(.becameUnavailable, scope: .file(mediaURL))
         }
     }
 
@@ -2600,7 +2575,7 @@ final class DownloadableMediaCache {
             downloadId: downloadId
         ) else { return }
         let fileCallbacks = detachFileCallbacks(forKey: key)
-        notifyFileAvailabilityChanged(
+        availabilityPublisher.post(
             .becameAvailable,
             scope: .file(fileURL)
         )

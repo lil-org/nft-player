@@ -193,7 +193,7 @@ struct VisionPlayerView: View {
 
     @ViewBuilder
     private var playerCompletionControls: some View {
-        if playerModel.currentProgress?.isComplete == true {
+        if playerModel.showsCompletionControls {
             VisionOrnamentIconButton(
                 image: Images.viewAgain,
                 accessibilityLabel: Strings.viewAgain,
@@ -275,16 +275,21 @@ private final class VisionPlayerModelOwner {
 }
 
 @MainActor @Observable
-private final class VisionPlayerModel {
+final class VisionPlayerModel {
 
     let id: UUID
     private let dataSource: PlayerTokenPagingDataSource
     private let viewingSessionTracker: PlayerViewingSessionTracker
     private var displayState: VisionPlayerDisplayState
-    private let bookmarkController = PlayerBookmarkController()
+    private let bookmarkController: PlayerBookmarkController
     @ObservationIgnored private var restartRequestGeneration: UInt = 0
 
-    init(config: VisionPlayerConfig) {
+    init(
+        config: VisionPlayerConfig,
+        progressStore: PlayerViewingProgressStore = .shared,
+        bookmarkController: PlayerBookmarkController = PlayerBookmarkController()
+    ) {
+        self.bookmarkController = bookmarkController
         let initialPagePosition = PlayerPagePosition.initial
         let dataSource = PlayerTokenPagingDataSource(
             initialCollectionId: config.initialItemId,
@@ -296,7 +301,8 @@ private final class VisionPlayerModel {
         id = config.id
         self.dataSource = dataSource
         let tracker = PlayerViewingSessionTracker(
-            continueViewingCollectionId: config.continueViewingCollectionId
+            continueViewingCollectionId: config.continueViewingCollectionId,
+            progressStore: progressStore
         )
         let token = dataSource.getToken(pagePosition: initialPagePosition)
         let progress = dataSource.progress(pagePosition: initialPagePosition)
@@ -325,8 +331,9 @@ private final class VisionPlayerModel {
         displayState.pagePosition
     }
 
-    var currentProgress: PlayerViewingProgress? {
-        displayState.progress
+    var showsCompletionControls: Bool {
+        displayState.progress?.isComplete == true
+            && !dataSource.isInsertedWidgetToken(pagePosition: currentPagePosition)
     }
 
     var currentPageLabel: String {
@@ -357,12 +364,29 @@ private final class VisionPlayerModel {
         canRender(offset: 1)
     }
 
-    func token(for pagePosition: PlayerPagePosition) -> GeneratedToken {
-        dataSource.getToken(pagePosition: pagePosition)
-    }
-
-    func context(for pagePosition: PlayerPagePosition) -> PlayerTokenContext? {
-        dataSource.collectionTokenContext(pagePosition: pagePosition)
+    func pageMedia(
+        for pagePosition: PlayerPagePosition,
+        direction: DownloadableMediaCache.PrefetchDirection,
+        ownsWindow: Bool
+    ) -> VisionPlayerPageMedia {
+        let token = dataSource.getToken(pagePosition: pagePosition)
+        let window: PlayerDownloadableMediaWindow?
+        let descriptor: CollectionCatalogDownloadableMediaDescriptor?
+        if ownsWindow {
+            window = dataSource.downloadableMediaWindow(pagePosition: pagePosition, direction: direction)
+            descriptor = window?.currentDescriptor
+        } else {
+            window = nil
+            let context = dataSource.collectionTokenContext(pagePosition: pagePosition)
+            descriptor = CollectionCatalog.downloadableMediaDescriptor(for: context)
+        }
+        return VisionPlayerPageMedia(
+            token: token,
+            descriptor: descriptor,
+            window: window,
+            direction: direction,
+            ownsWindow: ownsWindow
+        )
     }
 
     func canRender(_ pagePosition: PlayerPagePosition) -> Bool {
@@ -455,6 +479,35 @@ private final class VisionPlayerModel {
             pageLabel: dataSource.pageLabel(pagePosition: pagePosition) ?? "",
             preferredPrefetchDirection: direction
         )
+    }
+}
+
+struct VisionPlayerPageMedia {
+    let token: GeneratedToken
+    let descriptor: CollectionCatalogDownloadableMediaDescriptor?
+    let window: PlayerDownloadableMediaWindow?
+    let direction: DownloadableMediaCache.PrefetchDirection
+    let ownsWindow: Bool
+
+    var adjacentImage: CollectionCatalogDownloadableMediaDescriptor? {
+        guard let adjacent = window?.adjacentDescriptor else { return nil }
+        switch adjacent.media {
+        case .staticImage, .animatedImage: return adjacent
+        case .video, .html: return nil
+        }
+    }
+
+    var fallbackHTML: String {
+        guard let descriptor else { return token.html }
+        switch descriptor.media {
+        case .staticImage, .animatedImage:
+            return DownloadableTokenHTML.createImageHTML(
+                imageURL: descriptor.url.absoluteString,
+                nextImageURL: adjacentImage?.url.absoluteString
+            )
+        case .video, .html:
+            return token.html
+        }
     }
 }
 
@@ -1658,14 +1711,16 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     }
 
     private func makeRootView() -> VisionPlayerPageHostView {
-        VisionPlayerPageHostView(
-            token: playerModel.token(for: pagePosition),
-            context: playerModel.context(for: pagePosition),
+        let media = playerModel.pageMedia(
+            for: pagePosition,
+            direction: preferredPrefetchDirection,
+            ownsWindow: ownsDownloadableMediaWindow
+        )
+        return VisionPlayerPageHostView(
+            media: media,
             ownerId: playerModel.id,
-            preferredPrefetchDirection: preferredPrefetchDirection,
-            ownsDownloadableMediaWindow: ownsDownloadableMediaWindow,
-            allowsDependencyDownloads: ownsDownloadableMediaWindow
-                || playerModel.token(for: pagePosition).fullCollectionId == playerModel.currentToken.fullCollectionId,
+            allowsDependencyDownloads: media.ownsWindow
+                || media.token.fullCollectionId == playerModel.currentToken.fullCollectionId,
             renderGeneration: renderGeneration,
             mediaRefreshGeneration: mediaRefreshGeneration,
             onZoomContentLayoutChange: { [weak self] layout, generation in
@@ -2206,11 +2261,8 @@ private final class VisionPlayerZoomScrollView: UIScrollView {
 
 private struct VisionPlayerPageHostView: View {
 
-    let token: GeneratedToken
-    let context: PlayerTokenContext?
+    let media: VisionPlayerPageMedia
     let ownerId: UUID
-    let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
-    let ownsDownloadableMediaWindow: Bool
     let allowsDependencyDownloads: Bool
     let renderGeneration: Int
     let mediaRefreshGeneration: Int
@@ -2224,11 +2276,8 @@ private struct VisionPlayerPageHostView: View {
 
     var body: some View {
         VisionPlayerMediaView(
-            token: token,
-            context: context,
+            media: media,
             ownerId: ownerId,
-            preferredPrefetchDirection: preferredPrefetchDirection,
-            ownsDownloadableMediaWindow: ownsDownloadableMediaWindow,
             allowsDependencyDownloads: allowsDependencyDownloads,
             mediaRefreshGeneration: mediaRefreshGeneration,
             layoutGeneration: renderGeneration,
@@ -2243,11 +2292,8 @@ private struct VisionPlayerPageHostView: View {
 
 private struct VisionPlayerMediaView: View {
 
-    let token: GeneratedToken
-    let context: PlayerTokenContext?
+    let media: VisionPlayerPageMedia
     let ownerId: UUID
-    let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
-    let ownsDownloadableMediaWindow: Bool
     let allowsDependencyDownloads: Bool
     let mediaRefreshGeneration: Int
     let layoutGeneration: Int
@@ -2281,7 +2327,7 @@ private struct VisionPlayerMediaView: View {
             .onChange(of: mediaRefreshGeneration) { _, _ in
                 renderCurrentContent()
             }
-            .task {
+            .task(id: renderKey) {
                 for await notification in NotificationCenter.default.notifications(
                     named: .downloadableMediaCacheFileAvailabilityDidChange
                 ) {
@@ -2294,7 +2340,7 @@ private struct VisionPlayerMediaView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let descriptor = downloadableMediaDescriptor {
+        if let descriptor = media.descriptor {
             if descriptor.isStaticImage,
                staticImageDescriptor == descriptor,
                let staticImage {
@@ -2313,27 +2359,23 @@ private struct VisionPlayerMediaView: View {
                     }
                 )
             } else if fallbackHTMLDescriptor == descriptor {
-                VisionWebView(htmlString: token.html, allowsDependencyDownloads: allowsDependencyDownloads)
+                VisionWebView(htmlString: media.fallbackHTML, allowsDependencyDownloads: allowsDependencyDownloads)
             } else {
                 Color.black
             }
         } else {
-            VisionWebView(htmlString: token.html, allowsDependencyDownloads: allowsDependencyDownloads)
+            VisionWebView(htmlString: media.token.html, allowsDependencyDownloads: allowsDependencyDownloads)
         }
     }
 
     private var renderKey: VisionPlayerRenderKey {
         VisionPlayerRenderKey(
-            collectionId: context?.collectionId ?? token.fullCollectionId,
-            tokenId: token.id,
-            context: context,
-            media: token.media,
-            preferredPrefetchDirection: preferredPrefetchDirection
+            collectionId: media.token.fullCollectionId,
+            tokenId: media.token.id,
+            descriptor: media.descriptor,
+            adjacentDescriptor: media.adjacentImage,
+            preferredPrefetchDirection: media.direction
         )
-    }
-
-    private var downloadableMediaDescriptor: CollectionCatalogDownloadableMediaDescriptor? {
-        CollectionCatalog.downloadableMediaDescriptor(for: context)
     }
 
     private func renderCurrentContent() {
@@ -2345,15 +2387,14 @@ private struct VisionPlayerMediaView: View {
     }
 
     private func handleFileAvailabilityChange(_ notification: Notification) {
-        guard let descriptor = downloadableMediaDescriptor else { return }
+        guard let descriptor = media.descriptor else { return }
 
         let cache = DownloadableMediaCache.shared
         let affectsCurrent = cache.fileAvailabilityChange(
             notification,
             affects: descriptor
         )
-        let adjacentDescriptor = adjacentDownloadableMediaDescriptor()
-        let affectsAdjacent = adjacentDescriptor.map {
+        let affectsAdjacent = media.adjacentImage.map {
             cache.fileAvailabilityChange(notification, affects: $0)
         } ?? false
         guard affectsCurrent || affectsAdjacent else { return }
@@ -2370,7 +2411,7 @@ private struct VisionPlayerMediaView: View {
     private func renderCurrentContent(shouldPrepareWindow: Bool) {
         let descriptor = shouldPrepareWindow
             ? prepareCurrentDownloadableMediaWindow()
-            : downloadableMediaDescriptor
+            : media.descriptor
 
         guard let descriptor else {
             cleanup()
@@ -2385,21 +2426,17 @@ private struct VisionPlayerMediaView: View {
     }
 
     private func prepareCurrentDownloadableMediaWindow() -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard ownsDownloadableMediaWindow else {
-            return downloadableMediaDescriptor
+        guard media.ownsWindow else {
+            return media.descriptor
         }
 
         let cache = DownloadableMediaCache.shared
-        guard let descriptor = cache.prepareWindow(
-            for: context,
-            ownerId: ownerId,
-            direction: preferredPrefetchDirection
-        ) else {
+        guard let mediaWindow = media.window else {
             cache.clearActiveWindow(ownerId: ownerId)
             return nil
         }
 
-        return descriptor
+        return cache.prepareWindow(mediaWindow, ownerId: ownerId)
     }
 
     private func renderStaticImage(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) {
@@ -2729,19 +2766,11 @@ private struct VisionPlayerMediaView: View {
 
     private func adjacentLocalFileURL(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> URL? {
         guard case .animatedImage = descriptor.media,
-              let adjacentDescriptor = adjacentDownloadableMediaDescriptor() else {
+              let adjacentDescriptor = media.adjacentImage else {
             return nil
         }
 
         return DownloadableMediaCache.shared.knownLocalFileURL(for: adjacentDescriptor)
-    }
-
-    private func adjacentDownloadableMediaDescriptor() -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard let context else { return nil }
-        return DownloadableMediaCache.adjacentDescriptor(
-            for: context,
-            direction: preferredPrefetchDirection
-        )
     }
 
     private func refreshAdjacentLocalWebContent(
@@ -2768,7 +2797,7 @@ private struct VisionPlayerMediaView: View {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) {
         guard localWebContentDescriptor == descriptor,
-              downloadableMediaDescriptor == descriptor else {
+              media.descriptor == descriptor else {
             return
         }
 
@@ -2786,7 +2815,7 @@ private struct VisionPlayerMediaView: View {
     private func renderDownloadableMediaFallback(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) {
-        guard downloadableMediaDescriptor == descriptor else {
+        guard media.descriptor == descriptor else {
             return
         }
 
@@ -2834,8 +2863,8 @@ private struct VisionPlayerMediaView: View {
 private struct VisionPlayerRenderKey: Hashable {
     let collectionId: String
     let tokenId: String
-    let context: PlayerTokenContext?
-    let media: GeneratedTokenMedia?
+    let descriptor: CollectionCatalogDownloadableMediaDescriptor?
+    let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
 }
 

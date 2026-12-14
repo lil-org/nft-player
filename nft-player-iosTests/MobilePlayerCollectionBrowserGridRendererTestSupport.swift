@@ -580,6 +580,11 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             file: file, line: line
         )
         XCTAssertEqual(
+            store.frameTrackedRepresentationIDs,
+            ids(where: \.isFrameTracked),
+            file: file, line: line
+        )
+        XCTAssertEqual(
             store.deferredClassificationPaintRepresentationIDs,
             ids(where: \.needsClassificationPaint),
             file: file, line: line

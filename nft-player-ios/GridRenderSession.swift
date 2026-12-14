@@ -87,6 +87,10 @@ final class GridSourceRepresentationStore {
         var geometry = Geometry.none
         var foregroundEligibility = ForegroundEligibility.none
         var imageWork = ImageWork.idle
+
+        var isFrameTracked: Bool {
+            geometry != .none || tracksUnpreparedMargin
+        }
     }
 
     private(set) var records = [ObjectIdentifier: Record]()

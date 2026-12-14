@@ -3,6 +3,8 @@
 import SwiftUI
 import UIKit
 
+private let isHostingUnitTests = NSClassFromString("XCTestCase") != nil
+
 @main
 struct nft_player_visionApp: App {
     @UIApplicationDelegateAdaptor(VisionAppDelegate.self) var appDelegate
@@ -10,8 +12,10 @@ struct nft_player_visionApp: App {
 
     var body: some Scene {
         WindowGroup(id: WindowId.collections) {
-            VisionCollectionsSceneRoot()
-                .environment(immersiveMode)
+            if !isHostingUnitTests {
+                VisionCollectionsSceneRoot()
+                    .environment(immersiveMode)
+            }
         }
         .windowResizability(.contentMinSize)
 
@@ -42,7 +46,9 @@ final class VisionAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        PlayerICloudSync.shared.start()
+        if !isHostingUnitTests {
+            PlayerICloudSync.shared.start()
+        }
         return true
     }
 
@@ -70,6 +76,7 @@ final class VisionAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private func flushPendingPlayerSync(_ application: UIApplication) {
+        guard !isHostingUnitTests else { return }
         endPlayerSyncBackgroundTask(application)
         let backgroundTaskId = UUID()
         playerSyncBackgroundTaskId = backgroundTaskId

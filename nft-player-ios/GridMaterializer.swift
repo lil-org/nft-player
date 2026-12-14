@@ -3166,16 +3166,14 @@ final class GridMaterializer {
         let layout = session.plane?.transitionLayout.fromLayout
             ?? session.sourceLayout
         let geometry = visualGeometry(for: layout)
-        for (representationID, representation) in
-            session.sourceRepresentations.records {
+        for representation in session.sourceRepresentations.records.values {
             guard representation.cell.superview != nil,
                   representation.cell.represents(
                       tokenIndex: representation.itemIndex
                   ) else {
                 continue
             }
-            let needsLiveIntersection = session.sourceRepresentations.frameTrackedRepresentationIDs
-                .contains(representationID)
+            let needsLiveIntersection = representation.isFrameTracked
                 || !sourceRepresentationMatchesLayout(
                     representation,
                     geometry: geometry

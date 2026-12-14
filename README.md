@@ -34,6 +34,13 @@ node scripts/hydrate-collection-test-manifests.mjs
 
 Both hydrators support an offline `--check` mode. Rendering tests use the prepared fixtures; Swift package tests generate their own.
 
+With a visionOS simulator installed, run the widget playback tests separately. They use an in-memory token manifest and isolated viewing progress.
+
+```sh
+xcodebuild test -project nft-player.xcodeproj -scheme nft-player-vision \
+  -destination 'platform=visionOS Simulator,name=Apple Vision Pro'
+```
+
 ## reference
 
 - [Catalog and artwork](docs/catalog.md): metadata, compact manifests, imports, CDN assets, and test fixtures.

@@ -237,6 +237,46 @@ extension MobilePlaybackSessionTests {
         XCTAssertTrue(requests.isEmpty)
     }
 
+    func testWidgetPagePrefetchesTheSavedLastPageAndPreservesItsProgress() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let first = try XCTUnwrap(tokens.first)
+        let last = try XCTUnwrap(tokens.last)
+        let anchor = PlayerViewingProgress(
+            collectionId: item.id,
+            collectionName: item.name,
+            tokenId: last.id,
+            tokenIndex: tokens.count - 1,
+            tokenCount: tokens.count,
+            updatedAt: .distantPast
+        )
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id,
+            widgetTokenId: first.id,
+            progress: anchor
+        ))
+        let source = PlayerTokenPagingDataSource(
+            initialCollectionId: item.id,
+            specificInitialToken: nil,
+            initialTokenId: nil,
+            widgetTokenInsertion: insertion
+        )
+
+        XCTAssertTrue(source.isInsertedWidgetToken(pagePosition: .initial))
+        let progress = try XCTUnwrap(source.progress(pagePosition: .initial))
+        XCTAssertEqual(progress.tokenId, last.id)
+        XCTAssertTrue(progress.isComplete)
+        let forward = try XCTUnwrap(source.downloadableMediaWindow(pagePosition: .initial, direction: .forward))
+        XCTAssertEqual(forward.descriptors.prefix(2).map(\.tokenId), [first.id, last.id])
+        XCTAssertEqual(forward.adjacentDescriptor?.tokenId, last.id)
+
+        let next = PlayerPagePosition.initial.advanced(by: 1)
+        XCTAssertFalse(source.isInsertedWidgetToken(pagePosition: next))
+        let backward = try XCTUnwrap(source.downloadableMediaWindow(pagePosition: next, direction: .backward))
+        XCTAssertEqual(backward.currentDescriptor.tokenId, last.id)
+        XCTAssertEqual(backward.adjacentDescriptor?.tokenId, first.id)
+    }
+
     func testWidgetAnchorDependencyWaitsForCommittedCollectionBrowse() throws {
         let item = try dependencyCollection()
         let otherID = try dependencyFreeCollectionID()

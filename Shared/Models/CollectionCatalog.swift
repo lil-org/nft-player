@@ -1300,7 +1300,7 @@ nonisolated private enum DownloadableCollectionService {
     ) -> (
         collection: DownloadableCollectionIndexItem,
         tokenData: DownloadableCollectionTokenData,
-        token: DownloadableTokenItem
+        token: CollectionTokens.Item
     )? {
         guard let collection = index.collectionById[collectionId],
               let tokenData = tokenData(collectionId: collectionId),
@@ -1419,7 +1419,7 @@ nonisolated private enum DownloadableCollectionService {
 
     private static func displayTokenId(
         chain: Chain,
-        token: DownloadableTokenItem,
+        token: CollectionTokens.Item,
         tokenIndex: Int
     ) -> String {
         if chain == .solana {
@@ -1466,14 +1466,10 @@ nonisolated private enum DownloadableCollectionService {
     static func prepareCollection(collectionId: String, tokens: CollectionTokens) {
         guard let collection = index.collectionById[collectionId],
               cache.withLock({ $0.tokenDataByCollectionId[collectionId] }) == nil else { return }
-        let exclusions = Set(tokens.excludedMediaIndices)
-        let items = tokens.items.enumerated().compactMap { index, token -> DownloadableTokenItem? in
-            guard !exclusions.contains(index) else { return nil }
-            return DownloadableTokenItem(
-                id: token.id, name: token.name, urlSuffix: token.urlSuffix, aspectRatio: token.aspectRatio
-            )
-        }
-        let tokenData = DownloadableCollectionTokenData(tokens: items, defaultAspectRatio: collection.aspectRatio)
+        let tokenData = DownloadableCollectionTokenData(
+            tokens: tokens.downloadableItems,
+            defaultAspectRatio: collection.aspectRatio
+        )
         cache.withLock { state in
             state.tokenDataByCollectionId[collectionId] = tokenData
         }
@@ -1506,48 +1502,7 @@ nonisolated private struct DownloadableCollectionsIndex: Sendable {
     }
 }
 
-nonisolated struct DownloadableCollectionTokensPayload: Decodable, Sendable {
-    let items: [DownloadableTokenItem]
-    let excludedMediaIndices: [Int]
-
-    var downloadableItems: [DownloadableTokenItem] {
-        guard !excludedMediaIndices.isEmpty else { return items }
-        var nextExcluded = 0
-        return items.enumerated().compactMap { index, item in
-            guard nextExcluded < excludedMediaIndices.count,
-                  excludedMediaIndices[nextExcluded] == index else { return item }
-            nextExcluded += 1
-            return nil
-        }
-    }
-
-    init(from decoder: Decoder) throws {
-        let manifest = try CompactTokenManifest(from: decoder)
-        let names = try manifest.decodeColumn(String.self, forKey: .name)
-        let ratios = try manifest.decodeColumn(AspectRatio.self, forKey: .aspectRatio)
-        excludedMediaIndices = manifest.excludedMediaIndices
-        items = (0..<manifest.count).map { index in
-            let id = manifest.id(at: index)
-            return DownloadableTokenItem(
-                id: id,
-                name: names?[index],
-                urlSuffix: manifest.urlSuffix(at: index, id: id),
-                aspectRatio: ratios?[index]
-            )
-        }
-    }
-
-    init(data: Data) throws {
-        self = try JSONDecoder().decode(Self.self, from: data)
-    }
-}
-
-nonisolated struct DownloadableTokenItem: Codable, Hashable, Sendable {
-    let id: String
-    let name: String?
-    let urlSuffix: String?
-    let aspectRatio: AspectRatio?
-
+nonisolated extension CollectionTokens.Item {
     func resolvedAspectRatio(collection: DownloadableCollectionIndexItem) -> AspectRatio? {
         aspectRatio ?? collection.aspectRatio
     }
@@ -1586,11 +1541,11 @@ nonisolated struct DownloadableTokenItem: Codable, Hashable, Sendable {
 }
 
 nonisolated private struct DownloadableCollectionTokenData: Sendable {
-    let tokens: [DownloadableTokenItem]
+    let tokens: [CollectionTokens.Item]
     let tokenIndicesById: [String: Int]
     let aspectRatioProfile: AspectRatioProfile?
 
-    init(tokens: [DownloadableTokenItem], defaultAspectRatio: AspectRatio?) {
+    init(tokens: [CollectionTokens.Item], defaultAspectRatio: AspectRatio?) {
         self.tokens = tokens
 
         var tokenIndicesById = [String: Int]()

@@ -2702,6 +2702,67 @@ extension DownloadableMediaCacheTests {
         )
     }
 
+    func testBatchRemovalInvalidatesKnownFilesAndPublishesEveryMissingURL() async throws {
+        let fixture = try makeControlledCacheFixture()
+        func location(_ index: Int) -> DownloadableMediaDiskLocation {
+            fixture.layout.location(for: makeDescriptor(
+                name: "token-\(index)",
+                collectionId: "batch-removal",
+                tokenIndex: index
+            ))
+        }
+        let removed = [location(0), location(1)]
+        let retained = location(2)
+        let unknown = location(3)
+        try FileManager.default.createDirectory(
+            at: retained.collectionDirectoryURL,
+            withIntermediateDirectories: true
+        )
+        for item in removed + [retained] {
+            try Data("cached".utf8).write(to: item.mediaURL)
+            let existing = await fixture.cache.existingFileURL(for: item.descriptor)
+            XCTAssertEqual(existing, item.mediaURL)
+        }
+        for item in removed {
+            try FileManager.default.removeItem(at: item.mediaURL)
+        }
+
+        let expected = Set((removed + [unknown]).map { $0.mediaURL.standardizedFileURL })
+        let published = OSAllocatedUnfairLock(initialState: [URL]())
+        let notifications = expectation(description: "Per-file removal notifications")
+        notifications.expectedFulfillmentCount = expected.count
+        let observer = fixture.notificationCenter.addObserver(
+            forName: .downloadableMediaCacheFileAvailabilityDidChange,
+            object: nil,
+            queue: nil
+        ) { notification in
+            let change = notification.object as? DownloadableMediaCacheFileAvailabilityChange
+            let scopes = notification.userInfo as? [String: DownloadableMediaAvailabilityPublisher.Scope]
+            guard change == .becameUnavailable, case let .file(url) = scopes?.values.first else {
+                return XCTFail("Expected a file removal notification")
+            }
+            published.withLock { $0.append(url) }
+            notifications.fulfill()
+        }
+        defer { fixture.notificationCenter.removeObserver(observer) }
+
+        let alias = removed[0].collectionDirectoryURL
+            .appendingPathComponent(".")
+            .appendingPathComponent(removed[0].mediaURL.lastPathComponent)
+        await fixture.cache.applyRemovedMediaURLsForTesting([
+            alias, removed[1].mediaURL, retained.mediaURL, unknown.mediaURL,
+        ])
+
+        for item in removed {
+            XCTAssertNil(fixture.cache.knownLocalFileURL(for: item.descriptor))
+        }
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: retained.descriptor), retained.mediaURL)
+        await fulfillment(of: [notifications], timeout: 2)
+        let urls = published.withLock { $0 }
+        XCTAssertEqual(urls.count, expected.count)
+        XCTAssertEqual(Set(urls), expected)
+    }
+
     func testKnownAvailabilityRejectsRemovalBeforeMutationResultIsApplied() async throws {
         let fixture = try makeControlledCacheFixture()
         let descriptor = makeDescriptor(name: "removal-frontier")
