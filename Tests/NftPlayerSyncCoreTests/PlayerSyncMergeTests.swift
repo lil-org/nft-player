@@ -570,6 +570,25 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertEqual(storedProgress?.tokenId, updatedProgress.tokenId)
     }
 
+    func testSavedProgressIsRevalidatedWhenClockCrossesSkewLimit() async {
+        let now = Date(timeIntervalSinceReferenceDate: 100_000)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let saved = progress(
+            collectionId: "collection",
+            tokenId: "token",
+            tokenIndex: 2,
+            updatedAt: now.addingTimeInterval(PlayerSyncTimestampPolicy.maximumFutureSkew)
+        )
+        await progressStore.save(saved)
+        let atLimit = await progressStore.progress(collectionId: saved.collectionId)
+        XCTAssertEqual(atLimit, saved)
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(-1))
+        let corrected = await progressStore.progress(collectionId: saved.collectionId)
+        XCTAssertEqual(corrected?.updatedAt, PlayerSyncTimestampPolicy.invalidLocalTimestamp)
+    }
+
     func testDelayedProgressEventNormalizesAfterClockCorrection() async throws {
         let actualNow = Date()
         let incorrectNow = actualNow.addingTimeInterval(365 * 24 * 60 * 60)
@@ -1244,6 +1263,29 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
 
         XCTAssertFalse(isBookmarked)
+    }
+
+    func testCachedBookmarkRevalidatesCreationDateIndependentlyOfUpdateDate() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 100_000)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let bookmark = PlayerBookmark(
+            bookmarkedAt: now.addingTimeInterval(PlayerSyncTimestampPolicy.maximumFutureSkew),
+            updatedAt: now
+        )
+        _ = await bookmarksStore.mergeSyncedBookmarksData(
+            try encodedBookmarks(["collection": ["token": bookmark]])
+        )
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(-1))
+        let syncedData = await bookmarksStore.syncedBookmarksData
+        let records = try JSONDecoder().decode(
+            [String: [String: PlayerBookmark]].self,
+            from: XCTUnwrap(syncedData)
+        )
+        let corrected = try XCTUnwrap(records["collection"]?["token"])
+        XCTAssertEqual(corrected.bookmarkedAt, PlayerSyncTimestampPolicy.invalidLocalTimestamp)
+        XCTAssertEqual(corrected.updatedAt, now)
     }
 
     func testQueuedBookmarkEventNormalizesAfterClockCorrection() async throws {

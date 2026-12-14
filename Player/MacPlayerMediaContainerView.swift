@@ -1,7 +1,6 @@
 // ∅ 2026 lil org
 
 import AppKit
-import ImageIO
 import WebKit
 
 enum MacPlayerMediaRenderMode {
@@ -47,40 +46,7 @@ final class MacPlayerMediaContainerView: NSView {
         case nativeMetalCard
     }
 
-    nonisolated private struct LocalMediaFileVersion: Equatable, Hashable, Sendable {
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor
-        let fileURL: URL
-        let fileSize: Int?
-        let contentModificationDate: Date?
-
-        private init(
-            fileURL: URL,
-            descriptor: CollectionCatalogDownloadableMediaDescriptor,
-            fileSize: Int?,
-            contentModificationDate: Date?
-        ) {
-            self.descriptor = descriptor
-            self.fileURL = fileURL
-            self.fileSize = fileSize
-            self.contentModificationDate = contentModificationDate
-        }
-
-        @concurrent
-        static func load(
-            fileURL: URL,
-            descriptor: CollectionCatalogDownloadableMediaDescriptor
-        ) async -> Self {
-            let resourceValues = try? fileURL.resourceValues(
-                forKeys: [.fileSizeKey, .contentModificationDateKey]
-            )
-            return Self(
-                fileURL: fileURL,
-                descriptor: descriptor,
-                fileSize: resourceValues?.fileSize,
-                contentModificationDate: resourceValues?.contentModificationDate
-            )
-        }
-    }
+    private typealias LocalMediaFileVersion = PlayerMediaMetadata.FileVersion
 
     nonisolated private struct LocalWebPreparationIdentity: Hashable, Sendable {
         let context: WebMediaContext
@@ -89,10 +55,8 @@ final class MacPlayerMediaContainerView: NSView {
         let generation: UInt
     }
 
-    private typealias VideoSizeRequest = LocalMediaFileVersion
-
     private struct VideoSizeLoad {
-        let request: VideoSizeRequest
+        let request: LocalMediaFileVersion
         let task: Task<Void, Never>
     }
 
@@ -107,8 +71,6 @@ final class MacPlayerMediaContainerView: NSView {
         let fallbackHTML: String
         let mediaKind: WebMediaKind
     }
-
-    private static let maximumCachedVideoSizeCount = 24
 
     private weak var playerMenuDelegate: PlayerMenuDelegate?
     private let zoomScrollView = MacPlayerZoomScrollView()
@@ -140,8 +102,7 @@ final class MacPlayerMediaContainerView: NSView {
     private var webViewMayContainContent = false
     private var laidOutZoomViewportSize: CGSize = .zero
     private var videoSizeLoad: VideoSizeLoad?
-    private var cachedVideoSizes = [VideoSizeRequest: CGSize]()
-    private var cachedVideoSizeRequests = [VideoSizeRequest]()
+    private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
     private var isNativeMagnifyGestureActive = false
     private var isContentSuspended = false
     private var activeZoomAnimationCount = 0
@@ -554,7 +515,7 @@ final class MacPlayerMediaContainerView: NSView {
                 descriptor: context.adjacentDescriptor
             )
             async let imageSize = context.mediaKind == .image
-                ? Self.imageOrSVGSize(at: localFileURL)
+                ? PlayerMediaMetadata.imageSize(at: localFileURL, allowSVGFallback: true)
                 : nil
             let preparation = await (currentVersion, nextVersion, imageSize)
             guard !Task.isCancelled,
@@ -1252,33 +1213,8 @@ final class MacPlayerMediaContainerView: NSView {
         return CGSize(width: cgImage.width, height: cgImage.height)
     }
 
-    @concurrent
-    nonisolated private static func imageOrSVGSize(at fileURL: URL) async -> CGSize? {
-        if let imageSize = imageSize(at: fileURL) {
-            return imageSize
-        }
-
-        guard let documentHTML = try? String(contentsOf: fileURL, encoding: .utf8) else {
-            return nil
-        }
-        return DownloadableTokenHTMLLayout.rootSVGViewBoxSize(in: documentHTML)
-    }
-
-    nonisolated private static func imageSize(at fileURL: URL) -> CGSize? {
-        guard let imageSource = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
-            return nil
-        }
-
-        let size = CGSize(width: CGFloat(width.doubleValue), height: CGFloat(height.doubleValue))
-        guard size.width > 0, size.height > 0 else { return nil }
-        return size
-    }
-
     private func loadVideoSizeIfNeeded(
-        request: VideoSizeRequest,
+        request: LocalMediaFileVersion,
         context: WebMediaContext
     ) {
         if let videoSizeLoad, videoSizeLoad.request != request {
@@ -1317,23 +1253,11 @@ final class MacPlayerMediaContainerView: NSView {
             }
             guard let size else { return }
 
-            self.cacheVideoSize(size, for: request)
+            self.cachedVideoSizes.insert(size, for: request)
             self.applyVideoSizeIfCurrent(size, for: request)
         }
 
         videoSizeLoad = VideoSizeLoad(request: request, task: task)
-    }
-
-    private func cacheVideoSize(_ size: CGSize, for request: VideoSizeRequest) {
-        if cachedVideoSizes[request] == nil {
-            cachedVideoSizeRequests.append(request)
-        }
-        cachedVideoSizes[request] = size
-
-        while cachedVideoSizeRequests.count > Self.maximumCachedVideoSizeCount {
-            let removedRequest = cachedVideoSizeRequests.removeFirst()
-            cachedVideoSizes.removeValue(forKey: removedRequest)
-        }
     }
 
     private func applyCachedCurrentVideoSizeIfAvailable() {
@@ -1349,7 +1273,7 @@ final class MacPlayerMediaContainerView: NSView {
         applyVideoSizeIfCurrent(cachedSize, for: request)
     }
 
-    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: VideoSizeRequest) {
+    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: LocalMediaFileVersion) {
         guard let context = webMediaContext,
               context.mediaKind == .video,
               context.descriptor == request.descriptor,

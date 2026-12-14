@@ -240,6 +240,69 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.videoSizeReadCount, 1)
     }
 
+    func testVideoSizeCacheMissesAfterSameLengthFileReplacement() async throws {
+        let descriptor = PageMediaFixture().descriptor
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([1]).write(to: url)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1000)],
+            ofItemAtPath: url.path
+        )
+        let original = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+        var cache = PlayerMediaMetadata.VideoSizeCache()
+        let size = CGSize(width: 320, height: 180)
+        cache.insert(size, for: original)
+        let unchanged = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+        XCTAssertEqual(cache[unchanged], size)
+
+        try Data([2]).write(to: url, options: .atomic)
+        let replacement = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+        XCTAssertEqual(original.fileSize, 1)
+        XCTAssertEqual(replacement.fileSize, original.fileSize)
+        XCTAssertNil(cache[replacement])
+    }
+
+    func testVideoSizeCacheEvictsOldestOf24VersionsEvenAfterUpdate() {
+        let descriptor = PageMediaFixture().descriptor
+        let versions = (1...25).map { fileSize in
+            PlayerMediaMetadata.FileVersion(
+                fileURL: URL(fileURLWithPath: "/tmp/player-media.mp4"),
+                descriptor: descriptor,
+                fileSize: fileSize,
+                contentModificationDate: nil
+            )
+        }
+        var cache = PlayerMediaMetadata.VideoSizeCache()
+        let size = CGSize(width: 640, height: 360)
+        for version in versions.prefix(24) {
+            cache.insert(size, for: version)
+        }
+        let updatedSize = CGSize(width: 1280, height: 720)
+        cache.insert(updatedSize, for: versions[0])
+        XCTAssertEqual(cache[versions[0]], updatedSize)
+        cache.insert(size, for: versions[24])
+        XCTAssertNil(cache[versions[0]])
+        XCTAssertEqual(cache[versions[1]], size)
+        XCTAssertEqual(cache[versions[24]], size)
+    }
+
+    func testImageSizeUsesPixelsAndOnlyReadsSVGWhenRequested() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = PageMediaFixture().thumbnailImage
+        try XCTUnwrap(image.pngData()).write(to: url)
+        let size = await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: false)
+        XCTAssertEqual(size, CGSize(width: 20 * image.scale, height: 30 * image.scale))
+
+        let html = #"<body><svg viewBox="0 0 480 240"></svg></body>"#
+        try html.write(to: url, atomically: true, encoding: .utf8)
+        let pixels = await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: false)
+        let viewBox = await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: true)
+        XCTAssertNil(pixels)
+        XCTAssertEqual(viewBox, CGSize(width: 480, height: 240))
+    }
+
     func testHTMLDocumentUsesPreparedViewportAndRestrictedReadAccess() async throws {
         let fixture = PageMediaFixture()
         let size = CGSize(width: 600, height: 400)

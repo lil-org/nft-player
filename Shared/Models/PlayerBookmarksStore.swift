@@ -148,8 +148,7 @@ actor PlayerBookmarksStore {
     )
     private let userDefaults: UserDefaults
     private let updatesSharedSnapshot: Bool
-    private var cachedBookmarkRecordsByCollectionId: BookmarkRecordsByCollectionId?
-    private var cachedBookmarksData: Data?
+    private var cachedBookmarks: (data: Data?, records: BookmarkRecordsByCollectionId, latestTimestamp: Date)?
     private var quarantinedRemoteBookmarkRecords = BookmarkRecordsByCollectionId()
 
     init(userDefaults: sending UserDefaults = .standard) {
@@ -331,43 +330,28 @@ actor PlayerBookmarksStore {
 
     private func bookmarkRecordsByCollectionId() -> BookmarkRecordsByCollectionId {
         let storedData = userDefaults.data(forKey: Self.bookmarksSyncDomain.key)
-        if let cachedBookmarkRecordsByCollectionId, cachedBookmarksData == storedData {
-            let normalizedRecords = normalizedLocalBookmarkRecords(
-                cachedBookmarkRecordsByCollectionId,
-                relativeTo: PlayerSyncTimestampPolicy.currentDate
-            )
-            guard normalizedRecords != cachedBookmarkRecordsByCollectionId else {
-                return cachedBookmarkRecordsByCollectionId
+        let now = PlayerSyncTimestampPolicy.currentDate
+        let records: BookmarkRecordsByCollectionId
+        if let cachedBookmarks, cachedBookmarks.data == storedData {
+            if PlayerSyncTimestampPolicy.isPlausible(cachedBookmarks.latestTimestamp, relativeTo: now) {
+                return cachedBookmarks.records
             }
-            saveWithoutMirroring(normalizedRecords)
+            records = cachedBookmarks.records
+        } else {
+            records = decodeBookmarkRecords(from: storedData) ?? [:]
+        }
+
+        let normalizedRecords = normalizedLocalBookmarkRecords(records, relativeTo: now)
+        let compactedRecords = compactBookmarkRecords(normalizedRecords)
+        if compactedRecords != records {
+            saveWithoutMirroring(compactedRecords)
             scheduleBookmarksSync()
-            return normalizedRecords
-        }
-
-        if let decodedRecords = decodeBookmarkRecords(from: storedData) {
-            let normalizedRecords = normalizedLocalBookmarkRecords(
-                decodedRecords,
-                relativeTo: PlayerSyncTimestampPolicy.currentDate
-            )
-            let compactedRecords = compactBookmarkRecords(normalizedRecords)
-            if compactedRecords != decodedRecords {
-                saveWithoutMirroring(compactedRecords)
-                scheduleBookmarksSync()
-                updateSharedSnapshotIfNeeded(compactedRecords)
-                return compactedRecords
-            }
-
-            cachedBookmarkRecordsByCollectionId = compactedRecords
-            cachedBookmarksData = storedData
-            observeTimestamps(in: compactedRecords)
+        } else {
+            let latestTimestamp = observeTimestamps(in: compactedRecords)
+            cachedBookmarks = (storedData, compactedRecords, latestTimestamp)
             updateSharedSnapshotIfNeeded(compactedRecords)
-            return compactedRecords
         }
-
-        cachedBookmarkRecordsByCollectionId = [:]
-        cachedBookmarksData = storedData
-        updateSharedSnapshotIfNeeded([:])
-        return [:]
+        return compactedRecords
     }
 
     private func decodeBookmarkRecords(from data: Data?) -> BookmarkRecordsByCollectionId? {
@@ -449,8 +433,7 @@ actor PlayerBookmarksStore {
 
 #if SWIFT_PACKAGE
     func resetForTesting() {
-        cachedBookmarkRecordsByCollectionId = [:]
-        cachedBookmarksData = nil
+        cachedBookmarks = nil
         quarantinedRemoteBookmarkRecords = [:]
         userDefaults.removeObject(forKey: Self.bookmarksSyncDomain.key)
         userDefaults.removeObject(forKey: Self.quarantinedBookmarksKey)
@@ -488,10 +471,9 @@ actor PlayerBookmarksStore {
 
     private func saveWithoutMirroring(_ bookmarkRecords: BookmarkRecordsByCollectionId) {
         let compactedBookmarkRecords = compactBookmarkRecords(bookmarkRecords)
-        observeTimestamps(in: compactedBookmarkRecords)
+        let latestTimestamp = observeTimestamps(in: compactedBookmarkRecords)
         guard let data = encodeBookmarkRecords(compactedBookmarkRecords) else { return }
-        cachedBookmarkRecordsByCollectionId = compactedBookmarkRecords
-        cachedBookmarksData = data
+        cachedBookmarks = (data, compactedBookmarkRecords, latestTimestamp)
         updateSharedSnapshotIfNeeded(compactedBookmarkRecords)
         userDefaults.set(data, forKey: Self.bookmarksSyncDomain.key)
         NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)
@@ -567,17 +549,20 @@ actor PlayerBookmarksStore {
         return bookmarkRecordsByCollectionId()[collectionId]?[tokenId]?.isDeleted == false
     }
 
-    private func observeTimestamps(in bookmarkRecords: BookmarkRecordsByCollectionId) {
-        var latestTimestamp: Date?
+    @discardableResult
+    private func observeTimestamps(in bookmarkRecords: BookmarkRecordsByCollectionId) -> Date {
+        var latestUpdate: Date?
+        var latestBookmark = Date.distantPast
         for bookmarkRecordsByTokenId in bookmarkRecords.values {
             for bookmark in bookmarkRecordsByTokenId.values {
-                latestTimestamp = latestTimestamp.map { max($0, bookmark.updatedAt) }
+                latestUpdate = latestUpdate.map { max($0, bookmark.updatedAt) }
                     ?? bookmark.updatedAt
+                latestBookmark = max(latestBookmark, bookmark.bookmarkedAt)
             }
         }
-        if let latestTimestamp {
-            PlayerSyncLogicalClock.observe(latestTimestamp, for: .bookmarks)
-        }
+        guard let latestUpdate else { return .distantPast }
+        PlayerSyncLogicalClock.observe(latestUpdate, for: .bookmarks)
+        return max(latestUpdate, latestBookmark)
     }
 
     private func mergeBookmarkRecords(

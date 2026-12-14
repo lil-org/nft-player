@@ -26,13 +26,6 @@ private var shouldSampleTvFallback: Bool {
 enum TvWebContent: Equatable {
     case html(String)
     case localHTML(string: String, directoryURL: URL)
-
-    var isLocalHTML: Bool {
-        if case .localHTML = self {
-            return true
-        }
-        return false
-    }
 }
 
 struct TvGeneratedTokenView: UIViewRepresentable {
@@ -229,30 +222,24 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             if webView?.responds(to: Self.stopLoadingSelector) == true {
                 webView?.perform(Self.stopLoadingSelector)
             }
-            coordinator.prepareForWebContentLoad(content)
-
             switch content {
             case let .html(string):
+                coordinator.localFile.reset()
                 target?.perform(container.loadSelector, with: string, with: nil)
-
+                coordinator.applyFallback(url, in: target)
             case let .localHTML(string, directoryURL):
-                guard let target,
-                      target.responds(to: Self.loadRequestSelector),
-                      let fileURL = coordinator.writeLocalHTMLString(string, in: directoryURL) else {
-                    coordinator.handleLocalLoadFailure()
-                    return
-                }
-
-                target.perform(Self.loadRequestSelector, with: NSURLRequest(url: fileURL))
-            }
-
-            guard let url else {
                 coordinator.clearFallbackView()
-                return
+                coordinator.localFile.prepare(string, in: directoryURL) { [weak coordinator, weak target] fileURL in
+                    guard let coordinator else { return }
+                    coordinator.prepareForLocalLoad()
+                    guard let target, target.responds(to: Self.loadRequestSelector), let fileURL else {
+                        coordinator.handleLocalLoadFailure()
+                        return
+                    }
+                    target.perform(Self.loadRequestSelector, with: NSURLRequest(url: fileURL))
+                    coordinator.applyFallback(url, in: target)
+                }
             }
-            guard let target else { return }
-
-            coordinator.updateFallbackView(in: target, url: url)
         }
         return container.webView
     }
@@ -432,7 +419,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         private var isLoadingLocalHTML = false
         private var didHandleLocalLoadFailure = false
         private weak var delegatedWebView: UIView?
-        private var localHTMLFileURLs = Set<URL>()
+        let localFile = PlayerLocalHTMLFile()
 
         func beginLoading(
             _ request: LoadRequest,
@@ -440,6 +427,9 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         ) -> Int? {
             self.onLocalLoadFailure = onLocalLoadFailure
             guard currentRequest != request else { return nil }
+
+            localFile.cancel()
+            isLoadingLocalHTML = false
 
             dependencyLoadGate.cancel()
             retryDependencies = nil
@@ -539,27 +529,9 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             setDelegate(self, on: webView)
         }
 
-        func prepareForWebContentLoad(_ content: TvWebContent) {
-            isLoadingLocalHTML = content.isLocalHTML
+        func prepareForLocalLoad() {
+            isLoadingLocalHTML = true
             didHandleLocalLoadFailure = false
-        }
-
-        func writeLocalHTMLString(_ string: String, in directoryURL: URL) -> URL? {
-            let localHTMLFileName = "\(UUID().uuidString).html"
-            let fileURL = directoryURL.appendingPathComponent(localHTMLFileName, isDirectory: false)
-
-            do {
-                try FileManager.default.createDirectory(
-                    at: directoryURL,
-                    withIntermediateDirectories: true,
-                    attributes: nil
-                )
-                try Data(string.utf8).write(to: fileURL, options: .atomic)
-                localHTMLFileURLs.insert(fileURL)
-                return fileURL
-            } catch {
-                return nil
-            }
         }
 
         func handleLocalLoadFailure() {
@@ -584,10 +556,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             loadContent = nil
             unloadContent = nil
             detachWebView()
-            for fileURL in localHTMLFileURLs {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-            localHTMLFileURLs.removeAll()
+            localFile.reset()
             onLocalLoadFailure = nil
         }
 
@@ -611,7 +580,11 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             handleLocalLoadFailure()
         }
 
-        func updateFallbackView(in parentView: UIView, url: URL) {
+        func applyFallback(_ url: URL?, in parentView: UIView?) {
+            guard let url, let parentView else {
+                clearFallbackView()
+                return
+            }
             let fallbackView = fallbackImageView(in: parentView)
             fallbackView.image = nil
             currentFallbackImageTask?.cancel()

@@ -6,41 +6,41 @@ import WebKit
 
 @MainActor
 final class PlayerWebContentLoadCoordinator {
+    private enum Content: Equatable {
+        case html(String, baseURL: URL?)
+        case localHTML(String, directory: URL, readAccess: URL)
+    }
 
-    private enum WebContentLoad: Equatable {
-        case html(string: String, baseURL: URL?)
-        case localHTML(string: String, htmlDirectoryURL: URL, readAccessURL: URL)
+    private final class Request {
+        enum Phase {
+            case waitingForSize(preparedFile: URL?)
+            case preparingFile
+            case navigating(WKNavigation)
+            case loaded
+        }
 
-        var requiresSuccessfulNavigation: Bool {
-            switch self {
-            case .html:
-                return false
-            case .localHTML:
-                return true
-            }
+        let content: Content
+        var phase = Phase.waitingForSize(preparedFile: nil)
+        var successHandlers = [() -> Void]()
+        var failureHandlers = [() -> Void]()
+
+        init(_ content: Content) {
+            self.content = content
+        }
+
+        func addHandlers(onSuccess: (() -> Void)?, onFailure: (() -> Void)?) {
+            if let onSuccess { successHandlers.append(onSuccess) }
+            if let onFailure { failureHandlers.append(onFailure) }
+        }
+
+        func matches(_ navigation: WKNavigation?) -> Bool {
+            guard case let .navigating(active) = phase else { return false }
+            return active === navigation
         }
     }
 
-    private struct PendingLoad {
-        let content: WebContentLoad
-        let successHandler: (() -> Void)?
-        let failureHandler: (() -> Void)?
-    }
-
-    private struct ActiveNavigation {
-        let navigation: WKNavigation
-        let content: WebContentLoad
-        var successHandler: (() -> Void)?
-        var failureHandler: (() -> Void)?
-    }
-
-    private var lastRequestedLoad: WebContentLoad?
-    private var pendingLoad: PendingLoad?
-    private var activeNavigation: ActiveNavigation?
-    private var successfullyLoadedContent: WebContentLoad?
-    private let localHTMLFileName = "\(UUID().uuidString).html"
-    private var localHTMLFileURL: URL?
-
+    private var current: Request?
+    private let localFile: PlayerLocalHTMLFile
     private let hasVisibleSize: () -> Bool
     private let performStopLoading: () -> Void
     private let performHTMLLoad: (String, URL?) -> WKNavigation?
@@ -50,232 +50,164 @@ final class PlayerWebContentLoadCoordinator {
         hasVisibleSize: @escaping () -> Bool,
         stopLoading: @escaping () -> Void,
         loadHTMLString: @escaping (String, URL?) -> WKNavigation?,
-        loadFileURL: @escaping (URL, URL) -> WKNavigation?
+        loadFileURL: @escaping (URL, URL) -> WKNavigation?,
+        localFile: PlayerLocalHTMLFile = PlayerLocalHTMLFile()
     ) {
         self.hasVisibleSize = hasVisibleSize
         self.performStopLoading = stopLoading
         self.performHTMLLoad = loadHTMLString
         self.performFileLoad = loadFileURL
-    }
-
-    deinit {
-        if let localHTMLFileURL {
-            try? FileManager.default.removeItem(at: localHTMLFileURL)
-        }
+        self.localFile = localFile
     }
 
     @discardableResult
     func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        loadWebContent(.html(string: string, baseURL: baseURL))
+        load(.html(string, baseURL: baseURL))
     }
 
-    @discardableResult
     func loadLocalHTMLString(
         _ string: String,
         htmlDirectoryURL: URL,
         allowingReadAccessTo readAccessURL: URL,
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
-    ) -> WKNavigation? {
-        loadWebContent(
-            .localHTML(string: string, htmlDirectoryURL: htmlDirectoryURL, readAccessURL: readAccessURL),
+    ) {
+        load(
+            .localHTML(string, directory: htmlDirectoryURL, readAccess: readAccessURL),
             onSuccess: onSuccess,
             onFailure: onFailure
         )
     }
 
     func invalidateRequestedContent() {
-        cancelActiveLoad()
-        clearRequestedContentState()
+        current = nil
+        performStopLoading()
+        localFile.reset()
     }
 
     func unloadContent() {
-        cancelActiveLoad()
+        invalidateRequestedContent()
         _ = performHTMLLoad("", nil)
-        clearRequestedContentState()
     }
 
     func prepareForStopLoading() {
-        clearActiveNavigationCallbacks()
+        guard let current else { return }
+        if case .loaded = current.phase { return }
+        cancelPendingFile()
+        self.current = nil
+    }
+
+    private func cancelPendingFile() {
+        if case .waitingForSize(_?) = current?.phase {
+            localFile.reset()
+        } else {
+            localFile.cancel()
+        }
     }
 
     func didFinish(_ navigation: WKNavigation?) {
-        guard let navigation,
-              let completedNavigation = activeNavigation,
-              navigation === completedNavigation.navigation else {
-            return
-        }
-
-        clearActiveNavigationCallbacks()
-        if completedNavigation.content.requiresSuccessfulNavigation {
-            successfullyLoadedContent = completedNavigation.content
-        }
-        completedNavigation.successHandler?()
+        guard let request = current, request.matches(navigation) else { return }
+        request.phase = .loaded
+        let handlers = request.successHandlers
+        request.successHandlers = []
+        request.failureHandlers = []
+        handlers.forEach { $0() }
     }
 
     @discardableResult
     func didFail(_ navigation: WKNavigation?, error: Error) -> Bool {
-        guard let navigation,
-              let failedNavigation = activeNavigation,
-              navigation === failedNavigation.navigation else {
-            return false
-        }
-        guard !Self.isCancelledNavigationError(error) else {
-            clearActiveNavigationCallbacks()
-            return false
-        }
-
-        clearActiveNavigationCallbacks()
-        clearRequestedContentState()
-        failedNavigation.failureHandler?()
+        guard let request = current, request.matches(navigation) else { return false }
+        current = nil
+        localFile.reset()
+        let error = error as NSError
+        guard error.domain != NSURLErrorDomain || error.code != NSURLErrorCancelled else { return false }
+        request.failureHandlers.forEach { $0() }
         return true
     }
 
     func loadPendingContentIfNeeded(wasVisible: Bool, isVisible: Bool) {
-        guard !wasVisible, isVisible else { return }
-        guard let pendingLoad else { return }
-        _ = loadWebContent(
-            pendingLoad.content,
-            onSuccess: pendingLoad.successHandler,
-            onFailure: pendingLoad.failureHandler
-        )
+        guard !wasVisible, isVisible, let request = current,
+              case .waitingForSize = request.phase else { return }
+        start(request)
     }
 
-    private func loadWebContent(
-        _ content: WebContentLoad,
+    @discardableResult
+    private func load(
+        _ content: Content,
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
     ) -> WKNavigation? {
-        let newContent = lastRequestedLoad != content
-
-        if !hasVisibleSize() {
-            if newContent {
-                lastRequestedLoad = content
-            }
-            pendingLoad = PendingLoad(
-                content: content,
-                successHandler: onSuccess,
-                failureHandler: onFailure
-            )
-            cancelActiveLoad()
-            return nil
-        }
-
-        if !newContent && pendingLoad == nil {
-            if handleDuplicateLoadRequest(content, onSuccess: onSuccess, onFailure: onFailure) {
+        let visible = hasVisibleSize()
+        if let current, current.content == content {
+            switch current.phase {
+            case .waitingForSize:
+                current.addHandlers(onSuccess: onSuccess, onFailure: onFailure)
+                return visible ? start(current) : nil
+            case .preparingFile, .navigating:
+                current.addHandlers(onSuccess: onSuccess, onFailure: onFailure)
                 return nil
+            case .loaded where visible:
+                if let onSuccess {
+                    Task { @MainActor [weak self, weak current] in
+                        guard let current, self?.current === current else { return }
+                        onSuccess()
+                    }
+                }
+                return nil
+            case .loaded:
+                break
             }
         }
 
-        clearActiveNavigationCallbacks()
-        if newContent {
-            successfullyLoadedContent = nil
-        }
-        let navigation = performLoad(content)
-        if navigation == nil, content.requiresSuccessfulNavigation {
-            pendingLoad = nil
-            onFailure?()
+        cancelPendingFile()
+        let request = Request(content)
+        request.addHandlers(onSuccess: onSuccess, onFailure: onFailure)
+        let previous = current
+        current = request
+        guard visible else {
+            performStopLoading()
             return nil
         }
-
-        if let navigation {
-            activeNavigation = ActiveNavigation(
-                navigation: navigation,
-                content: content,
-                successHandler: content.requiresSuccessfulNavigation ? onSuccess : nil,
-                failureHandler: content.requiresSuccessfulNavigation ? onFailure : nil
-            )
+        if case .localHTML = content, case .navigating = previous?.phase {
+            performStopLoading()
         }
-        lastRequestedLoad = content
-        pendingLoad = nil
-        return navigation
+        return start(request)
     }
 
-    private func performLoad(_ content: WebContentLoad) -> WKNavigation? {
-        switch content {
+    @discardableResult
+    private func start(_ request: Request) -> WKNavigation? {
+        switch request.content {
         case let .html(string, baseURL):
-            return performHTMLLoad(string, baseURL)
-
-        case let .localHTML(string, htmlDirectoryURL, readAccessURL):
-            guard let localHTMLFileURL = writeLocalHTMLString(string, in: htmlDirectoryURL) else {
+            localFile.reset()
+            let navigation = performHTMLLoad(string, baseURL)
+            request.phase = navigation.map(Request.Phase.navigating) ?? .loaded
+            return navigation
+        case let .localHTML(string, directory, readAccess):
+            if case let .waitingForSize(url?) = request.phase {
+                navigate(request, to: url, readAccess: readAccess)
                 return nil
             }
-            return performFileLoad(localHTMLFileURL, readAccessURL)
-        }
-    }
-
-    private func cancelActiveLoad() {
-        clearActiveNavigationCallbacks()
-        performStopLoading()
-    }
-
-    private func clearRequestedContentState() {
-        lastRequestedLoad = nil
-        pendingLoad = nil
-        successfullyLoadedContent = nil
-    }
-
-    private func clearActiveNavigationCallbacks() {
-        activeNavigation = nil
-    }
-
-    private func handleDuplicateLoadRequest(
-        _ content: WebContentLoad,
-        onSuccess: (() -> Void)?,
-        onFailure: (() -> Void)?
-    ) -> Bool {
-        guard content.requiresSuccessfulNavigation else { return true }
-
-        if successfullyLoadedContent == content {
-            Task { @MainActor in
-                await Task.yield()
-                onSuccess?()
+            request.phase = .preparingFile
+            localFile.prepare(string, in: directory) { [weak self, weak request] url in
+                guard let self, let request, current === request else { return }
+                navigate(request, to: url, readAccess: readAccess)
             }
-            return true
-        }
-
-        guard var activeNavigation,
-              activeNavigation.content == content else {
-            return false
-        }
-        activeNavigation.successHandler = combined(activeNavigation.successHandler, onSuccess)
-        activeNavigation.failureHandler = combined(activeNavigation.failureHandler, onFailure)
-        self.activeNavigation = activeNavigation
-        return true
-    }
-
-    private func combined(_ first: (() -> Void)?, _ second: (() -> Void)?) -> (() -> Void)? {
-        guard first != nil || second != nil else { return nil }
-        return {
-            first?()
-            second?()
-        }
-    }
-
-    private func writeLocalHTMLString(_ string: String, in directoryURL: URL) -> URL? {
-        let data = Data(string.utf8)
-        let fileURL = directoryURL.appendingPathComponent(localHTMLFileName, isDirectory: false)
-
-        do {
-            try FileManager.default.createDirectory(
-                at: directoryURL,
-                withIntermediateDirectories: true,
-                attributes: nil
-            )
-            try data.write(to: fileURL, options: .atomic)
-            if let localHTMLFileURL, localHTMLFileURL != fileURL {
-                try? FileManager.default.removeItem(at: localHTMLFileURL)
-            }
-            localHTMLFileURL = fileURL
-            return fileURL
-        } catch {
             return nil
         }
     }
 
-    private static func isCancelledNavigationError(_ error: Error) -> Bool {
-        let error = error as NSError
-        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+    private func navigate(_ request: Request, to url: URL?, readAccess: URL) {
+        if let url, !hasVisibleSize() {
+            request.phase = .waitingForSize(preparedFile: url)
+            return
+        }
+        guard let url, let navigation = performFileLoad(url, readAccess) else {
+            current = nil
+            localFile.reset()
+            request.failureHandlers.forEach { $0() }
+            return
+        }
+        request.phase = .navigating(navigation)
     }
 }
 #endif

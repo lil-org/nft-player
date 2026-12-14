@@ -1,4 +1,3 @@
-import ImageIO
 import UIKit
 
 @MainActor
@@ -101,7 +100,7 @@ final class PlayerPageMediaCoordinator {
                 knownLocalFileURL: { DownloadableMediaCache.shared.knownLocalFileURL(for: $0) },
                 existingFileURL: { await DownloadableMediaCache.shared.existingFileURL(for: $0) },
                 fileVersion: { await LocalMediaFileVersion.load(fileURL: $0, descriptor: $1) },
-                imageSize: { await PlayerPageMediaCoordinator.imageSize(at: $0) },
+                imageSize: { await PlayerMediaMetadata.imageSize(at: $0, allowSVGFallback: false) },
                 videoSize: { await DownloadableMediaVideoLayout.displaySize(at: $0) },
                 downloadedSourceURL: { await DownloadableMediaCache.shared.downloadedSourceURL(for: $0) },
                 renderDocument: {
@@ -185,8 +184,6 @@ final class PlayerPageMediaCoordinator {
         onContentMetrics(metrics, policy)
     }
 
-    private static let maximumCachedVideoSizeCount = 24
-
     private struct AnimatedRenderContext: Equatable {
         let id = UUID()
         let descriptor: DownloadableMediaDescriptor
@@ -200,45 +197,10 @@ final class PlayerPageMediaCoordinator {
         let fileURL: URL
     }
 
-    nonisolated struct LocalMediaFileVersion: Equatable, Hashable, Sendable {
-        let descriptor: DownloadableMediaDescriptor
-        let fileURL: URL
-        let fileSize: Int?
-        let contentModificationDate: Date?
-
-        init(
-            fileURL: URL,
-            descriptor: DownloadableMediaDescriptor,
-            fileSize: Int?,
-            contentModificationDate: Date?
-        ) {
-            self.descriptor = descriptor
-            self.fileURL = fileURL
-            self.fileSize = fileSize
-            self.contentModificationDate = contentModificationDate
-        }
-
-        @concurrent
-        static func load(
-            fileURL: URL,
-            descriptor: DownloadableMediaDescriptor
-        ) async -> Self {
-            let resourceValues = try? fileURL.resourceValues(
-                forKeys: [.fileSizeKey, .contentModificationDateKey]
-            )
-            return Self(
-                fileURL: fileURL,
-                descriptor: descriptor,
-                fileSize: resourceValues?.fileSize,
-                contentModificationDate: resourceValues?.contentModificationDate
-            )
-        }
-    }
-
-    private typealias VideoSizeRequest = LocalMediaFileVersion
+    typealias LocalMediaFileVersion = PlayerMediaMetadata.FileVersion
 
     private struct VideoSizeLoad {
-        let request: VideoSizeRequest
+        let request: LocalMediaFileVersion
         let task: Task<Void, Never>
     }
 
@@ -263,8 +225,7 @@ final class PlayerPageMediaCoordinator {
     private var imageSizeTask: Task<Void, Never>?
     private var existingAnimatedMediaFileTask: Task<Void, Never>?
     private var checkedAnimatedMediaFileDescriptor: DownloadableMediaDescriptor?
-    private var cachedVideoSizes = [VideoSizeRequest: CGSize]()
-    private var cachedVideoSizeRequests = [VideoSizeRequest]()
+    private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
 
     private func standardThumbnailDescriptor(
         matching descriptor: DownloadableMediaDescriptor
@@ -759,22 +720,8 @@ final class PlayerPageMediaCoordinator {
         }
     }
 
-    @concurrent
-    nonisolated private static func imageSize(at fileURL: URL) async -> CGSize? {
-        guard let imageSource = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
-            return nil
-        }
-
-        let size = CGSize(width: CGFloat(width.doubleValue), height: CGFloat(height.doubleValue))
-        guard size.width > 0, size.height > 0 else { return nil }
-        return size
-    }
-
     private func loadVideoSizeIfNeeded(
-        request: VideoSizeRequest,
+        request: LocalMediaFileVersion,
         context: AnimatedRenderContext
     ) {
         if let videoSizeLoad, videoSizeLoad.request != request {
@@ -811,23 +758,11 @@ final class PlayerPageMediaCoordinator {
             }
             guard let size else { return }
 
-            cacheVideoSize(size, for: request)
+            cachedVideoSizes.insert(size, for: request)
             applyVideoSizeIfCurrent(size, for: request)
         }
 
         videoSizeLoad = VideoSizeLoad(request: request, task: task)
-    }
-
-    private func cacheVideoSize(_ size: CGSize, for request: VideoSizeRequest) {
-        if cachedVideoSizes[request] == nil {
-            cachedVideoSizeRequests.append(request)
-        }
-        cachedVideoSizes[request] = size
-
-        while cachedVideoSizeRequests.count > Self.maximumCachedVideoSizeCount {
-            let removedRequest = cachedVideoSizeRequests.removeFirst()
-            cachedVideoSizes.removeValue(forKey: removedRequest)
-        }
     }
 
     func reapplyCurrentVideoMetrics() {
@@ -843,7 +778,7 @@ final class PlayerPageMediaCoordinator {
         applyVideoSizeIfCurrent(cachedSize, for: request)
     }
 
-    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: VideoSizeRequest) {
+    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: LocalMediaFileVersion) {
         guard let context = animatedRenderContext,
               context.mediaKind == .video,
               context.descriptor == request.descriptor,

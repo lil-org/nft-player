@@ -366,18 +366,18 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         return contentLoadCoordinator.loadHTMLString(string, baseURL: resolvedBaseURL)
     }
 
-    @discardableResult func loadLocalHTMLString(
+    func loadLocalHTMLString(
         _ string: String,
         htmlDirectoryURL: URL,
         allowingReadAccessTo readAccessURL: URL,
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
-    ) -> WKNavigation? {
+    ) {
         dependencyLoadGate.reset()
         dependencySourceHTML = nil
         dependencyNavigation = nil
         removeArtworkDependencyCover()
-        return contentLoadCoordinator.loadLocalHTMLString(
+        contentLoadCoordinator.loadLocalHTMLString(
             string,
             htmlDirectoryURL: htmlDirectoryURL,
             allowingReadAccessTo: readAccessURL,

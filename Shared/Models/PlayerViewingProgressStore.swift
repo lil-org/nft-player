@@ -198,8 +198,7 @@ actor PlayerViewingProgressStore {
     private static let maximumActiveContinueViewingEntryCount = 20
     private static let maximumRemovedContinueViewingEntryCount = 20
     private let userDefaults: UserDefaults
-    private var cachedProgressByCollectionId: ProgressByCollectionId?
-    private var cachedProgressData: Data?
+    private var cachedProgress: (data: Data?, records: ProgressByCollectionId, latestTimestamp: Date)?
     private var quarantinedRemoteProgress = ProgressByCollectionId()
     private var quarantinedRemoteContinueViewingEntries = [PlayerContinueViewingEntry]()
     private var quarantinedRemoteContinueViewingClear: PlayerContinueViewingState?
@@ -532,8 +531,7 @@ actor PlayerViewingProgressStore {
 
 #if SWIFT_PACKAGE
     func resetForTesting() {
-        cachedProgressByCollectionId = [:]
-        cachedProgressData = nil
+        cachedProgress = nil
         quarantinedRemoteProgress = [:]
         quarantinedRemoteContinueViewingEntries = []
         quarantinedRemoteContinueViewingClear = nil
@@ -561,38 +559,26 @@ actor PlayerViewingProgressStore {
 
     private func allProgressByCollectionId() -> ProgressByCollectionId {
         let storedData = userDefaults.data(forKey: Self.progressSyncDomain.key)
-        if let cachedProgressByCollectionId, cachedProgressData == storedData {
-            let normalizedProgress = normalizedLocalProgress(
-                cachedProgressByCollectionId,
-                relativeTo: PlayerSyncTimestampPolicy.currentDate
-            )
-            guard normalizedProgress != cachedProgressByCollectionId else {
-                return cachedProgressByCollectionId
+        let now = PlayerSyncTimestampPolicy.currentDate
+        let records: ProgressByCollectionId
+        if let cachedProgress, cachedProgress.data == storedData {
+            if PlayerSyncTimestampPolicy.isPlausible(cachedProgress.latestTimestamp, relativeTo: now) {
+                return cachedProgress.records
             }
-            saveProgressWithoutMirroring(normalizedProgress)
+            records = cachedProgress.records
+        } else {
+            records = decodeProgress(from: storedData) ?? [:]
+        }
+
+        let progress = normalizedLocalProgress(records, relativeTo: now)
+        if progress != records {
+            saveProgressWithoutMirroring(progress)
             scheduleProgressSync()
-            return normalizedProgress
+        } else {
+            let latestTimestamp = observeTimestamps(in: progress)
+            cachedProgress = (storedData, progress, latestTimestamp)
         }
-
-        if let decodedProgress = decodeProgress(from: storedData) {
-            let progress = normalizedLocalProgress(
-                decodedProgress,
-                relativeTo: PlayerSyncTimestampPolicy.currentDate
-            )
-            if progress != decodedProgress {
-                saveProgressWithoutMirroring(progress)
-                scheduleProgressSync()
-                return progress
-            }
-            observeTimestamps(in: progress)
-            cachedProgressByCollectionId = progress
-            cachedProgressData = storedData
-            return progress
-        }
-
-        cachedProgressByCollectionId = [:]
-        cachedProgressData = storedData
-        return [:]
+        return progress
     }
 
     private func decodeProgress(from data: Data?) -> ProgressByCollectionId? {
@@ -679,10 +665,9 @@ actor PlayerViewingProgressStore {
     }
 
     private func saveProgressWithoutMirroring(_ progress: ProgressByCollectionId) {
-        observeTimestamps(in: progress)
+        let latestTimestamp = observeTimestamps(in: progress)
         guard let data = encodeProgress(progress) else { return }
-        cachedProgressByCollectionId = progress
-        cachedProgressData = data
+        cachedProgress = (data, progress, latestTimestamp)
         userDefaults.set(data, forKey: Self.progressSyncDomain.key)
         NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
     }
@@ -969,10 +954,11 @@ actor PlayerViewingProgressStore {
 #endif
     }
 
-    private func observeTimestamps(in progress: ProgressByCollectionId) {
-        if let latestTimestamp = progress.values.lazy.map(\.updatedAt).max() {
-            PlayerSyncLogicalClock.observe(latestTimestamp, for: .viewingProgress)
-        }
+    @discardableResult
+    private func observeTimestamps(in progress: ProgressByCollectionId) -> Date {
+        guard let latestTimestamp = progress.values.lazy.map(\.updatedAt).max() else { return .distantPast }
+        PlayerSyncLogicalClock.observe(latestTimestamp, for: .viewingProgress)
+        return latestTimestamp
     }
 
     private func observeTimestamps(in state: PlayerContinueViewingState) {

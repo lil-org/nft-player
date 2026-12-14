@@ -52,23 +52,26 @@ struct VisionWebView: UIViewRepresentable {
     }
 }
 
-final class VisionPlayerWebView: WKWebView, WKNavigationDelegate {
+final class VisionPlayerWebView: WKWebView {
 
     private static var prewarmTask: Task<Void, Never>?
     private static var prewarmedWebView: VisionPlayerWebView?
     private static var didSchedulePrewarm = false
 
     var artworkDependencyCache: PersistentArtworkDependencyCache {
-        get { dependencyLoadGate.cache }
-        set { dependencyLoadGate.cache = newValue }
+        get { dependencyLoader.cache }
+        set { dependencyLoader.cache = newValue }
     }
 
-    var allowsDependencyDownloads = true
+    var allowsDependencyDownloads: Bool {
+        get { dependencyLoader.allowsDownloads }
+        set { dependencyLoader.allowsDownloads = newValue }
+    }
 
-    private let dependencyLoadGate = ArtworkContentResolver.makeLoadGate()
-    private var requestedDependencyHTML: String?
-    private var requestedDependencyBaseURL: URL?
-    private var requestedDependencyAllowsDownloads = true
+    private lazy var dependencyLoader = PlayerWebDependencyLoader(
+        coordinator: contentLoadCoordinator,
+        updateStatus: { [weak self] in self?.updateDependencyStatus($0) }
+    )
     private var dependencyStatusView: UIView?
 
     private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
@@ -149,7 +152,7 @@ final class VisionPlayerWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func applyPlayerDefaults() {
-        navigationDelegate = self
+        navigationDelegate = dependencyLoader
         isUserInteractionEnabled = false
         isOpaque = false
         backgroundColor = .black
@@ -187,56 +190,17 @@ final class VisionPlayerWebView: WKWebView, WKNavigationDelegate {
     }
 
     @discardableResult override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        let allowsDownloads = allowsDependencyDownloads
-        if requestedDependencyHTML == string,
-           requestedDependencyBaseURL == baseURL,
-           requestedDependencyAllowsDownloads == allowsDownloads {
-            return nil
-        }
-        requestedDependencyHTML = string
-        requestedDependencyBaseURL = baseURL
-        requestedDependencyAllowsDownloads = allowsDownloads
-        let handled = dependencyLoadGate.load(
-            string,
-            context: baseURL?.absoluteString ?? "",
-            allowsDownloads: allowsDownloads,
-            onStart: { [weak self] in
-                self?.contentLoadCoordinator.unloadContent()
-                if allowsDownloads {
-                    self?.showDependencyStatus(failed: false)
-                } else {
-                    self?.showDependencyStatus(failed: false, isPreview: true)
-                }
-            },
-            onReady: { [weak self] preparedHTML in
-                guard let self else { return }
-                self.clearDependencyStatus()
-                self.contentLoadCoordinator.loadHTMLString(preparedHTML, baseURL: baseURL)
-            },
-            onFailure: { [weak self] _ in
-                if allowsDownloads {
-                    self?.showDependencyStatus(failed: true)
-                } else {
-                    self?.requestedDependencyHTML = nil
-                    self?.showDependencyStatus(failed: false, isPreview: true)
-                }
-            }
-        )
-        guard !handled else { return nil }
-        requestedDependencyHTML = nil
-        requestedDependencyBaseURL = nil
-        clearDependencyStatus()
-        return contentLoadCoordinator.loadHTMLString(string, baseURL: baseURL)
+        dependencyLoader.loadHTMLString(string, baseURL: baseURL)
     }
 
-    @discardableResult func loadLocalHTMLString(
+    func loadLocalHTMLString(
         _ string: String,
         htmlDirectoryURL: URL,
         allowingReadAccessTo readAccessURL: URL,
         onFailure: (() -> Void)? = nil
-    ) -> WKNavigation? {
-        resetDependencyLoad()
-        return contentLoadCoordinator.loadLocalHTMLString(
+    ) {
+        dependencyLoader.reset()
+        contentLoadCoordinator.loadLocalHTMLString(
             string,
             htmlDirectoryURL: htmlDirectoryURL,
             allowingReadAccessTo: readAccessURL,
@@ -245,66 +209,29 @@ final class VisionPlayerWebView: WKWebView, WKNavigationDelegate {
     }
 
     func unloadContent() {
-        resetDependencyLoad()
+        dependencyLoader.reset()
         contentLoadCoordinator.unloadContent()
     }
 
     override func stopLoading() {
-        resetDependencyLoad()
+        dependencyLoader.reset()
         contentLoadCoordinator.prepareForStopLoading()
         super.stopLoading()
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        contentLoadCoordinator.didFinish(navigation)
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if contentLoadCoordinator.didFail(navigation, error: error) {
-            requestedDependencyHTML = nil
-        }
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if contentLoadCoordinator.didFail(navigation, error: error) {
-            requestedDependencyHTML = nil
-        }
-    }
-
-    @objc private func retryDependencyLoad() {
-        guard let html = requestedDependencyHTML else { return }
-        let baseURL = requestedDependencyBaseURL
-        requestedDependencyHTML = nil
-        dependencyLoadGate.cancel()
-        loadHTMLString(html, baseURL: baseURL)
-    }
-
-    private func resetDependencyLoad() {
-        dependencyLoadGate.reset()
-        requestedDependencyHTML = nil
-        requestedDependencyBaseURL = nil
-        clearDependencyStatus()
-    }
-
-    private func clearDependencyStatus() {
+    private func updateDependencyStatus(_ status: PlayerWebDependencyLoader.Status?) {
         dependencyStatusView?.removeFromSuperview()
         dependencyStatusView = nil
-        isUserInteractionEnabled = false
-    }
-
-    private func showDependencyStatus(failed: Bool, isPreview: Bool = false) {
-        clearDependencyStatus()
-        isUserInteractionEnabled = failed
+        isUserInteractionEnabled = status == .failed
+        guard let status else { return }
         let overlay = UIView(frame: bounds)
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlay.backgroundColor = .black
-        if isPreview {
-            addSubview(overlay)
-            dependencyStatusView = overlay
-            return
-        }
+        addSubview(overlay)
+        dependencyStatusView = overlay
+        guard let message = status.message else { return }
         let label = UILabel()
-        label.text = failed ? "The artwork could not load its required files." : "Loading artwork…"
+        label.text = message
         label.textColor = .white
         label.textAlignment = .center
         label.numberOfLines = 0
@@ -312,10 +239,10 @@ final class VisionPlayerWebView: WKWebView, WKNavigationDelegate {
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 14
-        if failed {
+        if status == .failed {
             let retry = UIButton(type: .system)
             retry.setTitle("Retry", for: .normal)
-            retry.addTarget(self, action: #selector(retryDependencyLoad), for: .touchUpInside)
+            retry.addTarget(dependencyLoader, action: #selector(PlayerWebDependencyLoader.retry), for: .touchUpInside)
             stack.addArrangedSubview(retry)
         } else {
             let progress = UIActivityIndicatorView(style: .medium)
@@ -329,8 +256,6 @@ final class VisionPlayerWebView: WKWebView, WKNavigationDelegate {
             stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
             stack.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, multiplier: 0.85)
         ])
-        addSubview(overlay)
-        dependencyStatusView = overlay
     }
 
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {

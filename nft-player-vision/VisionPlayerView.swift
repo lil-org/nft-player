@@ -1,6 +1,5 @@
 // ∅ 2026 lil org
 
-import ImageIO
 import Observation
 import SwiftUI
 import UIKit
@@ -1594,8 +1593,6 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
 
 private final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelegate {
 
-    private static let maximumCachedVideoSizeCount = 24
-
     private struct DeferredZoomContentLayout {
         let layout: VisionPlayerZoomContentLayout
         let generation: Int
@@ -1614,10 +1611,9 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     private var deferredZoomContentLayout: DeferredZoomContentLayout?
     private var laidOutZoomViewportSize: CGSize = .zero
     private var currentVideoSizeIdentity: VisionVideoSizeIdentity?
-    private var currentVideoSizeRequest: VisionVideoSizeRequest?
+    private var currentVideoSizeRequest: PlayerMediaMetadata.FileVersion?
     private var videoSizeLoad: VisionVideoSizeLoad?
-    private var cachedVideoSizes = [VisionVideoSizeRequest: CGSize]()
-    private var cachedVideoSizeRequests = [VisionVideoSizeRequest]()
+    private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
     private(set) var pagePosition: PlayerPagePosition
     private(set) var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
     private(set) var ownsDownloadableMediaWindow: Bool
@@ -2083,7 +2079,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
         cancelVideoSizeLoad()
         currentVideoSizeIdentity = identity
         let task = Task(priority: .utility) { [weak self, fileURL, identity] in
-            let request = await VisionVideoSizeRequest.load(
+            let request = await PlayerMediaMetadata.FileVersion.load(
                 fileURL: fileURL,
                 descriptor: descriptor
             )
@@ -2102,7 +2098,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
             }
 
             let size = await DownloadableMediaVideoLayout.displaySize(at: fileURL)
-            let currentRequest = await VisionVideoSizeRequest.load(
+            let currentRequest = await PlayerMediaMetadata.FileVersion.load(
                 fileURL: fileURL,
                 descriptor: descriptor
             )
@@ -2124,23 +2120,11 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
             }
             guard let size else { return }
 
-            self.cacheVideoSize(size, for: request)
+            self.cachedVideoSizes.insert(size, for: request)
             self.applyVideoSizeIfCurrent(size, for: request)
         }
 
         videoSizeLoad = VisionVideoSizeLoad(identity: identity, task: task)
-    }
-
-    private func cacheVideoSize(_ size: CGSize, for request: VisionVideoSizeRequest) {
-        if cachedVideoSizes[request] == nil {
-            cachedVideoSizeRequests.append(request)
-        }
-        cachedVideoSizes[request] = size
-
-        while cachedVideoSizeRequests.count > Self.maximumCachedVideoSizeCount {
-            let removedRequest = cachedVideoSizeRequests.removeFirst()
-            cachedVideoSizes.removeValue(forKey: removedRequest)
-        }
     }
 
     private func applyCachedCurrentVideoSizeIfAvailable() {
@@ -2152,7 +2136,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
         applyVideoSizeIfCurrent(cachedSize, for: currentVideoSizeRequest)
     }
 
-    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: VisionVideoSizeRequest) {
+    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: PlayerMediaMetadata.FileVersion) {
         guard currentVideoSizeRequest == request,
               DownloadableMediaCache.shared.knownLocalFileURL(for: request.descriptor) == request.fileURL,
               !zoomScrollView.isZoomed,
@@ -2458,7 +2442,7 @@ private struct VisionPlayerMediaView: View {
                 onVideoZoomContentLayoutRequest(descriptor, url, layoutGeneration, generation)
                 return
             }
-            let size = await VisionDownloadableMediaLayout.imageOrSVGSize(at: url)
+            let size = await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: true)
             guard !Task.isCancelled, request == zoomRequest else { return }
             if let size, cache.knownLocalFileURL(for: descriptor) == url {
                 onZoomContentLayoutChange(.intrinsicMediaSize(size), layoutGeneration)
@@ -2477,70 +2461,11 @@ private struct VisionPlayerRenderKey: Hashable {
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
 }
 
-nonisolated private enum VisionDownloadableMediaLayout {
-
-    @concurrent
-    static func imageOrSVGSize(at fileURL: URL) async -> CGSize? {
-        if let imageSource = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
-           let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-           let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-           let height = properties[kCGImagePropertyPixelHeight] as? NSNumber {
-            let size = CGSize(
-                width: CGFloat(width.doubleValue),
-                height: CGFloat(height.doubleValue)
-            )
-            if size.width > 0, size.height > 0 {
-                return size
-            }
-        }
-
-        guard let documentHTML = try? String(contentsOf: fileURL, encoding: .utf8) else {
-            return nil
-        }
-        return DownloadableTokenHTMLLayout.rootSVGViewBoxSize(in: documentHTML)
-    }
-}
-
 nonisolated private struct VisionVideoSizeIdentity: Hashable, Sendable {
     let descriptor: CollectionCatalogDownloadableMediaDescriptor
     let fileURL: URL
     let generation: Int
     let availabilityGeneration: Int
-}
-
-nonisolated private struct VisionVideoSizeRequest: Hashable, Sendable {
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor
-    let fileURL: URL
-    let fileSize: Int?
-    let contentModificationDate: Date?
-
-    private init(
-        fileURL: URL,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileSize: Int?,
-        contentModificationDate: Date?
-    ) {
-        self.descriptor = descriptor
-        self.fileURL = fileURL
-        self.fileSize = fileSize
-        self.contentModificationDate = contentModificationDate
-    }
-
-    @concurrent
-    static func load(
-        fileURL: URL,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) async -> Self {
-        let resourceValues = try? fileURL.resourceValues(
-            forKeys: [.fileSizeKey, .contentModificationDateKey]
-        )
-        return Self(
-            fileURL: fileURL,
-            descriptor: descriptor,
-            fileSize: resourceValues?.fileSize,
-            contentModificationDate: resourceValues?.contentModificationDate
-        )
-    }
 }
 
 private struct VisionVideoSizeLoad {
