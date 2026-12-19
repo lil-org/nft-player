@@ -84,11 +84,28 @@ nonisolated struct CompactTokenManifest: Decodable, Sendable {
         fileprivate let urlSuffixes: [String?]?
         fileprivate let urlTemplate: URLTemplate?
 
+        var explicitIDs: [String]? {
+            guard case let .explicit(values) = ids else { return nil }
+            return values
+        }
+
         func id(at index: Int) -> String {
             switch ids {
             case let .range(first): String(first + Int64(index))
             case let .explicit(values): values[index]
             }
+        }
+
+        func rangeIndex(for id: String) -> Int? {
+            guard case let .range(first) = ids,
+                  let value = CompactTokenManifest.rangeStart(id), value >= first,
+                  let index = Int(exactly: value - first), index < count else { return nil }
+            return index
+        }
+
+        func expandedURLSuffixes(for ids: [String]) -> [String?]? {
+            guard let urlTemplate else { return urlSuffixes }
+            return ids.enumerated().map { urlTemplate.resolve(id: $0.element, index: $0.offset) }
         }
 
         func urlSuffix(at index: Int, id: String) -> String? {

@@ -1,0 +1,133 @@
+import Foundation
+
+@MainActor
+final class DownloadableMediaDownloadScheduler {
+    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+
+    enum Eligibility {
+        case start, wait, discard
+    }
+
+    struct Download {
+        let descriptor: Descriptor
+        let id: UUID
+        let connectionID: UUID?
+        let operation: Task<Void, Never>
+        var priority: Float
+        var priorityRevision: UInt64 = 0
+        var isFinalizing = false
+        var isCancelling = false
+    }
+
+    static let maximumConcurrentDownloads = 4
+
+    private let downloader: any DownloadableMediaDownloading
+    private let stagingRoot: URL
+    private let eviction: DownloadableMediaEviction
+    private var pending = DownloadableMediaPendingQueue()
+    private(set) var ongoing = [String: Download]()
+
+    init(downloader: any DownloadableMediaDownloading, stagingRoot: URL, eviction: DownloadableMediaEviction) {
+        self.downloader = downloader
+        self.stagingRoot = stagingRoot
+        self.eviction = eviction
+    }
+
+    func contains(_ key: String) -> Bool {
+        pending.contains(key) || ongoing[key] != nil
+    }
+
+    func enqueue(_ descriptor: Descriptor, key: String, foreground: Bool, hasFile: Bool) {
+        guard ongoing[key] == nil, !hasFile || pending.contains(key) else { return }
+        if pending.enqueue(descriptor, forKey: key, at: foreground ? .front : .back) {
+            eviction.retain(descriptor)
+        }
+    }
+
+    func reorder(preferredKeys: [String], hasDemand: (String) -> Bool) {
+        guard !pending.entries.isEmpty else { return }
+        let priority = Set(pending.entries.lazy.map(\.key).filter(hasDemand))
+        pending.reorder(priorityKeys: priority, preferredKeys: preferredKeys)
+    }
+
+    func startIfNeeded(
+        connectionID: UUID?,
+        eligibility: (String, Descriptor) -> Eligibility,
+        priority: (String) -> Float,
+        completed: @escaping @MainActor (Descriptor, UUID, DownloadableMediaDownloadResult, TimeInterval) async -> Void
+    ) {
+        guard ongoing.count < Self.maximumConcurrentDownloads else { return }
+        for entry in pending.entries {
+            let descriptor = entry.descriptor
+            let key = entry.key
+            switch eligibility(key, descriptor) {
+            case .wait: continue
+            case .discard:
+                removePending(key)
+                continue
+            case .start: break
+            }
+            let request = DownloadableMediaDownloadRequest(
+                id: UUID(), sourceURL: descriptor.url, priority: priority(key), stagingRoot: stagingRoot
+            )
+            let operation = Task { [downloader] in
+                let start = ProcessInfo.processInfo.systemUptime
+                let result = await downloader.download(request)
+                await completed(descriptor, request.id, result, ProcessInfo.processInfo.systemUptime - start)
+            }
+            pending.remove(forKey: key)
+            ongoing[key] = Download(
+                descriptor: descriptor, id: request.id, connectionID: connectionID,
+                operation: operation, priority: request.priority
+            )
+            if ongoing.count == Self.maximumConcurrentDownloads { break }
+        }
+    }
+
+    func requeue(_ key: String, foreground: Bool) {
+        guard let download = ongoing.removeValue(forKey: key) else { return }
+        pending.enqueue(download.descriptor, forKey: key, at: foreground ? .front : .back)
+    }
+
+    func updatePriority(_ priority: Float, for key: String, newDemand: Bool = false) {
+        guard var download = ongoing[key], newDemand || download.priority != priority else { return }
+        download.priority = priority
+        download.priorityRevision &+= 1
+        ongoing[key] = download
+        let revision = download.priorityRevision
+        let id = download.id
+        Task { await downloader.setPriority(priority, for: id, revision: revision) }
+    }
+
+    func markFinalizing(_ key: String) {
+        ongoing[key]?.isFinalizing = true
+    }
+
+    func removePending(_ key: String) {
+        if let removed = pending.remove(forKey: key) { eviction.release(removed.descriptor) }
+    }
+
+    func removePending(where shouldRemove: (String, Descriptor) -> Bool) {
+        for removed in pending.removeAll(where: { shouldRemove($0.key, $0.descriptor) }) {
+            eviction.release(removed.descriptor)
+        }
+    }
+
+    func finish(key: String, id: UUID) -> Bool {
+        guard let download = ongoing[key], download.id == id else { return false }
+        ongoing.removeValue(forKey: key)
+        eviction.release(download.descriptor)
+        return true
+    }
+
+    func cancel(_ key: String, completion: @escaping @MainActor (Descriptor) -> Void) {
+        guard let download = ongoing[key], !download.isCancelling, !download.isFinalizing else { return }
+        ongoing[key]?.isCancelling = true
+        download.operation.cancel()
+        Task {
+            await downloader.cancel(requestID: download.id)
+            guard finish(key: key, id: download.id) else { return }
+            completion(download.descriptor)
+        }
+    }
+}

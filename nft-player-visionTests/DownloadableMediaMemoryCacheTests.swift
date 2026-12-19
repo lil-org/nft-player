@@ -6,6 +6,26 @@ nonisolated final class DownloadableMediaMemoryCacheTests: XCTestCase {}
 
 @MainActor
 extension DownloadableMediaMemoryCacheTests {
+    func testVideoPrefetchLimitsDoNotEvictCachedNeighbors() throws {
+        let builder = PlayerMediaWindowBuilder { id, index in
+            CollectionCatalogDownloadableMediaDescriptor(
+                collectionId: id, tokenId: String(index), tokenIndex: index,
+                media: .video(url: URL(string: "https://cdn.lil.org/player/videos/\(index).mp4")!, fileExtension: "mp4")
+            )
+        }
+        let window = try XCTUnwrap(builder.makeWindow(
+            context: PlayerTokenContext(collectionId: "videos", tokenIndex: 20, tokenCount: 100),
+            direction: .forward, capacity: .limited
+        ))
+        let previous = try XCTUnwrap(window.retainedOnly.first { $0.tokenIndex == 19 })
+        let planner = DownloadableMediaWindowPlanner(layout: .live)
+        planner.install(window, ownerId: UUID(), ownership: .exclusive)
+        let active = try XCTUnwrap(planner.activeWindow)
+        XCTAssertEqual(planner.work?.downloadDescriptors.map(\.tokenIndex), [20, 21])
+        XCTAssertFalse(active.allowedKeys.contains(planner.key(for: previous)))
+        XCTAssertTrue(active.fileNames.isSuperset(of: planner.fileNames(for: previous)))
+    }
+
     func testWindowAndCollectionChangesEvictAllSizesOfOnlyDiscardedMedia() {
         let cache = DownloadableMediaMemoryCache(decodedDescriptorCount: 8)
         let small = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 160)

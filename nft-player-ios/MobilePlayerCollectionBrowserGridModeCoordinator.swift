@@ -650,7 +650,9 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             settlingReanchorCount: settlingReanchorCount
         )
     }
+#endif
 
+#if DEBUG || targetEnvironment(simulator)
     func handleGridModePinchForTesting(
         _ recognizer: UIPinchGestureRecognizer
     ) {

@@ -302,7 +302,7 @@ nonisolated enum PlayerCollectionScrollPolicy: Sendable {
 
     static func restorationResolution(
         savedIndex: Int?,
-        tokenIdIndex: Int?,
+        tokenIdIndex: @autoclosure () -> Int?,
         itemCount: Int,
         hasRequestedPosition: Bool,
         isIndexAvailable: (Int) -> Bool = { _ in true }
@@ -328,9 +328,9 @@ nonisolated enum PlayerCollectionScrollPolicy: Sendable {
                 didResolveRequestedPosition: true
             )
         }
-        if isValid(tokenIdIndex) {
+        if let index = tokenIdIndex(), isValid(index) {
             return PlayerCollectionRestorationResolution(
-                tokenIndex: tokenIdIndex,
+                tokenIndex: index,
                 didResolveRequestedPosition: true
             )
         }

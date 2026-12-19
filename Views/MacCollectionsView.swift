@@ -46,7 +46,8 @@ struct MacCollectionsView: View {
                 createGrid()
                     .frame(maxWidth: .infinity)
             }
-            .collectionsGridScrollMemoryTracking(
+            .collectionsGridTracking(
+                items: collectionItems,
                 tracker: gridScrollMemoryTracker,
                 minimumItemWidth: collectionsGridMinimumItemWidth,
                 columnSpacing: collectionsGridColumnSpacing,
@@ -104,7 +105,6 @@ struct MacCollectionsView: View {
             }
         }
         .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
-        .preloadCollectionCovers()
         .animation(continueViewingControlAnimation, value: recentContinueViewingProgresses)
         .animation(
             continueViewingControlAnimation,

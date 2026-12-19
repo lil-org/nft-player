@@ -203,6 +203,21 @@ extension CollectionTokenColdPreparationTests {
             )
             XCTAssertEqual(pager.progress(pagePosition: .initial)?.tokenIndex, 3)
             XCTAssertEqual(pager.getToken(pagePosition: .initial.advanced(by: 1)).id, ids[4])
+            for (savedIndex, expectedIndex) in [(3, 3), (ids.count, 1)] {
+                let progress = PlayerViewingProgress(
+                    collectionId: collectionId,
+                    collectionName: fixture.item.name,
+                    tokenId: ids[3],
+                    tokenIndex: savedIndex,
+                    tokenCount: ids.count + 1,
+                    updatedAt: .distantPast
+                )
+                let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+                    collectionId: collectionId, widgetTokenId: ids[0], progress: progress
+                ))
+                XCTAssertTrue(insertion.isAnchorProgressResolved)
+                XCTAssertEqual(insertion.anchorTokenIndex, expectedIndex)
+            }
             if let hash = fixture.tokens.items[3].hash {
                 let html = try await ArtworkContentResolver.resolve(token.html, cache: JavaScriptLibraryFixtures.cache)
                 XCTAssertTrue(html.contains(hash))

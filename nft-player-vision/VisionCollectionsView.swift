@@ -79,7 +79,8 @@ struct VisionCollectionsView: View {
                     createGrid()
                         .frame(maxWidth: .infinity)
                 }
-                .collectionsGridScrollMemoryTracking(
+                .collectionsGridTracking(
+                    items: collectionItems,
                     tracker: gridScrollMemoryTracker,
                     minimumItemWidth: visionCollectionsGridMinimumItemWidth,
                     columnSpacing: visionCollectionsGridColumnSpacing,
@@ -169,7 +170,6 @@ struct VisionCollectionsView: View {
             await performViewingProgressRefresh(id: id)
         }
         .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
-        .preloadCollectionCovers()
         .onDisappear {
             cancelPendingPlayerPresentation()
             dismissImmersiveSpaceIfNeeded()

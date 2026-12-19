@@ -262,7 +262,7 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
         try await probe.waitForCalls(4)
         let nearby = Task { try await cache.data(for: "nearby", priority: .prefetch) }
         let promoted = Task { try await cache.data(for: "promoted", priority: .visible) }
-        for _ in 0..<20 { await Task.yield() }
+        try await probe.waitForCancellations(1)
         await probe.release("visible-0")
         try await probe.waitForCalls(5)
         let afterPromotion = await probe.names
@@ -466,7 +466,7 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
             let reader = hasConsumer ? Task { try await cache.data(for: "0xmons") } : nil
             if !hasConsumer { await cache.preload(assetNames: ["0xmons"]) }
             try await probe.waitForCalls(1)
-            await cache.connectionRecovered()
+            cache.requestRecovery()
             await probe.complete(0, error: CoverTransportProbe.Failure.offline)
             try await probe.waitForCalls(2)
             await probe.complete(1)
@@ -597,5 +597,59 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
         await cache.preload(assetNames: ["0xmons"], retryFailures: true)
         let names = await probe.names
         XCTAssertEqual(names.count, 2)
+    }
+
+    func testMovingPreloadWindowDropsStaleCoversAndPreservesOtherWindows() async throws {
+        let probe = CoverTransportProbe(bytes: try jpeg(), held: true)
+        let cache = PersistentCollectionCoverCache(rootURL: try directory(), transport: { try await probe.fetch($0) })
+        addTeardownBlock { await probe.releaseAll() }
+        let first = UUID(), second = UUID()
+        await cache.setPreloadWindow(["in-flight", "stale", "shared"], owner: first)
+        try await probe.waitForCalls(1)
+        await cache.setPreloadWindow(["shared", "other"], owner: second)
+        await cache.setPreloadWindow(["nearby"], owner: first)
+        await probe.release("in-flight")
+        try await probe.waitForCalls(2)
+        let initial = await probe.names
+        XCTAssertEqual(initial, ["in-flight", "shared"])
+        await cache.setPreloadWindow([], owner: second)
+        await probe.release("shared")
+        try await probe.waitForCalls(3)
+        let moved = await probe.names
+        XCTAssertEqual(moved, ["in-flight", "shared", "nearby"])
+        await cache.setPreloadWindow(["stale"], owner: first)
+        await probe.release("nearby")
+        try await probe.waitForCalls(4)
+        let revisited = await probe.names
+        XCTAssertEqual(revisited.last, "stale")
+        await probe.releaseAll()
+        _ = try await cache.data(for: "stale")
+    }
+
+    func testPreloadRetryOnlyRevisitsCurrentWindow() async throws {
+        let image = try jpeg()
+        let probe = CoverTransportProbe(bytes: image, statusCode: 503, held: true)
+        let cache = PersistentCollectionCoverCache(rootURL: try directory(), transport: { try await probe.fetch($0) })
+        addTeardownBlock { await probe.releaseAll() }
+        let owner = UUID()
+        await cache.setPreloadWindow(["old", "current", "last"], owner: owner)
+        try await probe.waitForCalls(1)
+        await probe.release("old")
+        try await probe.waitForCalls(2)
+        await probe.release("current")
+        try await probe.waitForCalls(3)
+        await cache.setPreloadWindow(["current"], owner: owner)
+        await probe.replace(bytes: image)
+        await cache.retryPreloads(owner: owner)
+        await probe.release("last")
+        try await probe.waitForCalls(4)
+        let names = await probe.names
+        XCTAssertEqual(names, ["old", "current", "last", "current"])
+        _ = try await cache.data(for: "current")
+        await cache.setPreloadWindow(["old"], owner: owner)
+        try await probe.waitForCalls(5)
+        let revisited = await probe.names
+        XCTAssertEqual(revisited.last, "old")
+        _ = try await cache.data(for: "old")
     }
 }

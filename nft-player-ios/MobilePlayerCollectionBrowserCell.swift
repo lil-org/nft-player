@@ -570,12 +570,14 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
         imageLoader.needsCachedImageRefresh(tokenIndex: tokenIndex)
     }
 
-#if DEBUG
+#if DEBUG || targetEnvironment(simulator)
     var configuredImageDecodeVariantForTesting:
         DownloadableMediaImageDecodeVariant {
         imageLoader.imageDecodeVariant
     }
+#endif
 
+#if DEBUG
     func clearDisplayedImageForTesting() {
         imageLoader.clearDisplayedImageForTesting()
         clearTransitionContent()

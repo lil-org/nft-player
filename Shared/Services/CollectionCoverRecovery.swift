@@ -1,6 +1,10 @@
 import Foundation
 import Network
 
+#if os(iOS)
+import UIKit
+#endif
+
 nonisolated extension Notification.Name {
     static let collectionCoverConnectionRecovered = Notification.Name("CollectionCoverConnectionRecovered")
 }
@@ -12,6 +16,9 @@ final class CollectionCoverRecovery {
     private let cache: PersistentCollectionCoverCache
     private var monitor: NWPathMonitor?
     private var wasAvailable: Bool?
+#if os(iOS)
+    private var activationObserver: NotificationCenter.ObservationToken?
+#endif
 
     init(cache: PersistentCollectionCoverCache = .shared) {
         self.cache = cache
@@ -19,6 +26,14 @@ final class CollectionCoverRecovery {
 
     func start() {
         guard monitor == nil else { return }
+#if os(iOS)
+        activationObserver = NotificationCenter.default.addObserver(
+            of: UIApplication.shared,
+            for: .didBecomeActive
+        ) { [cache] _ in
+            cache.requestRecovery()
+        }
+#endif
         let monitor = NWPathMonitor()
         self.monitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
@@ -34,11 +49,8 @@ final class CollectionCoverRecovery {
         let recovered = wasAvailable == false && isAvailable
         wasAvailable = isAvailable
         guard recovered else { return }
-        Task { [weak self, cache] in
-            await cache.connectionRecovered()
-            guard let self, wasAvailable == true else { return }
-            NotificationCenter.default.post(name: .collectionCoverConnectionRecovered, object: self)
-        }
+        cache.requestRecovery()
+        NotificationCenter.default.post(name: .collectionCoverConnectionRecovered, object: self)
     }
 
     isolated deinit {

@@ -89,20 +89,21 @@ final class PlayerPageMediaCoordinator {
         var renderDocument: (URL, String) async -> DownloadableTokenHTMLDocument?
         var htmlDirectoryURL: URL
         var readAccessURL: URL
+        var recoveryCache: DownloadableMediaCache = .shared
 
-        static var live: Self {
+        static func live(cache: DownloadableMediaCache = .shared) -> Self {
             Self(
                 thumbnailDescriptor: {
                     MobileCollectionCatalog.collectionBrowseThumbnailDescriptor(for: $0)
                 },
-                cachedImage: { DownloadableMediaCache.shared.cachedDecodedImage(for: $0) },
-                image: { await DownloadableMediaCache.shared.image(for: $0, priority: $1) },
-                knownLocalFileURL: { DownloadableMediaCache.shared.knownLocalFileURL(for: $0) },
-                existingFileURL: { await DownloadableMediaCache.shared.existingFileURL(for: $0) },
+                cachedImage: { cache.cachedDecodedImage(for: $0) },
+                image: { await cache.image(for: $0, priority: $1) },
+                knownLocalFileURL: { cache.knownLocalFileURL(for: $0) },
+                existingFileURL: { await cache.existingFileURL(for: $0) },
                 fileVersion: { await LocalMediaFileVersion.load(fileURL: $0, descriptor: $1) },
                 imageSize: { await PlayerMediaMetadata.imageSize(at: $0, allowSVGFallback: false) },
                 videoSize: { await DownloadableMediaVideoLayout.displaySize(at: $0) },
-                downloadedSourceURL: { await DownloadableMediaCache.shared.downloadedSourceURL(for: $0) },
+                downloadedSourceURL: { await cache.downloadedSourceURL(for: $0) },
                 renderDocument: {
                     await DownloadableTokenHTML.renderDocument(
                         at: $0,
@@ -110,8 +111,9 @@ final class PlayerPageMediaCoordinator {
                         includesViewportSizeInDocument: false
                     )
                 },
-                htmlDirectoryURL: DownloadableMediaCache.shared.webViewHTMLDirectoryURL,
-                readAccessURL: DownloadableMediaCache.shared.webViewReadAccessURL
+                htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
+                readAccessURL: cache.webViewReadAccessURL,
+                recoveryCache: cache
             )
         }
     }
@@ -122,10 +124,11 @@ final class PlayerPageMediaCoordinator {
     private let onContentMetrics: (ContentMetrics, ReplacementPolicy) -> Void
     private let hasActiveZoomTransform: () -> Bool
     private var renderGeneration: UInt = 0
+    private var staticImageRecovery: PlayerStaticImageRecovery?
 
     init(
         renderer: any PlayerPageMediaRendering,
-        dependencies: Dependencies = .live,
+        dependencies: Dependencies = .live(),
         notificationCenter: NotificationCenter = .default,
         onContentMetrics: @escaping (ContentMetrics, ReplacementPolicy) -> Void,
         hasActiveZoomTransform: @escaping () -> Bool
@@ -144,8 +147,13 @@ final class PlayerPageMediaCoordinator {
         removeDownloadableMediaCacheObserver()
     }
 
-    func render(_ request: Request) {
+    private func beginPresentation() {
         renderGeneration &+= 1
+        staticImageRecovery = nil
+    }
+
+    func render(_ request: Request) {
+        beginPresentation()
         switch request {
         case let .image(descriptor, fallbackHTML):
             renderImage(descriptor, fallbackHTML: fallbackHTML)
@@ -165,14 +173,14 @@ final class PlayerPageMediaCoordinator {
     }
 
     func displayCachedImage(_ image: UIImage, descriptor: DownloadableMediaDescriptor) {
-        renderGeneration &+= 1
+        beginPresentation()
         clearAnimatedRenderContext()
         publishContentMetrics(.staticImage(image.size))
         renderer.displayLoadedImage(image, key: descriptor)
     }
 
     func clear() {
-        renderGeneration &+= 1
+        beginPresentation()
         clearAnimatedRenderContext()
         renderer.clearContent()
     }
@@ -260,11 +268,14 @@ final class PlayerPageMediaCoordinator {
             provisionalImage: provisionalImage,
             loadProvisionalImage: loadProvisionalImage,
             onBegin: nil,
-            load: { completion in
-                let task = Task { @MainActor in
+            load: { [weak self] completion in
+                let task = Task { @MainActor [weak self] in
                     let image = await dependencies.image(descriptor, .foreground)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, let self, renderGeneration == generation else { return }
                     completion(image)
+                    if image == nil, renderGeneration == generation {
+                        recoverStaticImage(descriptor, generation: generation)
+                    }
                 }
                 return { task.cancel() }
             },
@@ -289,6 +300,17 @@ final class PlayerPageMediaCoordinator {
             },
             onSuccess: nil
         )
+    }
+
+    private func recoverStaticImage(_ descriptor: DownloadableMediaDescriptor, generation: UInt) {
+        let recovery = PlayerStaticImageRecovery(cache: dependencies.recoveryCache)
+        staticImageRecovery = recovery
+        recovery.start(for: descriptor) { [weak self] image in
+            guard let self, renderGeneration == generation else { return }
+            beginPresentation()
+            renderer.displayLoadedImage(image, key: descriptor)
+            publishContentMetrics(.staticImage(image.size), policy: .preserveActiveZoom)
+        }
     }
 
     private func renderWebContent(_ html: String) {

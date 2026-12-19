@@ -733,6 +733,32 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         )
     }
 
+    func testRestorationLooksUpTokenIdOnlyOnceWhenSavedIndexCannotBeUsed() {
+        var lookupCount = 0
+        func lookup() -> Int {
+            lookupCount += 1
+            return 3
+        }
+        func restore(_ savedIndex: Int?, itemCount: Int = 12) -> Int? {
+            PlayerCollectionScrollPolicy.restorationResolution(
+                savedIndex: savedIndex,
+                tokenIdIndex: lookup(),
+                itemCount: itemCount,
+                hasRequestedPosition: true,
+                isIndexAvailable: { $0 != 7 }
+            ).tokenIndex
+        }
+
+        XCTAssertNil(restore(0, itemCount: 0))
+        XCTAssertEqual(restore(5), 5)
+        XCTAssertEqual(lookupCount, 0)
+        for savedIndex in [nil, 7, 12, -1] {
+            lookupCount = 0
+            XCTAssertEqual(restore(savedIndex), 3)
+            XCTAssertEqual(lookupCount, 1)
+        }
+    }
+
     func testRestorationResolutionPrefersValidSavedIndexOverTokenId() {
         XCTAssertEqual(
             PlayerCollectionScrollPolicy.restorationResolution(

@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 @MainActor
-private var collectionCoverActivationNotification: Notification.Name {
+var collectionCoverActivationNotification: Notification.Name {
 #if os(macOS)
     NSApplication.didBecomeActiveNotification
 #else
@@ -144,43 +144,5 @@ private final class CollectionCoverImageCache {
                   ] as CFDictionary) else { return nil }
             return DecodedCollectionCover(image: image)
         }
-    }
-}
-
-@MainActor
-private struct CollectionCoverPreloadModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .task {
-                CollectionCoverRecovery.shared.start()
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                await preload(retryFailures: false)
-            }
-            .onReceive(
-                NotificationCenter.default.publisher(for: collectionCoverActivationNotification)
-                    .merge(with: NotificationCenter.default.publisher(for: .collectionCoverConnectionRecovered))
-                    .receive(on: RunLoop.main)
-            ) { _ in
-                Task {
-                    await Task.yield()
-                    await preload(retryFailures: true)
-                }
-            }
-    }
-
-    private func preload(retryFailures: Bool) async {
-        await PersistentCollectionCoverCache.shared.preload(
-            assetNames: SuggestedItemsService.allItems
-                .filter { $0.hasCover != false }
-                .map(\.resourceName),
-            retryFailures: retryFailures
-        )
-    }
-}
-
-extension View {
-    func preloadCollectionCovers() -> some View {
-        modifier(CollectionCoverPreloadModifier())
     }
 }

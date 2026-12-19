@@ -649,7 +649,7 @@ final class DownloadableMediaAvailabilityPublisher {
         "DownloadableMediaCacheFileAvailabilityScope"
 
     private let layout: DownloadableMediaCacheLayout
-    private let notificationCenter: NotificationCenter
+    let notificationCenter: NotificationCenter
 
     init(
         layout: DownloadableMediaCacheLayout,

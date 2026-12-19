@@ -103,7 +103,8 @@ enum CollectionsGridScrollViewRestorer {
 }
 
 extension View {
-    func collectionsGridScrollMemoryTracking(
+    func collectionsGridTracking(
+        items: [CollectionCatalogItem],
         tracker: CollectionsGridScrollMemoryTracker,
         gridWidth: CGFloat? = nil,
         minimumItemWidth: CGFloat,
@@ -111,19 +112,17 @@ extension View {
         rowSpacing: CGFloat,
         visibleItemCount: Int
     ) -> some View {
-        onScrollGeometryChange(for: CollectionsGridVisibleRow?.self) { geometry in
+        modifier(CollectionsGridTrackingModifier(items: items, tracker: tracker) { geometry in
             CollectionsGridVisibleRow(
                 gridWidth: gridWidth ?? geometry.contentSize.width,
                 contentOffsetY: geometry.contentOffset.y,
                 minimumItemWidth: minimumItemWidth,
                 columnSpacing: columnSpacing,
                 rowSpacing: rowSpacing,
-                visibleItemCount: visibleItemCount
+                visibleItemCount: visibleItemCount,
+                viewportHeight: geometry.containerSize.height
             )
-        } action: { _, row in
-            guard let row else { return }
-            tracker.visibleDisplayedIndexDidChange(row.firstDisplayedIndex)
-        }
+        })
     }
 
     func collectionsGridMemoryItem(
@@ -158,6 +157,45 @@ extension View {
         tracker: CollectionsGridScrollMemoryTracker
     ) -> some View {
         modifier(CollectionsGridScrollMemoryLifecycleFlushModifier(tracker: tracker))
+    }
+}
+
+private struct CollectionsGridTrackingModifier: ViewModifier {
+    let items: [CollectionCatalogItem]
+    let tracker: CollectionsGridScrollMemoryTracker
+    let visibleRow: @Sendable (ScrollGeometry) -> CollectionsGridVisibleRow?
+    @State private var row: CollectionsGridVisibleRow?
+    @State private var windowID = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: CollectionsGridVisibleRow?.self, of: visibleRow) { _, row in
+                self.row = row
+                if let row {
+                    tracker.visibleDisplayedIndexDidChange(row.firstDisplayedIndex)
+                }
+            }
+            .onAppear { CollectionCoverRecovery.shared.start() }
+            .task(id: row) { [row, windowID] in
+                let names = row?.nearbyIndices.compactMap { index -> String? in
+                    guard !items.isEmpty else { return nil }
+                    let item = items[CollectionsGridLoop.sourceIndex(forDisplayedIndex: index, itemCount: items.count)]
+                    return item.hasCover ? item.coverAssetName : nil
+                } ?? []
+                await PersistentCollectionCoverCache.shared.setPreloadWindow(names, owner: windowID)
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: collectionCoverActivationNotification)
+                    .merge(with: NotificationCenter.default.publisher(for: .collectionCoverConnectionRecovered))
+                    .receive(on: RunLoop.main)
+            ) { _ in
+                Task { [windowID] in await PersistentCollectionCoverCache.shared.retryPreloads(owner: windowID) }
+            }
+            .onDisappear {
+                let previousID = windowID
+                windowID = UUID()
+                Task { await PersistentCollectionCoverCache.shared.setPreloadWindow([], owner: previousID) }
+            }
     }
 }
 
@@ -215,6 +253,12 @@ private struct CollectionsGridScrollMemoryLifecycleFlushModifier: ViewModifier {
 nonisolated struct CollectionsGridVisibleRow: Equatable {
     let gridWidth: CGFloat
     let firstDisplayedIndex: Int
+    private let before: Range<Int>
+    private let after: Range<Int>
+
+    var nearbyIndices: [Int] {
+        Array(after) + before.reversed()
+    }
 
     init?(
         gridWidth: CGFloat,
@@ -222,10 +266,13 @@ nonisolated struct CollectionsGridVisibleRow: Equatable {
         minimumItemWidth: CGFloat,
         columnSpacing: CGFloat,
         rowSpacing: CGFloat,
-        visibleItemCount: Int
+        visibleItemCount: Int,
+        viewportHeight: CGFloat
     ) {
         guard visibleItemCount > 0,
               contentOffsetY.isFinite,
+              viewportHeight.isFinite,
+              viewportHeight > 0,
               gridWidth.isFinite,
               gridWidth > 0,
               minimumItemWidth.isFinite,
@@ -247,5 +294,10 @@ nonisolated struct CollectionsGridVisibleRow: Equatable {
         let topRow = Int(max(contentOffsetY, 0) / rowHeight)
         self.gridWidth = gridWidth
         firstDisplayedIndex = min(topRow * columnCount, visibleItemCount - 1)
+        let endRow = Int(ceil(max(contentOffsetY + viewportHeight, 0) / rowHeight))
+        let end = min(endRow * columnCount, visibleItemCount)
+        let distance = 2 * columnCount
+        before = max(firstDisplayedIndex - distance, 0)..<firstDisplayedIndex
+        after = end..<min(end + distance, visibleItemCount)
     }
 }

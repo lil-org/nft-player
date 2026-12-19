@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import os
 
 nonisolated extension Notification.Name {
     static let collectionCoverDidBecomeAvailable = Notification.Name("CollectionCoverDidBecomeAvailable")
@@ -40,16 +41,24 @@ actor PersistentCollectionCoverCache {
         let id: UUID
         let priority: Priority
         let task: Task<Void, Never>
+        let generation: UInt
         var preempted = false
-        var retryAfterRecovery = false
+    }
+
+    private struct AttemptFailure: Error {
+        let error: Error
+        let generation: UInt
     }
 
     private struct Pending {
         var running: Running?
         var waiters: [UUID: Waiter] = [:]
+        var preload = false
+
+        var hasDemand: Bool { preload || !waiters.isEmpty }
 
         var priority: Priority {
-            waiters.values.map(\.priority).min { $0.rawValue < $1.rawValue } ?? .background
+            waiters.values.lazy.map(\.priority).min { $0.rawValue < $1.rawValue } ?? .background
         }
     }
 
@@ -61,12 +70,14 @@ actor PersistentCollectionCoverCache {
 
     private let rootURL: URL?
     private let transport: Transport
+    private nonisolated let recoveryGeneration = OSAllocatedUnfairLock(initialState: UInt(0))
     private var pending: [String: Pending] = [:]
     private var queue: [String] = []
     private var activeJobs = 0
     private var activeSpeculativeJobs = 0
     private var activeBackgroundJobs = 0
-    private var attemptedPreloads: Set<String> = []
+    private var preloadWindows: [UUID: [String]] = [:]
+    private var persistedCovers: Set<String> = []
     private var failedPreloads: Set<String> = []
 
     init(rootURL: URL? = nil, transport: @escaping Transport = PersistentCollectionCoverCache.download) {
@@ -81,11 +92,22 @@ actor PersistentCollectionCoverCache {
     }
 
     func data(for assetName: String, priority: Priority = .visible) async throws -> Data {
+        do {
+            return try await dataForDisplay(for: assetName, priority: priority)
+        } catch let failure as AttemptFailure {
+            throw failure.error
+        }
+    }
+
+    func dataForDisplay(for assetName: String, priority: Priority = .visible) async throws -> Data {
         try Task.checkCancellation()
-        if let data = try await cachedData(for: assetName) {
+        if pending[assetName]?.running == nil, let data = try await cachedData(for: assetName) {
+            persistedCovers.insert(assetName)
+            failedPreloads.remove(assetName)
             try Task.checkCancellation()
             return data
         }
+        persistedCovers.remove(assetName)
         let waiterID = UUID()
         let data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
@@ -113,20 +135,42 @@ actor PersistentCollectionCoverCache {
         }.value
     }
 
+    func setPreloadWindow(_ assetNames: [String], owner: UUID) {
+        guard !Task.isCancelled else { return }
+        let previous = preloadWindows[owner] ?? []
+        preloadWindows[owner] = assetNames.isEmpty ? nil : assetNames
+        let retained = Set(preloadWindows.values.joined())
+        for name in previous where !retained.contains(name) {
+            failedPreloads.remove(name)
+            pending[name]?.preload = false
+        }
+        discardUnusedQueuedCovers()
+        preload(assetNames: assetNames)
+    }
+
+    func retryPreloads(owner: UUID) {
+        guard let names = preloadWindows[owner] else { return }
+        preload(assetNames: names, retryFailures: true)
+    }
+
     func preload(assetNames: [String], retryFailures: Bool = false) {
         for assetName in assetNames {
-            guard (try? Self.validateAssetName(assetName)) != nil else { continue }
-            let firstAttempt = attemptedPreloads.insert(assetName).inserted
-            guard firstAttempt || (retryFailures && failedPreloads.remove(assetName) != nil) else { continue }
+            guard !persistedCovers.contains(assetName),
+                  retryFailures || !failedPreloads.contains(assetName),
+                  (try? Self.validateAssetName(assetName)) != nil else { continue }
             enqueue(assetName)
+            pending[assetName]?.preload = true
         }
         schedule()
     }
 
-    func connectionRecovered() {
-        for assetName in pending.keys {
-            pending[assetName]?.running?.retryAfterRecovery = true
-        }
+    nonisolated func requestRecovery() {
+        recoveryGeneration.withLock { $0 &+= 1 }
+    }
+
+    nonisolated func shouldRetryAfterRecovery(_ error: Error) -> Bool {
+        guard let failure = error as? AttemptFailure else { return false }
+        return recoveryGeneration.withLock { $0 != failure.generation } && Self.isRetryable(failure.error)
     }
 
     private func enqueue(_ assetName: String) {
@@ -135,19 +179,24 @@ actor PersistentCollectionCoverCache {
         queue.append(assetName)
     }
 
+    private func nextJob() -> (index: Int, priority: Priority)? {
+        var candidate: (index: Int, priority: Priority)?
+        for (index, name) in queue.enumerated() {
+            guard let priority = pending[name]?.priority else { continue }
+            if priority == .visible { return (index, priority) }
+            guard activeSpeculativeJobs < 2, priority != .background || activeBackgroundJobs == 0 else { continue }
+            if let candidate, candidate.priority.rawValue <= priority.rawValue { continue }
+            candidate = (index, priority)
+        }
+        return candidate
+    }
+
     private func schedule() {
         while activeJobs < 4 {
-            let nextIndex = queue.indices.filter { index in
-                guard let request = pending[queue[index]] else { return false }
-                guard request.priority == .visible || activeSpeculativeJobs < 2 else { return false }
-                return request.priority != .background || activeBackgroundJobs == 0
-            }.min { left, right in
-                pending[queue[left]]!.priority.rawValue < pending[queue[right]]!.priority.rawValue
-            }
-            guard let nextIndex else { return }
+            guard let (nextIndex, priority) = nextJob() else { return }
             let assetName = queue.remove(at: nextIndex)
-            guard let priority = pending[assetName]?.priority else { continue }
             let runID = UUID()
+            let generation = recoveryGeneration.withLock { $0 }
             activeJobs += 1
             if priority != .visible { activeSpeculativeJobs += 1 }
             if priority == .background { activeBackgroundJobs += 1 }
@@ -168,7 +217,7 @@ actor PersistentCollectionCoverCache {
                 }
                 await self.finish(assetName, runID: runID, result: result)
             }
-            pending[assetName]?.running = Running(id: runID, priority: priority, task: task)
+            pending[assetName]?.running = Running(id: runID, priority: priority, task: task, generation: generation)
         }
         guard queue.contains(where: { pending[$0]?.priority == .visible }),
               !pending.values.contains(where: { $0.running?.preempted == true }),
@@ -182,27 +231,37 @@ actor PersistentCollectionCoverCache {
         activeJobs -= 1
         if running.priority != .visible { activeSpeculativeJobs -= 1 }
         if running.priority == .background { activeBackgroundJobs -= 1 }
-        if case .failure(let error) = result,
-           running.preempted || (running.retryAfterRecovery && (!request.waiters.isEmpty || attemptedPreloads.contains(assetName)) && Self.isRetryable(error)) {
+        let delivery = result.map(\.data).mapError { AttemptFailure(error: $0, generation: running.generation) as Error }
+        if case .failure(let error) = delivery, request.hasDemand,
+           running.preempted || shouldRetryAfterRecovery(error) {
             request.running = nil
             pending[assetName] = request
             queue.append(assetName)
         } else {
             pending.removeValue(forKey: assetName)
-            if attemptedPreloads.contains(assetName) {
-                switch result {
-                case .success(let loaded) where loaded.persisted: failedPreloads.remove(assetName)
-                default: failedPreloads.insert(assetName)
-                }
+            if case let .success(loaded) = result, loaded.persisted {
+                persistedCovers.insert(assetName)
+                failedPreloads.remove(assetName)
+            } else if request.preload {
+                failedPreloads.insert(assetName)
             }
-            for waiter in request.waiters.values { waiter.continuation.resume(with: result.map(\.data)) }
+            for waiter in request.waiters.values { waiter.continuation.resume(with: delivery) }
         }
         schedule()
     }
 
     private func cancelWaiter(_ id: UUID, assetName: String) {
         pending[assetName]?.waiters.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+        discardUnusedQueuedCovers()
         schedule()
+    }
+
+    private func discardUnusedQueuedCovers() {
+        queue.removeAll { name in
+            guard pending[name]?.hasDemand != true else { return false }
+            pending.removeValue(forKey: name)
+            return true
+        }
     }
 
     private nonisolated static func download(_ url: URL) async throws -> (data: Data, statusCode: Int) {

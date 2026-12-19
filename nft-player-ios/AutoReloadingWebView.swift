@@ -84,7 +84,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     private(set) var artworkRenderedSize: CGSize?
     var usesStableArtworkPresentation: Bool { artworkStartupProfile != nil }
     var artworkIsPresented: Bool { artworkStartupProfile != nil && artworkCover?.isHidden == true }
-#if DEBUG
+#if DEBUG || targetEnvironment(simulator)
     var startupTimeoutForTesting: Duration?
     static func resetStartupCalibrationsForTesting() {
         startupCalibrations = [:]
@@ -492,7 +492,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         dependencyNavigation = dependencySourceHTML == nil ? nil : navigation
         if artworkStartupProfile != nil, artworkResolutionState.ignoresReports { saveStartupCalibration() }
         var timeout: Duration = .seconds(60)
-#if DEBUG
+#if DEBUG || targetEnvironment(simulator)
         if artworkStartupProfile != nil, let startupTimeoutForTesting { timeout = startupTimeoutForTesting }
 #endif
         artworkLoadTimeout = Task { @MainActor [weak self] in

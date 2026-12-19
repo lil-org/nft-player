@@ -347,6 +347,10 @@ actor DownloadableMediaDiskStore {
         DownloadableMediaFileStateRevision()
     private let processTombstoneDirectoryName = UUID().uuidString
     private var preparation: DownloadableMediaDiskPreparation?
+    private var windowFiles = [URL: TimeInterval]()
+#if DEBUG && os(iOS)
+    private(set) var windowProbesForTesting = 0
+#endif
     private var mutationGeneration: UInt64 = 0
     private var activePrune: ActivePrune?
 
@@ -384,7 +388,8 @@ actor DownloadableMediaDiskStore {
     }
 
     func availabilitySnapshot(
-        for locations: [DownloadableMediaDiskLocation]
+        for locations: [DownloadableMediaDiskLocation],
+        windowForegroundKey: String? = nil
     ) -> DownloadableMediaDiskAvailabilitySnapshot {
         _ = prepareIfNeeded()
         let fileManager = FileManager.default
@@ -392,19 +397,33 @@ actor DownloadableMediaDiskStore {
         var availableKeys = Set<String>()
         var unavailablePathClaims =
             Set<DownloadableMediaDiskUnavailablePathClaim>()
+        let now = ProcessInfo.processInfo.systemUptime
+        var nextWindow = [URL: TimeInterval]()
         for location in locations {
             guard !Task.isCancelled else { break }
             checkedKeys.insert(location.key)
+            if let windowForegroundKey, location.key != windowForegroundKey,
+               let checked = windowFiles[location.mediaURL], now - checked < 10 {
+                availableKeys.insert(location.key)
+                nextWindow[location.mediaURL] = checked
+                continue
+            }
+#if DEBUG && os(iOS)
+            if windowForegroundKey != nil { windowProbesForTesting += 1 }
+#endif
             let path = layout.diskPath(for: location.mediaURL)
             if fileManager.fileExists(atPath: location.mediaURL.path) {
+                if windowForegroundKey != nil { nextWindow[location.mediaURL] = now }
                 availableKeys.insert(location.key)
                 availabilityGate.markAvailable(path)
             } else {
+                windowFiles.removeValue(forKey: location.mediaURL)
                 unavailablePathClaims.insert(
                     availabilityGate.markUnavailable(path)
                 )
             }
         }
+        if windowForegroundKey != nil, !Task.isCancelled { windowFiles = nextWindow }
         return DownloadableMediaDiskAvailabilitySnapshot(
             availability: DownloadableMediaFileAvailability(
                 checkedKeys: checkedKeys,
@@ -425,6 +444,7 @@ actor DownloadableMediaDiskStore {
         var unavailablePathClaims =
             Set<DownloadableMediaDiskUnavailablePathClaim>()
         for mediaURL in mediaURLs {
+            windowFiles.removeValue(forKey: mediaURL)
             let standardizedURL = mediaURL.standardizedFileURL
             let path = layout.diskPath(for: standardizedURL)
             checkedURLs.insert(standardizedURL)
@@ -462,6 +482,7 @@ actor DownloadableMediaDiskStore {
         _ = prepareIfNeeded()
         let path = layout.diskPath(for: location.mediaURL)
         guard FileManager.default.fileExists(atPath: location.mediaURL.path) else {
+            windowFiles.removeValue(forKey: location.mediaURL)
             _ = availabilityGate.markUnavailable(path)
             return nil
         }
@@ -493,6 +514,7 @@ actor DownloadableMediaDiskStore {
     ) -> DownloadableMediaDiskFinalization {
         _ = prepareIfNeeded()
         beginForegroundMutation()
+        windowFiles.removeValue(forKey: location.mediaURL)
         let fileManager = FileManager.default
         let mediaPath = layout.diskPath(for: location.mediaURL)
         var didRemoveExistingItem = false
@@ -609,7 +631,7 @@ actor DownloadableMediaDiskStore {
         }
     }
 
-#if DEBUG && os(iOS)
+#if os(iOS) && (DEBUG || targetEnvironment(simulator))
     nonisolated func protectedPathsForTesting() -> Set<String> {
         protectionGate.snapshot()
     }
@@ -823,6 +845,7 @@ actor DownloadableMediaDiskStore {
         token: DownloadableMediaFileRemovalToken
     ) -> DownloadableMediaDiskMediaPairRemoval {
         let mediaPath = layout.diskPath(for: mediaURL)
+        windowFiles.removeValue(forKey: mediaURL)
         let claim = availabilityGate.markUnavailable(mediaPath)
         let result = token.removePairIfActive(
             primaryURL: mediaURL,
@@ -1094,6 +1117,7 @@ actor DownloadableMediaDiskStore {
         didRemoveItem: Bool
     ) -> UInt64 {
         if didRemoveItem {
+            windowFiles.removeAll(keepingCapacity: true)
             fileStateRevision.invalidate()
         }
         return fileStateRevision.snapshot()

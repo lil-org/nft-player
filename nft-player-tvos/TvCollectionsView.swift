@@ -49,7 +49,8 @@ struct TvCollectionsView: View {
                 ScrollView {
                     createGrid()
                 }
-                .collectionsGridScrollMemoryTracking(
+                .collectionsGridTracking(
+                    items: collectionItems,
                     tracker: gridScrollMemoryTracker,
                     gridWidth: gridWidth,
                     minimumItemWidth: tvCollectionGridMinimumItemWidth,
@@ -117,7 +118,6 @@ struct TvCollectionsView: View {
                 await performViewingProgressRefresh(id: id)
             }
             .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
-            .preloadCollectionCovers()
             .animation(.easeInOut(duration: 0.16), value: continueViewingProgress)
         }
         .onChange(of: isNavigatingToPlayer) { _, isNavigatingToPlayer in

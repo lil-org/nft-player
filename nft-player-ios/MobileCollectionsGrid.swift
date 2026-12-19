@@ -197,7 +197,7 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
         )
     }
 
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
+    class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
         var items: [MobileCollectionItem]
         var progressByCollectionId: [String: Int]
         var viewedToEndCollectionIds: Set<String>
@@ -466,7 +466,10 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
             let prefetchDistance = visibleColumnCount * 3
             let itemRange = max(firstVisibleItem - prefetchDistance, 0)...min(lastVisibleItem + prefetchDistance, collectionView.numberOfItems(inSection: 0) - 1)
             prefetchImages(
-                for: itemRange.map { IndexPath(item: $0, section: 0) },
+                for: itemRange.compactMap { index in
+                    guard index < firstVisibleItem || index > lastVisibleItem else { return nil }
+                    return IndexPath(item: index, section: 0)
+                },
                 in: collectionView
             )
         }
@@ -593,6 +596,7 @@ final class InfiniteCollectionsGridContainerView: UIView {
     private weak var coordinator: InfiniteCollectionsGridView.Coordinator?
     private var didSetInitialScrollPosition = false
     private var previousBoundsSize = CGSize.zero
+    private var needsCoverRetryOnAttach = false
 
     override init(frame: CGRect) {
         let layout = UICollectionViewFlowLayout()
@@ -655,6 +659,13 @@ final class InfiniteCollectionsGridContainerView: UIView {
     isolated deinit {
         coordinator?.flushScrollPosition(in: collectionView)
         NotificationCenter.default.removeObserver(self)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, needsCoverRetryOnAttach {
+            retryVisibleCovers()
+        }
     }
 
     func update(
@@ -748,8 +759,10 @@ final class InfiniteCollectionsGridContainerView: UIView {
     }
 
     @objc private func retryVisibleCovers() {
-        guard window != nil else { return }
+        needsCoverRetryOnAttach = window == nil
+        guard !needsCoverRetryOnAttach else { return }
         coordinator?.updateVisibleProgressCells(in: collectionView)
+        coordinator?.prefetchImages(aroundVisibleItemsIn: collectionView)
     }
 }
 
@@ -778,6 +791,12 @@ nonisolated private final class MobileCollectionCoverImageStorage: @unchecked Se
 }
 
 private actor MobileCollectionCoverImageDecodeLane {
+    private let cache: PersistentCollectionCoverCache
+
+    init(cache: PersistentCollectionCoverCache) {
+        self.cache = cache
+    }
+
     func image(
         assetName: String,
         key: String,
@@ -785,16 +804,14 @@ private actor MobileCollectionCoverImageDecodeLane {
         displayScale: CGFloat,
         priority: PersistentCollectionCoverCache.Priority,
         storage: MobileCollectionCoverImageStorage
-    ) async -> UIImage? {
+    ) async throws -> UIImage? {
         if let image = storage.image(forKey: key) {
             return image
         }
         guard !Task.isCancelled else { return nil }
 
-        guard let data = try? await PersistentCollectionCoverCache.shared.data(
-            for: assetName,
-            priority: priority
-        ), !Task.isCancelled else { return nil }
+        let data = try await cache.dataForDisplay(for: assetName, priority: priority)
+        guard !Task.isCancelled else { return nil }
         if let image = storage.image(forKey: key) {
             return image
         }
@@ -843,11 +860,24 @@ final class MobileCollectionCoverImageCache {
     static let shared = MobileCollectionCoverImageCache()
 
     private let storage = MobileCollectionCoverImageStorage()
-    private let visibleDecodeLane = MobileCollectionCoverImageDecodeLane()
-    private let prefetchDecodeLane = MobileCollectionCoverImageDecodeLane()
+    private let cache: PersistentCollectionCoverCache
+    private let visibleDecodeLane: MobileCollectionCoverImageDecodeLane
+    private let prefetchDecodeLane: MobileCollectionCoverImageDecodeLane
     private var prefetchTasks = [String: (id: UUID, task: Task<Void, Never>)]()
 
-    private init() {}
+    init(cache: PersistentCollectionCoverCache = .shared) {
+        self.cache = cache
+        visibleDecodeLane = MobileCollectionCoverImageDecodeLane(cache: cache)
+        prefetchDecodeLane = MobileCollectionCoverImageDecodeLane(cache: cache)
+    }
+
+    func loadImageWithRecovery(_ load: () async throws -> UIImage?) async -> UIImage? {
+        while !Task.isCancelled {
+            do { return try await load() }
+            catch { guard cache.shouldRetryAfterRecovery(error) else { return nil } }
+        }
+        return nil
+    }
 
     func cachedImage(assetName: String, targetSize: CGSize, displayScale: CGFloat) -> UIImage? {
         guard SuggestedItemsService.item(resourceName: assetName)?.hasCover != false else { return nil }
@@ -871,14 +901,16 @@ final class MobileCollectionCoverImageCache {
             return image
         }
 
-        return await visibleDecodeLane.image(
-            assetName: assetName,
-            key: key,
-            targetPixelSide: targetPixelSide,
-            displayScale: displayScale,
-            priority: .visible,
-            storage: storage
-        )
+        return await loadImageWithRecovery {
+            try await visibleDecodeLane.image(
+                assetName: assetName,
+                key: key,
+                targetPixelSide: targetPixelSide,
+                displayScale: displayScale,
+                priority: .visible,
+                storage: storage
+            )
+        }
     }
 
     func prefetch(assetNames: [String], targetSize: CGSize, displayScale: CGFloat) {
@@ -892,14 +924,16 @@ final class MobileCollectionCoverImageCache {
             let id = UUID()
             let task = Task(priority: .utility) { [weak self] in
                 guard let self else { return }
-                _ = await prefetchDecodeLane.image(
-                    assetName: assetName,
-                    key: key,
-                    targetPixelSide: targetPixelSide,
-                    displayScale: displayScale,
-                    priority: .prefetch,
-                    storage: storage
-                )
+                _ = await loadImageWithRecovery {
+                    try await self.prefetchDecodeLane.image(
+                        assetName: assetName,
+                        key: key,
+                        targetPixelSide: targetPixelSide,
+                        displayScale: displayScale,
+                        priority: .prefetch,
+                        storage: self.storage
+                    )
+                }
                 guard !Task.isCancelled,
                       prefetchTasks[key]?.id == id else {
                     return

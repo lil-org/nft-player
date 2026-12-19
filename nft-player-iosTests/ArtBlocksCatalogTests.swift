@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import nft_player_ios
 
-extension Array where Element == CollectionTokens.Item {
-    nonisolated func resolvingAspectRatios(default aspectRatio: AspectRatio?) -> Self {
+extension CollectionTokens.Items {
+    nonisolated func resolvingAspectRatios(default aspectRatio: AspectRatio?) -> [CollectionTokens.Item] {
         map { $0.resolvingAspectRatio(default: aspectRatio) }
     }
 }
@@ -471,7 +471,7 @@ extension ArtBlocksCatalogTests {
             let payload = try CollectionTokens(data: data)
             let accepted = payload.items.filter { $0.resolvedMedia(collection: collection) != nil }
             let downloadable = payload.downloadableItems
-            XCTAssertEqual(downloadable, accepted)
+            XCTAssertEqual(Array(downloadable), accepted)
             XCTAssertEqual(payload.items.count, ids.count)
             if entry.exclusions == [0, 2] {
                 XCTAssertEqual(downloadable.map(\.id), ["duplicate", "3", "4"])
@@ -490,13 +490,80 @@ extension ArtBlocksCatalogTests {
         let all = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: portrait)
         let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: portrait)
 
-        XCTAssertEqual(all.tokenIndicesById, ["a": 0, "b": 1])
+        XCTAssertEqual(all.index(for: "a"), 0)
+        XCTAssertEqual(all.index(for: "b"), 1)
+        XCTAssertNil(all.index(for: "missing"))
         XCTAssertEqual(all.aspectRatioProfile, .variable([AspectRatio(width: 1, height: 1), portrait, wide, portrait]))
-        XCTAssertEqual(filtered.tokenIndicesById, ["b": 0, "a": 1])
+        XCTAssertEqual(filtered.index(for: "b"), 0)
+        XCTAssertEqual(filtered.index(for: "a"), 1)
+        XCTAssertNil(filtered.index(for: "missing"))
         XCTAssertEqual(filtered.aspectRatioProfile, .variable([portrait, wide, portrait]))
         XCTAssertEqual(filtered.token(at: 1), tokens.items[2])
         XCTAssertNil(filtered.token(at: -1))
         XCTAssertNil(filtered.token(at: 3))
+    }
+
+    func testLargeTemplatedRangeUsesDirectLookupAndCanonicalIDs() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":1000000000,"firstId":"7",
+         "urlTemplate":{"value":"index1","suffix":".jpg"},"excludedMediaIndices":[0,2,3,999999998]}
+        """.utf8))
+        let ratio = AspectRatio(width: 16, height: 9)
+        let index = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: ratio)
+        XCTAssertEqual(index.tokens.count, 999_999_996)
+        XCTAssertEqual(index.aspectRatioProfile, .uniform(ratio))
+        XCTAssertEqual(index.token(at: 0)?.id, "8")
+        XCTAssertEqual(index.token(at: 1)?.urlSuffix, "5.jpg")
+        XCTAssertEqual(index.index(for: "11"), 1)
+        XCTAssertEqual(index.index(for: "1000000006"), index.tokens.count - 1)
+        XCTAssertEqual(index.tokens.last?.urlSuffix, "1000000000.jpg")
+        for invalid in ["", "08", " 8", "8 ", "-8", "+8", "6", "7", "9", "10", "1000000005", "1000000007", "9223372036854775808"] {
+            XCTAssertNil(index.index(for: invalid), invalid)
+        }
+        let maximum = try CollectionTokens(data: Data(#"{"version":2,"count":2,"firstId":"9223372036854775806"}"#.utf8))
+        let maximumIndex = CollectionTokenIndex(tokens: maximum.items, defaultAspectRatio: nil)
+        XCTAssertEqual(maximumIndex.index(for: String(Int64.max)), 1)
+        XCTAssertEqual(maximumIndex.tokens.last?.id, String(Int64.max))
+        XCTAssertNil(maximumIndex.index(for: "-9223372036854775808"))
+    }
+
+    func testFilteredRangesPreserveSourceColumnsForEveryExclusionPattern() throws {
+        for mask in 0..<64 {
+            let exclusions = (0..<6).filter { mask & (1 << $0) != 0 }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "version": 2, "count": 6, "firstId": "0", "excludedMediaIndices": exclusions,
+                "urlTemplate": ["value": "index0", "suffix": ".webp"],
+                "name": (0..<6).map { "name-\($0)" }, "aspectRatio": (1...6).map { [$0, 1] }
+            ])
+            let tokens = try CollectionTokens(data: data)
+            let index = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: nil)
+            let expected = (0..<6).filter { !exclusions.contains($0) }
+            XCTAssertEqual(Array(index.tokens), expected.map { tokens.items[$0] })
+            var profile = AspectRatioProfileBuilder()
+            for source in 0..<6 {
+                XCTAssertEqual(index.index(for: String(source)), expected.firstIndex(of: source))
+                if !exclusions.contains(source) { profile.append(AspectRatio(width: source + 1, height: 1)) }
+            }
+            XCTAssertEqual(index.aspectRatioProfile, profile.profile)
+        }
+    }
+
+    func testEvictingDerivedLookupsKeepsPreparedTokensAvailable() throws {
+        let tokens = try CollectionTokens(data: tokenFixture)
+        let first = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: AspectRatio(width: 1, height: 1))
+        let profile = first.aspectRatioProfile
+        XCTAssertEqual(first.index(for: "hash-only"), 4)
+        weak var oldIndex: CollectionTokenIndex?
+        for number in 0..<20 {
+            let index = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: nil)
+            if number == 0 { oldIndex = index }
+            XCTAssertEqual(index.index(for: "legacy"), 0)
+            XCTAssertNil(index.aspectRatioProfile)
+        }
+        XCTAssertNil(oldIndex)
+        XCTAssertEqual(first.token(at: 4), tokens.items[4])
+        XCTAssertEqual(first.index(for: "hash-only"), 4)
+        XCTAssertEqual(first.aspectRatioProfile, profile)
     }
 
     func testDownloadableSelectionDoesNotResolveMediaUntilRequested() throws {
@@ -602,7 +669,7 @@ extension ArtBlocksCatalogTests {
             XCTAssertEqual(item.hasUniformAspectRatio, expectedUniform, item.name)
             if let collection = DownloadableCollectionIndexItem(item: item) {
                 let accepted = payload.items.filter { $0.resolvedMedia(collection: collection) != nil }
-                XCTAssertEqual(payload.downloadableItems, accepted, item.name)
+                XCTAssertEqual(Array(payload.downloadableItems), accepted, item.name)
                 XCTAssertEqual(item.tokenCount, accepted.count, item.name)
             }
         }

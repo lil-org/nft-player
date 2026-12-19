@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import os
 
 nonisolated enum AspectRatioProfile: Hashable, Sendable {
     case uniform(AspectRatio)
@@ -75,27 +76,72 @@ nonisolated struct AspectRatioProfileBuilder: Sendable {
     }
 }
 
-nonisolated struct CollectionTokenIndex: Sendable {
-    let tokens: [CollectionTokens.Item]
-    let tokenIndicesById: [String: Int]
-    let aspectRatioProfile: AspectRatioProfile?
+nonisolated final class CollectionTokenIndex: Sendable {
+    private struct Lookup: Sendable {
+        let owner: CollectionTokenIndex
+        let indices: [String: Int]
+        let aspectRatioProfile: AspectRatioProfile?
 
-    init(tokens: [CollectionTokens.Item], defaultAspectRatio: AspectRatio?) {
-        self.tokens = tokens
-        var tokenIndicesById = [String: Int](minimumCapacity: tokens.count)
-        var profileBuilder = AspectRatioProfileBuilder()
-        for (index, token) in tokens.enumerated() {
-            profileBuilder.append(token.aspectRatio ?? defaultAspectRatio)
-            if tokenIndicesById[token.id] == nil {
-                tokenIndicesById[token.id] = index
+        init(owner: CollectionTokenIndex) {
+            self.owner = owner
+            let tokens = owner.tokens
+            let ids = tokens.manifest.media.explicitIDs
+            let ratios = tokens.manifest.aspectRatios
+            var indices = [String: Int](minimumCapacity: ids == nil ? 0 : tokens.count)
+            var builder = AspectRatioProfileBuilder()
+            for index in tokens.indices {
+                let source = tokens.sourceIndex(at: index)
+                if let ids, indices[ids[source]] == nil { indices[ids[source]] = index }
+                if let ratios { builder.append(ratios[source] ?? owner.defaultAspectRatio) }
             }
+            self.indices = indices
+            aspectRatioProfile = builder.profile
         }
-        self.tokenIndicesById = tokenIndicesById
-        self.aspectRatioProfile = profileBuilder.profile
+    }
+
+    private static let recentLookups = OSAllocatedUnfairLock(initialState: [Lookup]())
+    private static let maximumLookups = 8
+
+    let tokens: CollectionTokens.Items
+    private let defaultAspectRatio: AspectRatio?
+
+    init(tokens: CollectionTokens.Items, defaultAspectRatio: AspectRatio?) {
+        self.tokens = tokens
+        self.defaultAspectRatio = defaultAspectRatio
+    }
+
+    var aspectRatioProfile: AspectRatioProfile? {
+        guard !tokens.isEmpty else { return nil }
+        guard tokens.manifest.aspectRatios != nil else { return defaultAspectRatio.map(AspectRatioProfile.uniform) }
+        return lookup().aspectRatioProfile
     }
 
     func token(at index: Int) -> CollectionTokens.Item? {
         tokens.indices.contains(index) ? tokens[index] : nil
+    }
+
+    func index(for tokenID: String) -> Int? {
+        let media = tokens.manifest.media
+        if media.explicitIDs != nil { return lookup().indices[tokenID] }
+        guard let source = media.rangeIndex(for: tokenID) else { return nil }
+        return tokens.index(forSourceIndex: source)
+    }
+
+    private func lookup() -> Lookup {
+        if let hit = Self.recentLookups.withLock({ lookups -> Lookup? in
+            guard let index = lookups.firstIndex(where: { $0.owner === self }) else { return nil }
+            if index != lookups.count - 1 { lookups.append(lookups.remove(at: index)) }
+            return lookups.last
+        }) {
+            return hit
+        }
+        let lookup = Lookup(owner: self)
+        Self.recentLookups.withLock { lookups in
+            guard !lookups.contains(where: { $0.owner === self }) else { return }
+            if lookups.count == Self.maximumLookups { lookups.removeFirst() }
+            lookups.append(lookup)
+        }
+        return lookup
     }
 }
 
@@ -138,18 +184,66 @@ nonisolated struct CollectionTokens: Codable, Sendable {
         }
     }
 
-    let items: [Item]
-    let excludedMediaIndices: [Int]
+    struct Items: RandomAccessCollection, Sendable, Equatable, Encodable {
+        fileprivate let manifest: CompactTokenManifest
+        fileprivate let exclusions: [Int]
 
-    var downloadableItems: [Item] {
-        guard !excludedMediaIndices.isEmpty else { return items }
-        var nextExcluded = 0
-        return items.enumerated().compactMap { index, item in
-            guard nextExcluded < excludedMediaIndices.count,
-                  excludedMediaIndices[nextExcluded] == index else { return item }
-            nextExcluded += 1
-            return nil
+        var startIndex: Int { 0 }
+        var endIndex: Int { manifest.media.count - exclusions.count }
+
+        subscript(index: Int) -> Item {
+            precondition(indices.contains(index))
+            let source = sourceIndex(at: index)
+            let id = manifest.media.id(at: source)
+            return Item(
+                id: id,
+                name: manifest.names?[source],
+                hash: manifest.hashes?[source],
+                aspectRatio: manifest.aspectRatios?[source],
+                contractParameters: manifest.contractParameters?[source],
+                urlSuffix: manifest.media.urlSuffix(at: source, id: id)
+            )
         }
+
+        fileprivate func sourceIndex(at index: Int) -> Int {
+            index + exclusionCount { exclusions[$0] - $0 <= index }
+        }
+
+        fileprivate func index(forSourceIndex source: Int) -> Int? {
+            let skipped = exclusionCount { exclusions[$0] < source }
+            if skipped < exclusions.count, exclusions[skipped] == source { return nil }
+            return source - skipped
+        }
+
+        private func exclusionCount(while included: (Int) -> Bool) -> Int {
+            var lower = 0
+            var upper = exclusions.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if included(middle) {
+                    lower = middle + 1
+                } else {
+                    upper = middle
+                }
+            }
+            return lower
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.elementsEqual(rhs)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(contentsOf: self)
+        }
+    }
+
+    let items: Items
+    var excludedMediaIndices: [Int] { items.manifest.excludedMediaIndices }
+
+    var downloadableItems: Items {
+        Items(manifest: items.manifest, exclusions: excludedMediaIndices)
     }
 
     init(from decoder: Decoder) throws {
@@ -157,47 +251,30 @@ nonisolated struct CollectionTokens: Codable, Sendable {
     }
 
     init(manifest: CompactTokenManifest) {
-        let media = manifest.media
-        var items: [Item] = []
-        items.reserveCapacity(media.count)
-        for index in 0..<media.count {
-            let id = media.id(at: index)
-            items.append(Item(
-                id: id,
-                name: manifest.names?[index],
-                hash: manifest.hashes?[index],
-                aspectRatio: manifest.aspectRatios?[index],
-                contractParameters: manifest.contractParameters?[index],
-                urlSuffix: media.urlSuffix(at: index, id: id)
-            ))
-        }
-        self.items = items
-        excludedMediaIndices = manifest.excludedMediaIndices
+        items = Items(manifest: manifest, exclusions: [])
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CompactTokenManifest.CodingKeys.self)
+        let manifest = items.manifest
+        let ids = manifest.media.explicitIDs ?? items.indices.map(manifest.media.id(at:))
+
+        func encodeColumn<T: Encodable>(_ values: [T?]?, forKey key: CompactTokenManifest.CodingKeys) throws {
+            if let values, values.contains(where: { $0 != nil }) {
+                try container.encode(values, forKey: key)
+            }
+        }
+
         try container.encode(2, forKey: .version)
         try container.encode(items.count, forKey: .count)
-        try container.encode(items.map(\.id), forKey: .ids)
-        try encodeColumn(\.name, forKey: .name, into: &container)
-        try encodeColumn(\.hash, forKey: .hash, into: &container)
-        try encodeColumn(\.urlSuffix, forKey: .urlSuffix, into: &container)
-        try encodeColumn(\.aspectRatio, forKey: .aspectRatio, into: &container)
-        try encodeColumn(\.contractParameters, forKey: .contractParameters, into: &container)
+        try container.encode(ids, forKey: .ids)
+        try encodeColumn(manifest.names, forKey: .name)
+        try encodeColumn(manifest.hashes, forKey: .hash)
+        try encodeColumn(manifest.media.expandedURLSuffixes(for: ids), forKey: .urlSuffix)
+        try encodeColumn(manifest.aspectRatios, forKey: .aspectRatio)
+        try encodeColumn(manifest.contractParameters, forKey: .contractParameters)
         if !excludedMediaIndices.isEmpty {
             try container.encode(excludedMediaIndices, forKey: .excludedMediaIndices)
-        }
-    }
-
-    private func encodeColumn<T: Encodable>(
-        _ keyPath: KeyPath<Item, T?>,
-        forKey key: CompactTokenManifest.CodingKeys,
-        into container: inout KeyedEncodingContainer<CompactTokenManifest.CodingKeys>
-    ) throws {
-        let values = items.map { $0[keyPath: keyPath] }
-        if values.contains(where: { $0 != nil }) {
-            try container.encode(values, forKey: key)
         }
     }
 

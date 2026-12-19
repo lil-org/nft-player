@@ -32,6 +32,12 @@ Complete predictable URL suffix columns use `urlTemplate: {value, suffix}` inste
 
 This describes IDs 0–9999 with matching PNG suffixes. Serialized files are deterministically minified with a trailing newline.
 
+### Runtime access
+
+The player keeps prepared manifests in their compact column format so an open collection stays available to every window. It creates token values on demand. Consecutive IDs use arithmetic lookup. For explicit IDs and per-token aspect ratios, the player keeps up to eight recently used indexes and rebuilds them from the prepared data when needed. Restoration uses a valid saved position first. If it needs to look up a duplicate ID, it uses the first matching row in the selected view. Downloads skip excluded rows while URL templates still use their original positions.
+
+On macOS, collections with more than 1,000 logical pages keep up to 300 renderable neighbors on either side of the selected page. An inserted widget page has its own position even when its underlying token also appears in the window.
+
 ## Updating metadata
 
 Keep manifests in a separate directory, named `<internal_slug>.json`. Run the updater and regenerate widget metadata before publishing:
@@ -66,6 +72,14 @@ Publish immutable source URLs before updating pins. Use an absolute HTTPS `scrip
 Token manifests live at `https://cdn.lil.org/player/collections/<internal_slug>.json` and are not committed or included in app or widget bundles. CDN collection paths are immutable once shipped: installations retain their first valid copy indefinitely. Apps and widgets download collections on demand and share validated files through the `group.org.lil.nft-folder` App Group. Files persist in Application Support without expiry or scheduled refresh; only missing or corrupt files are downloaded again. Concurrent requests share downloads, including across app and widget processes. tvOS uses its purgeable system cache. First use requires a network connection; cached collections work offline.
 
 Remote artwork assets and redirects must use HTTPS on `cdn.lil.org`. Terraforms HTML at `https://tokens.mathcastles.xyz/terraforms/token-html/<numeric-token-id>?ext=html` is the sole external exception. Artwork HTML's Content Security Policy restricts remote dependencies to the CDN while supporting locally cached, inline, data, and blob content. Emoji render natively. Artist websites, block explorers, and other user-opened links are unaffected.
+
+### Prefetching and offline playback
+
+Collection grids load visible covers first and prefetch nearby rows from the platform's catalog. Previously cached covers stay available offline. A cover outside the visited rows may need a connection on first display. If connectivity returns while the iOS grid is offscreen, the grid checks missing covers when it reappears.
+
+During playback the player adjusts lookahead using recent transfer speed, connection cost and paging speed. It uses the smallest budget until it confirms an unrestricted connection. Changes in connectivity or network cost update the active playback window even if the user stays on the same page. Each playback window can prefetch one to three additional videos. Reaching the video limit still allows nearby images to load in both directions. On tvOS and visionOS the player protects nearby files from its own eviction even when the download budget is smaller. The system can still purge cached files.
+
+When connectivity returns, the player retries transport failures for media it still needs, including requests that fail after the connection changes. The current artwork can replace its thumbnail or web fallback with the recovered image. Navigating away cancels that replacement.
 
 ## Widgets
 

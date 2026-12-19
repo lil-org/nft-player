@@ -1,11 +1,9 @@
 // ∅ 2026 lil org
 
 import Foundation
-import os
 
 nonisolated enum TokenGenerator {
     
-    private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
     private static let cardNft2NativeCollection = RangedNativeCollection(
         collectionId: NativeMetalCardRenderKind.cardNft2.collectionId,
         tokenCount: { cardNft2RangedTokenCount },
@@ -16,15 +14,6 @@ nonisolated enum TokenGenerator {
         cardNft2NativeCollection.collectionId: cardNft2NativeCollection
     ]
     private static let nativeRendererCollectionIds = Set(NativeMetalCardRenderKind.allCases.map(\.collectionId))
-
-    private struct CacheState: Sendable {
-        var collectionDataByCollectionId = [String: CollectionTokenData]()
-    }
-
-    private struct CollectionTokenData: Sendable {
-        let item: SuggestedItem
-        let index: CollectionTokenIndex
-    }
 
     private struct RangedNativeCollection: Sendable {
         let collectionId: String
@@ -108,7 +97,7 @@ nonisolated enum TokenGenerator {
             isUniform: isUniform,
             defaultAspectRatio: item.aspectRatio
         ) {
-            collectionData(specificCollectionId: specificCollectionId)?.index.aspectRatioProfile
+            collectionData(specificCollectionId: specificCollectionId)?.sourceIndex.aspectRatioProfile
         }
     }
 
@@ -145,7 +134,7 @@ nonisolated enum TokenGenerator {
             guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
             return collection.tokenIndex(for: tokenId)
         }
-        return collectionData(specificCollectionId: specificCollectionId)?.index.tokenIndicesById[tokenId]
+        return collectionData(specificCollectionId: specificCollectionId)?.sourceIndex.index(for: tokenId)
     }
 
 #if os(macOS)
@@ -182,12 +171,14 @@ nonisolated enum TokenGenerator {
         }
 
         guard let collectionData = collectionData(specificCollectionId: specificCollectionId) else { return nil }
-        let tokens = collectionData.index.tokens
+        let tokens = collectionData.sourceIndex.tokens
         guard var index = tokens.indices.randomElement() else { return nil }
-        if tokens[index].id == notTokenId, let another = tokens.indices.randomElement() {
+        var token = tokens[index]
+        if token.id == notTokenId, let another = tokens.indices.randomElement() {
             index = another
+            token = tokens[index]
         }
-        return generateToken(tokens[index], item: collectionData.item, tokenIndex: index)
+        return generateToken(token, item: collectionData.item, tokenIndex: index)
     }
 
     static func collectionWebURL(specificCollectionId: String) -> URL? {
@@ -225,7 +216,7 @@ nonisolated enum TokenGenerator {
         }
 
         guard let collectionData = collectionData(specificCollectionId: specificCollectionId),
-              let token = collectionData.index.token(at: tokenIndex) else {
+              let token = collectionData.sourceIndex.token(at: tokenIndex) else {
             return nil
         }
         return (token, collectionData.item)
@@ -249,28 +240,10 @@ nonisolated enum TokenGenerator {
         CollectionTokens.Item(id: String(tokenID), name: nil, hash: nil)
     }
 
-    static func prepareCollection(collectionId: String, tokens: CollectionTokens) {
-        guard let item = generativeItem(specificCollectionId: collectionId),
-              !isRangedNativeCollection(collectionId),
-              cache.withLock({ $0.collectionDataByCollectionId[collectionId] }) == nil else { return }
-        let collectionData = CollectionTokenData(
-            item: item,
-            index: CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: item.aspectRatio)
-        )
-        cache.withLock { state in
-            state.collectionDataByCollectionId[collectionId] = collectionData
-        }
+    private static func collectionData(specificCollectionId: String) -> SuggestedItemsService.PreparedCollection? {
+        guard canGenerate(id: specificCollectionId) else { return nil }
+        return SuggestedItemsService.preparedCollection(id: specificCollectionId)
     }
-
-    private static func collectionData(specificCollectionId: String) -> CollectionTokenData? {
-        cache.withLock { $0.collectionDataByCollectionId[specificCollectionId] }
-    }
-
-#if DEBUG
-    static func removePreparedCollection(collectionId: String) {
-        _ = cache.withLock { $0.collectionDataByCollectionId.removeValue(forKey: collectionId) }
-    }
-#endif
 
     private static func generativeItem(specificCollectionId: String) -> SuggestedItem? {
         guard canGenerate(id: specificCollectionId) else { return nil }

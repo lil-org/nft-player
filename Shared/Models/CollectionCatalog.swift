@@ -202,22 +202,6 @@ nonisolated enum PlayerDownloadableMediaWindowLayout {
 #endif
     static let decodedWindowCapacity = decodedPreferredRadius + decodedOppositeRadius + 1
 
-    static func orderedWindowOffsets(direction: PlayerMediaPrefetchDirection) -> [Int] {
-        orderedOffsets(
-            direction: direction,
-            preferredRadius: windowRadius,
-            oppositeRadius: windowRadius
-        )
-    }
-
-    static func decodedWindowOffsets(direction: PlayerMediaPrefetchDirection) -> [Int] {
-        orderedOffsets(
-            direction: direction,
-            preferredRadius: decodedPreferredRadius,
-            oppositeRadius: decodedOppositeRadius
-        )
-    }
-
     static func orderedOffsets(
         direction: PlayerMediaPrefetchDirection,
         preferredRadius: Int,
@@ -226,30 +210,6 @@ nonisolated enum PlayerDownloadableMediaWindowLayout {
         [0]
             + preferredOffsets(radius: preferredRadius, direction: direction)
             + oppositeOffsets(radius: oppositeRadius, direction: direction)
-    }
-
-    static func orderedWindowIndices(
-        currentIndex: Int,
-        tokenCount: Int,
-        direction: PlayerMediaPrefetchDirection
-    ) -> [Int] {
-        indices(
-            currentIndex: currentIndex,
-            tokenCount: tokenCount,
-            offsets: orderedWindowOffsets(direction: direction)
-        )
-    }
-
-    static func decodedWindowIndices(
-        currentIndex: Int,
-        tokenCount: Int,
-        direction: PlayerMediaPrefetchDirection
-    ) -> [Int] {
-        indices(
-            currentIndex: currentIndex,
-            tokenCount: tokenCount,
-            offsets: decodedWindowOffsets(direction: direction)
-        )
     }
 
     private static func preferredOffsets(radius: Int, direction: PlayerMediaPrefetchDirection) -> [Int] {
@@ -292,18 +252,22 @@ nonisolated enum PlayerDownloadableMediaWindowLayout {
 }
 
 nonisolated struct PlayerDownloadableMediaWindow: Hashable, Sendable {
+    let playback: PlayerMediaWindowBuilder.Playback?
     let currentDescriptor: CollectionCatalogDownloadableMediaDescriptor
     let descriptors: [CollectionCatalogDownloadableMediaDescriptor]
+    let retainedOnly: [CollectionCatalogDownloadableMediaDescriptor]
     let decodedDescriptors: [CollectionCatalogDownloadableMediaDescriptor]
     let preferredDownloadDescriptors: [CollectionCatalogDownloadableMediaDescriptor]
     let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     let decodeVariant: DownloadableMediaImageDecodeVariant
 
     init(
+        playback: PlayerMediaWindowBuilder.Playback? = nil,
         currentDescriptor: CollectionCatalogDownloadableMediaDescriptor,
         descriptors: [CollectionCatalogDownloadableMediaDescriptor],
         decodedDescriptors: [CollectionCatalogDownloadableMediaDescriptor],
         adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?,
+        retainedOnly: [CollectionCatalogDownloadableMediaDescriptor] = [],
         preferredDownloadDescriptors: [CollectionCatalogDownloadableMediaDescriptor] = [],
         decodedDescriptorCapacity: Int = PlayerDownloadableMediaWindowLayout.decodedWindowCapacity,
         includesCurrentInDecodedDescriptors: Bool = true,
@@ -314,9 +278,10 @@ nonisolated struct PlayerDownloadableMediaWindow: Hashable, Sendable {
             currentDescriptor: currentDescriptor,
             descriptors: descriptors
         )
-        let descriptorSet = Set(descriptors)
+        self.playback = playback
         self.currentDescriptor = currentDescriptor
         self.descriptors = descriptors
+        self.retainedOnly = retainedOnly
         self.decodedDescriptors = Array(
             Self.uniqueDescriptors(
                 currentDescriptor: includesCurrentInDecodedDescriptors
@@ -327,7 +292,11 @@ nonisolated struct PlayerDownloadableMediaWindow: Hashable, Sendable {
             .filter(\.isStaticImage)
             .prefix(decodedDescriptorCapacity)
         )
-        self.preferredDownloadDescriptors = preferredDownloadDescriptors.filter(descriptorSet.contains)
+        if preferredDownloadDescriptors.isEmpty {
+            self.preferredDownloadDescriptors = []
+        } else {
+            self.preferredDownloadDescriptors = preferredDownloadDescriptors.filter(Set(descriptors).contains)
+        }
         self.adjacentDescriptor = adjacentDescriptor
         self.decodeVariant = decodeVariant.normalized
     }
@@ -383,6 +352,7 @@ final class PlayerTokenPagingDataSource {
     private var collectionBaseTokenIndex: Int?
     private var latestToken: GeneratedToken?
     private var latestPagePosition: PlayerPagePosition?
+    private let mediaWindowBuilder = PlayerMediaWindowBuilder()
     private var activeWidgetTokenInsertion: PlayerWidgetTokenInsertion?
     private(set) var suppressesUnresolvedInitialProgress = false
     private var hasAcknowledgedIntentionalViewingPosition = false
@@ -538,11 +508,12 @@ final class PlayerTokenPagingDataSource {
             return nil
         }
 
-        if isWidgetPositionSpace {
-            return logicalDownloadableMediaWindow(pagePosition: pagePosition, direction: direction)
-        }
-
-        return indexedDownloadableMediaWindow(context: context, direction: direction)
+        return mediaWindowBuilder.makeWindow(
+            context: context,
+            direction: direction,
+            page: pagePosition,
+            insertion: activeWidgetTokenInsertion
+        )
     }
 
     func pagePosition(forTokenIndex tokenIndex: Int) -> PlayerPagePosition {
@@ -661,122 +632,6 @@ final class PlayerTokenPagingDataSource {
         latestPagePosition = nil
     }
 
-    private func indexedDownloadableMediaWindow(
-        context: PlayerTokenContext,
-        direction: PlayerMediaPrefetchDirection
-    ) -> PlayerDownloadableMediaWindow? {
-        let descriptors = downloadableMediaDescriptors(
-            collectionId: context.collectionId,
-            tokenIndices: PlayerDownloadableMediaWindowLayout.orderedWindowIndices(
-                currentIndex: context.tokenIndex,
-                tokenCount: context.tokenCount,
-                direction: direction
-            )
-        )
-        let decodedDescriptors = downloadableMediaDescriptors(
-            collectionId: context.collectionId,
-            tokenIndices: PlayerDownloadableMediaWindowLayout.decodedWindowIndices(
-                currentIndex: context.tokenIndex,
-                tokenCount: context.tokenCount,
-                direction: direction
-            )
-        )
-        guard let currentDescriptor = descriptors.first(where: { $0.tokenIndex == context.tokenIndex }) else {
-            return nil
-        }
-
-        return PlayerDownloadableMediaWindow(
-            currentDescriptor: currentDescriptor,
-            descriptors: descriptors,
-            decodedDescriptors: decodedDescriptors,
-            adjacentDescriptor: adjacentDownloadableMediaDescriptor(
-                context: context,
-                direction: direction
-            )
-        )
-    }
-
-    private func logicalDownloadableMediaWindow(
-        pagePosition: PlayerPagePosition,
-        direction: PlayerMediaPrefetchDirection
-    ) -> PlayerDownloadableMediaWindow? {
-        guard let currentDescriptor = downloadableMediaDescriptor(pagePosition: pagePosition) else { return nil }
-
-        let descriptors = uniqueDownloadableMediaDescriptors(
-            PlayerDownloadableMediaWindowLayout.orderedWindowOffsets(direction: direction).map {
-                pagePosition.advanced(by: $0)
-            }
-        )
-        let decodedDescriptors = uniqueDownloadableMediaDescriptors(
-            PlayerDownloadableMediaWindowLayout.decodedWindowOffsets(direction: direction).map {
-                pagePosition.advanced(by: $0)
-            }
-        )
-
-        return PlayerDownloadableMediaWindow(
-            currentDescriptor: currentDescriptor,
-            descriptors: descriptors,
-            decodedDescriptors: decodedDescriptors,
-            adjacentDescriptor: downloadableMediaDescriptor(
-                pagePosition: pagePosition.advanced(by: direction.adjacentOffset)
-            )
-        )
-    }
-
-    private func downloadableMediaDescriptors(
-        collectionId: String,
-        tokenIndices: [Int]
-    ) -> [CollectionCatalogDownloadableMediaDescriptor] {
-        tokenIndices.compactMap {
-            CollectionCatalog.downloadableMediaDescriptor(
-                specificCollectionId: collectionId,
-                tokenIndex: $0
-            )
-        }
-    }
-
-    private func adjacentDownloadableMediaDescriptor(
-        context: PlayerTokenContext,
-        direction: PlayerMediaPrefetchDirection
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
-        let targetTokenIndex = context.tokenIndex + direction.adjacentOffset
-        guard targetTokenIndex >= 0, targetTokenIndex < context.tokenCount else { return nil }
-        return CollectionCatalog.downloadableMediaDescriptor(
-            specificCollectionId: context.collectionId,
-            tokenIndex: targetTokenIndex
-        )
-    }
-
-    private func uniqueDownloadableMediaDescriptors(
-        _ pagePositions: [PlayerPagePosition]
-    ) -> [CollectionCatalogDownloadableMediaDescriptor] {
-        var descriptors = [CollectionCatalogDownloadableMediaDescriptor]()
-        var usedDescriptors = Set<CollectionCatalogDownloadableMediaDescriptor>()
-
-        for pagePosition in pagePositions {
-            guard let descriptor = downloadableMediaDescriptor(pagePosition: pagePosition),
-                  usedDescriptors.insert(descriptor).inserted else {
-                continue
-            }
-            descriptors.append(descriptor)
-        }
-        return descriptors
-    }
-
-    private func downloadableMediaDescriptor(
-        pagePosition: PlayerPagePosition
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard let context = collectionTokenContext(pagePosition: pagePosition),
-              CollectionCatalog.hasDownloadableMediaDescriptor(specificCollectionId: context.collectionId) else {
-            return nil
-        }
-
-        return CollectionCatalog.downloadableMediaDescriptor(
-            specificCollectionId: context.collectionId,
-            tokenIndex: context.tokenIndex
-        )
-    }
-
     private func ensureCollectionLoaded() {
         _ = activeCollectionId()
     }
@@ -806,16 +661,12 @@ final class PlayerTokenPagingDataSource {
         requestedTokenId: String?
     ) -> Int {
         let tokenCount = CollectionCatalog.tokenCount(specificCollectionId: collectionId)
-        let tokenIdIndex = requestedTokenId.flatMap {
-            CollectionCatalog.tokenIndex(
-                specificCollectionId: collectionId,
-                tokenId: $0
-            )
-        }
         let hasRequestedPosition = requestedTokenId != nil || initialTokenIndex != nil
         let resolution = PlayerCollectionScrollPolicy.restorationResolution(
             savedIndex: initialTokenIndex,
-            tokenIdIndex: tokenIdIndex,
+            tokenIdIndex: requestedTokenId.flatMap {
+                CollectionCatalog.tokenIndex(specificCollectionId: collectionId, tokenId: $0)
+            },
             itemCount: tokenCount,
             hasRequestedPosition: hasRequestedPosition,
             isIndexAvailable: {
@@ -864,46 +715,32 @@ nonisolated enum CollectionCatalog {
             throw PreparationFailure.unknownCollection
         }
         guard let expectedCount = item.manifestTokenCount else { return }
-        let tokens: CollectionTokens
-        if let prepared = SuggestedItemsService.cachedTokens(collectionId: item.id) {
-            tokens = prepared
+        guard SuggestedItemsService.preparedCollection(id: item.id) == nil else { return }
+        let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
+        let manifest: CompactTokenManifest
+        if allowsDownloads {
+            manifest = try await cache.manifest(for: resource)
         } else {
-            let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
-            let manifest: CompactTokenManifest
-            if allowsDownloads {
-                manifest = try await cache.manifest(for: resource)
-            } else {
-                guard let cached = try await cache.cachedManifest(for: resource) else {
-                    throw PreparationFailure.notCached
-                }
-                manifest = cached
+            guard let cached = try await cache.cachedManifest(for: resource) else {
+                throw PreparationFailure.notCached
             }
-            try Task.checkCancellation()
-            tokens = SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
+            manifest = cached
         }
         try Task.checkCancellation()
-        prepareTokenModels(tokens, collectionId: item.id)
+        SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
     }
 
     static func installPreparedTokens(_ data: Data, collectionId: String) throws {
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
             throw PreparationFailure.unknownCollection
         }
-        let tokens = try SuggestedItemsService.installTokens(CollectionTokens(data: data), for: item)
-        prepareTokenModels(tokens, collectionId: item.id)
-    }
-
-    private static func prepareTokenModels(_ tokens: CollectionTokens, collectionId: String) {
-        TokenGenerator.prepareCollection(collectionId: collectionId, tokens: tokens)
-        DownloadableCollectionService.prepareCollection(collectionId: collectionId, tokens: tokens)
+        try SuggestedItemsService.installTokens(CollectionTokens(data: data), for: item)
     }
 
 #if DEBUG
     static func resetPreparedCollectionForTesting(collectionId: String) {
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else { return }
         SuggestedItemsService.removePreparedTokens(collectionId: item.id)
-        TokenGenerator.removePreparedCollection(collectionId: item.id)
-        DownloadableCollectionService.removePreparedCollection(collectionId: item.id)
     }
 #endif
 
@@ -987,12 +824,11 @@ nonisolated enum CollectionCatalog {
         let matchingProgress = progress.flatMap {
             $0.collectionId == collectionId ? $0 : nil
         }
-        let progressTokenIdIndex = matchingProgress.flatMap {
-            tokenIndex(specificCollectionId: collectionId, tokenId: $0.tokenId)
-        }
         let anchorResolution = PlayerCollectionScrollPolicy.restorationResolution(
             savedIndex: matchingProgress?.tokenIndex,
-            tokenIdIndex: progressTokenIdIndex,
+            tokenIdIndex: matchingProgress.flatMap {
+                tokenIndex(specificCollectionId: collectionId, tokenId: $0.tokenId)
+            },
             itemCount: tokenCount,
             hasRequestedPosition: matchingProgress != nil,
             isIndexAvailable: {
@@ -1268,14 +1104,9 @@ nonisolated struct DownloadableCollectionIndexItem: Codable, Hashable, Identifia
 }
 
 nonisolated private enum DownloadableCollectionService {
-    private struct CacheState: Sendable {
-        var tokenDataByCollectionId = [String: CollectionTokenIndex]()
-    }
-
     private static let collectionAddressOnlyBlockExplorerAddresses: Set<String> = [
         "0xc2276a4a03e7c2e2fa122692b07a870eff43cf51",
     ]
-    private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
     private static let index = loadIndex()
 
     static func hasCollection(id: String) -> Bool {
@@ -1288,12 +1119,7 @@ nonisolated private enum DownloadableCollectionService {
 
     static func tokenCount(collectionId: String) -> Int {
         guard let collection = index.collectionById[collectionId] else { return 0 }
-        if let cachedCount = cache.withLock({
-            $0.tokenDataByCollectionId[collectionId]?.tokens.count
-        }) {
-            return cachedCount
-        }
-        return collection.tokenCount
+        return tokenData(collectionId: collectionId)?.tokens.count ?? collection.tokenCount
     }
 
     static func indexedTokenCount(collectionId: String) -> Int? {
@@ -1301,7 +1127,7 @@ nonisolated private enum DownloadableCollectionService {
     }
 
     static func tokenIndex(collectionId: String, tokenId: String) -> Int? {
-        tokenData(collectionId: collectionId)?.tokenIndicesById[tokenId]
+        tokenData(collectionId: collectionId)?.index(for: tokenId)
     }
 
     private static func tokenSource(
@@ -1412,9 +1238,7 @@ nonisolated private enum DownloadableCollectionService {
         collectionId: String
     ) -> AspectRatioProfile? {
         guard let collection = index.collectionById[collectionId] else { return nil }
-        if let cachedTokenData = cache.withLock({
-            $0.tokenDataByCollectionId[collectionId]
-        }) {
+        if let cachedTokenData = tokenData(collectionId: collectionId) {
             return cachedTokenData.aspectRatioProfile
         }
         return CollectionTokenMetadata.aspectRatioProfile(
@@ -1472,27 +1296,9 @@ nonisolated private enum DownloadableCollectionService {
         )
     }
 
-    static func prepareCollection(collectionId: String, tokens: CollectionTokens) {
-        guard let collection = index.collectionById[collectionId],
-              cache.withLock({ $0.tokenDataByCollectionId[collectionId] }) == nil else { return }
-        let tokenData = CollectionTokenIndex(
-            tokens: tokens.downloadableItems,
-            defaultAspectRatio: collection.aspectRatio
-        )
-        cache.withLock { state in
-            state.tokenDataByCollectionId[collectionId] = tokenData
-        }
-    }
-
     private static func tokenData(collectionId: String) -> CollectionTokenIndex? {
-        cache.withLock { $0.tokenDataByCollectionId[collectionId] }
+        SuggestedItemsService.preparedCollection(id: collectionId)?.downloadableIndex
     }
-
-#if DEBUG
-    static func removePreparedCollection(collectionId: String) {
-        _ = cache.withLock { $0.tokenDataByCollectionId.removeValue(forKey: collectionId) }
-    }
-#endif
 
     private static func loadIndex() -> DownloadableCollectionsIndex {
         DownloadableCollectionsIndex(

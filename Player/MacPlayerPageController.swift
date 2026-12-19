@@ -35,8 +35,6 @@ private enum MacPlayerEdgeClickSide {
 final class MacPlayerPageController: NSPageController, NSPageControllerDelegate {
 
     private static let pageIdentifier = NSPageController.ObjectIdentifier("MacPlayerPage")
-    private static let pageObjectWindowThreshold = 1_000
-    private static let pageObjectWindowRadius = 300
 
     private let playerModel: PlayerModel
     private weak var playerMenuDelegate: PlayerMenuDelegate?
@@ -59,9 +57,10 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     private var displayedCollectionId: String?
     private var displayedCollectionTokenCount: Int?
     private var tokenPagingDataSource: PlayerTokenPagingDataSource?
-    private var pageObjects = [MacPlayerPageObject]()
-    private var pageObjectIndices = [MacPlayerPageObjectKey: Int]()
-    private var displayedPageObjectWindow: ClosedRange<Int>?
+    private var pageWindow: PlayerPageWindow<MacPlayerPageObject>?
+    private var windowInstallationTarget: MacPlayerPageObject?
+    private var pageObjects: [MacPlayerPageObject] { pageWindow?.pages ?? [] }
+    private var pageObjectIndices = [PlayerPagePosition: Int]()
     private let pageViewControllers = NSHashTable<MacPlayerPageViewController>.weakObjects()
     private var isSyncingSelectionFromModel = false
     private var shouldSyncSelectionAfterTransition = false
@@ -256,48 +255,30 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
             return
         }
 
-        if displayedCollectionId != tokenContext.collectionId || displayedCollectionTokenCount != tokenContext.tokenCount {
+        guard displayedCollectionId == tokenContext.collectionId,
+              displayedCollectionTokenCount == tokenContext.tokenCount,
+              let dataSource = tokenPagingDataSource,
+              dataSource.isInsertedWidgetToken(pagePosition: .initial) == (playerModel.widgetTokenInsertion != nil) else {
             displayCollection(tokenContext)
             return
         }
 
-        if currentPageObject?.matches(
-            tokenContext,
-            isInsertedWidgetToken: playerModel.isCurrentTokenInsertedWidgetToken
-        ) != true {
-            let previousTokenIndex = currentPageObject?.tokenIndex
-            let targetIndex: Int?
-            if displayedPageObjectWindow != nil {
-                targetIndex = setWindowedPageObjects(
-                    around: tokenContext.tokenIndex,
-                    collectionId: tokenContext.collectionId,
-                    tokenCount: tokenContext.tokenCount
-                )
-            } else {
-                targetIndex = pageObjectIndex(
-                    matching: tokenContext,
-                    isInsertedWidgetToken: playerModel.isCurrentTokenInsertedWidgetToken
-                )
-            }
-
-            guard let targetIndex else {
-                displayFallbackToken(token)
-                return
-            }
-            pendingNavigationRequest = nil
-            if let previousTokenIndex {
-                lastActivePrefetchDirection = tokenContext.tokenIndex < previousTokenIndex ? .backward : .forward
-            } else {
-                lastActivePrefetchDirection = targetIndex < selectedIndex ? .backward : .forward
-            }
-            transitionSourceIndex = nil
-            transitionDestinationIndex = nil
-            withoutImplicitAnimation {
-                if displayedPageObjectWindow != nil {
-                    arrangedObjects = pageObjects
-                }
-                selectedIndex = targetIndex
-            }
+        let isInserted = playerModel.isCurrentTokenInsertedWidgetToken
+        guard currentPageObject?.matches(tokenContext, isInsertedWidgetToken: isInserted) != true else { return }
+        let position = isInserted
+            ? PlayerPagePosition.initial
+            : dataSource.pagePosition(forTokenIndex: tokenContext.tokenIndex)
+        if let previous = currentPageObject {
+            lastActivePrefetchDirection = position.position < previous.pagePosition.position ? .backward : .forward
+        }
+        pendingNavigationRequest = nil
+        transitionSourceIndex = nil
+        transitionDestinationIndex = nil
+        if let index = pageObjectIndices[position],
+           pageWindow?.needsRecentering(at: index) == false {
+            withoutImplicitAnimation { selectedIndex = index }
+        } else if !installPageWindow(around: position) {
+            displayFallbackToken(token)
         }
     }
 
@@ -315,72 +296,12 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
             widgetTokenInsertion: playerModel.widgetTokenInsertion
         )
         tokenPagingDataSource = dataSource
-        let requiresRenderabilityFilter = CollectionCatalog.isDownloadableCollection(
-            specificCollectionId: context.collectionId
-        )
-        displayedPageObjectWindow = nil
-
-        if shouldUseWindowedPageObjects(
-            for: context,
-            requiresRenderabilityFilter: requiresRenderabilityFilter
-        ) {
-            guard let targetIndex = setWindowedPageObjects(
-                around: context.tokenIndex,
-                collectionId: context.collectionId,
-                tokenCount: context.tokenCount
-            ) else {
-                displayFallbackToken(playerModel.currentToken)
-                return
-            }
-            withoutImplicitAnimation {
-                arrangedObjects = pageObjects
-                selectedIndex = targetIndex
-            }
-            resizePageViewControllersToCurrentBounds()
-            return
-        }
-
-        var nextPageObjects = [MacPlayerPageObject]()
-        nextPageObjects.reserveCapacity(
-            context.tokenCount + (playerModel.widgetTokenInsertion?.collectionId == context.collectionId ? 1 : 0)
-        )
-        for tokenIndex in 0..<context.tokenCount {
-            if let widgetTokenInsertion = playerModel.widgetTokenInsertion,
-               widgetTokenInsertion.collectionId == context.collectionId,
-               tokenIndex == widgetTokenInsertion.anchorTokenIndex {
-                nextPageObjects.append(
-                    MacPlayerPageObject(
-                        collectionId: context.collectionId,
-                        tokenIndex: widgetTokenInsertion.insertedTokenIndex,
-                        pagePosition: .initial,
-                        isInsertedWidgetToken: true
-                    )
-                )
-            }
-
-            if requiresRenderabilityFilter,
-               !CollectionCatalog.canGenerateToken(specificCollectionId: context.collectionId, tokenIndex: tokenIndex) {
-                continue
-            }
-
-            nextPageObjects.append(MacPlayerPageObject(
-                collectionId: context.collectionId,
-                tokenIndex: tokenIndex,
-                pagePosition: dataSource.pagePosition(forTokenIndex: tokenIndex)
-            ))
-        }
-        setPageObjects(nextPageObjects)
-        guard !pageObjects.isEmpty else {
+        let position = playerModel.isCurrentTokenInsertedWidgetToken
+            ? PlayerPagePosition.initial
+            : dataSource.pagePosition(forTokenIndex: context.tokenIndex)
+        guard installPageWindow(around: position, reusingCurrentPages: false) else {
             displayFallbackToken(playerModel.currentToken)
             return
-        }
-
-        let targetIndex = pageObjects.firstIndex {
-            $0.matches(context, isInsertedWidgetToken: playerModel.isCurrentTokenInsertedWidgetToken)
-        } ?? 0
-        withoutImplicitAnimation {
-            arrangedObjects = pageObjects
-            selectedIndex = targetIndex
         }
         resizePageViewControllersToCurrentBounds()
     }
@@ -389,15 +310,10 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         displayedCollectionId = nil
         displayedCollectionTokenCount = nil
         tokenPagingDataSource = nil
-        displayedPageObjectWindow = nil
         pendingNavigationRequest = nil
         transitionSourceIndex = nil
         transitionDestinationIndex = nil
-        setPageObjects([MacPlayerPageObject(fallbackToken: token)])
-        withoutImplicitAnimation {
-            arrangedObjects = pageObjects
-            selectedIndex = 0
-        }
+        install(PlayerPageWindow(singlePage: MacPlayerPageObject(fallbackToken: token)))
         resizePageViewControllersToCurrentBounds()
     }
 
@@ -446,6 +362,8 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
             return
         }
 
+        if let windowInstallationTarget, pageObject !== windowInstallationTarget { return }
+
         if viewController === liveTransitionSourceViewController,
            pageObject != liveTransitionSourcePageObject {
             return
@@ -465,7 +383,9 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         viewController.render(
             token,
             mode: renderMode(for: pageObject),
-            downloadableMediaWindow: downloadableMediaWindow(for: pageObject)
+            dataSource: tokenPagingDataSource,
+            position: pageObject.pagePosition,
+            direction: prefetchDirection(for: pageObject)
         )
     }
 
@@ -562,9 +482,9 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
 
     private func navigateFromChrome(offset: Int, animation: MacPlayerNavigationAnimation) -> Bool {
         guard allowsPagingInteraction else { return false }
-        guard canNavigateWithinCollection(offset: offset) else { return false }
 
         if isTransitioning {
+            guard canNavigateWithinCollection(offset: offset) else { return false }
             pendingNavigationRequest = NavigationRequest(offset: offset, animation: animation)
             return true
         }
@@ -579,31 +499,14 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     }
 
     private func canNavigateWithinCollection(offset: Int) -> Bool {
-        guard offset != 0, pageObjects.count > 1 else { return false }
         let targetIndex = selectedIndex + offset
-        if pageObjects.indices.contains(targetIndex) {
-            return canRender(pageObjects[targetIndex])
-        }
-
-        guard displayedPageObjectWindow != nil,
-              let pageObject = currentPageObject,
-              pageObject.fallbackToken == nil,
-              let tokenCount = displayedCollectionTokenCount else {
-            return false
-        }
-
-        let targetTokenIndex = pageObject.tokenIndex + offset
-        guard targetTokenIndex >= 0, targetTokenIndex < tokenCount else { return false }
-        return tokenPagingDataSource?.canRender(
-            pagePosition: pageObject.pagePosition.advanced(by: offset)
-        ) == true
+        guard offset != 0, pageObjects.indices.contains(targetIndex) else { return false }
+        return canRender(pageObjects[targetIndex])
     }
 
     @discardableResult
     private func startNavigation(offset: Int, animation: MacPlayerNavigationAnimation) -> Bool {
-        guard !isTransitioning else { return false }
-        guard prepareWindowForNavigation(offset: offset) else { return false }
-        guard pageObjects.indices.contains(selectedIndex + offset) else { return false }
+        guard !isTransitioning, canNavigateWithinCollection(offset: offset) else { return false }
 
         switch animation {
         case .animated:
@@ -657,6 +560,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         renderSelectedViewController(token, mode: .active)
         resetZoomInPageViewControllers()
         playerModel.showPagedToken(token, isInsertedWidgetToken: pageObject.isInsertedWidgetToken)
+        recenterWindowIfNeeded()
         resizePageViewControllersToCurrentBounds()
         return true
     }
@@ -669,7 +573,9 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         viewController.render(
             token,
             mode: mode,
-            downloadableMediaWindow: downloadableMediaWindow(for: pageObject)
+            dataSource: tokenPagingDataSource,
+            position: pageObject.pagePosition,
+            direction: prefetchDirection(for: pageObject)
         )
     }
 
@@ -698,143 +604,38 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         pageViewControllers.allObjects.forEach { $0.resetZoomForReuse() }
     }
 
-    private func shouldUseWindowedPageObjects(
-        for context: PlayerTokenContext,
-        requiresRenderabilityFilter: Bool
-    ) -> Bool {
-        context.tokenCount > Self.pageObjectWindowThreshold
-            && !requiresRenderabilityFilter
-            && playerModel.widgetTokenInsertion == nil
-    }
-
-    private func pageObjectWindow(around tokenIndex: Int, tokenCount: Int) -> ClosedRange<Int>? {
-        guard tokenCount > 0 else { return nil }
-        let clampedTokenIndex = min(max(tokenIndex, 0), tokenCount - 1)
-        let lowerBound = max(0, clampedTokenIndex - Self.pageObjectWindowRadius)
-        let upperBound = min(tokenCount - 1, clampedTokenIndex + Self.pageObjectWindowRadius)
-        return lowerBound...upperBound
-    }
-
     @discardableResult
-    private func setWindowedPageObjects(
-        around tokenIndex: Int,
-        collectionId: String,
-        tokenCount: Int
-    ) -> Int? {
+    private func installPageWindow(around position: PlayerPagePosition, reusingCurrentPages: Bool = true) -> Bool {
         guard let dataSource = tokenPagingDataSource,
-              let window = pageObjectWindow(around: tokenIndex, tokenCount: tokenCount),
-              window.contains(tokenIndex) else {
-            return nil
+              let tokenCount = displayedCollectionTokenCount, tokenCount > 0 else { return false }
+        let window = PlayerPageWindow<MacPlayerPageObject>(
+            around: position.position,
+            firstTokenPosition: dataSource.pagePosition(forTokenIndex: 0).position,
+            lastTokenPosition: dataSource.pagePosition(forTokenIndex: tokenCount - 1).position
+        ) { offset in
+            let position = PlayerPagePosition(position: offset)
+            if reusingCurrentPages, let index = pageObjectIndices[position] {
+                return pageObjects[index]
+            }
+            guard let context = dataSource.collectionTokenContext(pagePosition: position) else { return nil }
+            return MacPlayerPageObject(
+                collectionId: context.collectionId,
+                tokenIndex: context.tokenIndex,
+                pagePosition: position,
+                isInsertedWidgetToken: dataSource.isInsertedWidgetToken(pagePosition: position)
+            )
         }
-
-        var nextPageObjects = [MacPlayerPageObject]()
-        nextPageObjects.reserveCapacity(window.count)
-        for tokenIndex in window {
-            nextPageObjects.append(MacPlayerPageObject(
-                collectionId: collectionId,
-                tokenIndex: tokenIndex,
-                pagePosition: dataSource.pagePosition(forTokenIndex: tokenIndex)
-            ))
-        }
-
-        displayedPageObjectWindow = window
-        setPageObjects(nextPageObjects)
-        return tokenIndex - window.lowerBound
-    }
-
-    private func prepareWindowForNavigation(offset: Int) -> Bool {
-        let targetIndex = selectedIndex + offset
-        if pageObjects.indices.contains(targetIndex) {
-            return canRender(pageObjects[targetIndex])
-        }
-
-        guard displayedPageObjectWindow != nil,
-              let pageObject = currentPageObject,
-              pageObject.fallbackToken == nil,
-              let tokenCount = displayedCollectionTokenCount else {
-            return false
-        }
-
-        let targetTokenIndex = pageObject.tokenIndex + offset
-        guard targetTokenIndex >= 0 && targetTokenIndex < tokenCount else { return false }
-        guard tokenPagingDataSource?.canRender(
-            pagePosition: pageObject.pagePosition.advanced(by: offset)
-        ) == true else {
-            return false
-        }
-        guard offset >= -Self.pageObjectWindowRadius,
-              offset <= Self.pageObjectWindowRadius else {
-            return false
-        }
-        guard setWindowedPageObjects(
-            around: targetTokenIndex,
-            collectionId: pageObject.collectionId,
-            tokenCount: tokenCount
-        ) != nil else {
-            return false
-        }
-        guard let currentIndex = pageObjectIndices[pageObject.indexKey],
-              pageObjects.indices.contains(currentIndex + offset) else {
-            return false
-        }
-
-        isSyncingSelectionFromModel = true
-        withoutImplicitAnimation {
-            arrangedObjects = pageObjects
-            selectedIndex = currentIndex
-        }
-        isSyncingSelectionFromModel = false
+        guard let window else { return false }
+        install(window)
         return true
     }
 
     private func recenterWindowIfNeeded() {
-        guard let window = displayedPageObjectWindow,
-              let pageObject = currentPageObject,
-              pageObject.fallbackToken == nil,
-              let tokenCount = displayedCollectionTokenCount else {
-            return
-        }
-
-        let edgeMargin = max(1, Self.pageObjectWindowRadius / 4)
-        let isNearLowerEdge = pageObject.tokenIndex - window.lowerBound <= edgeMargin
-        let isNearUpperEdge = window.upperBound - pageObject.tokenIndex <= edgeMargin
-        let shouldRecenter: Bool
-        switch lastActivePrefetchDirection {
-        case .backward:
-            shouldRecenter = isNearLowerEdge
-        case .forward:
-            shouldRecenter = isNearUpperEdge
-        }
-        guard shouldRecenter,
-              let nextWindow = pageObjectWindow(around: pageObject.tokenIndex, tokenCount: tokenCount),
-              nextWindow != window,
-              let targetIndex = setWindowedPageObjects(
-                around: pageObject.tokenIndex,
-                collectionId: pageObject.collectionId,
-                tokenCount: tokenCount
-              ) else {
-            return
-        }
-
+        guard pageWindow?.needsRecentering(at: selectedIndex) == true,
+              let pageObject = currentPageObject else { return }
         isSyncingSelectionFromModel = true
-        withoutImplicitAnimation {
-            arrangedObjects = pageObjects
-            selectedIndex = targetIndex
-        }
-        isSyncingSelectionFromModel = false
-    }
-
-    private func pageObjectIndex(
-        matching context: PlayerTokenContext,
-        isInsertedWidgetToken: Bool
-    ) -> Int? {
-        let key = MacPlayerPageObjectKey(
-            collectionId: context.collectionId,
-            tokenIndex: context.tokenIndex,
-            fallbackTokenID: nil,
-            isInsertedWidgetToken: isInsertedWidgetToken
-        )
-        return pageObjectIndices[key]
+        defer { isSyncingSelectionFromModel = false }
+        installPageWindow(around: pageObject.pagePosition)
     }
 
     private var currentPageObject: MacPlayerPageObject? {
@@ -842,26 +643,22 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         return pageObjects[selectedIndex]
     }
 
-    private func setPageObjects(_ nextPageObjects: [MacPlayerPageObject]) {
-        pageObjects = nextPageObjects
+    private func install(_ window: PlayerPageWindow<MacPlayerPageObject>) {
+        pageWindow = window
         pageObjectIndices.removeAll(keepingCapacity: true)
-        for (index, pageObject) in nextPageObjects.enumerated() {
-            let key = pageObject.indexKey
-            if pageObjectIndices[key] == nil {
-                pageObjectIndices[key] = index
-            }
+        for (index, pageObject) in window.pages.enumerated() {
+            pageObjectIndices[pageObject.pagePosition] = index
+        }
+        windowInstallationTarget = window.pages[window.centerIndex]
+        defer { windowInstallationTarget = nil }
+        withoutImplicitAnimation {
+            arrangedObjects = window.pages
+            selectedIndex = window.centerIndex
         }
     }
 
-    private func downloadableMediaWindow(for pageObject: MacPlayerPageObject) -> PlayerDownloadableMediaWindow? {
-        tokenPagingDataSource?.downloadableMediaWindow(
-            pagePosition: pageObject.pagePosition,
-            direction: prefetchDirection(for: pageObject)
-        )
-    }
-
     private func prefetchDirection(for pageObject: MacPlayerPageObject) -> DownloadableMediaCache.PrefetchDirection {
-        guard let pageIndex = pageObjectIndices[pageObject.indexKey] else {
+        guard let pageIndex = pageObjectIndices[pageObject.pagePosition] else {
             return lastActivePrefetchDirection
         }
 
@@ -1349,10 +1146,28 @@ private final class MacPlayerPageViewController: NSViewController {
     func render(
         _ token: GeneratedToken,
         mode: MacPlayerMediaRenderMode,
-        downloadableMediaWindow: PlayerDownloadableMediaWindow?
+        dataSource: PlayerTokenPagingDataSource?,
+        position: PlayerPagePosition,
+        direction: PlayerMediaPrefetchDirection
     ) {
-        let mediaView = ensureMediaView()
-        mediaView.render(token, mode: mode, downloadableMediaWindow: downloadableMediaWindow)
+        let window = mode.managesDownloadWindow
+            ? dataSource?.downloadableMediaWindow(pagePosition: position, direction: direction)
+            : nil
+        let adjacent: CollectionCatalogDownloadableMediaDescriptor?
+        if !mode.managesDownloadWindow, case .animatedImage = token.media {
+            let next = position.advanced(by: direction.adjacentOffset)
+            adjacent = CollectionCatalog.downloadableMediaDescriptor(
+                for: dataSource?.collectionTokenContext(pagePosition: next)
+            )
+        } else {
+            adjacent = window?.adjacentDescriptor
+        }
+        ensureMediaView().render(
+            token,
+            mode: mode,
+            downloadableMediaWindow: window,
+            adjacentDescriptor: adjacent
+        )
     }
 
     func cleanup() {

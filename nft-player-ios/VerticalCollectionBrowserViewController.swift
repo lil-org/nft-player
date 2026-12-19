@@ -2788,7 +2788,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     var cachedImageSourceCountForTesting: Int {
         imageSourcesCache.cachedImageSourceCount
     }
+#endif
 
+#if DEBUG || targetEnvironment(simulator)
     func handleGridModePinchForTesting(
         _ recognizer: UIPinchGestureRecognizer
     ) {
