@@ -11,7 +11,9 @@ download on the [app store](https://player.lil.org)
 
 ## development
 
-Open `nft-player.xcodeproj` in Xcode to run the app. Install Node.js and an iOS 26 or later simulator runtime, then run the tooling, Swift package, and iOS tests:
+Open `nft-player.xcodeproj` in Xcode 27 or later. Xcode tracks files in synchronized folders. New files in `Shared` join all four apps by default. Check target membership for platform-specific files and widget code. The Swift package still lists its sources in `Package.swift`.
+
+Install Node.js and an iOS 26 or later simulator runtime. Run the tooling, Swift package, and iOS tests from the repository root.
 
 ```sh
 scripts/test.sh

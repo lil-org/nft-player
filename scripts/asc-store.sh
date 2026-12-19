@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PROJECT="${PROJECT:-nft-player.xcodeproj}"
-PROJECT_FILE="$PROJECT/project.pbxproj"
+PROJECT_FILE="$PROJECT/project.xcproj"
 EXPORT_OPTIONS="${EXPORT_OPTIONS:-.asc/export-options-app-store.plist}"
 TVOS_EXPORT_OPTIONS="${TVOS_EXPORT_OPTIONS:-.asc/export-options-tvos.plist}"
 UPLOAD_EXPORT_OPTIONS="${UPLOAD_EXPORT_OPTIONS:-.asc/export-options-upload.plist}"
@@ -11,98 +11,13 @@ VERSION_OVERRIDE="${VERSION:-}"
 BUILD_NUMBER_OVERRIDE="${BUILD_NUMBER:-}"
 export ASC_TIMEOUT="${ASC_TIMEOUT:-600s}"
 
-read_project_setting() {
-  local key="$1"
-  local values
-  local count
-
-  values="$(awk -v key="$key" '$1 == key && $2 == "=" { gsub(/[";]/, "", $3); print $3 }' "$PROJECT_FILE" | sort -u)"
-  count="$(printf '%s\n' "$values" | sed '/^$/d' | wc -l | tr -d ' ')"
-
-  if [[ "$count" == "0" ]]; then
-    echo "Could not read $key from $PROJECT_FILE" >&2
-    return 1
-  fi
-
-  if [[ "$count" != "1" ]]; then
-    echo "$key has inconsistent values in $PROJECT_FILE: $values" >&2
-    return 1
-  fi
-
-  printf '%s' "$values"
-}
-
-project_version() {
-  read_project_setting MARKETING_VERSION
-}
-
-project_build_number() {
-  read_project_setting CURRENT_PROJECT_VERSION
-}
-
-project_bundle_identifier() {
-  node - "$PROJECT_FILE" <<'NODE'
-const fs = require('fs');
-const projectFile = process.argv[2];
-const text = fs.readFileSync(projectFile, 'utf8');
-const objectPattern = /\n\t\t([A-F0-9]{24}) \/\* [^*]* \*\/ = \{([\s\S]*?)\n\t\t\};/g;
-const applicationConfigurationLists = new Set();
-const applicationBuildConfigurations = new Set();
-const values = new Set();
-
-for (const match of text.matchAll(objectPattern)) {
-  const block = match[2];
-  if (
-    block.includes('isa = PBXNativeTarget;') &&
-    block.includes('productType = "com.apple.product-type.application";')
-  ) {
-    const listMatch = block.match(/buildConfigurationList = ([A-F0-9]{24}) \/\*/);
-    if (listMatch) {
-      applicationConfigurationLists.add(listMatch[1]);
-    }
-  }
-}
-
-for (const match of text.matchAll(objectPattern)) {
-  const [id, block] = [match[1], match[2]];
-  if (!applicationConfigurationLists.has(id)) continue;
-
-  for (const configMatch of block.matchAll(/^\t\t\t\t([A-F0-9]{24}) \/\*/gm)) {
-    applicationBuildConfigurations.add(configMatch[1]);
-  }
-}
-
-for (const match of text.matchAll(objectPattern)) {
-  const [id, block] = [match[1], match[2]];
-  if (!applicationBuildConfigurations.has(id)) continue;
-
-  const valueMatch = block.match(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/);
-  if (valueMatch) {
-    values.add(valueMatch[1].replace(/^"|"$/g, '').trim());
-  }
-}
-
-const bundleIdentifiers = [...values].filter(Boolean).sort();
-
-if (bundleIdentifiers.length === 0) {
-  console.error(`Could not read application PRODUCT_BUNDLE_IDENTIFIER from ${projectFile}`);
-  process.exit(1);
-}
-
-if (bundleIdentifiers.length !== 1) {
-  console.error(`Application PRODUCT_BUNDLE_IDENTIFIER has inconsistent values in ${projectFile}: ${bundleIdentifiers.join('\n')}`);
-  process.exit(1);
-}
-
-process.stdout.write(bundleIdentifiers[0]);
-NODE
-}
-
-VERSION="${VERSION_OVERRIDE:-$(project_version)}"
-BUILD_NUMBER="${BUILD_NUMBER_OVERRIDE:-$(project_build_number)}"
 BUNDLE_ID="${BUNDLE_ID:-}"
 APP_ID_OVERRIDE="${ASC_APP_ID:-${APP_ID:-}}"
 RESOLVED_ASC_APP_ID=""
+
+project_setting() {
+  node "$(dirname "${BASH_SOURCE[0]}")/asc-project.mjs" "$PROJECT_FILE" "$@"
+}
 
 is_dry_run() {
   [[ "$DRY_RUN" == "1" || "$DRY_RUN" == "true" ]]
@@ -161,8 +76,8 @@ Environment:
   EXPORT_OPTIONS         Export options for iOS and visionOS local releases.
   TVOS_EXPORT_OPTIONS    Export options for tvOS local releases.
   UPLOAD_EXPORT_OPTIONS  Export options for direct upload releases.
-  VERSION                Optional release version override. Defaults to the Xcode project version.
-  BUILD_NUMBER           Optional build number override. Defaults to the Xcode project build number.
+  VERSION                Optional release version override in major.minor.patch format.
+  BUILD_NUMBER           Optional positive integer build number override.
   ASC_TIMEOUT            asc request timeout. Defaults to 600s.
   DRY_RUN=1              Preview asc mutations where the command supports it.
 EOF
@@ -281,7 +196,7 @@ ensure_app_id() {
   fi
 
   if [[ -z "$BUNDLE_ID" ]]; then
-    BUNDLE_ID="$(project_bundle_identifier)"
+    BUNDLE_ID="$(project_setting PRODUCT_BUNDLE_IDENTIFIER)"
   fi
 
   local apps_json
@@ -563,22 +478,36 @@ xcode_destination_platform() {
   esac
 }
 
-next_patch_version() {
+validate_version_numbers() {
+  local version_pattern='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+  if [[ ! "$1" =~ $version_pattern ]]; then
+    echo "Invalid marketing version: $1. Expected three decimal components." >&2
+    return 1
+  fi
+  if [[ ! "$2" =~ ^0*[1-9][0-9]*$ ]]; then
+    echo "Invalid build number: $2. Expected a positive decimal integer." >&2
+    return 1
+  fi
+}
+
+increment_version() {
   node -e '
-    const value = process.argv[1];
-    const parts = value.split(".");
-    const last = Number(parts[parts.length - 1]);
-    if (!Number.isInteger(last)) {
-      console.error(`Cannot patch-increment version: ${value}`);
-      process.exit(1);
-    }
-    parts[parts.length - 1] = String(last + 1);
+    const parts = process.argv[1].split(".");
+    parts[parts.length - 1] = String(BigInt(parts.at(-1)) + 1n);
     process.stdout.write(parts.join("."));
   ' "$1"
 }
 
 ensure_bump_paths_clean() {
   local paths=("$PROJECT_FILE" "app_store/metadata" "app_store/release")
+  local legacy_project_file="$PROJECT/project.pbxproj"
+  local untracked
+
+  if ! git ls-files --error-unmatch -- "$PROJECT_FILE" >/dev/null 2>&1; then
+    echo "$PROJECT_FILE is not tracked by Git. Commit the project migration before bumping." >&2
+    return 1
+  fi
 
   if ! git diff --quiet -- "${paths[@]}"; then
     echo "Version files have unstaged changes. Commit or stash them before bumping." >&2
@@ -589,47 +518,56 @@ ensure_bump_paths_clean() {
     echo "Version files have staged changes. Commit or unstage them before bumping." >&2
     return 1
   fi
+
+  untracked="$(git ls-files --others --exclude-standard -- app_store/metadata app_store/release)"
+  if [[ -n "$untracked" ]]; then
+    echo "Untracked files in app_store/metadata or app_store/release. Commit or stash them before bumping." >&2
+    printf '%s\n' "$untracked" >&2
+    return 1
+  fi
+
+  if [[ -e "$legacy_project_file" ]] || git ls-files --with-tree=HEAD --error-unmatch -- "$legacy_project_file" >/dev/null 2>&1; then
+    echo "Remove $legacy_project_file and commit the project migration before bumping." >&2
+    return 1
+  fi
 }
 
-set_project_versions() {
-  local version="$1"
-  local build_number="$2"
-
-  perl -0pi -e "s/MARKETING_VERSION = [^;]+;/MARKETING_VERSION = $version;/g; s/CURRENT_PROJECT_VERSION = [^;]+;/CURRENT_PROJECT_VERSION = $build_number;/g" "$PROJECT_FILE"
-}
-
-preflight_version_metadata_dirs_move() {
+preflight_bump_files() {
   local old_version="$1"
   local new_version="$2"
   local platform
   local old_dir
   local new_dir
+  local settings
   local status=0
 
   while IFS= read -r platform; do
     old_dir="$(version_metadata_dir_for "$platform" "$old_version")"
     new_dir="$(version_metadata_dir_for "$platform" "$new_version")"
-
-    if [[ "$old_dir" == "$new_dir" ]]; then
-      continue
-    fi
+    settings="$(release_settings_file "$platform")"
 
     if [[ ! -d "$old_dir" ]]; then
       echo "Missing metadata directory for $platform version $old_version: $old_dir" >&2
       status=1
+    elif ! git ls-files --error-unmatch -- "$old_dir/" >/dev/null 2>&1; then
+      echo "No tracked files in metadata directory: $old_dir" >&2
+      status=1
+    elif [[ "$old_dir" != "$new_dir" ]]; then
+      if [[ -e "$new_dir" || -L "$new_dir" ]]; then
+        echo "Refusing to overwrite existing metadata directory: $new_dir" >&2
+        status=1
+      else
+        git mv --dry-run -- "$old_dir" "$new_dir" >/dev/null || status=1
+      fi
     fi
 
-    if [[ -e "$new_dir" ]]; then
-      echo "Refusing to overwrite existing metadata directory: $new_dir" >&2
+    if [[ -f "$settings" ]] && ! git ls-files --error-unmatch -- "$settings" >/dev/null 2>&1; then
+      echo "$settings is not tracked by Git." >&2
       status=1
     fi
   done < <(platforms_for all)
 
-  if [[ "$status" != "0" ]]; then
-    return "$status"
-  fi
-
-  return 0
+  return "$status"
 }
 
 move_version_metadata_dirs() {
@@ -639,37 +577,15 @@ move_version_metadata_dirs() {
   local old_dir
   local new_dir
 
-  preflight_version_metadata_dirs_move "$old_version" "$new_version" || return
-
   while IFS= read -r platform; do
     old_dir="$(version_metadata_dir_for "$platform" "$old_version")"
     new_dir="$(version_metadata_dir_for "$platform" "$new_version")"
-
-    if [[ "$old_dir" == "$new_dir" ]]; then
-      continue
-    fi
-
-    mkdir -p "$(dirname "$new_dir")"
-    mv "$old_dir" "$new_dir"
+    git mv -- "$old_dir" "$new_dir"
   done < <(platforms_for all)
 }
 
 set_release_settings_version() {
-  local version="$1"
-  node - "$version" <<'NODE'
-const fs = require('fs');
-const path = require('path');
-const version = process.argv[2];
-const root = path.join(process.cwd(), 'app_store', 'release');
-
-for (const platform of fs.readdirSync(root)) {
-  const file = path.join(root, platform, 'settings.json');
-  if (!fs.existsSync(file)) continue;
-  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
-  settings.version = version;
-  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
-}
-NODE
+  release_settings_json set-version "$(release_settings_file "$1")" "$VERSION"
 }
 
 bump_version() {
@@ -678,10 +594,17 @@ bump_version() {
   local new_version
   local new_build_number
 
-  old_version="$(project_version)"
-  old_build_number="$(project_build_number)"
-  new_version="${1:-${VERSION_OVERRIDE:-$(next_patch_version "$old_version")}}"
-  new_build_number="${BUILD_NUMBER_OVERRIDE:-$((old_build_number + 1))}"
+  if (( $# > 1 )); then
+    echo "Usage: scripts/asc-store.sh bump [version]" >&2
+    return 1
+  fi
+
+  old_version="$(project_setting MARKETING_VERSION)"
+  old_build_number="$(project_setting CURRENT_PROJECT_VERSION)"
+  validate_version_numbers "$old_version" "$old_build_number"
+  new_version="${1-${VERSION_OVERRIDE:-$(increment_version "$old_version")}}"
+  new_build_number="${BUILD_NUMBER_OVERRIDE:-$(increment_version "$old_build_number")}"
+  validate_version_numbers "$new_version" "$new_build_number"
 
   if is_dry_run; then
     printf 'Would bump version to %s (%s), update metadata version directories, commit, and push.\n' "$new_version" "$new_build_number"
@@ -689,12 +612,14 @@ bump_version() {
   fi
 
   ensure_bump_paths_clean
-  preflight_version_metadata_dirs_move "$old_version" "$new_version"
-  set_project_versions "$new_version" "$new_build_number"
-  move_version_metadata_dirs "$old_version" "$new_version"
-  set_release_settings_version "$new_version"
+  preflight_bump_files "$old_version" "$new_version"
+  VERSION="$old_version" run_for_platforms all validate_release_settings
+  project_setting set-versions "$new_version" "$new_build_number"
+  if [[ "$old_version" != "$new_version" ]]; then
+    move_version_metadata_dirs "$old_version" "$new_version"
+    VERSION="$new_version" run_for_platforms all set_release_settings_version
+  fi
 
-  git add -A "$PROJECT_FILE" app_store/metadata app_store/release
   git commit -m "bump version to $new_version ($new_build_number)" -- "$PROJECT_FILE" app_store/metadata app_store/release
   git push
 }
@@ -716,23 +641,6 @@ json_field() {
       process.exit(1);
     });
   ' "$@"
-}
-
-json_file_string() {
-  local file="$1"
-  local key="$2"
-
-  node - "$file" "$key" <<'NODE'
-const fs = require('fs');
-const file = process.argv[2];
-const key = process.argv[3];
-const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-const value = data[key];
-if (typeof value !== 'string' || !value.trim()) {
-  process.exit(1);
-}
-process.stdout.write(value.trim());
-NODE
 }
 
 version_field_from_list_json() {
@@ -951,7 +859,15 @@ const fs = require('fs');
 const mode = process.argv[2];
 const file = process.argv[3];
 const extraArgs = process.argv.slice(4);
-const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+let settings;
+try {
+  settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+} catch (error) {
+  fail(`Invalid JSON in ${file}: ${error.message}`);
+}
+if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+  fail(`${file} must be a JSON object`);
+}
 const allowed = new Set([
   'version',
   'appInfoId',
@@ -1026,8 +942,11 @@ function emitString(key, flag) {
   emit(flag);
   emit(trimmed);
 }
-function validateSettings() {
+function validateSettings(expectedVersion) {
   requireString('version');
+  if (settings.version.trim() !== expectedVersion) {
+    fail(`Release settings version mismatch in ${file}: expected ${expectedVersion}, found ${settings.version}`);
+  }
   requireString('copyright');
   requireString('primaryCategory');
   for (const key of optionalStrings) optionalString(key);
@@ -1083,7 +1002,11 @@ function writeUsesIdfa() {
 
 switch (mode) {
 case 'validate':
-  validateSettings();
+  validateSettings(extraArgs[0]);
+  break;
+case 'set-version':
+  settings.version = extraArgs[0];
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
   break;
 case 'version-update':
   emitString('copyright', '--copyright');
@@ -1113,14 +1036,9 @@ default:
 NODE
 }
 
-validate_release_settings_schema() {
-  release_settings_json validate "$1"
-}
-
 validate_release_settings() {
   local platform="$1"
   local file
-  local settings_version
 
   file="$(release_settings_file "$platform")"
   if [[ ! -f "$file" ]]; then
@@ -1128,16 +1046,7 @@ validate_release_settings() {
     return 1
   fi
 
-  validate_release_settings_schema "$file"
-
-  settings_version="$(json_file_string "$file" version)" || {
-    echo "Missing release settings version in $file" >&2
-    return 1
-  }
-  if [[ "$settings_version" != "$VERSION" ]]; then
-    echo "Release settings version mismatch in $file: expected $VERSION, found $settings_version" >&2
-    return 1
-  fi
+  release_settings_json validate "$file" "$VERSION"
 }
 
 release_version_update_args() {
@@ -1780,8 +1689,14 @@ if [[ -z "$command" || "$command" == "-h" || "$command" == "--help" ]]; then
 fi
 
 case "$command" in
-  validate|metadata|screenshots|release|bump)
+  bump)
     require_node
+    ;;
+  validate|metadata|screenshots|release|version)
+    require_node
+    VERSION="${VERSION_OVERRIDE:-$(project_setting MARKETING_VERSION)}"
+    BUILD_NUMBER="${BUILD_NUMBER_OVERRIDE:-$(project_setting CURRENT_PROJECT_VERSION)}"
+    validate_version_numbers "$VERSION" "$BUILD_NUMBER"
     ;;
 esac
 
@@ -1805,7 +1720,7 @@ case "$command" in
     run_for_platforms "$target" release_platform
     ;;
   bump)
-    bump_version "${2:-}"
+    bump_version "${@:2}"
     ;;
   version)
     printf '%s (%s)\n' "$VERSION" "$BUILD_NUMBER"

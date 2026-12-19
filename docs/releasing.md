@@ -2,7 +2,7 @@
 
 ## Requirements and files
 
-Install [asc](https://asccli.sh) **1.9.1 or later** and Node.js, then authenticate asc with App Store Connect. The helper checks the asc version before validation or release operations. No npm packages are required.
+Use Xcode 27 or later for release builds. Install [asc](https://asccli.sh) **1.9.1 or later** and Node.js, then authenticate asc with App Store Connect. The helper checks the asc version before validation or release operations. No npm packages are required.
 
 | Content | Location |
 | --- | --- |
@@ -13,7 +13,9 @@ Install [asc](https://asccli.sh) **1.9.1 or later** and Node.js, then authentica
 | Review details | `app_store/review/<platform>/details.json` |
 | Workflows | `.asc/workflow.json` |
 
-Platforms are `ios`, `macos`, `tvos`, and `visionos`. Release commands resolve the app from the project bundle ID and read `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` from `nft-player.xcodeproj`. Use `ASC_APP_ID`, `VERSION`, or `BUILD_NUMBER` only when an override is intentional.
+Platforms are `ios`, `macos`, `tvos`, and `visionos`. Release commands resolve the app from its bundle ID. All apps and widgets inherit `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` from the project settings in `nft-player.xcodeproj`.
+
+Use `ASC_APP_ID`, `VERSION`, or `BUILD_NUMBER` only when an override is intentional. Use three numeric components for the version, such as `2.1.78`, and a positive integer for the build number, such as `318`.
 
 ## Validation and previews
 
@@ -56,6 +58,8 @@ The helper defaults `ASC_TIMEOUT` to `600s`. Override it explicitly when needed.
 Release settings are applied through asc commands. If the installed asc lacks `versions update --uses-idfa`, `usesIdfa: false` is skipped with a notice; `true` fails with an upgrade instruction. asc 1.9.1 does not expose this flag. The helper does not directly patch App Store Connect to apply it.
 
 ## Version bumps
+
+Commit `project.xcproj` and the removal of `project.pbxproj` together before bumping. Keep the project file, `app_store/metadata`, and `app_store/release` clean. Each platform needs tracked metadata for the current version and a tracked `settings.json`. The helper checks all four platforms and previews each Git move before writing changes.
 
 ```sh
 DRY_RUN=1 scripts/asc-store.sh bump
