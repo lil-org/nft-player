@@ -10,6 +10,69 @@ import XCTest
 @MainActor
 extension MobileCollectionBrowserGridModePresentationTests {
 
+    func testThumbnailOnlyPlannerMatchesDesktopWindowAndSharesCellSources() async throws {
+        let collectionId = "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd27088"
+        let snapshot = PlayerCollectionBrowseSnapshot(
+            collectionId: collectionId,
+            itemCount: CollectionCatalog.tokenCount(specificCollectionId: collectionId),
+            initialTokenIndex: 100
+        )
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: .thumbnailsOnly())
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
+            snapshot: snapshot,
+            tokenIndex: 100,
+            direction: .backward,
+            prefetchStride: 10,
+            columnCount: 2,
+            visibleTokenRange: 94...107
+        )
+        let cellSources = await planner.imageSources(snapshot: snapshot, tokenIndex: 100)
+        let planned = await planner.makeWindow(for: request)
+        let window = try XCTUnwrap(planned)
+        XCTAssertEqual(cellSources?.thumbnailDescriptor, window.currentDescriptor)
+        XCTAssertEqual(window, PlayerCollectionBrowseMediaWindowLayout.makeWindow(
+            centeredAt: request.tokenIndex,
+            itemCount: snapshot.itemCount,
+            direction: request.direction,
+            prefetchStride: request.prefetchStride,
+            columnCount: request.columnCount,
+            visibleTokenRange: request.visibleTokenRange
+        ) {
+            CollectionCatalog.collectionBrowseThumbnailDescriptor(
+                specificCollectionId: collectionId,
+                tokenIndex: $0
+            )
+        })
+        for descriptor in window.descriptors {
+            XCTAssertEqual(planner.imageSourcesCache.cachedImageSources(
+                snapshot: snapshot,
+                tokenIndex: descriptor.tokenIndex
+            )?.thumbnailDescriptor, descriptor)
+        }
+    }
+
+    func testCancelledThumbnailPlanStopsResolvingBeforeLookahead() async {
+        let resolved = OSAllocatedUnfairLock(initialState: [Int]())
+        let cache = CollectionBrowseImageSourcesCache { _, index in
+            resolved.withLock { $0.append(index) }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return nil
+        }
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
+            snapshot: .init(collectionId: "cancelled", itemCount: 200, initialTokenIndex: 100),
+            tokenIndex: 100,
+            direction: .forward,
+            prefetchStride: 10,
+            columnCount: 2,
+            visibleTokenRange: 94...107
+        )
+        let task = Task { await planner.makeWindow(for: request) }
+        let window = await task.value
+        XCTAssertNil(window)
+        XCTAssertEqual(resolved.withLock { $0 }, [100])
+    }
+
     func testThumbnailWindowPlannerCachesSourcesAcrossPlansAndSkipsSatisfiedTokens()
         async throws {
         let resolutionCount = OSAllocatedUnfairLock(initialState: 0)
@@ -21,7 +84,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             itemCount: 200,
             initialTokenIndex: 0
         )
-        let cache = MobileCollectionBrowseImageSourcesCache {
+        let cache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             resolutionCount.withLock { $0 += 1 }
             resolvedTokenIndices.withLock { _ = $0.insert(tokenIndex) }
@@ -56,10 +119,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 largeDescriptor: descriptor
             )
         }
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: cache
-        )
-        let request = MobileCollectionBrowseThumbnailWindowPlanRequest(
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
             tokenIndex: 100,
             direction: .forward,
@@ -68,11 +129,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
             quality: .smallThumbnail,
             requiredTokenRange: 99...101,
             visibleTokenRange: 99...101,
-            isFileOnly: false,
             decodeVariant: .downsampled(maxPixelWidth: 256),
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [101],
-            locallyAvailableLargeTokenIndices: []
+            displayedLargeTokenIndices: [101]
         )
 
         let firstWindow = await planner.makeWindow(for: request)
@@ -114,7 +172,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             itemCount: 40,
             initialTokenIndex: 10
         )
-        let cache = MobileCollectionBrowseImageSourcesCache {
+        let cache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let shouldBlock = resolutionState.withLock { state in
                 _ = state.tokenIndices.insert(tokenIndex)
@@ -152,10 +210,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 largeDescriptor: descriptor
             )
         }
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: cache
-        )
-        let request = MobileCollectionBrowseThumbnailWindowPlanRequest(
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
             tokenIndex: 10,
             direction: .forward,
@@ -164,11 +220,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             quality: .smallThumbnail,
             requiredTokenRange: 5...19,
             visibleTokenRange: 5...19,
-            isFileOnly: false,
-            decodeVariant: .downsampled(maxPixelWidth: 256),
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: []
+            decodeVariant: .downsampled(maxPixelWidth: 256)
         )
 
         XCTAssertNil(cache.cachedImageSources(
@@ -214,7 +266,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let staleResolutionWaitTimedOut = OSAllocatedUnfairLock(
             initialState: false
         )
-        let cache = MobileCollectionBrowseImageSourcesCache {
+        let cache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             if snapshot.collectionId == "stale" {
                 staleResolutionStarted.fulfill()
@@ -256,9 +308,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             snapshot: staleSnapshot,
             tokenIndex: 0
         )
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: cache
-        )
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
         let staleResolution = Task {
             await planner.makeWindow(for: staleRequest)
         }
@@ -299,7 +349,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             itemCount: 200,
             initialTokenIndex: 0
         )
-        let cache = MobileCollectionBrowseImageSourcesCache {
+        let cache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let thumbnail = CollectionCatalogDownloadableMediaDescriptor(
                 collectionId: snapshot.collectionId,
@@ -333,10 +383,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 largeDescriptor: thumbnail
             )
         }
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: cache
-        )
-        let request = MobileCollectionBrowseThumbnailWindowPlanRequest(
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
             tokenIndex: 100,
             direction: .backward,
@@ -345,11 +393,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             quality: .smallestThumbnail,
             requiredTokenRange: 99...101,
             visibleTokenRange: 99...101,
-            isFileOnly: false,
-            decodeVariant: .downsampled(maxPixelWidth: 160),
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: []
+            decodeVariant: .downsampled(maxPixelWidth: 160)
         )
 
         let plannedWindow = await planner.makeWindow(for: request)
@@ -372,21 +416,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
         XCTAssertEqual(window.decodeVariant, request.decodeVariant)
 
-        let fileOnlyRequest = MobileCollectionBrowseThumbnailWindowPlanRequest(
-            snapshot: snapshot,
-            tokenIndex: request.tokenIndex,
-            direction: request.direction,
-            prefetchStride: request.prefetchStride,
-            columnCount: request.columnCount,
-            quality: request.quality,
-            requiredTokenRange: request.requiredTokenRange,
-            visibleTokenRange: request.visibleTokenRange,
-            isFileOnly: true,
-            decodeVariant: request.decodeVariant,
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: []
-        )
+        var fileOnlyRequest = request
+        fileOnlyRequest.isFileOnly = true
         let plannedFileOnlyWindow = await planner.makeWindow(
             for: fileOnlyRequest
         )
@@ -428,10 +459,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
         ))
         let candidates = layout.candidateItemIndices(intersecting: viewport)
         let visibleRange = candidates.lowerBound...(candidates.upperBound - 1)
-        let cache = MobileCollectionBrowseImageSourcesCache()
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: cache
-        )
+        let cache = CollectionBrowseImageSourcesCache()
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
 
         let window = await planner.makeWindow(for: .init(
             snapshot: snapshot,
@@ -443,10 +472,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             requiredTokenRange: visibleRange,
             visibleTokenRange: visibleRange,
             isFileOnly: true,
-            decodeVariant: .downsampled(maxPixelWidth: 160),
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: []
+            decodeVariant: .downsampled(maxPixelWidth: 160)
         ))
 
         XCTAssertGreaterThan(visibleRange.count, 512)
@@ -487,7 +513,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             itemCount: 4,
             initialTokenIndex: 0
         )
-        let cache = MobileCollectionBrowseImageSourcesCache(
+        let cache = CollectionBrowseImageSourcesCache(
             maximumCachedImageSourceCount: 2
         ) { snapshot, tokenIndex in
             let key = "\(snapshot.collectionId):\(tokenIndex)"
@@ -508,9 +534,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 largeDescriptor: descriptor
             )
         }
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: cache
-        )
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
 
         for tokenIndex in [0, 1, 0, 2, 0, 1, 3, 3] {
             _ = await planner.makeWindow(
@@ -556,22 +580,18 @@ extension MobileCollectionBrowserGridModePresentationTests {
     private func isolatedPlannerRequest(
         snapshot: PlayerCollectionBrowseSnapshot,
         tokenIndex: Int
-    ) -> MobileCollectionBrowseThumbnailWindowPlanRequest {
-        MobileCollectionBrowseThumbnailWindowPlanRequest(
+    ) -> CollectionBrowseThumbnailWindowPlanRequest {
+        CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
             tokenIndex: tokenIndex,
             direction: .forward,
             prefetchStride: 1,
             columnCount: 1,
-            quality: .thumbnail,
             requiredTokenRange: tokenIndex...tokenIndex,
             visibleTokenRange: tokenIndex...tokenIndex,
-            isFileOnly: false,
             decodeVariant: .full,
-            displayedHigherQualityThumbnailTokenIndices: [],
             displayedLargeTokenIndices: Set(0..<snapshot.itemCount)
-                .subtracting([tokenIndex]),
-            locallyAvailableLargeTokenIndices: []
+                .subtracting([tokenIndex])
         )
     }
 
@@ -598,7 +618,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
         let resolutionCounts = OSAllocatedUnfairLock(initialState: [Int: Int]())
-        let imageSourcesCache = MobileCollectionBrowseImageSourcesCache {
+        let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             resolutionCounts.withLock { $0[tokenIndex, default: 0] += 1 }
             let descriptor = CollectionCatalogDownloadableMediaDescriptor(
@@ -625,7 +645,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
-            makeCollectionBrowseImageSourcesCache: { imageSourcesCache },
+            makeThumbnailPlanner: {
+                CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: imageSourcesCache)
+            },
             installDownloadableMediaWindow: { _, _ in }
         ))
         let session = registry.startSession(
@@ -687,7 +709,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 300)
         let replacementCollectionID = "wide-descriptor-preparation"
-        let imageSourcesCache = MobileCollectionBrowseImageSourcesCache {
+        let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let descriptor = CollectionCatalogDownloadableMediaDescriptor(
                 collectionId: snapshot.collectionId,
@@ -719,7 +741,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
-            makeCollectionBrowseImageSourcesCache: { imageSourcesCache },
+            makeThumbnailPlanner: {
+                CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: imageSourcesCache)
+            },
             installDownloadableMediaWindow: { _, _ in }
         ))
         let session = registry.startSession(config: MobilePlayerConfig(
@@ -847,7 +871,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testUnavailableDescriptorsAllowNavigationRestartAndGridChanges()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let imageSourcesCache = MobileCollectionBrowseImageSourcesCache {
+        let imageSourcesCache = CollectionBrowseImageSourcesCache {
             _, _ in nil
         }
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
@@ -856,8 +880,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
-            makeCollectionBrowseImageSourcesCache: {
-                imageSourcesCache
+            makeThumbnailPlanner: {
+                CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: imageSourcesCache)
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
@@ -1028,7 +1052,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             let resolutionWaitTimedOut = OSAllocatedUnfairLock(
                 initialState: false
             )
-            let imageSourcesCache = MobileCollectionBrowseImageSourcesCache {
+            let imageSourcesCache = CollectionBrowseImageSourcesCache {
                 snapshot, tokenIndex in
                 let shouldBlock = didBlockResolution.withLock { didBlock in
                     guard tokenIndex == targetTokenIndex, !didBlock else {
@@ -1072,8 +1096,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
-                makeCollectionBrowseImageSourcesCache: {
-                    imageSourcesCache
+                makeThumbnailPlanner: {
+                    CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: imageSourcesCache)
                 },
                 installDownloadableMediaWindow: { _, _ in }
             ))
@@ -1489,12 +1513,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
             ),
             initialTokenIndex: 0
         )
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
-            imageSourcesCache: MobileCollectionBrowseImageSourcesCache()
-        )
+        let planner = CollectionBrowseThumbnailWindowPlanner()
 
         for tokenIndex in [0, 1501, 14996] {
-            let request = MobileCollectionBrowseThumbnailWindowPlanRequest(
+            let request = CollectionBrowseThumbnailWindowPlanRequest(
                 snapshot: snapshot,
                 tokenIndex: tokenIndex,
                 direction: .forward,
@@ -1503,11 +1525,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 quality: .large,
                 requiredTokenRange: tokenIndex...tokenIndex,
                 visibleTokenRange: tokenIndex...tokenIndex,
-                isFileOnly: false,
-                decodeVariant: .downsampled(maxPixelWidth: 1024),
-                displayedHigherQualityThumbnailTokenIndices: [],
-                displayedLargeTokenIndices: [],
-                locallyAvailableLargeTokenIndices: []
+                decodeVariant: .downsampled(maxPixelWidth: 1024)
             )
             let plannedWindow = await planner.makeWindow(for: request)
             let window = try XCTUnwrap(plannedWindow)
@@ -1720,74 +1738,34 @@ extension MobileCollectionBrowserGridModePresentationTests {
             largeDescriptor: thumbnail
         )
 
-        XCTAssertEqual(
-            MobileCollectionBrowseMediaResolver.collectionBrowseCompactCoverage(
-                imageSources: distinctSources,
-                centeredAt: 50,
-                direction: .forward,
-                itemCount: 200,
-                columnCount: 5,
-                prefetchStride: 25,
-                quality: .smallThumbnail,
-                requiredTokenRange: 20...109
-            ),
-            PlayerCollectionBrowseMediaWindowPolicy.CompactCoverage(
-                decodedRange: 20...109,
-                fileRange: 0...199
-            )
+        let snapshot = PlayerCollectionBrowseSnapshot(
+            collectionId: thumbnail.collectionId,
+            itemCount: 200,
+            initialTokenIndex: 50
         )
-        XCTAssertEqual(
-            MobileCollectionBrowseMediaResolver.collectionBrowseCompactCoverage(
-                imageSources: distinctSources,
-                centeredAt: 50,
+        for (columns, quality, range) in [
+            (5, CollectionBrowseImageQuality.smallThumbnail, 20...109),
+            (9, .smallestThumbnail, 18...107)
+        ] {
+            var request = CollectionBrowseThumbnailWindowPlanRequest(
+                snapshot: snapshot,
+                tokenIndex: 50,
                 direction: .forward,
-                itemCount: 200,
-                columnCount: 9,
-                prefetchStride: 45,
-                quality: .smallestThumbnail,
-                requiredTokenRange: 18...107
-            ),
-            PlayerCollectionBrowseMediaWindowPolicy.CompactCoverage(
-                decodedRange: 18...107,
-                fileRange: 0...199
+                prefetchStride: columns * 5,
+                columnCount: columns,
+                quality: quality,
+                requiredTokenRange: range,
+                visibleTokenRange: range
             )
-        )
-        XCTAssertNil(
-            MobileCollectionBrowseMediaResolver.collectionBrowseCompactCoverage(
-                imageSources: fallbackSources,
-                centeredAt: 50,
-                direction: .forward,
-                itemCount: 200,
-                columnCount: 5,
-                prefetchStride: 25,
-                quality: .smallThumbnail,
-                requiredTokenRange: 20...109
+            XCTAssertEqual(
+                request.compactCoverage(imageSources: distinctSources),
+                .init(decodedRange: range, fileRange: 0...199)
             )
-        )
-        XCTAssertNil(
-            MobileCollectionBrowseMediaResolver.collectionBrowseCompactCoverage(
-                imageSources: fallbackSources,
-                centeredAt: 50,
-                direction: .forward,
-                itemCount: 200,
-                columnCount: 9,
-                prefetchStride: 45,
-                quality: .smallestThumbnail,
-                requiredTokenRange: 18...107
-            )
-        )
-        XCTAssertNil(
-            MobileCollectionBrowseMediaResolver.collectionBrowseCompactCoverage(
-                imageSources: distinctSources,
-                centeredAt: 50,
-                direction: .forward,
-                itemCount: 200,
-                columnCount: 5,
-                prefetchStride: 25,
-                quality: .thumbnail,
-                requiredTokenRange: 20...109
-            )
-        )
+            XCTAssertNil(request.compactCoverage(imageSources: fallbackSources))
+
+            request.quality = .thumbnail
+            XCTAssertNil(request.compactCoverage(imageSources: distinctSources))
+        }
     }
 
     func testCompactWindowUsesNearestFirstOrdering() throws {

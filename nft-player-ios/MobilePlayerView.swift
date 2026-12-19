@@ -42,6 +42,7 @@ struct MobilePlayerBrowserItemSnapshot {
     let hasLoadedImage: Bool
     let frameInWindow: CGRect
     let snapshotView: UIView
+    var imageDecodeVariant: DownloadableMediaImageDecodeVariant = .full
 }
 
 struct MobilePlayerBrowserTransitionSelection {

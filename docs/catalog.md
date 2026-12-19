@@ -79,6 +79,12 @@ Collection grids load visible covers first and prefetch nearby rows from the pla
 
 During playback the player adjusts lookahead using recent transfer speed, connection cost and paging speed. It uses the smallest budget until it confirms an unrestricted connection. Changes in connectivity or network cost update the active playback window even if the user stays on the same page. Each playback window can prefetch one to three additional videos. Reaching the video limit still allows nearby images to load in both directions. On tvOS and visionOS the player protects nearby files from its own eviction even when the download budget is smaller. The system can still purge cached files.
 
+When the current artwork needs a download, the player gives it the next available slot and lowers the priority of useful prefetches. If all four slots are busy, it can interrupt one low-priority transfer to make room. Requests with active consumers and files held by a player are protected.
+
+On iOS, nearby static images use previews targeting 1,572,864 pixels and up to 2,560 pixels on the long edge. The player and external display share one loading path. They show the widest decoded image available while requesting the original. If a preview is already visible, the standard thumbnail is read only from the local cache. Otherwise the player can download it. Sharper images replace the preview without resetting zoom.
+
+Grids with three or more columns on iOS request images sized to the cell in display pixels, rounded up to a 32-pixel bucket. When a cell widens and the original file is no longer cached, a sharper thumbnail can replace the smaller image. The iOS and macOS browsers plan thumbnail requests off the main actor and cache up to 512 recent entries per browser, plus any visible entries still needed.
+
 When connectivity returns, the player retries transport failures for media it still needs, including requests that fail after the connection changes. The current artwork can replace its thumbnail or web fallback with the recovered image. Navigating away cancels that replacement.
 
 ## Widgets

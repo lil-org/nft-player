@@ -243,12 +243,7 @@ extension PersistentJavaScriptLibraryTests {
         fixture.renderer.displayLoadedImage(image, key: "existing-image")
         fixture.renderer.renderWebContent(html)
         try await waitUntil { fixture.showsRetry }
-        fixture.renderer.renderImage(
-            key: "loading-image",
-            hideImageUntilLoaded: false,
-            load: { _ in nil },
-            fallbackToWebContent: { XCTFail("Image loading should remain pending") }
-        )
+        fixture.renderer.displayLoadedImage(nil, key: "loading-image")
         XCTAssertFalse(fixture.showsRetry)
 
         fixture.renderer.renderWebContent(html)

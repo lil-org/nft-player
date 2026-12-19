@@ -6,6 +6,291 @@ nonisolated final class PlayerPageMediaCoordinatorTests: XCTestCase {}
 
 @MainActor
 extension PlayerPageMediaCoordinatorTests {
+#if DEBUG
+    private func testImage(width: Int) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: width), format: format).image { _ in }
+    }
+
+    private func postDecode(_ descriptor: DownloadableMediaDescriptor, to center: NotificationCenter) {
+        center.post(
+            name: .downloadableMediaCacheDecodedImageDidBecomeAvailable,
+            object: DownloadableMediaCacheDecodedImageAvailability(
+                collectionId: descriptor.collectionId, tokenIndex: descriptor.tokenIndex
+            )
+        )
+    }
+
+    func testGridPreviewUpgradesThroughLatePreviewAndStopsObservingAfterOriginal() async {
+        let fixture = PageMediaFixture()
+        let cache = DownloadableMediaCache.shared
+        let gate = PageMediaGate()
+        let original = testImage(width: 640)
+        let preview = testImage(width: 320)
+        let done = expectation(description: "Original displayed")
+        let coordinator = fixture.makeCoordinator()
+        var loads = 0
+        fixture.isZooming = true
+        fixture.cachedThumbnail = testImage(width: 100)
+        fixture.imageLoader = { [item = fixture.descriptor] descriptor, policy in
+            loads += 1
+            XCTAssertEqual(descriptor, item)
+            XCTAssertEqual(policy, .foreground)
+            await gate.wait()
+            return original
+        }
+        fixture.onMetrics = { metrics, _ in
+            if metrics == .staticImage(original.size) { done.fulfill() }
+        }
+        coordinator.render(.image(fixture.descriptor, fallbackHTML: "", cached: .init(
+            image: testImage(width: 140), variant: .downsampled(maxPixelWidth: 140)
+        )))
+        cache.installDecodedImageForTesting(preview, for: fixture.descriptor, variant: .playbackPreview)
+        defer { cache.removeDecodedImageForTesting(for: fixture.descriptor, variant: .playbackPreview) }
+        postDecode(fixture.adjacent, to: fixture.notificationCenter)
+        XCTAssertEqual(fixture.renderer.displayedImages.count, 1)
+        postDecode(fixture.descriptor, to: fixture.notificationCenter)
+        XCTAssertTrue(fixture.renderer.displayedImages.last === preview)
+        await gate.release()
+        await fulfillment(of: [done], timeout: 1)
+        cache.installDecodedImageForTesting(testImage(width: 800), for: fixture.descriptor, variant: .playbackPreview)
+        postDecode(fixture.descriptor, to: fixture.notificationCenter)
+        XCTAssertTrue(fixture.renderer.displayedImages.last === original)
+        XCTAssertEqual(fixture.metrics.map(\.policy), [.reset, .preserveActiveZoom, .preserveActiveZoom])
+        XCTAssertFalse(fixture.renderer.animated)
+        XCTAssertEqual(loads, 1)
+    }
+
+    func testOriginalArrivingBeforeAnyPreviewPreservesActiveZoom() async {
+        let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let original = testImage(width: 640)
+        let loaded = expectation(description: "Original displayed")
+        fixture.imageLoader = { [item = fixture.descriptor] descriptor, _ in
+            descriptor == item ? original : nil
+        }
+        fixture.onMetrics = { _, _ in loaded.fulfill() }
+
+        coordinator.render(.image(fixture.descriptor, fallbackHTML: ""))
+        fixture.isZooming = true
+        await fulfillment(of: [loaded], timeout: 1)
+
+        XCTAssertTrue(fixture.renderer.displayedImages.last === original)
+        XCTAssertEqual(fixture.metrics.map(\.policy), [.preserveActiveZoom])
+        XCTAssertFalse(fixture.renderer.animated)
+    }
+
+    func testLateGridPreviewDoesNotCancelSharperThumbnailAfterOriginalFails() async {
+        let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let gate = PageMediaGate()
+        let failed = expectation(description: "Original missing")
+        let ready = expectation(description: "Thumbnail displayed")
+        let thumbnail = testImage(width: 640)
+        fixture.imageLoader = { [item = fixture.descriptor] descriptor, _ in
+            if descriptor == item {
+                failed.fulfill()
+                return nil
+            }
+            await gate.wait()
+            XCTAssertFalse(Task.isCancelled)
+            return thumbnail
+        }
+        fixture.onMetrics = { metrics, _ in
+            if metrics == .staticImage(thumbnail.size) { ready.fulfill() }
+        }
+        coordinator.render(.image(fixture.descriptor, fallbackHTML: "fallback"))
+        fixture.isZooming = true
+        let cache = DownloadableMediaCache.shared
+        cache.installDecodedImageForTesting(testImage(width: 140), for: fixture.descriptor, variant: .playbackPreview)
+        defer { cache.removeDecodedImageForTesting(for: fixture.descriptor, variant: .playbackPreview) }
+        postDecode(fixture.descriptor, to: fixture.notificationCenter)
+        XCTAssertEqual(fixture.metrics.first?.policy, .preserveActiveZoom)
+        await fulfillment(of: [failed], timeout: 1)
+        XCTAssertEqual(fixture.renderer.displayedImages.last?.size.width, 140)
+        await gate.release()
+        await fulfillment(of: [ready], timeout: 1)
+        XCTAssertTrue(fixture.renderer.displayedImages.last === thumbnail)
+        XCTAssertTrue(fixture.renderer.webContents.isEmpty)
+    }
+
+    private func storeThumbnail(_ image: UIImage, for descriptor: DownloadableMediaDescriptor) throws {
+        let cache = DownloadableMediaCache.shared
+        let file = cache.cachedFileURLForTesting(for: descriptor)
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            await cache.applyRemovedMediaURLsForTesting([file])
+            await cache.removeMemoryCachedImageForTesting(for: descriptor)
+        }
+        try XCTUnwrap(image.pngData()).write(to: file)
+    }
+
+    private func makeThumbnailDescriptor() -> DownloadableMediaDescriptor {
+        DownloadableMediaDescriptor(
+            collectionId: UUID().uuidString, tokenId: "0", tokenIndex: 0,
+            media: .staticImage(url: URL(string: "https://cdn.lil.org/player/test/thumbs/0.webp")!, fileExtension: "webp"),
+            purpose: .collectionBrowserThumbnail
+        )
+    }
+
+    func testNativeCardShowsGridPreviewThenUpgradesFromDiskWithoutNetwork() async throws {
+        let card = try XCTUnwrap(CollectionCatalog.nativeMetalCardStaticMediaDescriptor(
+            renderKind: .cardNft2, tokenIndex: 0
+        ))
+        let thumbnail = makeThumbnailDescriptor()
+        let cache = DownloadableMediaCache.shared
+        let grid = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 256)
+        cache.installDecodedImageForTesting(testImage(width: 256), for: thumbnail, variant: grid)
+        defer { cache.removeDecodedImageForTesting(for: thumbnail, variant: grid) }
+        try storeThumbnail(testImage(width: 420), for: thumbnail)
+
+        let view = UIView()
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: cache)
+        dependencies.thumbnailDescriptor = { _ in thumbnail }
+        dependencies.image = { descriptor, policy in
+            XCTAssertEqual(policy, .localOnly)
+            return await cache.image(for: descriptor, policy: policy)
+        }
+        let coordinator = PlayerPageMediaCoordinator(
+            renderer: FullscreenTokenMediaRenderer(containerView: view), dependencies: dependencies,
+            onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+        )
+        coordinator.render(.nativeCard(tokenId: "unavailable", kind: .cardNft2, descriptor: card))
+        let overlay = try XCTUnwrap(view.subviews.flatMap(\.subviews).compactMap {
+            $0 as? NativeMetalCardCornerMaskedImageView
+        }.first)
+        XCTAssertEqual(overlay.image?.cgImage?.width, 256)
+        let deadline = Date().addingTimeInterval(2)
+        while overlay.image?.cgImage?.width == 256, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(overlay.image?.cgImage?.width, 420)
+    }
+
+    func testAnimatedMediaShowsCachedGridImageThenFullThumbnail() async throws {
+        let fixture = PageMediaFixture()
+        let thumbnail = makeThumbnailDescriptor()
+        let cache = DownloadableMediaCache.shared
+        let grid = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 320)
+        cache.installDecodedImageForTesting(testImage(width: 320), for: thumbnail, variant: grid)
+        defer { cache.removeDecodedImageForTesting(for: thumbnail, variant: grid) }
+        try storeThumbnail(testImage(width: 640), for: thumbnail)
+        let loaded = expectation(description: "Full thumbnail displayed")
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: cache)
+        dependencies.thumbnailDescriptor = { _ in thumbnail }
+        let coordinator = PlayerPageMediaCoordinator(
+            renderer: fixture.renderer, dependencies: dependencies,
+            onContentMetrics: { metrics, policy in
+                if case .staticImage(let size) = metrics, size.width == 640 {
+                    XCTAssertEqual(policy, .preserveActiveZoom)
+                    loaded.fulfill()
+                }
+            },
+            hasActiveZoomTransform: { false }
+        )
+        coordinator.render(fixture.request())
+        XCTAssertEqual(fixture.renderer.displayedImages.last?.cgImage?.width, 320)
+        XCTAssertEqual(fixture.renderer.clearCount, 0)
+        await fulfillment(of: [loaded], timeout: 2)
+        XCTAssertEqual(fixture.renderer.displayedImages.last?.cgImage?.width, 640)
+    }
+
+    func testSharpestCachedImageSurvivesOriginalLoadFailure() async throws {
+        try await checkOfflineUpgrade(onDisk: false)
+    }
+
+    func testSmallGridPreviewUpgradesFromDiskWhenOriginalFailsOffline() async throws {
+        try await checkOfflineUpgrade(onDisk: true)
+    }
+
+    private func checkOfflineUpgrade(onDisk: Bool) async throws {
+        let id = UUID().uuidString
+        func descriptor(_ path: String, purpose: CollectionCatalogDownloadableMediaPurpose) -> DownloadableMediaDescriptor {
+            DownloadableMediaDescriptor(
+                collectionId: id, tokenId: "0", tokenIndex: 0,
+                media: .staticImage(url: URL(string: "https://cdn.lil.org/player/test/\(path)")!, fileExtension: "webp"),
+                purpose: purpose
+            )
+        }
+        let original = descriptor("0.webp", purpose: .primary)
+        let thumbnail = descriptor("thumbs/0.webp", purpose: .collectionBrowserThumbnail)
+        let sources = CollectionCatalog.collectionBrowseImageSources(for: thumbnail)
+        let grid = try XCTUnwrap(sources.smallestThumbnailDescriptor)
+        let cache = DownloadableMediaCache.shared
+        let sharp = testImage(width: 640)
+        cache.installDecodedImageForTesting(testImage(width: 140), for: grid)
+        defer {
+            for item in [grid, thumbnail, sources.largeDescriptor] { cache.removeDecodedImageForTesting(for: item) }
+        }
+        if onDisk {
+            try storeThumbnail(sharp, for: thumbnail)
+        } else {
+            cache.installDecodedImageForTesting(sharp, for: thumbnail)
+        }
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: cache)
+        dependencies.thumbnailDescriptor = { _ in thumbnail }
+        let failed = expectation(description: "Original unavailable")
+        let upgraded = expectation(description: "Sharper preview displayed")
+        dependencies.image = { item, policy in
+            if item == thumbnail {
+                XCTAssertEqual(policy, .localOnly)
+                return await cache.image(for: item, policy: policy)
+            }
+            XCTAssertEqual(item, original)
+            XCTAssertEqual(policy, .foreground)
+            failed.fulfill()
+            return nil
+        }
+        let view = UIView()
+        let coordinator = PlayerPageMediaCoordinator(
+            renderer: FullscreenTokenMediaRenderer(containerView: view), dependencies: dependencies,
+            onContentMetrics: { _, policy in if policy == .preserveActiveZoom { upgraded.fulfill() } },
+            hasActiveZoomTransform: { true }
+        )
+        coordinator.render(.image(original, fallbackHTML: "fallback"))
+        let imageView = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertEqual(imageView.image?.cgImage?.width, onDisk ? 140 : 640)
+        if !onDisk {
+            cache.installDecodedImageForTesting(testImage(width: 800), for: sources.largeDescriptor)
+            postDecode(original, to: cache.notificationCenter)
+        }
+        await fulfillment(of: [failed, upgraded], timeout: 2)
+        XCTAssertEqual(imageView.image?.cgImage?.width, onDisk ? 640 : 800)
+        XCTAssertFalse(imageView.isHidden)
+    }
+
+    func testNavigationCancelsBothRequestsAndRejectsStaleImages() async {
+        let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let original = PageMediaGate()
+        let thumbnail = PageMediaGate()
+        let started = expectation(description: "Both requests pending")
+        let cancelled = expectation(description: "Both requests cancelled")
+        started.expectedFulfillmentCount = 2
+        cancelled.expectedFulfillmentCount = 2
+        fixture.imageLoader = { [item = fixture.descriptor, image = fixture.thumbnailImage] descriptor, _ in
+            started.fulfill()
+            await (descriptor == item ? original : thumbnail).wait()
+            XCTAssertTrue(Task.isCancelled)
+            cancelled.fulfill()
+            return image
+        }
+        coordinator.render(.image(fixture.descriptor, fallbackHTML: "fallback"))
+        await fulfillment(of: [started], timeout: 1)
+        coordinator.render(.image(fixture.descriptor, fallbackHTML: "", cached: .init(
+            image: testImage(width: 640), variant: .full
+        )))
+        await original.release()
+        await thumbnail.release()
+        await fulfillment(of: [cancelled], timeout: 1)
+        XCTAssertEqual(fixture.renderer.displayedImages.map(\.size.width), [640])
+        XCTAssertTrue(fixture.renderer.webContents.isEmpty)
+    }
+#endif
+
     func testClearRejectsOldReadinessAndRemovesCacheObservation() async throws {
         let fixture = PageMediaFixture()
         let coordinator = fixture.makeCoordinator()
@@ -197,26 +482,6 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.localContents.count, 1)
     }
 
-    func testImageReplacementPreservesZoomAndOldCallbacksAreIgnored() throws {
-        let fixture = PageMediaFixture()
-        let coordinator = fixture.makeCoordinator()
-        coordinator.render(.image(fixture.descriptor, fallbackHTML: "fallback"))
-        let image = try XCTUnwrap(fixture.renderer.imagePresentation)
-        image.onProvisional?(fixture.thumbnailImage)
-        XCTAssertEqual(fixture.metrics.last?.policy, .reset)
-        fixture.isZooming = true
-        XCTAssertFalse(image.shouldAnimate())
-        image.onLoaded?(fixture.thumbnailImage)
-        XCTAssertEqual(fixture.metrics.last?.policy, .preserveActiveZoom)
-
-        coordinator.clear()
-        let metricsAfterClear = fixture.metrics.count
-        image.onLoaded?(fixture.thumbnailImage)
-        image.fallback()
-        XCTAssertEqual(fixture.metrics.count, metricsAfterClear)
-        XCTAssertTrue(fixture.renderer.webContents.isEmpty)
-    }
-
     func testVideoMetricsDeferWhileZoomingAndCanBeReappliedFromCache() async {
         let fixture = PageMediaFixture()
         fixture.isZooming = true
@@ -327,7 +592,9 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.metrics.last?.value, .nativeCard)
         XCTAssertEqual(fixture.renderer.nativeTokenIDs, ["42"])
 
-        coordinator.displayCachedImage(fixture.thumbnailImage, descriptor: fixture.descriptor)
+        coordinator.render(.image(
+            fixture.descriptor, fallbackHTML: "", cached: .init(image: fixture.thumbnailImage, variant: .full)
+        ))
         XCTAssertEqual(fixture.metrics.last?.value, .staticImage(fixture.thumbnailImage.size))
         XCTAssertEqual(fixture.metrics.last?.policy, .reset)
     }
@@ -373,7 +640,7 @@ private final class PageMediaFixture {
     var videoSize: CGSize?
     var document: DownloadableTokenHTMLDocument?
     var metrics = [Metrics]()
-    var imageLoader: ((DownloadableMediaDescriptor, DownloadableMediaRequestPriority) async -> UIImage?)?
+    var imageLoader: ((DownloadableMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?)?
     var versionLoader: ((URL, DownloadableMediaDescriptor) async -> Coordinator.LocalMediaFileVersion)?
     var onVersionRead: (() -> Void)?
     var onMetrics: ((Coordinator.ContentMetrics, Coordinator.ReplacementPolicy) -> Void)?
@@ -462,13 +729,6 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
         let failure: (() async -> Void)?
     }
 
-    struct ImagePresentation {
-        let onProvisional: ((UIImage) -> Void)?
-        let onLoaded: ((UIImage) -> Void)?
-        let shouldAnimate: () -> Bool
-        let fallback: () -> Void
-    }
-
     var localContents = [LocalContent]()
     var displayedImages = [UIImage]()
     var provisionalImages = [UIImage]()
@@ -477,38 +737,19 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
     var nativeTokenIDs = [String]()
     var clearCount = 0
     var invalidations = 0
-    var imagePresentation: ImagePresentation?
+    var animated = false
     var onLocalContent: (() -> Void)?
     var onProvisionalImage: (() -> Void)?
 
     func clearContent() { clearCount += 1 }
     func invalidateLocalWebContentLoad() { invalidations += 1 }
-    func displayLoadedImage(_ image: UIImage, key: DownloadableMediaDescriptor) {
-        displayedImages.append(image)
+    func displayLoadedImage(_ image: UIImage?, key: DownloadableMediaDescriptor, animated: Bool) {
+        self.animated = animated
+        if let image { displayedImages.append(image) }
     }
     func displayProvisionalImageOverLoadingWebContent(_ image: UIImage) {
         provisionalImages.append(image)
         onProvisionalImage?()
-    }
-    func renderImage(
-        key: DownloadableMediaDescriptor,
-        hideImageUntilLoaded: Bool,
-        provisionalImage: UIImage?,
-        loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)?,
-        onBegin: (() -> Void)?,
-        load: (@escaping (UIImage?) -> Void) -> (() -> Void)?,
-        fallbackToWebContent: @escaping () -> Void,
-        shouldAnimateLoadedImageReplacement: @escaping () -> Bool,
-        onDisplayedProvisionalImage: ((UIImage) -> Void)?,
-        onLoadedImage: ((UIImage) -> Void)?,
-        onSuccess: (() -> Void)?
-    ) {
-        imagePresentation = ImagePresentation(
-            onProvisional: onDisplayedProvisionalImage,
-            onLoaded: onLoadedImage,
-            shouldAnimate: shouldAnimateLoadedImageReplacement,
-            fallback: fallbackToWebContent
-        )
     }
     func renderWebContent(_ html: String, hidesEmptyWebContent: Bool, onBegin: (() -> Void)?) {
         webContents.append(html)

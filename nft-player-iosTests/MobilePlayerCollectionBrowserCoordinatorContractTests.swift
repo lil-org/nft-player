@@ -1184,6 +1184,47 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
 #if DEBUG
+    func testWidenedCellRetriesUndersizedThumbnailOnMatchingFileAvailability() async {
+        let id = UUID().uuidString
+        let (cell, thumbnail) = makeDecodedAvailabilityCell(collectionID: id, tokenIndex: 4)
+        let large = DownloadableMediaDescriptor(
+            collectionId: id, tokenId: "4", tokenIndex: 4,
+            media: .staticImage(url: URL(fileURLWithPath: "/large.webp"), fileExtension: "webp"),
+            purpose: .collectionBrowserMid
+        )
+        let sources = CollectionBrowseImageSources(thumbnailDescriptor: thumbnail, largeDescriptor: large)
+        let cache = DownloadableMediaCache.shared
+        defer { cache.removeDecodedImageForTesting(for: thumbnail) }
+        let variant = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 320)
+        cell.configureGridImage(sources, variant: variant)
+        cell.setImage(
+            gridImage(width: 320), descriptor: thumbnail, quality: .thumbnail,
+            tokenIndex: 4, imageDecodeVariant: variant, animated: false
+        )
+        cell.configureGridImage(sources, variant: .downsampled(maxPixelWidth: 640))
+        cell.cancelImageLoad()
+        cache.installDecodedImageForTesting(gridImage(width: 640), for: thumbnail)
+
+        let pipeline = MobilePlayerCollectionBrowserImagePipeline()
+        pipeline.configure(contentAccess: makeImageContentAccess(
+            cell: { _ in cell },
+            visibleCells: { [cell] },
+            viewportRenderCells: { _ in [cell] },
+            collectionID: { id },
+            requiredImageQuality: { .thumbnail }
+        ))
+        pipeline.setActive(true)
+        defer { pipeline.invalidate() }
+        let fileURL = cache.cachedFileURLForTesting(for: thumbnail)
+        let otherVariant = fileURL.deletingLastPathComponent().appendingPathComponent("000004-other.webp")
+        await deliverFileAvailability(.becameAvailable, scope: .all, to: pipeline)
+        await deliverFileAvailability(.becameAvailable, scope: .file(otherVariant), to: pipeline)
+        XCTAssertEqual(cell.displayedImageSize.width, 320)
+        await deliverFileAvailability(.becameAvailable, scope: .file(fileURL), to: pipeline)
+        XCTAssertEqual(cell.descriptor, thumbnail)
+        XCTAssertEqual(cell.displayedImageSize.width, 640)
+    }
+
     private func makeDecodedAvailabilityCell(
         collectionID: String,
         tokenIndex: Int

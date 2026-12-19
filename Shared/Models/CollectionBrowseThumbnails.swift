@@ -132,6 +132,12 @@ nonisolated extension CollectionCatalog {
         ) else {
             return nil
         }
+        return collectionBrowseImageSources(for: thumbnailDescriptor)
+    }
+
+    static func collectionBrowseImageSources(
+        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
+    ) -> CollectionBrowseImageSources {
         let smallThumbnailDescriptor = sizedThumbnailDescriptor(
             for: thumbnailDescriptor,
             width: .width260
@@ -144,13 +150,13 @@ nonisolated extension CollectionCatalog {
         let largeDescriptor: CollectionCatalogDownloadableMediaDescriptor
 #if os(iOS) || os(macOS)
         if let renderKind = NativeMetalCardRenderKind(
-            collectionId: specificCollectionId
+            collectionId: thumbnailDescriptor.collectionId
         ) {
             switch renderKind {
             case .cardNft2, .ponchoDrifella:
                 largeDescriptor = nativeMetalCardStaticMediaDescriptor(
                     renderKind: renderKind,
-                    tokenIndex: tokenIndex
+                    tokenIndex: thumbnailDescriptor.tokenIndex
                 ) ?? thumbnailDescriptor
             }
         } else {

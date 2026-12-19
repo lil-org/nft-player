@@ -1,0 +1,263 @@
+#if os(iOS) || os(macOS)
+import os
+
+nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
+    let snapshot: PlayerCollectionBrowseSnapshot
+    let tokenIndex: Int
+    let direction: PlayerMediaPrefetchDirection
+    let prefetchStride: Int
+    let columnCount: Int
+    var quality: CollectionBrowseImageQuality = .thumbnail
+    var requiredTokenRange: ClosedRange<Int>?
+    let visibleTokenRange: ClosedRange<Int>?
+    var isFileOnly = false
+    var decodeVariant: DownloadableMediaImageDecodeVariant = .full
+    var displayedHigherQualityThumbnailTokenIndices: Set<Int> = []
+    var displayedLargeTokenIndices: Set<Int> = []
+    var locallyAvailableLargeTokenIndices: Set<Int> = []
+
+    func compactCoverage(
+        imageSources: CollectionBrowseImageSources?
+    ) -> PlayerCollectionBrowseMediaWindowPolicy.CompactCoverage? {
+        guard quality.isDenseGridThumbnail,
+              let requiredTokenRange,
+              let imageSources,
+              let descriptor = imageSources.descriptor(for: quality),
+              descriptor != imageSources.thumbnailDescriptor else {
+            return nil
+        }
+        return PlayerCollectionBrowseMediaWindowPolicy.compactCoverage(
+            centeredAt: tokenIndex,
+            requiredTokenRange: requiredTokenRange,
+            itemCount: snapshot.itemCount,
+            columnCount: columnCount,
+            prefetchStride: prefetchStride,
+            prefersIncreasingIndices: direction == .forward
+        )
+    }
+
+    fileprivate func quality(for index: Int) -> CollectionBrowseImageQuality? {
+        switch CollectionBrowseImageWindowSelection.resolve(
+            requiredQuality: quality,
+            isDisplayingSatisfyingThumbnail: displayedHigherQualityThumbnailTokenIndices.contains(index),
+            isDisplayingLargeImage: displayedLargeTokenIndices.contains(index),
+            largeImageIsLocallyAvailable: locallyAvailableLargeTokenIndices.contains(index)
+        ) {
+        case .requestedQuality: quality
+        case .locallyAvailableLarge: .large
+        case .omitSatisfiedToken: nil
+        }
+    }
+}
+
+nonisolated protocol CollectionBrowseThumbnailWindowPlanning: Sendable {
+    var imageSourcesCache: CollectionBrowseImageSourcesCache { get }
+    func makeWindow(
+        for request: CollectionBrowseThumbnailWindowPlanRequest
+    ) async -> PlayerDownloadableMediaWindow?
+}
+
+nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
+    private struct Key: Hashable, Sendable {
+        let collectionId: String
+        let itemCount: Int
+        let tokenIndex: Int
+
+        init(_ snapshot: PlayerCollectionBrowseSnapshot, _ tokenIndex: Int) {
+            collectionId = snapshot.collectionId
+            itemCount = snapshot.itemCount
+            self.tokenIndex = tokenIndex
+        }
+    }
+
+    private struct Entry: Sendable {
+        let sources: CollectionBrowseImageSources?
+        var older: Key?
+        var newer: Key?
+    }
+
+    private struct Storage: Sendable {
+        var revision: UInt = 0
+        var recent = [Key: Entry]()
+        var oldest: Key?
+        var newest: Key?
+        var visible: (snapshot: PlayerCollectionBrowseSnapshot, range: ClosedRange<Int>?)?
+        var visibleOverflow = [Key: Entry]()
+
+        func isVisible(_ key: Key) -> Bool {
+            guard let visible else { return false }
+            return key.collectionId == visible.snapshot.collectionId
+                && key.itemCount == visible.snapshot.itemCount
+                && visible.range?.contains(key.tokenIndex) == true
+        }
+
+        mutating func lookup(_ key: Key) -> Entry? {
+            guard let entry = recent[key] else { return visibleOverflow[key] }
+            guard key != newest else { return entry }
+            if let older = entry.older {
+                recent[older]?.newer = entry.newer
+            } else {
+                oldest = entry.newer
+            }
+            if let newer = entry.newer {
+                recent[newer]?.older = entry.older
+            }
+            append(entry.sources, for: key)
+            return entry
+        }
+
+        mutating func insert(_ sources: CollectionBrowseImageSources?, for key: Key, limit: Int) {
+            if recent.count >= limit, let oldest, let evicted = recent.removeValue(forKey: oldest) {
+                self.oldest = evicted.newer
+                if let next = evicted.newer {
+                    recent[next]?.older = nil
+                } else {
+                    newest = nil
+                }
+                if isVisible(oldest) {
+                    visibleOverflow[oldest] = evicted
+                }
+            }
+            append(sources, for: key)
+        }
+
+        private mutating func append(_ sources: CollectionBrowseImageSources?, for key: Key) {
+            recent[key] = Entry(sources: sources, older: newest)
+            if let newest {
+                recent[newest]?.newer = key
+            } else {
+                oldest = key
+            }
+            newest = key
+        }
+    }
+
+    private let maximumCachedImageSourceCount: Int
+    private let imageSourcesResolver: @Sendable (
+        PlayerCollectionBrowseSnapshot, Int
+    ) -> CollectionBrowseImageSources?
+    private let storage = OSAllocatedUnfairLock(initialState: Storage())
+
+    init(
+        maximumCachedImageSourceCount: Int = 512,
+        imageSourcesResolver: @escaping @Sendable (
+            PlayerCollectionBrowseSnapshot,
+            Int
+        ) -> CollectionBrowseImageSources? = {
+            CollectionCatalog.collectionBrowseImageSources(
+                specificCollectionId: $0.collectionId,
+                tokenIndex: $1
+            )
+        }
+    ) {
+        self.maximumCachedImageSourceCount = max(maximumCachedImageSourceCount, 1)
+        self.imageSourcesResolver = imageSourcesResolver
+    }
+
+    static func thumbnailsOnly() -> CollectionBrowseImageSourcesCache {
+        CollectionBrowseImageSourcesCache { snapshot, tokenIndex in
+            guard let descriptor = CollectionCatalog.collectionBrowseThumbnailDescriptor(
+                specificCollectionId: snapshot.collectionId,
+                tokenIndex: tokenIndex
+            ), PlayerCollectionBrowserSupport.isAvailable(for: descriptor) else {
+                return nil
+            }
+            return CollectionBrowseImageSources(
+                thumbnailDescriptor: descriptor,
+                largeDescriptor: descriptor
+            )
+        }
+    }
+
+    func clear() {
+        storage.withLock { $0 = Storage(revision: $0.revision &+ 1) }
+    }
+
+    fileprivate func retainVisibleImageSources(
+        snapshot: PlayerCollectionBrowseSnapshot,
+        tokenRange: ClosedRange<Int>?
+    ) {
+        storage.withLock { state in
+            state.visible = (snapshot, tokenRange)
+            state.visibleOverflow = state.visibleOverflow.filter { state.isVisible($0.key) }
+        }
+    }
+
+    func resolveImageSources(
+        snapshot: PlayerCollectionBrowseSnapshot,
+        tokenIndex: Int
+    ) -> CollectionBrowseImageSources? {
+        guard snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
+        let key = Key(snapshot, tokenIndex)
+        let (cached, revision) = storage.withLock { ($0.lookup(key), $0.revision) }
+        if let cached { return cached.sources }
+
+        let resolved = imageSourcesResolver(snapshot, tokenIndex)
+        return storage.withLock { state in
+            guard state.revision == revision else { return nil }
+            if let cached = state.lookup(key) { return cached.sources }
+            state.insert(resolved, for: key, limit: maximumCachedImageSourceCount)
+            return resolved
+        }
+    }
+
+    func cachedImageSources(
+        snapshot: PlayerCollectionBrowseSnapshot?,
+        tokenIndex: Int
+    ) -> CollectionBrowseImageSources? {
+        guard let snapshot, snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
+        let key = Key(snapshot, tokenIndex)
+        return storage.withLock { $0.lookup(key)?.sources }
+    }
+
+    var cachedImageSourceCount: Int {
+        storage.withLock { $0.recent.count + $0.visibleOverflow.count }
+    }
+}
+
+actor CollectionBrowseThumbnailWindowPlanner: CollectionBrowseThumbnailWindowPlanning {
+    nonisolated let imageSourcesCache: CollectionBrowseImageSourcesCache
+
+    init(imageSourcesCache: CollectionBrowseImageSourcesCache = .init()) {
+        self.imageSourcesCache = imageSourcesCache
+    }
+
+    func makeWindow(
+        for request: CollectionBrowseThumbnailWindowPlanRequest
+    ) async -> PlayerDownloadableMediaWindow? {
+        let snapshot = request.snapshot
+        guard !Task.isCancelled, snapshot.pagePosition(forTokenIndex: request.tokenIndex) != nil else {
+            return nil
+        }
+        imageSourcesCache.retainVisibleImageSources(
+            snapshot: snapshot,
+            tokenRange: request.visibleTokenRange ?? request.requiredTokenRange
+        )
+        let center = imageSources(snapshot: snapshot, tokenIndex: request.tokenIndex)
+        guard !Task.isCancelled else { return nil }
+        let window = PlayerCollectionBrowseMediaWindowLayout.makeWindow(
+            centeredAt: request.tokenIndex,
+            itemCount: snapshot.itemCount,
+            direction: request.direction,
+            prefetchStride: request.prefetchStride,
+            columnCount: request.columnCount,
+            compactCoverage: request.compactCoverage(imageSources: center),
+            visibleTokenRange: request.visibleTokenRange,
+            includesDecodedDescriptors: !request.isFileOnly,
+            decodeVariant: request.decodeVariant
+        ) { index in
+            guard let quality = request.quality(for: index) else { return nil }
+            return imageSources(snapshot: snapshot, tokenIndex: index)?.descriptor(for: quality)
+        }
+        return Task.isCancelled ? nil : window
+    }
+
+    func imageSources(
+        snapshot: PlayerCollectionBrowseSnapshot,
+        tokenIndex: Int
+    ) -> CollectionBrowseImageSources? {
+        guard !Task.isCancelled else { return nil }
+        return imageSourcesCache.resolveImageSources(snapshot: snapshot, tokenIndex: tokenIndex)
+    }
+}
+#endif

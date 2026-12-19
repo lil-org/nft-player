@@ -3,22 +3,9 @@ import UIKit
 @MainActor
 protocol PlayerPageMediaRendering: AnyObject {
     func clearContent()
-    func displayLoadedImage(_ image: UIImage, key: DownloadableMediaDescriptor)
+    func displayLoadedImage(_ image: UIImage?, key: DownloadableMediaDescriptor, animated: Bool)
     func displayProvisionalImageOverLoadingWebContent(_ image: UIImage)
     func invalidateLocalWebContentLoad()
-    func renderImage(
-        key: DownloadableMediaDescriptor,
-        hideImageUntilLoaded: Bool,
-        provisionalImage: UIImage?,
-        loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)?,
-        onBegin: (() -> Void)?,
-        load: (@escaping (UIImage?) -> Void) -> (() -> Void)?,
-        fallbackToWebContent: @escaping () -> Void,
-        shouldAnimateLoadedImageReplacement: @escaping () -> Bool,
-        onDisplayedProvisionalImage: ((UIImage) -> Void)?,
-        onLoadedImage: ((UIImage) -> Void)?,
-        onSuccess: (() -> Void)?
-    )
     func renderWebContent(
         _ html: String,
         hidesEmptyWebContent: Bool,
@@ -49,7 +36,7 @@ extension FullscreenTokenMediaRenderer: PlayerPageMediaRendering {}
 @MainActor
 final class PlayerPageMediaCoordinator {
     enum Request {
-        case image(DownloadableMediaDescriptor, fallbackHTML: String)
+        case image(DownloadableMediaDescriptor, fallbackHTML: String, cached: DownloadableMediaImageEntry? = nil)
         case downloadableWebMedia(
             DownloadableMediaDescriptor,
             adjacentDescriptor: DownloadableMediaDescriptor?,
@@ -79,7 +66,7 @@ final class PlayerPageMediaCoordinator {
     struct Dependencies {
         var thumbnailDescriptor: (DownloadableMediaDescriptor) -> DownloadableMediaDescriptor?
         var cachedImage: (DownloadableMediaDescriptor) -> UIImage?
-        var image: (DownloadableMediaDescriptor, DownloadableMediaRequestPriority) async -> UIImage?
+        var image: (DownloadableMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?
         var knownLocalFileURL: (DownloadableMediaDescriptor) -> URL?
         var existingFileURL: (DownloadableMediaDescriptor) async -> URL?
         var fileVersion: (URL, DownloadableMediaDescriptor) async -> LocalMediaFileVersion
@@ -89,7 +76,7 @@ final class PlayerPageMediaCoordinator {
         var renderDocument: (URL, String) async -> DownloadableTokenHTMLDocument?
         var htmlDirectoryURL: URL
         var readAccessURL: URL
-        var recoveryCache: DownloadableMediaCache = .shared
+        var cache: DownloadableMediaCache = .shared
 
         static func live(cache: DownloadableMediaCache = .shared) -> Self {
             Self(
@@ -97,7 +84,7 @@ final class PlayerPageMediaCoordinator {
                     MobileCollectionCatalog.collectionBrowseThumbnailDescriptor(for: $0)
                 },
                 cachedImage: { cache.cachedDecodedImage(for: $0) },
-                image: { await cache.image(for: $0, priority: $1) },
+                image: { await cache.image(for: $0, policy: $1) },
                 knownLocalFileURL: { cache.knownLocalFileURL(for: $0) },
                 existingFileURL: { await cache.existingFileURL(for: $0) },
                 fileVersion: { await LocalMediaFileVersion.load(fileURL: $0, descriptor: $1) },
@@ -113,7 +100,7 @@ final class PlayerPageMediaCoordinator {
                 },
                 htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
                 readAccessURL: cache.webViewReadAccessURL,
-                recoveryCache: cache
+                cache: cache
             )
         }
     }
@@ -123,40 +110,51 @@ final class PlayerPageMediaCoordinator {
     private let notificationCenter: NotificationCenter
     private let onContentMetrics: (ContentMetrics, ReplacementPolicy) -> Void
     private let hasActiveZoomTransform: () -> Bool
-    private var renderGeneration: UInt = 0
+    private var imageTask: Task<Void, Never>?
+    private var thumbnailTask: Task<Void, Never>?
+    private var mediaObserver: NSObjectProtocol?
+    private var displayedWidth: CGFloat = 0
     private var staticImageRecovery: PlayerStaticImageRecovery?
 
     init(
         renderer: any PlayerPageMediaRendering,
         dependencies: Dependencies = .live(),
-        notificationCenter: NotificationCenter = .default,
+        notificationCenter: NotificationCenter? = nil,
         onContentMetrics: @escaping (ContentMetrics, ReplacementPolicy) -> Void,
         hasActiveZoomTransform: @escaping () -> Bool
     ) {
         self.renderer = renderer
         self.dependencies = dependencies
-        self.notificationCenter = notificationCenter
+        self.notificationCenter = notificationCenter ?? dependencies.cache.notificationCenter
         self.onContentMetrics = onContentMetrics
         self.hasActiveZoomTransform = hasActiveZoomTransform
     }
 
     isolated deinit {
-        cancelVideoSizeLoad()
-        cancelLocalMediaMetadataTasks()
-        cancelProvisionalAnimatedMediaImageLoadIfNeeded()
-        removeDownloadableMediaCacheObserver()
+        cancelPresentation()
     }
 
-    private func beginPresentation() {
-        renderGeneration &+= 1
+    private func cancelPresentation() {
+        imageTask?.cancel()
+        imageTask = nil
+        staticImageRecovery?.cancel()
         staticImageRecovery = nil
+        displayedWidth = 0
+        cancelThumbnailLoad()
+        cancelVideoSizeLoad()
+        cancelLocalMediaMetadataTasks()
+        removeMediaObserver()
+        animatedRenderContext = nil
+        provisionalAnimatedMediaImage = nil
+        failedAnimatedLocalContentVersion = nil
+        clearAnimatedImageURLState()
     }
 
     func render(_ request: Request) {
-        beginPresentation()
+        cancelPresentation()
         switch request {
-        case let .image(descriptor, fallbackHTML):
-            renderImage(descriptor, fallbackHTML: fallbackHTML)
+        case let .image(descriptor, fallbackHTML, cached):
+            renderImage(descriptor, fallbackHTML: fallbackHTML, cached: cached ?? cachedPlaybackImage(for: descriptor))
         case let .downloadableWebMedia(descriptor, adjacentDescriptor, fallbackHTML, kind):
             renderDownloadableWebMedia(
                 descriptor,
@@ -167,21 +165,16 @@ final class PlayerPageMediaCoordinator {
         case let .nativeCard(tokenId, kind, descriptor):
             renderNativeMetalCard(tokenId: tokenId, renderKind: kind, descriptor: descriptor)
         case let .web(html, onBegin):
-            clearAnimatedRenderContext()
             renderer.renderWebContent(html, hidesEmptyWebContent: false, onBegin: onBegin)
         }
     }
 
-    func displayCachedImage(_ image: UIImage, descriptor: DownloadableMediaDescriptor) {
-        beginPresentation()
-        clearAnimatedRenderContext()
-        publishContentMetrics(.staticImage(image.size))
-        renderer.displayLoadedImage(image, key: descriptor)
+    func cachedPlaybackImage(for descriptor: DownloadableMediaDescriptor) -> DownloadableMediaImageEntry? {
+        dependencies.cache.sharpestCachedDecodedImageEntry(for: descriptor)
     }
 
     func clear() {
-        beginPresentation()
-        clearAnimatedRenderContext()
+        cancelPresentation()
         renderer.clearContent()
     }
 
@@ -225,8 +218,6 @@ final class PlayerPageMediaCoordinator {
     private var failedAnimatedLocalContentVersion: LocalMediaFileVersion?
     private var activeAnimatedLocalContentVersion: LocalMediaFileVersion?
     private var provisionalAnimatedMediaImage: UIImage?
-    private var provisionalAnimatedMediaImageLoadTask: Task<Void, Never>?
-    private var downloadableMediaCacheObserver: NSObjectProtocol?
     private var videoSizeLoad: VideoSizeLoad?
     private var localMediaFileVersionLoad: LocalMediaFileVersionLoad?
     private var htmlDocumentRenderTask: Task<Void, Never>?
@@ -242,81 +233,90 @@ final class PlayerPageMediaCoordinator {
         return thumbnailDescriptor == descriptor ? nil : thumbnailDescriptor
     }
 
-    private func renderImage(_ descriptor: DownloadableMediaDescriptor, fallbackHTML: String) {
+    private func renderImage(
+        _ descriptor: DownloadableMediaDescriptor,
+        fallbackHTML: String,
+        cached: DownloadableMediaImageEntry?
+    ) {
+        if let cached, cached.variant == .full {
+            showImage(cached.image, for: descriptor, original: true)
+            return
+        }
         let dependencies = self.dependencies
-        let generation = renderGeneration
-        let thumbnailDescriptor = standardThumbnailDescriptor(matching: descriptor)
-        let provisionalImage = thumbnailDescriptor.flatMap {
-            dependencies.cachedImage($0)
+        let thumbnail = standardThumbnailDescriptor(matching: descriptor)
+        let alternatives = thumbnail.map {
+            CollectionCatalog.collectionBrowseImageSources(for: $0).descriptorsByDescendingQuality
+        } ?? []
+        let preview = bestPreview(cached?.image, alternatives: alternatives)
+        if let preview {
+            showImage(preview, for: descriptor)
+        } else {
+            renderer.displayLoadedImage(nil, key: descriptor, animated: false)
         }
-        let loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)? = {
-            guard provisionalImage == nil, let thumbnailDescriptor else { return nil }
-            return { completion in
-                let task = Task { @MainActor in
-                    let image = await dependencies.image(thumbnailDescriptor, .preservingPrefetch)
-                    guard !Task.isCancelled else { return }
-                    completion(image)
-                }
-                return { task.cancel() }
+
+        mediaObserver = notificationCenter.addObserver(
+            forName: .downloadableMediaCacheDecodedImageDidBecomeAvailable, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let change = notification.object as? DownloadableMediaCacheDecodedImageAvailability,
+                  change.collectionId == descriptor.collectionId,
+                  change.tokenIndex == descriptor.tokenIndex else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let entry = self.cachedPlaybackImage(for: descriptor)
+                guard entry?.variant != .full,
+                      let image = self.bestPreview(entry?.image, alternatives: alternatives) else { return }
+                self.showImage(image, for: descriptor)
             }
-        }()
+        }
 
-        clearAnimatedRenderContext()
-        renderer.renderImage(
-            key: descriptor,
-            hideImageUntilLoaded: false,
-            provisionalImage: provisionalImage,
-            loadProvisionalImage: loadProvisionalImage,
-            onBegin: nil,
-            load: { [weak self] completion in
-                let task = Task { @MainActor [weak self] in
-                    let image = await dependencies.image(descriptor, .foreground)
-                    guard !Task.isCancelled, let self, renderGeneration == generation else { return }
-                    completion(image)
-                    if image == nil, renderGeneration == generation {
-                        recoverStaticImage(descriptor, generation: generation)
-                    }
-                }
-                return { task.cancel() }
-            },
-            fallbackToWebContent: { [weak self] in
-                guard let self, self.renderGeneration == generation else { return }
-                self.renderWebContent(fallbackHTML)
-            },
-            shouldAnimateLoadedImageReplacement: { [weak self] in
-                guard let self, self.renderGeneration == generation else { return false }
-                return !self.hasActiveZoomTransform()
-            },
-            onDisplayedProvisionalImage: { [weak self] image in
-                guard let self, self.renderGeneration == generation else { return }
-                self.publishContentMetrics(.staticImage(image.size))
-            },
-            onLoadedImage: { [weak self] image in
-                guard let self, self.renderGeneration == generation else { return }
-                self.publishContentMetrics(
-                    .staticImage(image.size),
-                    policy: .preserveActiveZoom
-                )
-            },
-            onSuccess: nil
-        )
-    }
+        imageTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let image = await dependencies.image(descriptor, .foreground)
+            guard !Task.isCancelled else { return }
+            if let image {
+                self?.showImage(image, for: descriptor, original: true)
+                return
+            }
+            let recovery = PlayerStaticImageRecovery(cache: dependencies.cache)
+            self?.staticImageRecovery = recovery
+            recovery.start(for: descriptor) { [weak self] image in
+                self?.showImage(image, for: descriptor, original: true)
+            }
+            let pending = self?.thumbnailTask
+            await pending?.value
+            guard !Task.isCancelled, let self, displayedWidth == 0 else { return }
+            removeMediaObserver()
+            renderFallback(fallbackHTML)
+        }
 
-    private func recoverStaticImage(_ descriptor: DownloadableMediaDescriptor, generation: UInt) {
-        let recovery = PlayerStaticImageRecovery(cache: dependencies.recoveryCache)
-        staticImageRecovery = recovery
-        recovery.start(for: descriptor) { [weak self] image in
-            guard let self, renderGeneration == generation else { return }
-            beginPresentation()
-            renderer.displayLoadedImage(image, key: descriptor)
-            publishContentMetrics(.staticImage(image.size), policy: .preserveActiveZoom)
+        guard let thumbnail, dependencies.cachedImage(thumbnail) == nil else { return }
+        let policy: DownloadableMediaImagePolicy = preview == nil ? .preservingPrefetch : .localOnly
+        thumbnailTask = Task { [weak self] in
+            guard !Task.isCancelled, let image = await dependencies.image(thumbnail, policy),
+                  !Task.isCancelled else { return }
+            self?.showImage(image, for: descriptor)
         }
     }
 
-    private func renderWebContent(_ html: String) {
-        clearAnimatedRenderContext()
-        publishContentMetrics(.viewport)
-        renderAnimatedFallbackWebContent(html)
+    private func bestPreview(_ image: UIImage?, alternatives: [DownloadableMediaDescriptor]) -> UIImage? {
+        var best = image
+        for descriptor in alternatives {
+            guard let next = cachedPlaybackImage(for: descriptor)?.image else { continue }
+            if let best, best.size.width * best.scale >= next.size.width * next.scale { continue }
+            best = next
+        }
+        return best
+    }
+
+    private func showImage(_ image: UIImage, for descriptor: DownloadableMediaDescriptor, original: Bool = false) {
+        let width = image.size.width * image.scale
+        guard original || width > displayedWidth else { return }
+        let replacing = displayedWidth > 0 || staticImageRecovery != nil
+        let preserveZoom = replacing || imageTask != nil
+        if original { cancelPresentation() }
+        displayedWidth = width
+        renderer.displayLoadedImage(image, key: descriptor, animated: original && replacing && !hasActiveZoomTransform())
+        publishContentMetrics(.staticImage(image.size), policy: preserveZoom ? .preserveActiveZoom : .reset)
     }
 
     private func renderNativeMetalCard(
@@ -325,17 +325,16 @@ final class PlayerPageMediaCoordinator {
         descriptor: DownloadableMediaDescriptor?
     ) {
         let dependencies = self.dependencies
-        clearAnimatedRenderContext()
         publishContentMetrics(.nativeCard)
         let thumbnailDescriptor = descriptor.flatMap(standardThumbnailDescriptor(matching:))
-        let provisionalImage = thumbnailDescriptor.flatMap {
-            dependencies.cachedImage($0)
-        }
+        let cached = thumbnailDescriptor.flatMap(cachedPlaybackImage(for:))
         let loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)? = {
-            guard provisionalImage == nil, let thumbnailDescriptor else { return nil }
+            guard let thumbnailDescriptor, cached?.variant != .full else { return nil }
+            let policy: DownloadableMediaImagePolicy = cached == nil ? .preservingPrefetch : .localOnly
             return { completion in
                 let task = Task { @MainActor in
-                    let image = await dependencies.image(thumbnailDescriptor, .preservingPrefetch)
+                    guard !Task.isCancelled else { return }
+                    let image = await dependencies.image(thumbnailDescriptor, policy)
                     guard !Task.isCancelled else { return }
                     completion(image)
                 }
@@ -346,12 +345,12 @@ final class PlayerPageMediaCoordinator {
         renderer.renderNativeMetalCard(
             tokenId: tokenId,
             renderKind: renderKind,
-            provisionalImage: provisionalImage,
+            provisionalImage: cached?.image,
             loadProvisionalImage: loadProvisionalImage
         )
     }
 
-    private func renderAnimatedFallbackWebContent(_ html: String) {
+    private func renderFallback(_ html: String) {
         publishContentMetrics(.viewport)
         renderer.renderWebContent(html, hidesEmptyWebContent: false, onBegin: nil)
     }
@@ -363,8 +362,9 @@ final class PlayerPageMediaCoordinator {
         mediaKind: DownloadableWebMediaKind
     ) {
         let thumbnailDescriptor = standardThumbnailDescriptor(matching: descriptor)
-        let provisionalImage = thumbnailDescriptor.flatMap {
-            dependencies.cachedImage($0)
+        let fullThumbnail = thumbnailDescriptor.flatMap(dependencies.cachedImage)
+        let provisionalImage = fullThumbnail ?? thumbnailDescriptor.flatMap {
+            cachedPlaybackImage(for: $0)?.image
         }
         if let provisionalImage {
             publishContentMetrics(.staticImage(provisionalImage.size))
@@ -377,8 +377,14 @@ final class PlayerPageMediaCoordinator {
             fallbackHTML: fallbackHTML,
             mediaKind: mediaKind
         )
-        setAnimatedRenderContext(context, provisionalImage: provisionalImage)
-        if provisionalImage == nil, let thumbnailDescriptor {
+        animatedRenderContext = context
+        provisionalAnimatedMediaImage = provisionalImage
+        mediaObserver = notificationCenter.addObserver(
+            forName: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.renderAvailableAnimatedLocalContent() }
+        }
+        if fullThumbnail == nil, let thumbnailDescriptor {
             loadProvisionalAnimatedMediaImage(
                 thumbnailDescriptor,
                 context: context
@@ -391,9 +397,8 @@ final class PlayerPageMediaCoordinator {
         _ thumbnailDescriptor: DownloadableMediaDescriptor,
         context: AnimatedRenderContext
     ) {
-        cancelProvisionalAnimatedMediaImageLoadIfNeeded()
         let dependencies = self.dependencies
-        provisionalAnimatedMediaImageLoadTask = Task { @MainActor [weak self] in
+        thumbnailTask = Task { @MainActor [weak self] in
             let image = await dependencies.image(thumbnailDescriptor, .preservingPrefetch)
             guard !Task.isCancelled,
                   let self,
@@ -401,7 +406,7 @@ final class PlayerPageMediaCoordinator {
                 return
             }
 
-            self.provisionalAnimatedMediaImageLoadTask = nil
+            self.thumbnailTask = nil
             guard let image,
                   self.renderedAnimatedImageURL == nil else {
                 return
@@ -409,8 +414,8 @@ final class PlayerPageMediaCoordinator {
 
             self.provisionalAnimatedMediaImage = image
             if dependencies.knownLocalFileURL(context.descriptor) == nil {
-                self.publishContentMetrics(.staticImage(image.size))
-                self.renderer.displayLoadedImage(image, key: context.descriptor)
+                self.publishContentMetrics(.staticImage(image.size), policy: .preserveActiveZoom)
+                self.renderer.displayLoadedImage(image, key: context.descriptor, animated: false)
             } else {
                 self.renderer.displayProvisionalImageOverLoadingWebContent(image)
             }
@@ -585,7 +590,7 @@ final class PlayerPageMediaCoordinator {
                         context: context
                       ) else { return false }
 
-                self.cancelProvisionalAnimatedMediaImageLoadIfNeeded()
+                self.cancelThumbnailLoad()
                 self.provisionalAnimatedMediaImage = nil
                 self.failedAnimatedLocalContentVersion = nil
                 self.clearAnimatedImageURLState()
@@ -694,7 +699,7 @@ final class PlayerPageMediaCoordinator {
         if let provisionalAnimatedMediaImage {
             renderer.displayLoadedImage(
                 provisionalAnimatedMediaImage,
-                key: context.descriptor
+                key: context.descriptor, animated: false
             )
         } else {
             renderer.clearContent()
@@ -714,8 +719,8 @@ final class PlayerPageMediaCoordinator {
             return
         }
 
-        clearAnimatedRenderContext()
-        renderAnimatedFallbackWebContent(context.fallbackHTML)
+        cancelPresentation()
+        renderFallback(context.fallbackHTML)
     }
 
     private func loadImageSizeIfNeeded(
@@ -817,34 +822,9 @@ final class PlayerPageMediaCoordinator {
         videoSizeLoad = nil
     }
 
-    private func cancelProvisionalAnimatedMediaImageLoadIfNeeded() {
-        provisionalAnimatedMediaImageLoadTask?.cancel()
-        provisionalAnimatedMediaImageLoadTask = nil
-    }
-
-    private func setAnimatedRenderContext(
-        _ context: AnimatedRenderContext,
-        provisionalImage: UIImage?
-    ) {
-        cancelVideoSizeLoad()
-        cancelLocalMediaMetadataTasks()
-        cancelProvisionalAnimatedMediaImageLoadIfNeeded()
-        animatedRenderContext = context
-        provisionalAnimatedMediaImage = provisionalImage
-        failedAnimatedLocalContentVersion = nil
-        clearAnimatedImageURLState()
-        installDownloadableMediaCacheObserverIfNeeded()
-    }
-
-    private func clearAnimatedRenderContext() {
-        cancelVideoSizeLoad()
-        cancelLocalMediaMetadataTasks()
-        cancelProvisionalAnimatedMediaImageLoadIfNeeded()
-        animatedRenderContext = nil
-        provisionalAnimatedMediaImage = nil
-        failedAnimatedLocalContentVersion = nil
-        clearAnimatedImageURLState()
-        removeDownloadableMediaCacheObserver()
+    private func cancelThumbnailLoad() {
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
     }
 
     private func cancelLocalMediaMetadataTasks() {
@@ -867,25 +847,11 @@ final class PlayerPageMediaCoordinator {
         activeAnimatedLocalContentVersion = nil
     }
 
-    private func installDownloadableMediaCacheObserverIfNeeded() {
-        guard downloadableMediaCacheObserver == nil else { return }
+    private func removeMediaObserver() {
+        guard let mediaObserver else { return }
 
-        downloadableMediaCacheObserver = notificationCenter.addObserver(
-            forName: .downloadableMediaCacheFileAvailabilityDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.renderAvailableAnimatedLocalContent()
-            }
-        }
-    }
-
-    private func removeDownloadableMediaCacheObserver() {
-        guard let downloadableMediaCacheObserver else { return }
-
-        notificationCenter.removeObserver(downloadableMediaCacheObserver)
-        self.downloadableMediaCacheObserver = nil
+        notificationCenter.removeObserver(mediaObserver)
+        self.mediaObserver = nil
     }
 
 }

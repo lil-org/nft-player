@@ -104,7 +104,9 @@ final class DownloadableMediaMemoryCache {
         var variants = [DownloadableMediaImageDecodeVariant]()
 
         mutating func insert(_ variant: DownloadableMediaImageDecodeVariant) {
-            let index = variants.firstIndex { $0.satisfies(variant) } ?? variants.endIndex
+            let index = variants.firstIndex {
+                $0 == variant || DownloadableMediaImageDecodeVariant.higherPriority($0, variant)
+            } ?? variants.endIndex
             guard index == variants.endIndex || variants[index] != variant else { return }
             variants.insert(variant, at: index)
         }
@@ -159,6 +161,25 @@ final class DownloadableMediaMemoryCache {
         }
         return nil
     }
+
+#if os(iOS)
+    func sharpestLookup(forKey mediaKey: String) -> Lookup? {
+        guard let variants = mediaByKey[mediaKey]?.variants else { return nil }
+        var best: Lookup?
+        var bestWidth: CGFloat = 0
+        for variant in variants.reversed() {
+            guard let hit = exactLookup(DownloadableMediaMemoryKey(mediaKey, variant: variant)) else { continue }
+            if variant == .full { return hit }
+            let image = hit.entry.image
+            let width = image.size.width * image.scale
+            if best == nil || width > bestWidth {
+                best = hit
+                bestWidth = width
+            }
+        }
+        return best
+    }
+#endif
 
     private func exactLookup(_ key: DownloadableMediaMemoryKey) -> Lookup? {
 #if DEBUG && os(iOS)
@@ -237,6 +258,13 @@ final class DownloadableMediaMemoryCache {
         }
         if wasAdmitted {
             record(key, collectionId: collectionId)
+#if os(iOS)
+            if key.variant == .full, mediaByKey[mediaKey]?.variants.contains(.playbackPreview) == true {
+                let previewKey = DownloadableMediaMemoryKey(mediaKey, variant: .playbackPreview).storageKey
+                thumbnailCache.removeObject(forKey: previewKey)
+                cache.removeObject(forKey: previewKey)
+            }
+#endif
         }
         reconcileEvictions()
         return wasAdmitted

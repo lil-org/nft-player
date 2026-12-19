@@ -13,8 +13,8 @@ enum MobilePlayerCollectionBrowserGridImageDecodeVariant {
         for layout: MobilePlayerBrowserLayout,
         displayScale: CGFloat
     ) -> DownloadableMediaImageDecodeVariant {
-        guard layout.columnCount > 3 else { return .full }
-        let minimumPixelWidth = layout.columnCount <= 5
+        guard layout.columnCount > 2 else { return .full }
+        let minimumPixelWidth = layout.columnCount == 5
             ? CollectionBrowseThumbnailWidth.width260.rawValue
             : CollectionBrowseThumbnailWidth.width140.rawValue
         let scale = displayScale.isFinite && displayScale > 0

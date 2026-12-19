@@ -31,6 +31,7 @@ let package = Package(
                 "Models/PonchoDrifellaCardMetadata.swift",
                 "Models/PlayerCollectionBrowserSupport.swift",
                 "Models/PlayerWidgetTokenInsertion.swift",
+                "Services/CollectionBrowseThumbnailWindowPlanner.swift",
                 "Services/DownloadableMediaCache.swift",
                 "Services/DownloadableMediaCacheSupport.swift",
                 "Services/DownloadableMediaWindowPlanner.swift",

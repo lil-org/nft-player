@@ -11,13 +11,6 @@ final class MacCollectionBrowserViewController: NSViewController,
     private static let focusPublicationInterval: CFTimeInterval = 1 / 12
     private static let settleDelay: TimeInterval = 0.12
 
-    private struct ThumbnailWindowRequest: Equatable {
-        let tokenIndex: Int
-        let direction: DownloadableMediaCache.PrefetchDirection
-        let prefetchStride: Int
-        let visibleTokenRange: ClosedRange<Int>?
-    }
-
     let session: MacPlayerSession
 
     var onSelection: ((MacPlayerBrowserItemSnapshot) -> Void)?
@@ -31,7 +24,9 @@ final class MacCollectionBrowserViewController: NSViewController,
     private let collectionView = MacCollectionBrowserCollectionView()
 
     private var layoutAspectProfile: MobilePlayerBrowserAspectProfile
-    private var descriptorCache = [Int: CollectionCatalogDownloadableMediaDescriptor]()
+    private let thumbnailPlanner = CollectionBrowseThumbnailWindowPlanner(
+        imageSourcesCache: .thumbnailsOnly()
+    )
     private var publicationState: PlayerCollectionScrollPublicationState?
     private var focusedTokenIndex: Int? {
         didSet {
@@ -50,7 +45,8 @@ final class MacCollectionBrowserViewController: NSViewController,
     private var isApplyingPosition = false
     private var lastScrollOffsetY: CGFloat?
     private var lastPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
-    private var lastThumbnailWindowRequest: ThumbnailWindowRequest?
+    private var lastThumbnailWindowRequest: CollectionBrowseThumbnailWindowPlanRequest?
+    private var thumbnailWindowTask: Task<Void, Never>?
     private var pendingInitialTokenIndex: Int?
     private var settleTask: Task<Void, Never>?
     private var settleRequestId: UUID?
@@ -107,6 +103,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         NotificationCenter.default.removeObserver(self)
         focusPublicationTask?.cancel()
         settleTask?.cancel()
+        thumbnailWindowTask?.cancel()
         DownloadableMediaCache.shared.clearActiveWindow(ownerId: ownerId)
     }
 
@@ -241,6 +238,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     func navigationScreenDidResignActive() {
         guard isActive else { return }
         isActive = false
+        cancelThumbnailWindowPreparation()
         updateScrollerInteractionAvailability()
         view.setAccessibilityHidden(true)
         settleRequestId = nil
@@ -252,6 +250,7 @@ final class MacCollectionBrowserViewController: NSViewController,
 
     func navigationScreenDidMoveOffstage() {
         isPreparedForIncomingTransition = false
+        cancelThumbnailWindowPreparation()
         updateScrollerInteractionAvailability()
         cancelVisibleThumbnailLoads()
         DownloadableMediaCache.shared.suspendActiveWindow(ownerId: ownerId)
@@ -694,18 +693,16 @@ final class MacCollectionBrowserViewController: NSViewController,
     // MARK: - Thumbnails
 
     private func descriptor(for tokenIndex: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard (0..<snapshot.itemCount).contains(tokenIndex) else { return nil }
-        if let cached = descriptorCache[tokenIndex] {
-            return cached
-        }
-        guard let descriptor = CollectionCatalog.collectionBrowseThumbnailDescriptor(
-            specificCollectionId: snapshot.collectionId,
+        thumbnailPlanner.imageSourcesCache.resolveImageSources(
+            snapshot: snapshot,
             tokenIndex: tokenIndex
-        ), PlayerCollectionBrowserSupport.isAvailable(for: descriptor) else {
-            return nil
-        }
-        descriptorCache[tokenIndex] = descriptor
-        return descriptor
+        )?.thumbnailDescriptor
+    }
+
+    private func cancelThumbnailWindowPreparation() {
+        thumbnailWindowTask?.cancel()
+        thumbnailWindowTask = nil
+        lastThumbnailWindowRequest = nil
     }
 
     private func prepareThumbnailWindow(force: Bool) {
@@ -721,49 +718,49 @@ final class MacCollectionBrowserViewController: NSViewController,
         let visibleTokenRange = visibleTokenIndices.min().flatMap { lowerBound in
             visibleTokenIndices.max().map { lowerBound...$0 }
         }
-        let request = ThumbnailWindowRequest(
+        if !force,
+           let previous = lastThumbnailWindowRequest,
+           previous.direction == lastPrefetchDirection,
+           previous.prefetchStride == prefetchStride,
+           previous.columnCount == columnCount,
+           previous.visibleTokenRange == visibleTokenRange,
+           abs(previous.tokenIndex - focusedTokenIndex) < prefetchStride {
+            return
+        }
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
+            snapshot: snapshot,
             tokenIndex: focusedTokenIndex,
             direction: lastPrefetchDirection,
             prefetchStride: prefetchStride,
+            columnCount: columnCount,
             visibleTokenRange: visibleTokenRange
         )
-        if !force, lastThumbnailWindowRequest == request {
-            return
-        }
-        if !force,
-           let lastThumbnailWindowRequest,
-           lastThumbnailWindowRequest.direction == request.direction,
-           lastThumbnailWindowRequest.prefetchStride == request.prefetchStride,
-           lastThumbnailWindowRequest.visibleTokenRange == request.visibleTokenRange,
-           abs(lastThumbnailWindowRequest.tokenIndex - request.tokenIndex) < prefetchStride {
-            return
-        }
+        thumbnailWindowTask?.cancel()
         lastThumbnailWindowRequest = request
-
-        guard let window = PlayerCollectionBrowseMediaWindowLayout.makeWindow(
-            centeredAt: focusedTokenIndex,
-            itemCount: snapshot.itemCount,
-            direction: lastPrefetchDirection,
-            prefetchStride: prefetchStride,
-            columnCount: columnCount,
-            visibleTokenRange: visibleTokenRange,
-            descriptorForTokenIndex: { descriptor(for: $0) }
-        ) else {
-            DownloadableMediaCache.shared.clearActiveWindow(ownerId: ownerId)
-            return
+        thumbnailWindowTask = Task { [weak self, thumbnailPlanner] in
+            let window = await thumbnailPlanner.makeWindow(for: request)
+            guard !Task.isCancelled,
+                  let self,
+                  allowsThumbnailDemand,
+                  model.session?.id == session.id else { return }
+            thumbnailWindowTask = nil
+            guard let window else {
+                DownloadableMediaCache.shared.clearActiveWindow(ownerId: ownerId)
+                return
+            }
+            DownloadableMediaCache.shared.prepareWindow(
+                window,
+                ownerId: ownerId,
+                ownership: .cooperative(.macCollectionBrowser)
+            )
         }
-        DownloadableMediaCache.shared.prepareWindow(
-            window,
-            ownerId: ownerId,
-            ownership: .cooperative(.macCollectionBrowser)
-        )
     }
 
     private func refreshVisibleThumbnails(affectedBy notification: Notification? = nil) {
         guard allowsThumbnailDemand else { return }
-        for indexPath in collectionView.indexPathsForVisibleItems() {
+        for case let item as MacCollectionBrowserItem in collectionView.visibleItems() {
             if let notification {
-                guard let descriptor = descriptor(for: indexPath.item),
+                guard let descriptor = item.descriptor,
                       DownloadableMediaCache.shared.fileAvailabilityChange(
                         notification,
                         affects: descriptor
@@ -771,7 +768,6 @@ final class MacCollectionBrowserViewController: NSViewController,
                     continue
                 }
             }
-            guard let item = collectionView.item(at: indexPath) as? MacCollectionBrowserItem else { continue }
             item.refreshImageIfNeeded()
         }
     }
@@ -809,7 +805,8 @@ final class MacCollectionBrowserViewController: NSViewController,
         let tokenIndex = indexPath.item
         browserItem.configure(
             tokenIndex: tokenIndex,
-            descriptor: descriptor(for: tokenIndex),
+            snapshot: snapshot,
+            planner: thumbnailPlanner,
             accessibilityLabel: accessibilityLabel(tokenIndex: tokenIndex),
             allowsImageLoading: allowsThumbnailDemand
         ) { [weak self] in
@@ -1203,9 +1200,16 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("MacCollectionBrowserItem")
 
     private let thumbnailView = MacCollectionBrowserThumbnailView()
-    private var representedTokenIndex: Int?
-    private var descriptor: CollectionCatalogDownloadableMediaDescriptor?
-    private var imageLoadId: UUID?
+    private var source: (
+        tokenIndex: Int,
+        snapshot: PlayerCollectionBrowseSnapshot,
+        planner: CollectionBrowseThumbnailWindowPlanner
+    )?
+    private(set) var descriptor: CollectionCatalogDownloadableMediaDescriptor? {
+        didSet {
+            thumbnailView.usesNativeMetalCardCornerMask = descriptor?.usesNativeMetalCardPresentation == true
+        }
+    }
     private var imageLoadTask: Task<Void, Never>?
 
     override func loadView() {
@@ -1229,7 +1233,7 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelImageLoad()
-        representedTokenIndex = nil
+        source = nil
         descriptor = nil
         thumbnailView.image = nil
         thumbnailView.isHidden = false
@@ -1245,79 +1249,70 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
 
     func configure(
         tokenIndex: Int,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor?,
+        snapshot: PlayerCollectionBrowseSnapshot,
+        planner: CollectionBrowseThumbnailWindowPlanner,
         accessibilityLabel: String,
         allowsImageLoading: Bool,
         onAccessibilityPress: @escaping () -> Void
     ) {
-        let retainedImage = representedTokenIndex == tokenIndex && self.descriptor == descriptor
-            ? thumbnailView.image
-            : nil
+        let cached = planner.imageSourcesCache.cachedImageSources(
+            snapshot: snapshot,
+            tokenIndex: tokenIndex
+        )?.thumbnailDescriptor
         cancelImageLoad()
-        representedTokenIndex = tokenIndex
-        self.descriptor = descriptor
-        thumbnailView.usesNativeMetalCardCornerMask = descriptor?.usesNativeMetalCardPresentation == true
-        thumbnailView.image = retainedImage
+        if source?.tokenIndex != tokenIndex || descriptor != cached {
+            thumbnailView.image = nil
+        }
+        source = (tokenIndex, snapshot, planner)
+        descriptor = cached
         thumbnailView.setAccessibilityLabel(accessibilityLabel)
         thumbnailView.onAccessibilityPress = onAccessibilityPress
-        if thumbnailView.image == nil,
-           let descriptor,
-           let cached = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
-            thumbnailView.image = cached
-        }
-        if allowsImageLoading {
-            refreshImageIfNeeded()
-        }
+        refreshImageIfNeeded(allowsImageLoading: allowsImageLoading)
     }
 
     func resumeImageLoadIfNeeded(tokenIndex: Int) {
-        guard representedTokenIndex == tokenIndex else { return }
+        guard source?.tokenIndex == tokenIndex else { return }
         refreshImageIfNeeded()
     }
 
     func cancelImageLoad(ifRepresenting tokenIndex: Int) {
-        guard representedTokenIndex == tokenIndex else { return }
+        guard source?.tokenIndex == tokenIndex else { return }
         cancelImageLoad()
     }
 
     func cancelImageLoad() {
-        imageLoadId = nil
         imageLoadTask?.cancel()
         imageLoadTask = nil
     }
 
-    func refreshImageIfNeeded() {
-        guard thumbnailView.image == nil,
-              let tokenIndex = representedTokenIndex,
-              let descriptor else {
-            return
-        }
-        if let cached = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
+    func refreshImageIfNeeded(allowsImageLoading: Bool = true) {
+        guard thumbnailView.image == nil, let source else { return }
+        if let descriptor,
+           let cached = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
             cancelImageLoad()
             thumbnailView.image = cached
             return
         }
-        guard imageLoadId == nil else { return }
-
-        let loadId = UUID()
-        imageLoadId = loadId
-        imageLoadTask = Task { @MainActor [weak self] in
+        guard allowsImageLoading, imageLoadTask == nil else { return }
+        imageLoadTask = Task { [weak self] in
+            defer {
+                if !Task.isCancelled { self?.imageLoadTask = nil }
+            }
+            if self?.descriptor == nil {
+                let sources = await source.planner.imageSources(
+                    snapshot: source.snapshot,
+                    tokenIndex: source.tokenIndex
+                )
+                guard !Task.isCancelled else { return }
+                self?.descriptor = sources?.thumbnailDescriptor
+            }
+            guard !Task.isCancelled, let descriptor = self?.descriptor else { return }
             let image = await DownloadableMediaCache.shared.image(
                 for: descriptor,
-                priority: .preservingPrefetch
+                policy: .preservingPrefetch
             )
-            guard !Task.isCancelled,
-                  let self,
-                  self.imageLoadId == loadId else {
-                return
-            }
-            self.imageLoadId = nil
-            self.imageLoadTask = nil
-            guard self.representedTokenIndex == tokenIndex,
-                  self.descriptor == descriptor else {
-                return
-            }
-            self.thumbnailView.image = image
+            guard !Task.isCancelled else { return }
+            self?.thumbnailView.image = image
         }
     }
 

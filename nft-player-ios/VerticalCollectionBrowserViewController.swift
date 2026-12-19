@@ -83,7 +83,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         MobilePlayerCollectionBrowserScrollCoordinator()
     private let gridModeCoordinator:
         MobilePlayerCollectionBrowserGridModeCoordinator
-    private let imageSourcesCache: MobileCollectionBrowseImageSourcesCache
+    private let imageSourcesCache: CollectionBrowseImageSourcesCache
     private lazy var collectionView: MobilePlayerCollectionBrowserCollectionView = {
         let collectionView = MobilePlayerCollectionBrowserCollectionView(
             frame: .zero,
@@ -270,8 +270,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             (any GridTransitionFrameDriving)? = nil
     ) {
         self.playbackSession = playbackSession
-        self.imageSourcesCache =
-            playbackSession.collectionBrowseImageSourcesCache
+        self.imageSourcesCache = playbackSession.thumbnailPlanner.imageSourcesCache
         self.gridModeCoordinator =
             MobilePlayerCollectionBrowserGridModeCoordinator(
                 commitSnapshotFactory: gridModeCommitSnapshotFactory,
@@ -2510,7 +2509,8 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             fallbackImageSize: cell.displayedImageSize,
             hasLoadedImage: hasLoadedImage,
             frameInWindow: snapshot.frameInWindow,
-            snapshotView: snapshot.view
+            snapshotView: snapshot.view,
+            imageDecodeVariant: browserImageDecodeVariant
         )
     }
 

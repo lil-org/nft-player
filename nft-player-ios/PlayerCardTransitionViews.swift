@@ -86,14 +86,16 @@ final class CardTransitionUnderlayView: UIView {
             addSubview(entry.imageView)
             lateImageEntries.append(entry)
 
-            if let image = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
+            let variant = itemSnapshot.imageDecodeVariant
+            if let image = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor, variant: variant) {
                 displayLateImage(image, for: entry, animated: false)
                 continue
             }
 
             entry.task = Task { @MainActor [weak self, weak entry] in
                 let image = await DownloadableMediaCache.shared.image(
-                    for: descriptor
+                    for: descriptor,
+                    variant: variant
                 )
                 guard !Task.isCancelled else { return }
                 await Task.yield()

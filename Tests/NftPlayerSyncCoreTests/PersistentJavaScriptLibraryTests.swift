@@ -124,6 +124,36 @@ final class PersistentJavaScriptLibraryTests: XCTestCase {
         XCTAssertTrue(PersistentJavaScriptLibrary.requiredDependencies(in: resolved).isEmpty)
     }
 
+    func testInlineAssemblyPreservesAdjacentReferencesAndCombiningScalarsAtBoundaries() async throws {
+        let library = try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "twemoji"))
+        let bytes = try fixture(library)
+        let cache = PersistentArtworkDependencyCache(rootURL: try directory()) { _ in (bytes, 200) }
+        let marker = PersistentJavaScriptLibrary.reference(for: library)
+        let separator = "\u{301}🎨\r\n"
+        let html = marker + marker + separator + marker
+        let resolved = try await PersistentJavaScriptLibrary.resolve(html, cache: cache)
+        XCTAssertEqual(Data(resolved.utf8), bytes + bytes + Data(separator.utf8) + bytes)
+    }
+
+    func testOverlappingReferencesFailBeforeLoadingDependencies() async throws {
+        let library = try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "twemoji"))
+        let probe = LibraryTransportProbe(data: [:])
+        let cache = PersistentArtworkDependencyCache(rootURL: try directory()) { try await probe.fetch($0) }
+        let inline = PersistentJavaScriptLibrary.reference(for: library)
+        let escaped = PersistentJavaScriptLibrary.reference(for: library, format: .escapedInline)
+        for second in [inline, escaped] {
+            let html = "🎨" + inline + second.dropFirst()
+            do {
+                _ = try await PersistentJavaScriptLibrary.resolve(html, cache: cache)
+                XCTFail("Expected overlapping references to be rejected")
+            } catch let error as PersistentJavaScriptLibrary.Failure {
+                XCTAssertEqual(error, .overlappingReferences)
+            }
+        }
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 0)
+    }
+
     func testSharedLibraryRequestsUseAtMostFourConcurrentDownloads() async throws {
         let root = try directory()
         let fixtures = try Dictionary(uniqueKeysWithValues: PersistentJavaScriptLibrary.all.map { ($0.remoteURL, try fixture($0)) })

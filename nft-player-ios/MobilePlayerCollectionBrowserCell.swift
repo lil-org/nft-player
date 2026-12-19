@@ -94,6 +94,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
     )? {
         guard imageView.image != nil,
               displayedImageQuality == .large,
+              !imageLoader.needsThumbnailFallback,
               let representedTokenIndex else {
             return nil
         }
@@ -502,13 +503,8 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
             break
         case .cachedOnly:
             if configurationWasUnchanged {
-                installCachedImageIfAvailable(
-                    animatedWhenLoaded: false,
-                    tracksLocalFileAvailability: false,
-                    prewarmsNativeMetalCardFace: false
-                )
+                installCachedImageIfAvailable()
             }
-            break
         case .foreground:
             if previousImageLoadPolicy != .foreground,
                retainedDescriptor != nil {
@@ -558,11 +554,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
         guard needsCachedImageRefresh(tokenIndex: tokenIndex) else {
             return true
         }
-        installCachedImageIfAvailable(
-            animatedWhenLoaded: false,
-            tracksLocalFileAvailability: false,
-            prewarmsNativeMetalCardFace: false
-        )
+        installCachedImageIfAvailable()
         return !needsCachedImageRefresh(tokenIndex: tokenIndex)
     }
 
@@ -604,41 +596,27 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
 
     private func startImageLoadIfNeeded(animatedWhenLoaded: Bool) {
         guard representedTokenIndex != nil,
+              imageLoader.displayedQualityAtRequestedSize != .large,
               let imageSources else {
-            return
-        }
-        if imageView.image != nil,
-           displayedImageQuality == .large,
-           imageLoader.displayedImageDecodeVariant?.satisfies(
-               imageLoader.imageDecodeVariant
-           ) == true {
             return
         }
 
         let cache = DownloadableMediaCache.shared
-        installCachedImageIfAvailable(
+        let cachedQuality = installCachedImageIfAvailable(
             animatedWhenLoaded: animatedWhenLoaded,
-            tracksLocalFileAvailability: true,
-            prewarmsNativeMetalCardFace: true
+            foreground: true
         )
-        if imageLoader.deferredImageQuality?.canReplace(requiredImageQuality)
-            == true,
-           imageLoader.deferredImageInstall?.imageDecodeVariant.satisfies(
-               imageLoader.imageDecodeVariant
-           ) == true {
+        if imageLoader.displayedQualityAtRequestedSize == .large
+            || imageLoader.deferredImageQuality?.canReplace(requiredImageQuality) == true {
             return
         }
 
-        if displayedImageQuality != .large,
-           CollectionBrowseImageLoadPolicy.allowsLocalLargeImagePromotion(
-               requiredQuality: requiredImageQuality,
-               hasDistinctLargeImage: imageSources.largeDescriptor
-                   != imageSources.thumbnailDescriptor,
-               largeImageIsLocallyAvailable: cache.knownLocalFileURL(
-                   for: imageSources.largeDescriptor
-               ) != nil,
-               allowsPromotion: allowsLocalLargeImageUpgrade
-           ) {
+        if CollectionBrowseImageLoadPolicy.allowsLocalLargeImagePromotion(
+            requiredQuality: requiredImageQuality,
+            hasDistinctLargeImage: imageSources.largeDescriptor != imageSources.thumbnailDescriptor,
+            largeImageIsLocallyAvailable: cache.knownLocalFileURL(for: imageSources.largeDescriptor) != nil,
+            allowsPromotion: allowsLocalLargeImageUpgrade
+        ) {
             startImageLoad(
                 quality: .large,
                 animatedWhenLoaded: animatedWhenLoaded,
@@ -649,22 +627,14 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
             return
         }
 
-        if let displayedImageQuality,
-           displayedImageQuality.canReplace(requiredImageQuality),
-           imageLoader.displayedImageDecodeVariant?.satisfies(
-               imageLoader.imageDecodeVariant
-           ) == true {
-            return
-        }
+        if imageLoader.hasSatisfyingDisplayedOrDeferredImage { return }
 
-        if requiredImageQuality == .large,
-           imageView.image == nil,
-           imageSources.thumbnailDescriptor != imageSources.largeDescriptor,
+        if let fallback = imageSources.fallbackQuality(after: requiredImageQuality),
+           imageLoader.needsThumbnailFallback,
+           cachedQuality != fallback,
+           imageLoader.deferredImageQuality != fallback,
            cache.knownLocalFileURL(for: imageSources.thumbnailDescriptor) != nil {
-            startImageLoad(
-                quality: .thumbnail,
-                animatedWhenLoaded: animatedWhenLoaded
-            )
+            startImageLoad(quality: fallback, animatedWhenLoaded: animatedWhenLoaded)
         }
         startImageLoad(
             quality: requiredImageQuality,
@@ -672,16 +642,12 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
         )
     }
 
+    @discardableResult
     private func installCachedImageIfAvailable(
-        animatedWhenLoaded: Bool,
-        tracksLocalFileAvailability: Bool,
-        prewarmsNativeMetalCardFace: Bool
-    ) {
-        guard let cachedImage = imageLoader.cachedImageIfAvailable(
-            displayedImageIsPresent: imageView.image != nil
-        ) else {
-            return
-        }
+        animatedWhenLoaded: Bool = false,
+        foreground: Bool = false
+    ) -> CollectionBrowseImageQuality? {
+        guard let cachedImage = imageLoader.cachedImageIfAvailable() else { return nil }
         let toneRequiresFade = transitionPresentation.holdsToneForBaseLoad
             && (transitionPresentation.toneHeldSince.map {
                 CACurrentMediaTime() - $0 > Self.configureFrameInstallGrace
@@ -699,9 +665,10 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
                     || toneRequiresFade
                     || CACurrentMediaTime() - configuredMediaTime
                         > Self.configureFrameInstallGrace),
-            tracksLocalFileAvailability: tracksLocalFileAvailability,
-            prewarmsNativeMetalCardFace: prewarmsNativeMetalCardFace
+            tracksLocalFileAvailability: foreground,
+            prewarmsNativeMetalCardFace: foreground
         )
+        return cachedImage.quality
     }
 
     private func startImageLoad(
@@ -721,11 +688,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
                    self.imageView.image == nil {
                     self.startImageLoad(
                         quality: fallbackQualityOnFailure,
-                        animatedWhenLoaded: completion.animatedWhenLoaded,
-                        fallbackQualityOnFailure: self.imageSources?
-                            .fallbackQuality(
-                                after: fallbackQualityOnFailure
-                            )
+                        animatedWhenLoaded: completion.animatedWhenLoaded
                     )
                 } else if self.imageView.image == nil,
                           !completion.hasActiveLoads {
@@ -842,12 +805,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
     }
 
     func refreshAvailableImageIfNeeded(notification: Notification) {
-        guard imageLoader.shouldRefreshAvailableImage(
-            notification: notification,
-            displayedImageIsPresent: imageView.image != nil
-        ) else {
-            return
-        }
+        guard imageLoader.shouldRefreshAvailableImage(notification: notification) else { return }
         startImageLoadIfNeeded(animatedWhenLoaded: true)
     }
 
@@ -876,6 +834,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
             transitionPresentation.destinationOverlayOpacity
         let disposition = imageLoader.prepareImageInstall(
             image,
+            displayedImage: previousImage,
             descriptor: descriptor,
             quality: quality,
             tokenIndex: tokenIndex,

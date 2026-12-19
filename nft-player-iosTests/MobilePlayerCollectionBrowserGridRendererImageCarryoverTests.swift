@@ -2214,7 +2214,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
     func testCommitFallbackRetriesSourceDecodeVariant() throws {
         let sourceVariant: DownloadableMediaImageDecodeVariant =
             .downsampled(maxPixelWidth: 288)
-        let destinationVariant: DownloadableMediaImageDecodeVariant = .full
+        let destinationVariant: DownloadableMediaImageDecodeVariant =
+            .downsampled(maxPixelWidth: 320)
         let cacheIsReady = Box(false)
         let expectedSelection = CollectionBrowseCachedImageDecodeSelection
             .bestAvailable(
@@ -2289,7 +2290,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             .downsampled(maxPixelWidth: 160)
         let sourceVariant: DownloadableMediaImageDecodeVariant =
             .downsampled(maxPixelWidth: 288)
-        let destinationVariant: DownloadableMediaImageDecodeVariant = .full
+        let destinationVariant: DownloadableMediaImageDecodeVariant =
+            .downsampled(maxPixelWidth: 320)
         let cacheIsReady = Box(false)
         let expectedSelection = CollectionBrowseCachedImageDecodeSelection
             .bestAvailable(

@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UIKit
 import XCTest
 @testable import nft_player_ios
 
@@ -59,6 +60,96 @@ extension PlayerMediaWindowTests {
             XCTAssertEqual(Capacity.estimate(
                 status: status, restricted: false, bytesPerSecond: 8_000_000, sampleAge: 1
             ), .limited)
+        }
+    }
+
+    func testPlaybackPromotesOnlyFocusedImageAndKeepsBrowserSizing() throws {
+        let builder = PlayerMediaWindowBuilder { self.descriptor($0, $1) }
+        let planner = DownloadableMediaWindowPlanner(layout: .live)
+        let owner = UUID()
+        for index in [200, 201, 200] {
+            let window = try XCTUnwrap(builder.makeWindow(
+                context: context(index), direction: .forward, capacity: .standard
+            ))
+            planner.install(window, ownerId: owner, ownership: .exclusive)
+            let work = try XCTUnwrap(planner.work)
+            XCTAssertEqual(work.foregroundDecodeVariant, .full)
+            XCTAssertEqual(work.decodedRequests.count, 17)
+            XCTAssertEqual(work.decodedRequests.filter { $0.variant == .full }.map(\.descriptor.tokenIndex), [index])
+            XCTAssertEqual(work.decodedRequests.filter { $0.variant == .playbackPreview }.count, 16)
+        }
+        XCTAssertTrue(planner.resizePlayback(for: .limited, using: builder))
+        let resized = try XCTUnwrap(planner.work)
+        XCTAssertEqual(resized.decodedRequests.map(\.variant), [.full, .playbackPreview, .playbackPreview, .playbackPreview])
+
+        let grid = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 416)
+        let items = [descriptor("pictures", 200), descriptor("pictures", 201)]
+        planner.install(PlayerDownloadableMediaWindow(
+            currentDescriptor: items[0], descriptors: items, decodedDescriptors: items,
+            adjacentDescriptor: items[1], decodeVariant: grid
+        ), ownerId: owner, ownership: .exclusive)
+        XCTAssertEqual(planner.work?.foregroundDecodeVariant, grid)
+        XCTAssertEqual(planner.work?.decodedRequests.map(\.variant), [grid, grid])
+    }
+
+    func testPlaybackPreviewIsDistinctFromGridAndFullDecodes() {
+        typealias Variant = DownloadableMediaImageDecodeVariant
+        let grid = Variant.downsampled(maxPixelWidth: 416)
+        let dense = Variant.downsampled(maxPixelWidth: 160)
+        let variants: [Variant] = [dense, .full, grid, .playbackPreview]
+        XCTAssertEqual(variants.sorted(by: Variant.higherPriority), [.full, .playbackPreview, grid, dense])
+        XCTAssertEqual(Set(variants.map(\.cacheKeyComponent)).count, variants.count)
+        XCTAssertTrue(Variant.full.satisfies(.playbackPreview))
+        XCTAssertTrue(Variant.playbackPreview.satisfies(.playbackPreview))
+        XCTAssertFalse(Variant.playbackPreview.satisfies(.full))
+        XCTAssertFalse(Variant.playbackPreview.satisfies(grid))
+        XCTAssertFalse(grid.satisfies(.playbackPreview))
+    }
+
+#if DEBUG
+    func testFullImageRetiresOnlyThePlaybackPreviewAfterAdmission() {
+        let cache = DownloadableMediaMemoryCache()
+        let grid = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 416)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
+        let preview = renderer.image { _ in }
+        let thumbnail = renderer.image { _ in }
+        let full = renderer.image { _ in }
+        XCTAssertTrue(cache.insert(thumbnail, forKey: "a", collectionId: "pictures", variant: grid))
+        XCTAssertTrue(cache.insert(preview, forKey: "a", collectionId: "pictures", variant: .playbackPreview))
+        cache.setAcceptsInsertionsForTesting(false)
+        XCTAssertFalse(cache.insert(full, forKey: "a", collectionId: "pictures"))
+        XCTAssertTrue(cache.image(forKey: "a", variant: .playbackPreview) === preview)
+        cache.setAcceptsInsertionsForTesting(true)
+        XCTAssertTrue(cache.insert(full, forKey: "a", collectionId: "pictures"))
+        XCTAssertTrue(cache.image(forKey: "a", variant: .playbackPreview) === full)
+        XCTAssertTrue(cache.image(forKey: "a", variant: grid) === thumbnail)
+    }
+#endif
+
+    func testPlaybackPreviewLimitsActualPixelCountAndLongEdgeWithoutUpsampling() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decoder = DownloadableMediaImageDecoder()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for (width, height, expectedWidth, expectedHeight) in [
+            (2048, 2048, 1254, 1254),
+            (500, 5000, 256, 2560),
+            (5000, 500, 2560, 256),
+            (300, 200, 300, 200)
+        ] {
+            let size = CGSize(width: width, height: height)
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            try XCTUnwrap(image.pngData()).write(to: url)
+            let transfer = await decoder.decode(
+                at: url, variant: .playbackPreview, generation: DownloadableMediaImageDecodeGeneration()
+            )
+            let decoded = try XCTUnwrap(transfer?.image?.cgImage)
+            XCTAssertEqual(decoded.width, expectedWidth, accuracy: 1)
+            XCTAssertEqual(decoded.height, expectedHeight, accuracy: 1)
+            XCTAssertEqual(transfer?.variant, width == expectedWidth ? .full : .playbackPreview)
         }
     }
 

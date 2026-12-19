@@ -10,9 +10,8 @@ import UIKit
 typealias DownloadableMediaImage = UIImage
 #endif
 
-nonisolated enum DownloadableMediaRequestPriority: Sendable {
-    case foreground
-    case preservingPrefetch
+nonisolated enum DownloadableMediaImagePolicy: Sendable {
+    case foreground, preservingPrefetch, localOnly
 }
 
 nonisolated struct DownloadableMediaPendingQueue {
@@ -31,6 +30,13 @@ nonisolated struct DownloadableMediaPendingQueue {
 
     func contains(_ key: String) -> Bool {
         keys.contains(key)
+    }
+
+    mutating func promote(_ key: String) {
+        guard keys.contains(key), entries.first?.key != key,
+              let index = entries.firstIndex(where: { $0.key == key }) else { return }
+        let entry = entries.remove(at: index)
+        entries.insert(entry, at: 0)
     }
 
     @discardableResult
@@ -106,12 +112,13 @@ nonisolated struct DownloadableMediaPendingQueue {
 
 nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
     case full
+    case playbackPreview
     case downsampled(maxPixelWidth: Int)
 
     var normalized: Self {
         switch self {
-        case .full:
-            return .full
+        case .full, .playbackPreview:
+            return self
         case let .downsampled(maxPixelWidth):
             return .downsampled(maxPixelWidth: max(maxPixelWidth, 1))
         }
@@ -121,6 +128,8 @@ nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
         switch normalized {
         case .full:
             return "full"
+        case .playbackPreview:
+            return "playback-preview"
         case let .downsampled(maxPixelWidth):
             return "downsampled-\(maxPixelWidth)"
         }
@@ -134,13 +143,24 @@ nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
         switch (normalized, requestedVariant.normalized) {
         case (.full, _):
             return true
-        case (.downsampled, .full):
+        case (.playbackPreview, .playbackPreview):
+            return true
+        case (.playbackPreview, _), (.downsampled, .full), (.downsampled, .playbackPreview):
             return false
         case let (
             .downsampled(maxPixelWidth: availableWidth),
             .downsampled(maxPixelWidth: requestedWidth)
         ):
             return availableWidth >= requestedWidth
+        }
+    }
+
+    static func higherPriority(_ lhs: Self, _ rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.full, .full), (.playbackPreview, .playbackPreview): return false
+        case (.full, _), (.playbackPreview, .downsampled): return true
+        case (_, .full), (.downsampled, .playbackPreview): return false
+        case let (.downsampled(left), .downsampled(right)): return left > right
         }
     }
 }
@@ -302,6 +322,43 @@ nonisolated struct DownloadableMediaFileAvailability: Sendable {
 
     func hasFile(forKey key: String) -> Bool? {
         checkedKeys.contains(key) ? availableKeys.contains(key) : nil
+    }
+}
+
+nonisolated struct DownloadableMediaFileIndex {
+    private let layout: DownloadableMediaCacheLayout
+    private var urlsByKey = [String: URL]()
+    private var keysByPath = [String: Set<String>]()
+
+    init(layout: DownloadableMediaCacheLayout) {
+        self.layout = layout
+    }
+
+    subscript(key: String) -> URL? {
+        get { urlsByKey[key] }
+        set {
+            let previous = urlsByKey[key]
+            guard previous != newValue else { return }
+            if let previous {
+                let path = layout.diskPath(for: previous)
+                keysByPath[path]?.remove(key)
+                if keysByPath[path]?.isEmpty == true { keysByPath[path] = nil }
+            }
+            urlsByKey[key] = newValue
+            if let newValue {
+                keysByPath[layout.diskPath(for: newValue), default: []].insert(key)
+            }
+        }
+    }
+
+    func url(forPath path: String) -> URL? {
+        guard let key = keysByPath[path]?.first else { return nil }
+        return urlsByKey[key]
+    }
+
+    mutating func removeAll(forPath path: String) {
+        guard let keys = keysByPath.removeValue(forKey: path) else { return }
+        for key in keys { urlsByKey[key] = nil }
     }
 }
 

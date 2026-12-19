@@ -11,6 +11,9 @@ import UIKit
 #endif
 
 actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
+    private static let previewPixelBudget: CGFloat = 1_572_864
+    private static let previewMaximumDimension: CGFloat = 2_560
+
     func decode(
         at fileURL: URL,
         variant: DownloadableMediaImageDecodeVariant = .full,
@@ -19,7 +22,7 @@ actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
         guard generation.beginIfCurrent() else { return nil }
 
         return autoreleasepool {
-            guard let decoded = Self.decodeImage(at: fileURL, variant: variant) else {
+            guard let decoded = Self.decodeImage(at: fileURL, variant: variant.normalized) else {
                 return DownloadableMediaDecodedImageTransfer(image: nil)
             }
             return DownloadableMediaDecodedImageTransfer(
@@ -31,26 +34,12 @@ actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
 
     nonisolated private static func decodeImage(
         at fileURL: URL,
-        variant: DownloadableMediaImageDecodeVariant
-    ) -> DownloadableMediaImageEntry? {
-        switch variant.normalized {
-        case .full:
-            return decodeFullImage(at: fileURL)
-        case let .downsampled(maxPixelWidth):
-            return decodeDownsampledImage(
-                at: fileURL,
-                maxPixelWidth: maxPixelWidth
-            ) { source, options in
-                CGImageSourceCreateThumbnailAtIndex(source, 0, options)
-            }
+        variant: DownloadableMediaImageDecodeVariant,
+        createThumbnail: (CGImageSource, CFDictionary) -> CGImage? = { source, options in
+            CGImageSourceCreateThumbnailAtIndex(source, 0, options)
         }
-    }
-
-    nonisolated private static func decodeDownsampledImage(
-        at fileURL: URL,
-        maxPixelWidth: Int,
-        createThumbnail: (CGImageSource, CFDictionary) -> CGImage?
     ) -> DownloadableMediaImageEntry? {
+        guard variant != .full else { return decodeFullImage(at: fileURL) }
         let sourceOptions = [
             kCGImageSourceShouldCache: false,
         ] as CFDictionary
@@ -69,22 +58,23 @@ actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
         pixelHeight > 0 else {
             return decodeFullImage(at: fileURL)
         }
-        let orientation = properties[kCGImagePropertyOrientation] as? UInt32
-        let displayedPixelWidth: CGFloat
-        switch orientation {
-        case 5, 6, 7, 8:
-            displayedPixelWidth = pixelHeight
-        default:
-            displayedPixelWidth = pixelWidth
-        }
-        guard displayedPixelWidth > CGFloat(maxPixelWidth) else {
+        let longestSide = max(pixelWidth, pixelHeight)
+        let maximumPixelSize: Int
+        switch variant {
+        case .full:
             return decodeFullImage(at: fileURL)
+        case .playbackPreview:
+            let scale = (previewPixelBudget / (pixelWidth * pixelHeight)).squareRoot()
+            maximumPixelSize = Int(min(previewMaximumDimension, longestSide * scale))
+        case let .downsampled(maxPixelWidth):
+            let orientation = properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
+            let displayedWidth = (5...8).contains(orientation) ? pixelHeight : pixelWidth
+            guard displayedWidth > CGFloat(maxPixelWidth) else {
+                return decodeFullImage(at: fileURL)
+            }
+            maximumPixelSize = Int((longestSide * CGFloat(maxPixelWidth) / displayedWidth).rounded(.up))
         }
-        let scale = CGFloat(maxPixelWidth) / displayedPixelWidth
-        let maximumPixelSize = max(
-            Int((pixelWidth * scale).rounded(.up)),
-            Int((pixelHeight * scale).rounded(.up))
-        )
+        guard CGFloat(maximumPixelSize) < longestSide else { return decodeFullImage(at: fileURL) }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -104,12 +94,12 @@ actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
                 width: CGFloat(image.width),
                 height: CGFloat(image.height)
             )),
-            variant: .downsampled(maxPixelWidth: maxPixelWidth)
+            variant: variant
         )
 #else
         return DownloadableMediaImageEntry(
             image: UIImage(cgImage: image, scale: 1, orientation: .up),
-            variant: .downsampled(maxPixelWidth: maxPixelWidth)
+            variant: variant
         )
 #endif
     }
@@ -119,9 +109,9 @@ actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
         at fileURL: URL,
         maxPixelWidth: Int
     ) -> DownloadableMediaImageEntry? {
-        decodeDownsampledImage(
+        decodeImage(
             at: fileURL,
-            maxPixelWidth: maxPixelWidth
+            variant: .downsampled(maxPixelWidth: maxPixelWidth)
         ) { _, _ in nil }
     }
 #endif

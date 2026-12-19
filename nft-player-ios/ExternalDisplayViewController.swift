@@ -25,7 +25,7 @@ class ExternalDisplayViewController: UIViewController {
     private var laidOutArtworkSize: CGSize = .zero
     private var artworkResizeTask: Task<Void, Never>?
     private var htmlDocumentTask: Task<Void, Never>?
-    private var staticImageRecovery: PlayerStaticImageRecovery?
+    private var imageCoordinator: PlayerPageMediaCoordinator?
     
     init(
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
@@ -62,8 +62,8 @@ class ExternalDisplayViewController: UIViewController {
         super.viewDidDisappear(animated)
         willOrDidAppear = false
         artworkResizeTask?.cancel()
-        if staticImageRecovery != nil {
-            staticImageRecovery = nil
+        if imageCoordinator != nil {
+            imageCoordinator = nil
             renderedTokenKey = ""
         }
         if htmlDocumentTask != nil {
@@ -138,12 +138,12 @@ class ExternalDisplayViewController: UIViewController {
         artworkResizeTask = nil
         htmlDocumentTask?.cancel()
         htmlDocumentTask = nil
-        staticImageRecovery = nil
+        imageCoordinator = nil
         renderedTokenKey = tokenKey
         if let nativeRenderKind = currentToken.nativeMetalCardRenderKind {
             renderNativeMetalCard(currentToken, renderKind: nativeRenderKind)
         } else if case .staticImage = currentToken.media {
-            renderImage(currentToken, tokenKey: tokenKey)
+            renderImage(currentToken)
         } else if case .html = currentToken.media {
             renderHTMLDocument(currentToken, tokenKey: tokenKey)
         } else {
@@ -179,45 +179,22 @@ class ExternalDisplayViewController: UIViewController {
         }
     }
 
-    private func renderImage(_ token: GeneratedToken, tokenKey: String) {
-        let mediaCache = mediaCache
-        mediaRenderer.renderImage(
-            key: tokenKey,
-            hideImageUntilLoaded: true,
-            onBegin: { [weak self] in
-                self?.placeholderStack.isHidden = false
-            },
-            load: { completion in
-                let task = Task { @MainActor in
-                    let image = await mediaCache.image(for: token)
-                    guard !Task.isCancelled else { return }
-                    completion(image)
-                }
-                return { task.cancel() }
-            },
-            fallbackToWebContent: { [weak self] in
-                guard let self, renderedTokenKey == tokenKey else { return }
-                guard willOrDidAppear else {
-                    renderedTokenKey = ""
-                    return
-                }
-                renderWebContent(token.html)
-                guard let descriptor = CollectionCatalog.downloadableMediaDescriptor(
-                    for: CollectionCatalog.tokenContext(for: token)
-                ) else { return }
-                let recovery = PlayerStaticImageRecovery(cache: mediaCache)
-                staticImageRecovery = recovery
-                recovery.start(for: descriptor) { [weak self] image in
-                    guard let self, self.willOrDidAppear, self.renderedTokenKey == tokenKey else { return }
-                    self.staticImageRecovery = nil
-                    self.placeholderStack.isHidden = true
-                    self.mediaRenderer.displayLoadedImage(image, key: tokenKey)
-                }
-            },
-            onSuccess: { [weak self] in
-                self?.placeholderStack.isHidden = true
-            }
+    private func renderImage(_ token: GeneratedToken) {
+        guard let descriptor = CollectionCatalog.downloadableMediaDescriptor(
+            for: CollectionCatalog.tokenContext(for: token)
+        ) else {
+            renderWebContent(token.html)
+            return
+        }
+        placeholderStack.isHidden = false
+        let coordinator = PlayerPageMediaCoordinator(
+            renderer: mediaRenderer,
+            dependencies: .live(cache: mediaCache),
+            onContentMetrics: { [weak self] _, _ in self?.placeholderStack.isHidden = true },
+            hasActiveZoomTransform: { false }
         )
+        imageCoordinator = coordinator
+        coordinator.render(.image(descriptor, fallbackHTML: token.html))
     }
 
     private func renderWebContent(_ html: String) {

@@ -1,6 +1,5 @@
 // ∅ 2026 lil org
 
-import os
 import UIKit
 
 @MainActor
@@ -208,55 +207,6 @@ enum MobileCollectionBrowseMediaResolver {
         }
         return profile
     }
-
-    nonisolated static func collectionBrowseCompactCoverage(
-        imageSources: CollectionBrowseImageSources?,
-        centeredAt tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
-        itemCount: Int,
-        columnCount: Int,
-        prefetchStride: Int,
-        quality: CollectionBrowseImageQuality,
-        requiredTokenRange: ClosedRange<Int>?
-    ) -> PlayerCollectionBrowseMediaWindowPolicy.CompactCoverage? {
-        guard quality.isDenseGridThumbnail,
-              let requiredTokenRange,
-              let imageSources,
-              let requestedDescriptor = imageSources.descriptor(for: quality),
-              requestedDescriptor != imageSources.thumbnailDescriptor else {
-            return nil
-        }
-        return PlayerCollectionBrowseMediaWindowPolicy.compactCoverage(
-            centeredAt: tokenIndex,
-            requiredTokenRange: requiredTokenRange,
-            itemCount: itemCount,
-            columnCount: columnCount,
-            prefetchStride: prefetchStride,
-            prefersIncreasingIndices: direction == .forward
-        )
-    }
-}
-
-nonisolated struct MobileCollectionBrowseThumbnailWindowPlanRequest: Sendable {
-    let snapshot: PlayerCollectionBrowseSnapshot
-    let tokenIndex: Int
-    let direction: PlayerMediaPrefetchDirection
-    let prefetchStride: Int
-    let columnCount: Int
-    let quality: CollectionBrowseImageQuality
-    let requiredTokenRange: ClosedRange<Int>?
-    let visibleTokenRange: ClosedRange<Int>?
-    let isFileOnly: Bool
-    let decodeVariant: DownloadableMediaImageDecodeVariant
-    let displayedHigherQualityThumbnailTokenIndices: Set<Int>
-    let displayedLargeTokenIndices: Set<Int>
-    let locallyAvailableLargeTokenIndices: Set<Int>
-}
-
-nonisolated protocol MobileCollectionBrowseThumbnailWindowPlanning: Sendable {
-    func makeWindow(
-        for request: MobileCollectionBrowseThumbnailWindowPlanRequest
-    ) async -> PlayerDownloadableMediaWindow?
 }
 
 nonisolated enum MobileCollectionBrowseThumbnailWindowPreparationResult:
@@ -266,376 +216,6 @@ nonisolated enum MobileCollectionBrowseThumbnailWindowPreparationResult:
     case committed
     case unavailable
     case superseded
-}
-
-nonisolated final class MobileCollectionBrowseImageSourcesCache: Sendable {
-    private struct CacheIdentity: Hashable, Sendable {
-        let collectionId: String
-        let itemCount: Int
-    }
-
-    private struct CacheKey: Hashable, Sendable {
-        let identity: CacheIdentity
-        let tokenIndex: Int
-    }
-
-    private enum CachedImageSources: Sendable {
-        case available(CollectionBrowseImageSources)
-        case unavailable
-
-        var value: CollectionBrowseImageSources? {
-            switch self {
-            case let .available(imageSources):
-                imageSources
-            case .unavailable:
-                nil
-            }
-        }
-    }
-
-    private struct CachedImageSourcesEntry: Sendable {
-        let imageSources: CachedImageSources
-        var lessRecentKey: CacheKey?
-        var moreRecentKey: CacheKey?
-    }
-
-    private enum Lookup {
-        case cached(CachedImageSources)
-        case missing(revision: UInt)
-    }
-
-    private struct Storage: Sendable {
-        var revision: UInt = 0
-        var cachedImageSourcesByKey = [
-            CacheKey: CachedImageSourcesEntry
-        ]()
-        var retainedKeys = Set<CacheKey>()
-        var retainedImageSources = [CacheKey: CachedImageSources]()
-        var leastRecentKey: CacheKey?
-        var mostRecentKey: CacheKey?
-
-        mutating func removeAll() {
-            revision &+= 1
-            cachedImageSourcesByKey.removeAll(keepingCapacity: true)
-            retainedKeys.removeAll()
-            retainedImageSources.removeAll()
-            leastRecentKey = nil
-            mostRecentKey = nil
-        }
-
-        mutating func lookup(key: CacheKey) -> Lookup {
-            guard let cached = retainedImageSources[key]
-                ?? cachedImageSourcesByKey[key]?.imageSources else {
-                return .missing(revision: revision)
-            }
-            markImageSourcesAsMostRecent(key: key)
-            return .cached(cached)
-        }
-
-        mutating func retainImageSources(for keys: Set<CacheKey>) {
-            retainedKeys = keys
-            retainedImageSources = retainedImageSources.filter {
-                keys.contains($0.key)
-            }
-            for key in keys {
-                if let cached = cachedImageSourcesByKey[key] {
-                    retainedImageSources[key] = cached.imageSources
-                }
-            }
-        }
-
-        mutating func insertImageSources(
-            _ imageSources: CachedImageSources,
-            key: CacheKey,
-            maximumCachedImageSourceCount: Int
-        ) {
-            if retainedKeys.contains(key) {
-                retainedImageSources[key] = imageSources
-            }
-            if cachedImageSourcesByKey.count
-                >= maximumCachedImageSourceCount {
-                evictLeastRecentImageSources()
-            }
-            cachedImageSourcesByKey[key] = CachedImageSourcesEntry(
-                imageSources: imageSources,
-                lessRecentKey: mostRecentKey,
-                moreRecentKey: nil
-            )
-            if let mostRecentKey {
-                cachedImageSourcesByKey[mostRecentKey]?.moreRecentKey = key
-            } else {
-                leastRecentKey = key
-            }
-            mostRecentKey = key
-        }
-
-        mutating func markImageSourcesAsMostRecent(key: CacheKey) {
-            guard key != mostRecentKey,
-                  var entry = cachedImageSourcesByKey[key] else {
-                return
-            }
-            if let lessRecentKey = entry.lessRecentKey {
-                cachedImageSourcesByKey[lessRecentKey]?.moreRecentKey =
-                    entry.moreRecentKey
-            } else {
-                leastRecentKey = entry.moreRecentKey
-            }
-            if let moreRecentKey = entry.moreRecentKey {
-                cachedImageSourcesByKey[moreRecentKey]?.lessRecentKey =
-                    entry.lessRecentKey
-            }
-            entry.lessRecentKey = mostRecentKey
-            entry.moreRecentKey = nil
-            if let mostRecentKey {
-                cachedImageSourcesByKey[mostRecentKey]?.moreRecentKey = key
-            }
-            cachedImageSourcesByKey[key] = entry
-            mostRecentKey = key
-        }
-
-        mutating func evictLeastRecentImageSources() {
-            guard let key = leastRecentKey,
-                  let entry = cachedImageSourcesByKey.removeValue(forKey: key)
-            else {
-                return
-            }
-            leastRecentKey = entry.moreRecentKey
-            if let leastRecentKey {
-                cachedImageSourcesByKey[leastRecentKey]?.lessRecentKey = nil
-            } else {
-                mostRecentKey = nil
-            }
-        }
-    }
-
-    private let maximumCachedImageSourceCount: Int
-    private let imageSourcesResolver: @Sendable (
-        PlayerCollectionBrowseSnapshot,
-        Int
-    ) -> CollectionBrowseImageSources?
-    private let storage = OSAllocatedUnfairLock(initialState: Storage())
-
-    init(
-        maximumCachedImageSourceCount: Int = 512,
-        imageSourcesResolver: @escaping @Sendable (
-            PlayerCollectionBrowseSnapshot,
-            Int
-        ) -> CollectionBrowseImageSources? = {
-            MobileCollectionBrowseMediaResolver.collectionBrowseImageSources(
-                snapshot: $0,
-                tokenIndex: $1
-            )
-        }
-    ) {
-        self.maximumCachedImageSourceCount = max(
-            maximumCachedImageSourceCount,
-            1
-        )
-        self.imageSourcesResolver = imageSourcesResolver
-    }
-
-    func clear() {
-        storage.withLock { state in
-            state.removeAll()
-        }
-    }
-
-    fileprivate func retainVisibleImageSources(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenRange: ClosedRange<Int>?
-    ) {
-        let identity = CacheIdentity(
-            collectionId: snapshot.collectionId,
-            itemCount: snapshot.itemCount
-        )
-        var keys = Set<CacheKey>()
-        if let tokenRange {
-            let first = max(tokenRange.lowerBound, 0)
-            let last = min(tokenRange.upperBound, snapshot.itemCount - 1)
-            if first <= last {
-                keys = Set((first...last).map {
-                    CacheKey(identity: identity, tokenIndex: $0)
-                })
-            }
-        }
-        storage.withLock { [keys] state in
-            state.retainImageSources(for: keys)
-        }
-    }
-
-    fileprivate func resolveImageSources(
-        snapshot: PlayerCollectionBrowseSnapshot?,
-        tokenIndex: Int
-    ) -> CollectionBrowseImageSources? {
-        guard let snapshot,
-              snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else {
-            return nil
-        }
-        let key = CacheKey(
-            identity: CacheIdentity(
-                collectionId: snapshot.collectionId,
-                itemCount: snapshot.itemCount
-            ),
-            tokenIndex: tokenIndex
-        )
-        let lookup = storage.withLock { state in
-            state.lookup(key: key)
-        }
-        let revision: UInt
-        switch lookup {
-        case let .cached(imageSources):
-            return imageSources.value
-        case let .missing(cacheRevision):
-            revision = cacheRevision
-        }
-        let resolved = imageSourcesResolver(snapshot, tokenIndex)
-        let cachedImageSources: CachedImageSources = resolved.map {
-            .available($0)
-        } ?? .unavailable
-        return storage.withLock { state in
-            guard state.revision == revision else {
-                return nil
-            }
-            switch state.lookup(key: key) {
-            case let .cached(imageSources):
-                return imageSources.value
-            case .missing:
-                state.insertImageSources(
-                    cachedImageSources,
-                    key: key,
-                    maximumCachedImageSourceCount:
-                        maximumCachedImageSourceCount
-                )
-                return resolved
-            }
-        }
-    }
-
-    func cachedImageSources(
-        snapshot: PlayerCollectionBrowseSnapshot?,
-        tokenIndex: Int
-    ) -> CollectionBrowseImageSources? {
-        guard let snapshot,
-              snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else {
-            return nil
-        }
-        let key = CacheKey(
-            identity: CacheIdentity(
-                collectionId: snapshot.collectionId,
-                itemCount: snapshot.itemCount
-            ),
-            tokenIndex: tokenIndex
-        )
-        return storage.withLock { state in
-            switch state.lookup(key: key) {
-            case let .cached(imageSources):
-                return imageSources.value
-            case .missing:
-                return nil
-            }
-        }
-    }
-
-    var cachedImageSourceCount: Int {
-        storage.withLock { state in
-            Set(state.cachedImageSourcesByKey.keys)
-                .union(state.retainedImageSources.keys).count
-        }
-    }
-}
-
-actor MobileCollectionBrowseThumbnailWindowPlanner:
-    MobileCollectionBrowseThumbnailWindowPlanning {
-    private let imageSourcesCache: MobileCollectionBrowseImageSourcesCache
-
-    init(imageSourcesCache: MobileCollectionBrowseImageSourcesCache) {
-        self.imageSourcesCache = imageSourcesCache
-    }
-
-    func makeWindow(
-        for request: MobileCollectionBrowseThumbnailWindowPlanRequest
-    ) async -> PlayerDownloadableMediaWindow? {
-        guard !Task.isCancelled,
-              request.snapshot.pagePosition(
-                forTokenIndex: request.tokenIndex
-              ) != nil else {
-            return nil
-        }
-        imageSourcesCache.retainVisibleImageSources(
-            snapshot: request.snapshot,
-            tokenRange: request.visibleTokenRange ?? request.requiredTokenRange
-        )
-        let centerImageSources = imageSources(
-            snapshot: request.snapshot,
-            tokenIndex: request.tokenIndex
-        )
-        guard !Task.isCancelled else { return nil }
-        let compactCoverage = MobileCollectionBrowseMediaResolver
-            .collectionBrowseCompactCoverage(
-                imageSources: centerImageSources,
-                centeredAt: request.tokenIndex,
-                direction: request.direction,
-                itemCount: request.snapshot.itemCount,
-                columnCount: request.columnCount,
-                prefetchStride: request.prefetchStride,
-                quality: request.quality,
-                requiredTokenRange: request.requiredTokenRange
-            )
-        let window = PlayerCollectionBrowseMediaWindowLayout.makeWindow(
-            centeredAt: request.tokenIndex,
-            itemCount: request.snapshot.itemCount,
-            direction: request.direction,
-            prefetchStride: request.prefetchStride,
-            columnCount: request.columnCount,
-            compactCoverage: compactCoverage,
-            visibleTokenRange: request.visibleTokenRange,
-            includesDecodedDescriptors: !request.isFileOnly,
-            decodeVariant: request.decodeVariant,
-            descriptorForTokenIndex: { candidateTokenIndex in
-                guard !Task.isCancelled else { return nil }
-                let selection = CollectionBrowseImageWindowSelection.resolve(
-                    requiredQuality: request.quality,
-                    isDisplayingSatisfyingThumbnail:
-                        request.displayedHigherQualityThumbnailTokenIndices
-                            .contains(candidateTokenIndex),
-                    isDisplayingLargeImage:
-                        request.displayedLargeTokenIndices.contains(
-                            candidateTokenIndex
-                        ),
-                    largeImageIsLocallyAvailable:
-                        request.locallyAvailableLargeTokenIndices.contains(
-                            candidateTokenIndex
-                        )
-                )
-                switch selection {
-                case .requestedQuality:
-                    return self.imageSources(
-                        snapshot: request.snapshot,
-                        tokenIndex: candidateTokenIndex
-                    )?.descriptor(for: request.quality)
-                case .locallyAvailableLarge:
-                    return self.imageSources(
-                        snapshot: request.snapshot,
-                        tokenIndex: candidateTokenIndex
-                    )?.largeDescriptor
-                case .omitSatisfiedToken:
-                    return nil
-                }
-            }
-        )
-        return Task.isCancelled ? nil : window
-    }
-
-    private func imageSources(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenIndex: Int
-    ) -> CollectionBrowseImageSources? {
-        guard !Task.isCancelled else { return nil }
-        return imageSourcesCache.resolveImageSources(
-            snapshot: snapshot,
-            tokenIndex: tokenIndex
-        )
-    }
 }
 
 @MainActor
@@ -694,10 +274,7 @@ final class MobilePlaybackSession {
     private var preloadedArtworkCollectionIDs = Set<String>()
     private var lifecycleState = LifecycleState.active
     private var navigationRequestGeneration: UInt = 0
-    let collectionBrowseImageSourcesCache:
-        MobileCollectionBrowseImageSourcesCache
-    private let collectionBrowseThumbnailWindowPlanner:
-        any MobileCollectionBrowseThumbnailWindowPlanning
+    let thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning
     private let installDownloadableMediaWindow: @MainActor (
         PlayerDownloadableMediaWindow,
         UUID
@@ -720,25 +297,14 @@ final class MobilePlaybackSession {
     fileprivate init(
         config: MobilePlayerConfig,
         viewingSessionTracker: any MobilePlaybackViewingSessionTracking,
-        collectionBrowseImageSourcesCache:
-            MobileCollectionBrowseImageSourcesCache,
-        collectionBrowseThumbnailWindowPlanner:
-            any MobileCollectionBrowseThumbnailWindowPlanning,
-        installDownloadableMediaWindow: @escaping @MainActor (
-            PlayerDownloadableMediaWindow,
-            UUID
-        ) -> Void = {
-            DownloadableMediaCache.shared.prepareWindow($0, ownerId: $1)
-        },
+        thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning,
+        installDownloadableMediaWindow: @escaping @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void,
         preloadArtworkDependency: @escaping @MainActor (String) -> Void,
         disconnect: @escaping @MainActor (MobilePlaybackSession) -> Void
     ) {
         self.config = config
         self.viewingSessionTracker = viewingSessionTracker
-        self.collectionBrowseImageSourcesCache =
-            collectionBrowseImageSourcesCache
-        self.collectionBrowseThumbnailWindowPlanner =
-            collectionBrowseThumbnailWindowPlanner
+        self.thumbnailPlanner = thumbnailPlanner
         self.installDownloadableMediaWindow = installDownloadableMediaWindow
         self.preloadArtworkDependency = preloadArtworkDependency
         self.disconnect = disconnect
@@ -775,7 +341,7 @@ final class MobilePlaybackSession {
         advanceNavigationRequestGeneration()
         display?.flushPendingViewingProgress()
         display = nil
-        collectionBrowseImageSourcesCache.clear()
+        thumbnailPlanner.imageSourcesCache.clear()
         lifecycleState = .disconnected
         disconnect(self)
         thumbnailWindowCompletion?(.superseded)
@@ -970,7 +536,7 @@ final class MobilePlaybackSession {
         let supersededCompletion =
             detachPendingCollectionBrowseThumbnailWindowPreparation()
         guard let snapshot = explicitSnapshot ?? collectionBrowseSnapshot() else {
-            collectionBrowseImageSourcesCache.clear()
+            thumbnailPlanner.imageSourcesCache.clear()
             DownloadableMediaCache.shared.clearActiveWindow(
                 ownerId: mediaWindowOwnerID
             )
@@ -980,7 +546,7 @@ final class MobilePlaybackSession {
         }
         let generation = collectionBrowseThumbnailWindowPreparationGeneration
         let claim = Self.collectionBrowseThumbnailWindowPreparationOrder.claim()
-        let request = MobileCollectionBrowseThumbnailWindowPlanRequest(
+        let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
             tokenIndex: tokenIndex,
             direction: direction,
@@ -997,11 +563,9 @@ final class MobilePlaybackSession {
             locallyAvailableLargeTokenIndices:
                 locallyAvailableLargeTokenIndices
         )
-        let planner = collectionBrowseThumbnailWindowPlanner
         collectionBrowseThumbnailWindowPreparationCompletion = completion
-        collectionBrowseThumbnailWindowPreparationTask = Task {
-            [weak self] in
-            let preparedWindow = await planner.makeWindow(for: request)
+        collectionBrowseThumbnailWindowPreparationTask = Task { [weak self, thumbnailPlanner] in
+            let preparedWindow = await thumbnailPlanner.makeWindow(for: request)
             guard let self,
                   self.collectionBrowseThumbnailWindowPreparationGeneration
                     == generation else {
@@ -1017,7 +581,7 @@ final class MobilePlaybackSession {
                 return
             }
             let hasPreparedImageSources = preparedWindow != nil
-                || self.collectionBrowseImageSourcesCache.cachedImageSources(
+                || thumbnailPlanner.imageSourcesCache.cachedImageSources(
                     snapshot: snapshot,
                     tokenIndex: tokenIndex
                 ) != nil
@@ -1225,55 +789,13 @@ final class MobilePlaybackSessionRegistry {
             @MainActor (String?) -> any MobilePlaybackViewingSessionTracking
         let clearActiveMediaWindow: @MainActor (UUID) -> Void
         let cancelAllMediaDownloads: @MainActor () -> Void
-        let makeCollectionBrowseImageSourcesCache:
-            @MainActor () -> MobileCollectionBrowseImageSourcesCache
-        let makeCollectionBrowseThumbnailWindowPlanner:
-            @MainActor (MobileCollectionBrowseImageSourcesCache) ->
-                any MobileCollectionBrowseThumbnailWindowPlanning
-        let installDownloadableMediaWindow: @MainActor (
-            PlayerDownloadableMediaWindow,
-            UUID
-        ) -> Void
-        let preloadArtworkDependency: @MainActor (String) -> Void
-
-        init(
-            makeViewingSessionTracker: @escaping @MainActor (
-                String?
-            ) -> any MobilePlaybackViewingSessionTracking,
-            clearActiveMediaWindow: @escaping @MainActor (UUID) -> Void,
-            cancelAllMediaDownloads: @escaping @MainActor () -> Void,
-            makeCollectionBrowseImageSourcesCache:
-                @escaping @MainActor () ->
-                    MobileCollectionBrowseImageSourcesCache = {
-                        MobileCollectionBrowseImageSourcesCache()
-                    },
-            makeCollectionBrowseThumbnailWindowPlanner:
-                @escaping @MainActor (
-                    MobileCollectionBrowseImageSourcesCache
-                ) -> any MobileCollectionBrowseThumbnailWindowPlanning = {
-                    MobileCollectionBrowseThumbnailWindowPlanner(
-                        imageSourcesCache: $0
-                    )
-                },
-            installDownloadableMediaWindow: @escaping @MainActor (
-                PlayerDownloadableMediaWindow,
-                UUID
-            ) -> Void = {
-                DownloadableMediaCache.shared.prepareWindow($0, ownerId: $1)
-            },
-            preloadArtworkDependency: @escaping @MainActor (String) -> Void = { _ in }
-        ) {
-            self.makeViewingSessionTracker = makeViewingSessionTracker
-            self.clearActiveMediaWindow = clearActiveMediaWindow
-            self.cancelAllMediaDownloads = cancelAllMediaDownloads
-            self.makeCollectionBrowseImageSourcesCache =
-                makeCollectionBrowseImageSourcesCache
-            self.makeCollectionBrowseThumbnailWindowPlanner =
-                makeCollectionBrowseThumbnailWindowPlanner
-            self.installDownloadableMediaWindow =
-                installDownloadableMediaWindow
-            self.preloadArtworkDependency = preloadArtworkDependency
+        var makeThumbnailPlanner: @MainActor () -> any CollectionBrowseThumbnailWindowPlanning = {
+            CollectionBrowseThumbnailWindowPlanner()
         }
+        var installDownloadableMediaWindow: @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void = {
+            DownloadableMediaCache.shared.prepareWindow($0, ownerId: $1)
+        }
+        var preloadArtworkDependency: @MainActor (String) -> Void = { _ in }
 
         fileprivate static let live = Dependencies(
             makeViewingSessionTracker: {
@@ -1309,23 +831,13 @@ final class MobilePlaybackSessionRegistry {
     }
 
     func startSession(config: MobilePlayerConfig) -> MobilePlaybackSession {
-        let imageSourcesCache =
-            dependencies.makeCollectionBrowseImageSourcesCache()
-        let thumbnailWindowPlanner:
-            any MobileCollectionBrowseThumbnailWindowPlanning =
-                dependencies.makeCollectionBrowseThumbnailWindowPlanner(
-                    imageSourcesCache
-                )
         let session = MobilePlaybackSession(
             config: config,
             viewingSessionTracker: dependencies.makeViewingSessionTracker(
                 config.continueViewingCollectionId
             ),
-            collectionBrowseImageSourcesCache: imageSourcesCache,
-            collectionBrowseThumbnailWindowPlanner:
-                thumbnailWindowPlanner,
-            installDownloadableMediaWindow:
-                dependencies.installDownloadableMediaWindow,
+            thumbnailPlanner: dependencies.makeThumbnailPlanner(),
+            installDownloadableMediaWindow: dependencies.installDownloadableMediaWindow,
             preloadArtworkDependency: dependencies.preloadArtworkDependency
         ) { [weak self] session in
             self?.disconnect(session)

@@ -37,6 +37,12 @@ final class DownloadableMediaDownloadScheduler {
         pending.contains(key) || ongoing[key] != nil
     }
 
+    func needsSlot(for foregroundKeys: Set<String>) -> Bool {
+        ongoing.count == Self.maximumConcurrentDownloads
+            && foregroundKeys.contains(where: pending.contains)
+            && !ongoing.values.contains { $0.isCancelling || $0.isFinalizing }
+    }
+
     func enqueue(_ descriptor: Descriptor, key: String, foreground: Bool, hasFile: Bool) {
         guard ongoing[key] == nil, !hasFile || pending.contains(key) else { return }
         if pending.enqueue(descriptor, forKey: key, at: foreground ? .front : .back) {
@@ -52,11 +58,13 @@ final class DownloadableMediaDownloadScheduler {
 
     func startIfNeeded(
         connectionID: UUID?,
+        foregroundKey: String?,
         eligibility: (String, Descriptor) -> Eligibility,
         priority: (String) -> Float,
         completed: @escaping @MainActor (Descriptor, UUID, DownloadableMediaDownloadResult, TimeInterval) async -> Void
     ) {
         guard ongoing.count < Self.maximumConcurrentDownloads else { return }
+        if let foregroundKey { pending.promote(foregroundKey) }
         for entry in pending.entries {
             let descriptor = entry.descriptor
             let key = entry.key

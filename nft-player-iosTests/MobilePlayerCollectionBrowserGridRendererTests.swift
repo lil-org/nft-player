@@ -29,7 +29,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             sourceColumnCount: 5,
             destinationColumnCount: 3,
             destinationMode: .threeColumns,
-            expectedVariant: .full
+            expectedVariant: .downsampled(maxPixelWidth: 320)
         )
         try assertTransitionDecodeVariants(
             sourceColumnCount: 3,
@@ -37,6 +37,26 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             destinationMode: .fiveColumns,
             expectedVariant: .downsampled(maxPixelWidth: 288)
         )
+    }
+
+    func testThreeColumnGridUsesDisplayPixelsAndLargeModeKeepsFullResolution() throws {
+        for viewport in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)] {
+            for columns in [1, 3] {
+                let layout = try XCTUnwrap(MobilePlayerBrowserLayout(
+                    viewportSize: viewport,
+                    aspectProfile: .init(itemCount: 100, uniformImageSize: CGSize(width: 1, height: 1), columnCount: columns)
+                ))
+                let variant = MobilePlayerCollectionBrowserGridImageDecodeVariant.resolve(for: layout, displayScale: 3)
+                if columns == 1 {
+                    XCTAssertEqual(variant, .full)
+                } else {
+                    guard case let .downsampled(width) = variant else { return XCTFail("Expected a grid decode") }
+                    XCTAssertGreaterThanOrEqual(CGFloat(width), layout.itemWidth * 3)
+                    XCTAssertLessThan(CGFloat(width), layout.itemWidth * 3 + 32)
+                    XCTAssertTrue(width.isMultiple(of: 32))
+                }
+            }
+        }
     }
 
     private func assertTransitionDecodeVariants(

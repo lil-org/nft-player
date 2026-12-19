@@ -53,7 +53,7 @@ final class PlayerStaticImageRecovery: NSObject {
         guard cache.knownLocalFileURL(for: descriptor) != nil else { return }
         load = Task { [weak self, cache] in
             guard !Task.isCancelled else { return }
-            let image = await cache.image(for: descriptor, priority: .preservingPrefetch)
+            let image = await cache.image(for: descriptor, policy: .preservingPrefetch)
             guard !Task.isCancelled, let self else { return }
             load = nil
             if let image { finish(image) }

@@ -132,10 +132,9 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     private(set) var descriptor: DownloadableMediaDescriptor?
     private(set) var displayedImageDescriptor: DownloadableMediaDescriptor?
     private(set) var displayedImageHasLocalFile = false
-    private(set) var displayedImageDecodeVariant:
-        DownloadableMediaImageDecodeVariant?
+    private var displayedImageDecodeVariant: DownloadableMediaImageDecodeVariant?
     private(set) var displayedImageSize = CGSize(width: 1, height: 1)
-    private(set) var deferredImageInstall: DeferredImageInstall?
+    private var deferredImageInstall: DeferredImageInstall?
     private var imageLoads = [CollectionBrowseImageQuality: ImageLoad]()
 
     var tokenIndex: Int? {
@@ -145,6 +144,19 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     var displayedImageQuality: CollectionBrowseImageQuality? {
         guard let displayedImageDescriptor else { return nil }
         return imageSources?.quality(of: displayedImageDescriptor)
+    }
+
+    var displayedQualityAtRequestedSize: CollectionBrowseImageQuality? {
+        displayedImageDecodeVariant?.satisfies(imageDecodeVariant) == true ? displayedImageQuality : nil
+    }
+
+    var needsThumbnailFallback: Bool {
+        guard displayedQualityAtRequestedSize == nil else { return false }
+        switch displayedImageQuality {
+        case .large: return !requiredImageQuality.isDenseGridThumbnail && !displayedImageHasLocalFile
+        case .thumbnail, nil: return requiredImageQuality == .large
+        case .smallThumbnail, .smallestThumbnail: return false
+        }
     }
 
     var usesForegroundImageLoading: Bool {
@@ -301,17 +313,8 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     }
 
     var hasSatisfyingDisplayedOrDeferredImage: Bool {
-        let displayedSatisfies = displayedImageQuality?.canReplace(
-            requiredImageQuality
-        ) == true && displayedImageDecodeVariant?.satisfies(
-            imageDecodeVariant
-        ) == true
-        let deferredSatisfies = deferredImageInstall?.quality.canReplace(
-            requiredImageQuality
-        ) == true && deferredImageInstall?.imageDecodeVariant.satisfies(
-            imageDecodeVariant
-        ) == true
-        return displayedSatisfies || deferredSatisfies
+        displayedQualityAtRequestedSize?.canReplace(requiredImageQuality) == true
+            || deferredImageQuality?.canReplace(requiredImageQuality) == true
     }
 
     var hasActiveCompatibleImageLoad: Bool {
@@ -320,9 +323,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
         }
     }
 
-    func cachedImageIfAvailable(
-        displayedImageIsPresent: Bool
-    ) -> CachedImage? {
+    func cachedImageIfAvailable() -> CachedImage? {
         guard let tokenIndex,
               let imageSources,
               let cachedImage = imageSources.highestQualityCachedImageEntry(
@@ -333,10 +334,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
                   ),
                   variant: imageDecodeVariant
               ),
-              displayedImageDescriptor != cachedImage.descriptor
-                || !displayedImageIsPresent
-                || displayedImageDecodeVariant?.satisfies(imageDecodeVariant)
-                    != true else {
+              cachedImage.quality != displayedQualityAtRequestedSize else {
             return nil
         }
         return CachedImage(
@@ -428,6 +426,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
 
     func prepareImageInstall(
         _ image: UIImage,
+        displayedImage: UIImage?,
         descriptor: DownloadableMediaDescriptor,
         quality: CollectionBrowseImageQuality,
         tokenIndex: Int,
@@ -438,9 +437,16 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     ) -> ImageInstallDisposition {
         guard self.tokenIndex == tokenIndex,
               imageSources?.descriptor(for: quality) == descriptor,
-              imageDecodeVariant.satisfies(self.imageDecodeVariant),
-              quality.canReplace(displayedImageQuality) else {
+              imageDecodeVariant.satisfies(self.imageDecodeVariant) else {
             return .rejected
+        }
+        if !quality.canReplace(displayedImageQuality) {
+            guard quality == .thumbnail,
+                  needsThumbnailFallback,
+                  let displayedImage,
+                  image.size.width * image.scale > displayedImage.size.width * displayedImage.scale else {
+                return .rejected
+            }
         }
 
         cancelImageLoads(
@@ -512,34 +518,32 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     }
 #endif
 
-    func shouldRefreshAvailableImage(
-        notification: Notification,
-        displayedImageIsPresent: Bool
-    ) -> Bool {
+    func shouldRefreshAvailableImage(notification: Notification) -> Bool {
+        let currentQuality = displayedQualityAtRequestedSize
         guard imageLoadPolicy == .foreground,
               tokenIndex != nil,
+              currentQuality != .large,
               let imageSources else {
-            return false
-        }
-        if displayedImageIsPresent,
-           displayedImageQuality == .large,
-           displayedImageDecodeVariant?.satisfies(imageDecodeVariant) == true {
             return false
         }
 
         let cache = DownloadableMediaCache.shared
-        let descriptorsWorthLoading = imageSources.descriptorsByDescendingQuality
-            .filter {
-                guard displayedImageIsPresent,
-                      let displayedImageQuality,
-                      let quality = imageSources.quality(of: $0) else {
-                    return true
-                }
-                return quality != displayedImageQuality
-                    && quality.canReplace(displayedImageQuality)
+        let isResizing = displayedImageDescriptor != nil && currentQuality == nil
+        return imageSources.descriptorsByDescendingQuality.contains { descriptor in
+            if let displayedImageQuality,
+               let quality = imageSources.quality(of: descriptor) {
+                guard quality != currentQuality,
+                      imageLoads[quality] == nil,
+                      deferredImageQuality?.canReplace(quality) != true,
+                      quality.canReplace(displayedImageQuality)
+                        || (quality == .thumbnail && needsThumbnailFallback) else { return false }
             }
-        return descriptorsWorthLoading.contains {
-            cache.fileAvailabilityChange(notification, affects: $0)
+            guard cache.fileAvailabilityChange(notification, affects: descriptor) else { return false }
+            if isResizing,
+               cache.fileAvailabilityTokenIndex(notification, inCollection: descriptor.collectionId) == nil {
+                return cache.knownLocalFileURL(for: descriptor) != nil
+            }
+            return true
         }
     }
 
@@ -547,15 +551,14 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
         notification: Notification,
         isAvailable: Bool
     ) {
+        let cache = DownloadableMediaCache.shared
         guard let displayedImageDescriptor,
               imageSources?.largeDescriptor == displayedImageDescriptor,
-              DownloadableMediaCache.shared.fileAvailabilityChange(
-                  notification,
-                  affects: displayedImageDescriptor
-              ) else {
+              cache.fileAvailabilityChange(notification, affects: displayedImageDescriptor) else {
             return
         }
         displayedImageHasLocalFile = isAvailable
+            && (!needsThumbnailFallback || cache.knownLocalFileURL(for: displayedImageDescriptor) != nil)
     }
 
     func reconcileForegroundImageState() {
@@ -629,19 +632,7 @@ extension CollectionBrowseImageSources {
     func fallbackQuality(
         after quality: CollectionBrowseImageQuality
     ) -> CollectionBrowseImageQuality? {
-        let candidates: [CollectionBrowseImageQuality]
-        switch quality {
-        case .smallestThumbnail, .smallThumbnail, .thumbnail:
-            candidates = []
-        case .large:
-            candidates = [.thumbnail]
-        }
-        guard let currentDescriptor = descriptor(for: quality) else {
-            return nil
-        }
-        return candidates.first {
-            descriptor(for: $0) != currentDescriptor
-        }
+        quality == .large && thumbnailDescriptor != largeDescriptor ? .thumbnail : nil
     }
 
     func cachedImageCandidateDescriptors(

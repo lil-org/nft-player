@@ -54,8 +54,9 @@ private actor MobilePlaybackSessionTestViewingTracker:
 }
 
 private actor MobilePlaybackSessionTestThumbnailWindowPlanner:
-    MobileCollectionBrowseThumbnailWindowPlanning {
+    CollectionBrowseThumbnailWindowPlanning {
 
+    nonisolated let imageSourcesCache = CollectionBrowseImageSourcesCache()
     private let startedExpectation: XCTestExpectation
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var isReleased = false
@@ -65,7 +66,7 @@ private actor MobilePlaybackSessionTestThumbnailWindowPlanner:
     }
 
     func makeWindow(
-        for request: MobileCollectionBrowseThumbnailWindowPlanRequest
+        for request: CollectionBrowseThumbnailWindowPlanRequest
     ) async -> PlayerDownloadableMediaWindow? {
         startedExpectation.fulfill()
         if !isReleased {
@@ -653,7 +654,7 @@ extension MobilePlaybackSessionTests {
                 },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
-                makeCollectionBrowseThumbnailWindowPlanner: { _ in planner },
+                makeThumbnailPlanner: { planner },
                 installDownloadableMediaWindow: { _, _ in
                     applicationChecks += 1
                 }
@@ -691,7 +692,7 @@ extension MobilePlaybackSessionTests {
     func testThumbnailWindowPreparationReportsPlannedAndUnavailable()
         async throws {
         let collectionID = try testCollectionIDs().0
-        let imageSourcesCache = MobileCollectionBrowseImageSourcesCache {
+        let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let descriptor = CollectionCatalogDownloadableMediaDescriptor(
                 collectionId: snapshot.collectionId,
@@ -718,8 +719,8 @@ extension MobilePlaybackSessionTests {
             },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
-            makeCollectionBrowseImageSourcesCache: {
-                imageSourcesCache
+            makeThumbnailPlanner: {
+                CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: imageSourcesCache)
             },
             installDownloadableMediaWindow: { _, _ in
                 XCTFail("A planned window must not be installed")
@@ -746,7 +747,7 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(plannedCompletions, [.planned])
         session.stopAndDisconnect()
 
-        let unavailableCache = MobileCollectionBrowseImageSourcesCache {
+        let unavailableCache = CollectionBrowseImageSourcesCache {
             _, _ in nil
         }
         let unavailableRegistry = MobilePlaybackSessionRegistry(
@@ -756,8 +757,8 @@ extension MobilePlaybackSessionTests {
                 },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
-                makeCollectionBrowseImageSourcesCache: {
-                    unavailableCache
+                makeThumbnailPlanner: {
+                    CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: unavailableCache)
                 },
                 installDownloadableMediaWindow: { _, _ in
                     XCTFail("An unavailable window must not be installed")
@@ -812,7 +813,7 @@ extension MobilePlaybackSessionTests {
 
     func testThumbnailWindowReplacementIsReentrantSafe() async throws {
         let collectionID = try testCollectionIDs().0
-        let imageSourcesCache = MobileCollectionBrowseImageSourcesCache {
+        let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let descriptor = CollectionCatalogDownloadableMediaDescriptor(
                 collectionId: snapshot.collectionId,
@@ -833,7 +834,7 @@ extension MobilePlaybackSessionTests {
                 largeDescriptor: descriptor
             )
         }
-        let planner = MobileCollectionBrowseThumbnailWindowPlanner(
+        let planner = CollectionBrowseThumbnailWindowPlanner(
             imageSourcesCache: imageSourcesCache
         )
         var installedTokenIndices = [Int]()
@@ -844,10 +845,7 @@ extension MobilePlaybackSessionTests {
                 },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
-                makeCollectionBrowseImageSourcesCache: {
-                    imageSourcesCache
-                },
-                makeCollectionBrowseThumbnailWindowPlanner: { _ in planner },
+                makeThumbnailPlanner: { planner },
                 installDownloadableMediaWindow: { window, _ in
                     installedTokenIndices.append(
                         window.currentDescriptor.tokenIndex
@@ -933,10 +931,7 @@ extension MobilePlaybackSessionTests {
         let newerPlanner = MobilePlaybackSessionTestThumbnailWindowPlanner(
             startedExpectation: newerStarted
         )
-        var planners = [
-            olderPlanner as any MobileCollectionBrowseThumbnailWindowPlanning,
-            newerPlanner as any MobileCollectionBrowseThumbnailWindowPlanning
-        ]
+        var planners = [olderPlanner, newerPlanner]
         var installedCollectionIDs = [String]()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
@@ -945,10 +940,7 @@ extension MobilePlaybackSessionTests {
                 },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
-                makeCollectionBrowseThumbnailWindowPlanner: {
-                    _ in
-                    planners.removeFirst()
-                },
+                makeThumbnailPlanner: { planners.removeFirst() },
                 installDownloadableMediaWindow: { window, _ in
                     installedCollectionIDs.append(
                         window.currentDescriptor.collectionId

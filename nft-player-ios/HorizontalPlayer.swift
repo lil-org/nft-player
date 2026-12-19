@@ -132,8 +132,6 @@ final class FullscreenTokenMediaRenderer {
     private var nativeMetalCardView: NativeMetalCardView!
     private var nativeMetalCardProvisionalOverlayView: NativeMetalCardProvisionalOverlayView!
     private var representedImageKey: AnyHashable?
-    private var activeImageLoadId: UUID?
-    private var cancelActiveImageLoad: ImageLoadCancellation?
     private var activeNativeMetalCardPresentationID: UUID?
     private var cancelNativeMetalCardProvisionalImageLoad: ImageLoadCancellation?
     private var webViewMayContainContent = false
@@ -153,7 +151,6 @@ final class FullscreenTokenMediaRenderer {
 
     isolated deinit {
         cancelLocalWebReadiness()
-        cancelCurrentImageLoad()
         cancelNativeMetalCardProvisionalImageLoad?()
         nativeMetalCardView?.stop()
     }
@@ -161,7 +158,6 @@ final class FullscreenTokenMediaRenderer {
     func clearContent() {
         clearArtBlocksRendering()
         cancelLocalWebReadiness()
-        cancelCurrentImageLoad()
         hideNativeMetalCardView()
         representedImageKey = nil
         unloadWebContentIfNeeded()
@@ -251,20 +247,20 @@ final class FullscreenTokenMediaRenderer {
         }
     }
 
-    func displayLoadedImage<Key: Hashable>(_ image: UIImage, key: Key) {
+    func displayLoadedImage<Key: Hashable>(_ image: UIImage?, key: Key, animated: Bool = false) {
         artworkErrorView?.isHidden = true
-        cancelCurrentImageLoad()
         hideNativeMetalCardView()
         let imageKey = AnyHashable(key)
         representedImageKey = imageKey
         webView?.isHidden = true
-        displayMainImage(image)
-
+        ensureImageView()
+        imageView.layer.removeAllAnimations()
+        imageView.isHidden = image == nil
+        displayImage(image, in: imageView, animated: animated)
         unloadWebContentAfterImageDisplay(imageKey: imageKey)
     }
 
     func displayProvisionalImageOverLoadingWebContent(_ image: UIImage) {
-        cancelCurrentImageLoad()
         representedImageKey = nil
         hideNativeMetalCardView()
         displayMainImage(image, bringsToFront: true)
@@ -273,126 +269,6 @@ final class FullscreenTokenMediaRenderer {
     func invalidateLocalWebContentLoad() {
         cancelLocalWebReadiness()
         webView?.invalidateRequestedContent()
-    }
-
-    func renderImage<Key: Hashable>(
-        key: Key,
-        hideImageUntilLoaded: Bool,
-        provisionalImage: UIImage? = nil,
-        loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)? = nil,
-        onBegin: (() -> Void)? = nil,
-        load: (@escaping (UIImage?) -> Void) -> (() -> Void)?,
-        fallbackToWebContent: @escaping () -> Void,
-        shouldAnimateLoadedImageReplacement: @escaping () -> Bool = { true },
-        onDisplayedProvisionalImage: ((UIImage) -> Void)? = nil,
-        onLoadedImage: ((UIImage) -> Void)? = nil,
-        onSuccess: (() -> Void)? = nil
-    ) {
-        cancelCurrentImageLoad()
-        ensureImageView()
-        imageView.layer.removeAllAnimations()
-        hideWebContent()
-        hideNativeMetalCardView()
-        imageView.isHidden = hideImageUntilLoaded && provisionalImage == nil
-        imageView.image = provisionalImage
-        if let provisionalImage {
-            onDisplayedProvisionalImage?(provisionalImage)
-        }
-        onBegin?()
-
-        let imageKey = AnyHashable(key)
-        let imageLoadId = UUID()
-        representedImageKey = imageKey
-        activeImageLoadId = imageLoadId
-        var primaryImageResolved = false
-        var provisionalImageResolved = provisionalImage != nil || loadProvisionalImage == nil
-        var primaryCancellation: ImageLoadCancellation?
-        var provisionalCancellation: ImageLoadCancellation?
-
-        func isCurrentLoad(in renderer: FullscreenTokenMediaRenderer) -> Bool {
-            renderer.representedImageKey == imageKey && renderer.activeImageLoadId == imageLoadId
-        }
-
-        func cancelLoads() {
-            let cancelPrimary = primaryCancellation
-            let cancelProvisional = provisionalCancellation
-            primaryCancellation = nil
-            provisionalCancellation = nil
-            cancelPrimary?()
-            cancelProvisional?()
-        }
-
-        func finishFailedPrimaryIfReady(in renderer: FullscreenTokenMediaRenderer) {
-            guard isCurrentLoad(in: renderer),
-                  primaryImageResolved,
-                  provisionalImageResolved else {
-                return
-            }
-
-            renderer.cancelActiveImageLoad = nil
-            renderer.activeImageLoadId = nil
-            cancelLoads()
-            if renderer.imageView.image != nil {
-                renderer.imageView.isHidden = false
-                renderer.unloadWebContentAfterImageDisplay(imageKey: imageKey)
-            } else {
-                fallbackToWebContent()
-            }
-        }
-
-        cancelActiveImageLoad = {
-            cancelLoads()
-        }
-
-        primaryCancellation = load { [weak self] image in
-            guard let self, isCurrentLoad(in: self) else { return }
-
-            primaryCancellation = nil
-            primaryImageResolved = true
-            guard let image else {
-                finishFailedPrimaryIfReady(in: self)
-                return
-            }
-
-            self.cancelActiveImageLoad = nil
-            self.activeImageLoadId = nil
-            cancelLoads()
-            onSuccess?()
-            self.webView?.isHidden = true
-            self.imageView.isHidden = false
-            self.displayImage(
-                image,
-                in: self.imageView,
-                animated: shouldAnimateLoadedImageReplacement()
-            )
-            self.unloadWebContentAfterImageDisplay(imageKey: imageKey)
-            onLoadedImage?(image)
-        }
-
-        guard isCurrentLoad(in: self) else {
-            cancelLoads()
-            return
-        }
-
-        if provisionalImage == nil, let loadProvisionalImage {
-            provisionalCancellation = loadProvisionalImage { [weak self] image in
-                guard let self, isCurrentLoad(in: self) else { return }
-
-                provisionalCancellation = nil
-                provisionalImageResolved = true
-                if let image {
-                    self.imageView.image = image
-                    self.imageView.isHidden = false
-                    onDisplayedProvisionalImage?(image)
-                }
-                finishFailedPrimaryIfReady(in: self)
-            }
-        }
-
-        guard isCurrentLoad(in: self) else {
-            cancelLoads()
-            return
-        }
     }
 
     func renderWebContent(
@@ -465,7 +341,6 @@ final class FullscreenTokenMediaRenderer {
         loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)? = nil
     ) {
         resetNativeMetalCardPresentation()
-        cancelCurrentImageLoad()
         representedImageKey = nil
         ensureNativeMetalCardView()
         ensureNativeMetalCardProvisionalOverlayView()
@@ -478,7 +353,7 @@ final class FullscreenTokenMediaRenderer {
         if let provisionalImage {
             displayNativeMetalCardProvisionalImage(provisionalImage)
         }
-        if provisionalImage == nil, let loadProvisionalImage {
+        if let loadProvisionalImage {
             cancelNativeMetalCardProvisionalImageLoad = loadProvisionalImage { [weak self] image in
                 Task { @MainActor in
                     guard let self,
@@ -745,7 +620,6 @@ final class FullscreenTokenMediaRenderer {
         onBegin: (() -> Void)?
     ) {
         cancelLocalWebReadiness()
-        cancelCurrentImageLoad()
         artworkErrorView?.isHidden = true
         representedImageKey = nil
         ensureWebView()
@@ -782,15 +656,8 @@ final class FullscreenTokenMediaRenderer {
         }
     }
 
-    private func cancelCurrentImageLoad() {
-        let cancellation = cancelActiveImageLoad
-        cancelActiveImageLoad = nil
-        activeImageLoadId = nil
-        cancellation?()
-    }
-
     private func displayImage(
-        _ image: UIImage,
+        _ image: UIImage?,
         in imageView: UIImageView,
         animated: Bool
     ) {
@@ -2369,17 +2236,14 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             return false
         }
 
-        if let image = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
-            guard commitStaticImageReplacement(
-                image,
-                descriptor: descriptor,
-                pagePosition: targetPagePosition,
-                preferredPrefetchDirection: preferredPrefetchDirection
-            ) else { return false }
-            return true
-        }
-
-        return false
+        guard let cached = pageMedia.cachedPlaybackImage(for: descriptor) else { return false }
+        return commitStaticImageReplacement(
+            cached,
+            descriptor: descriptor,
+            fallbackHTML: targetToken.html,
+            pagePosition: targetPagePosition,
+            preferredPrefetchDirection: preferredPrefetchDirection
+        )
     }
 
     private var canReplaceVisibleContent: Bool {
@@ -2387,8 +2251,9 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     }
 
     private func commitStaticImageReplacement(
-        _ image: UIImage,
+        _ cached: DownloadableMediaImageEntry,
         descriptor: DownloadableMediaDescriptor,
+        fallbackHTML: String,
         pagePosition: PlayerPagePosition,
         preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
     ) -> Bool {
@@ -2403,7 +2268,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         self.pagePosition = pagePosition
         resetZoom(animated: false)
         beginRenderingPagePosition(pagePosition)
-        pageMedia.displayCachedImage(image, descriptor: descriptor)
+        pageMedia.render(.image(descriptor, fallbackHTML: fallbackHTML, cached: cached))
         playerDataSource?.didRenderPagePosition(pagePosition)
         return true
     }

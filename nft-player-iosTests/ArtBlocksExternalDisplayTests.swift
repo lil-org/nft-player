@@ -24,7 +24,11 @@ private actor ExternalDisplayHTMLDownloader: DownloadableMediaDownloading {
         pending.removeAll()
     }
 
-    func complete(_ index: Int) throws {
+    func fail(_ index: Int) {
+        pending.removeValue(forKey: requests[index].id)?.resume(returning: .failure(.invalidResponse))
+    }
+
+    func complete(_ index: Int, data: Data? = nil) throws {
         let request = requests[index]
         let source = """
         <html><head></head><body>
@@ -34,7 +38,7 @@ private actor ExternalDisplayHTMLDownloader: DownloadableMediaDownloading {
         """
         try FileManager.default.createDirectory(at: request.stagingRoot, withIntermediateDirectories: true)
         let file = request.stagingRoot.appendingPathComponent(UUID().uuidString)
-        try source.write(to: file, atomically: true, encoding: .utf8)
+        try (data ?? Data(source.utf8)).write(to: file, options: .atomic)
         pending.removeValue(forKey: request.id)?.resume(returning: .success(
             stagedURL: file, sourceURL: request.sourceURL
         ))
@@ -253,6 +257,104 @@ private final class ExternalDisplayIntegrationFixture {
 
 @MainActor
 extension ArtBlocksExternalDisplayTests {
+#if DEBUG
+    private enum DisplayPreview {
+        case cached, late, sharperThumbnail, originalFailed
+    }
+
+    func testExternalDisplayShowsCachedPreviewWhileFullImageLoads() async throws {
+        try await assertExternalDisplayPreview(.cached)
+    }
+
+    func testExternalDisplayShowsLatePreviewAndHidesPlaceholder() async throws {
+        try await assertExternalDisplayPreview(.late)
+    }
+
+    func testExternalDisplayPrefersSharperCachedThumbnailAndStillUpgradesToOriginal() async throws {
+        try await assertExternalDisplayPreview(.sharperThumbnail)
+    }
+
+    func testExternalDisplayShowsDelayedThumbnailAfterOriginalFails() async throws {
+        try await assertExternalDisplayPreview(.originalFailed)
+    }
+
+    private func assertExternalDisplayPreview(_ scenario: DisplayPreview) async throws {
+        let (cache, downloader) = try htmlCache()
+        let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "letters_to_my_future_self"))
+        let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: collection.id, tokenIndex: 0))
+        let descriptor = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
+            for: CollectionCatalog.tokenContext(for: token)
+        ))
+        func image(points: CGFloat, scale: CGFloat) -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            return UIGraphicsImageRenderer(size: CGSize(width: points, height: points), format: format).image { _ in }
+        }
+        let preview = image(points: 20, scale: 2)
+        let full = image(points: 64, scale: 1)
+        switch scenario {
+        case .cached:
+            cache.installDecodedImageForTesting(preview, for: descriptor, variant: .playbackPreview)
+        case .late, .originalFailed:
+            break
+        case .sharperThumbnail:
+            let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: descriptor)
+            XCTAssertNotEqual(thumbnail, descriptor)
+            cache.installDecodedImageForTesting(
+                image(points: 32, scale: 1), for: descriptor, variant: .downsampled(maxPixelWidth: 32)
+            )
+            cache.installDecodedImageForTesting(preview, for: thumbnail, variant: .full)
+        }
+        updateExternalDisplayToken(.empty)
+        let controller = ExternalDisplayViewController(mediaCache: cache)
+        controller.loadViewIfNeeded()
+        updateExternalDisplayToken(token)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        defer {
+            controller.beginAppearanceTransition(false, animated: false)
+            controller.endAppearanceTransition()
+            updateExternalDisplayToken(.empty)
+        }
+        let imageView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIImageView }.first)
+        let placeholder = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIStackView }.first)
+        if scenario == .originalFailed {
+            let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: descriptor)
+            try await waitUntil { await downloader.requests.count == 2 }
+            let requests = await downloader.requests
+            let originalIndex = try XCTUnwrap(requests.firstIndex { $0.sourceURL == descriptor.url })
+            let thumbnailIndex = try XCTUnwrap(requests.firstIndex { $0.sourceURL == thumbnail.url })
+            await downloader.fail(originalIndex)
+            try await waitUntil { cache.imageDemandCountForTesting(for: descriptor) == 0 }
+            try await downloader.complete(thumbnailIndex, data: XCTUnwrap(preview.pngData()))
+            try await waitUntil { imageView.image?.cgImage?.width == 40 }
+            XCTAssertFalse(imageView.isHidden)
+            XCTAssertTrue(placeholder.isHidden)
+            return
+        }
+        if scenario == .late {
+            XCTAssertFalse(placeholder.isHidden)
+            XCTAssertTrue(imageView.isHidden)
+            cache.installDecodedImageForTesting(preview, for: descriptor, variant: .playbackPreview)
+            cache.notificationCenter.post(
+                name: .downloadableMediaCacheDecodedImageDidBecomeAvailable,
+                object: DownloadableMediaCacheDecodedImageAvailability(
+                    collectionId: descriptor.collectionId, tokenIndex: descriptor.tokenIndex
+                )
+            )
+            let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: descriptor)
+            cache.installDecodedImageForTesting(image(points: 10, scale: 1), for: thumbnail)
+        }
+        XCTAssertTrue(imageView.image === preview)
+        XCTAssertFalse(imageView.isHidden)
+        XCTAssertTrue(placeholder.isHidden)
+        cache.installDecodedImageForTesting(full, for: descriptor)
+        try await waitUntil { imageView.image === full }
+        let requests = await downloader.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+#endif
+
     func testDuplicateTokenIDsDisplayEachRowsArtwork() async throws {
         func token(at index: Int) -> GeneratedToken {
             GeneratedToken(

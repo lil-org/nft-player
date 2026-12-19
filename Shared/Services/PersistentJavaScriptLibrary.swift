@@ -1,6 +1,10 @@
 import Foundation
 
 nonisolated enum PersistentJavaScriptLibrary {
+    enum Failure: Error, Equatable {
+        case overlappingReferences
+    }
+
     enum ReferenceFormat: CaseIterable, Sendable {
         case inline, escapedInline, dataURL
     }
@@ -172,6 +176,10 @@ nonisolated enum PersistentJavaScriptLibrary {
         allowsDownloads: Bool = true
     ) async throws -> String {
         let occurrences = occurrences(in: html as NSString, firstOnly: false)
+        for (previous, current) in zip(occurrences, occurrences.dropFirst())
+        where NSMaxRange(previous.range) > current.range.location {
+            throw Failure.overlappingReferences
+        }
         let dependencies = dependencies(in: occurrences)
         guard !dependencies.isEmpty else { return html }
         let bytes = try await withThrowingTaskGroup(of: (PersistentArtworkDependency, Data).self) { group in
@@ -207,12 +215,20 @@ nonisolated enum PersistentJavaScriptLibrary {
                 replacements[reference.text] = "data:text/javascript;base64," + data.base64EncodedString()
             }
         }
-        let result = NSMutableString(string: html)
-        for occurrence in occurrences.reversed() {
-            if let replacement = replacements[occurrence.reference.text] {
-                result.replaceCharacters(in: occurrence.range, with: replacement)
-            }
+        let capacity = occurrences.reduce(html.utf8.count) { size, occurrence in
+            size - occurrence.reference.length + (replacements[occurrence.reference.text]?.utf8.count ?? 0)
         }
-        return result as String
+        var result = ""
+        result.reserveCapacity(capacity)
+        var cursor = html.startIndex
+        for occurrence in occurrences {
+            guard let replacement = replacements[occurrence.reference.text] else { continue }
+            let start = String.Index(utf16Offset: occurrence.range.location, in: html)
+            result.append(contentsOf: html[cursor..<start])
+            result.append(replacement)
+            cursor = String.Index(utf16Offset: NSMaxRange(occurrence.range), in: html)
+        }
+        result.append(contentsOf: html[cursor...])
+        return result
     }
 }

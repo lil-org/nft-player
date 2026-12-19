@@ -183,8 +183,9 @@ final class DownloadableMediaWindowPlanner {
                 appendDownload(descriptor)
                 let key = file(for: descriptor).location.key
                 active.decodedKeys.insert(key)
-                if decodedKeys.insert(window.decodeVariant.cacheKey(forMediaKey: key)).inserted {
-                    decoded.append(DecodeRequest(descriptor: descriptor, variant: window.decodeVariant))
+                let variant = window.decodeVariant(for: descriptor)
+                if decodedKeys.insert(variant.cacheKey(forMediaKey: key)).inserted {
+                    decoded.append(DecodeRequest(descriptor: descriptor, variant: variant))
                 }
             }
             window.descriptors.forEach(appendDownload)
@@ -205,7 +206,17 @@ final class DownloadableMediaWindowPlanner {
 }
 
 extension PlayerDownloadableMediaWindow {
+    func decodeVariant(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> DownloadableMediaImageDecodeVariant {
+#if os(iOS)
+        if playback != nil {
+            return descriptor == currentDescriptor ? .full : .playbackPreview
+        }
+#endif
+        return decodeVariant
+    }
+
     var foregroundDecodeVariant: DownloadableMediaImageDecodeVariant? {
-        currentDescriptor.isStaticImage && decodedDescriptors.contains(currentDescriptor) ? decodeVariant : nil
+        currentDescriptor.isStaticImage && decodedDescriptors.contains(currentDescriptor)
+            ? decodeVariant(for: currentDescriptor) : nil
     }
 }

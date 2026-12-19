@@ -7,6 +7,36 @@ import UIKit
 import XCTest
 @testable import nft_player_ios
 
+#if DEBUG
+@MainActor
+func gridImage(width: CGFloat) -> UIImage {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let size = CGSize(width: width, height: 640)
+    return UIGraphicsImageRenderer(size: size, format: format)
+        .image { $0.fill(CGRect(origin: .zero, size: size)) }
+}
+
+extension MobilePlayerCollectionBrowserCell {
+    func configureGridImage(
+        _ sources: CollectionBrowseImageSources,
+        variant: DownloadableMediaImageDecodeVariant,
+        policy: ImageLoadPolicy = .foreground
+    ) {
+        let large = sources.largeDescriptor
+        configure(
+            contentIdentity: .init(collectionId: large.collectionId, tokenIndex: large.tokenIndex),
+            itemCount: 12,
+            imageSources: sources,
+            requiredImageQuality: variant == .full ? .large : .thumbnail,
+            missingDescriptorFallbackSpec: .init(aspectRatio: nil),
+            imageLoadPolicy: policy,
+            imageDecodeVariant: variant
+        )
+    }
+}
+#endif
+
 nonisolated final class MobilePlayerCollectionBrowserCachedImagePolicyTests: XCTestCase {}
 
 @MainActor
@@ -30,7 +60,7 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
         )
     }
 
-    private func makeDistinctSources() -> (
+    private func makeDistinctSources(collectionId: String = "collection") -> (
         sources: CollectionBrowseImageSources,
         smallestThumbnail: DownloadableMediaDescriptor,
         smallThumbnail: DownloadableMediaDescriptor,
@@ -39,19 +69,23 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
     ) {
         let smallestThumbnail = makeDescriptor(
             name: "smallest-thumbnail",
-            purpose: .collectionBrowserThumbnail
+            purpose: .collectionBrowserThumbnail,
+            collectionId: collectionId
         )
         let smallThumbnail = makeDescriptor(
             name: "small-thumbnail",
-            purpose: .collectionBrowserThumbnail
+            purpose: .collectionBrowserThumbnail,
+            collectionId: collectionId
         )
         let thumbnail = makeDescriptor(
             name: "thumbnail",
-            purpose: .collectionBrowserThumbnail
+            purpose: .collectionBrowserThumbnail,
+            collectionId: collectionId
         )
         let large = makeDescriptor(
             name: "large",
-            purpose: .collectionBrowserMid
+            purpose: .collectionBrowserMid,
+            collectionId: collectionId
         )
         return (
             CollectionBrowseImageSources(
@@ -137,9 +171,7 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
         )
 
         XCTAssertEqual(
-            try XCTUnwrap(loader.cachedImageIfAvailable(
-                displayedImageIsPresent: false
-            )).imageDecodeVariant,
+            try XCTUnwrap(loader.cachedImageIfAvailable()).imageDecodeVariant,
             .downsampled(maxPixelWidth: 260)
         )
     }
@@ -662,6 +694,127 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
         )
 
         XCTAssertTrue(imageView.image === image)
+    }
+
+    private func installLocalGridImage(width: CGFloat, for descriptor: DownloadableMediaDescriptor) async throws {
+        let cache = DownloadableMediaCache.shared
+        let url = cache.cachedFileURLForTesting(for: descriptor)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            await cache.applyRemovedMediaURLsForTesting([url])
+        }
+        try XCTUnwrap(gridImage(width: width).pngData()).write(to: url)
+        let local = await cache.existingFileURL(for: descriptor)
+        XCTAssertEqual(local, url)
+    }
+
+    private func waitForImage(
+        _ descriptor: DownloadableMediaDescriptor,
+        width: CGFloat,
+        in cell: MobilePlayerCollectionBrowserCell,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while (cell.descriptor != descriptor || cell.displayedImageSize.width < width - 1)
+            && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(cell.descriptor, descriptor, file: file, line: line)
+        XCTAssertEqual(cell.displayedImageSize.width, width, accuracy: 1, file: file, line: line)
+    }
+
+    func testWideningGridRedecodesPromotedLocalImageAtNewWidth() async throws {
+        let fixture = makeDistinctSources(collectionId: UUID().uuidString)
+        try await installLocalGridImage(width: 960, for: fixture.large)
+        let cell = MobilePlayerCollectionBrowserCell(frame: .zero)
+        cell.configureGridImage(fixture.sources, variant: .downsampled(maxPixelWidth: 320))
+        try await waitForImage(fixture.large, width: 320, in: cell)
+
+        cell.configureGridImage(fixture.sources, variant: .downsampled(maxPixelWidth: 640))
+        XCTAssertEqual(cell.displayedImageSize.width, 320, accuracy: 1)
+        XCTAssertEqual(cell.displayedLargeImageWindowEntry?.isLocallyAvailable, true)
+        try await waitForImage(fixture.large, width: 640, in: cell)
+    }
+
+    private func expandGridCell(with sources: CollectionBrowseImageSources) -> MobilePlayerCollectionBrowserCell {
+        let cache = DownloadableMediaCache.shared
+        let large = sources.largeDescriptor
+        let variant = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 320)
+        cache.installDecodedImageForTesting(gridImage(width: 320), for: large, variant: variant)
+        defer { cache.removeDecodedImageForTesting(for: large, variant: variant) }
+        let cell = MobilePlayerCollectionBrowserCell(frame: .zero)
+        cell.configureGridImage(sources, variant: variant)
+        XCTAssertEqual(cell.displayedLargeImageWindowEntry?.isLocallyAvailable, false)
+        cell.configureGridImage(sources, variant: .full)
+        return cell
+    }
+
+    func testOneColumnUsesSharperCachedThumbnailWhileRequestingLargeImage() async throws {
+        let fixture = makeDistinctSources()
+        let cache = DownloadableMediaCache.shared
+        defer {
+            cache.removeDecodedImageForTesting(for: fixture.large)
+            cache.removeDecodedImageForTesting(for: fixture.thumbnail)
+        }
+        cache.installDecodedImageForTesting(gridImage(width: 640), for: fixture.thumbnail)
+        let cell = expandGridCell(with: fixture.sources)
+        XCTAssertEqual(cell.descriptor, fixture.thumbnail)
+        XCTAssertEqual(cell.displayedImageSize.width, 640)
+
+        cache.installDecodedImageForTesting(gridImage(width: 960), for: fixture.large)
+        try await waitForImage(fixture.large, width: 960, in: cell)
+    }
+
+    func testOneColumnDecodesLocalThumbnailWhenPromotedImageFileIsMissing() async throws {
+        let fixture = makeDistinctSources(collectionId: UUID().uuidString)
+        try await installLocalGridImage(width: 640, for: fixture.thumbnail)
+        let cell = expandGridCell(with: fixture.sources)
+        XCTAssertEqual(cell.displayedImageSize.width, 320)
+        try await waitForImage(fixture.thumbnail, width: 640, in: cell)
+    }
+
+    func testWideningGridUsesSharperThumbnailWhenPromotedImageIsOnlyInMemory() {
+        let fixture = makeDistinctSources()
+        let cache = DownloadableMediaCache.shared
+        let variant = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 320)
+        defer {
+            cache.removeDecodedImageForTesting(for: fixture.large, variant: variant)
+            cache.removeDecodedImageForTesting(for: fixture.thumbnail)
+        }
+        let cell = MobilePlayerCollectionBrowserCell(frame: .zero)
+        let tokenIndex = fixture.large.tokenIndex
+        cache.installDecodedImageForTesting(gridImage(width: 320), for: fixture.large, variant: variant)
+        cell.configureGridImage(fixture.sources, variant: variant, policy: .cachedOnly)
+        XCTAssertTrue(cell.refreshCachedImageIfAvailable(tokenIndex: tokenIndex))
+        XCTAssertEqual(cell.displayedLargeImageWindowEntry?.isLocallyAvailable, false)
+
+        cache.installDecodedImageForTesting(gridImage(width: 640), for: fixture.thumbnail)
+        cell.configureGridImage(fixture.sources, variant: .downsampled(maxPixelWidth: 288), policy: .cachedOnly)
+        XCTAssertTrue(cell.refreshCachedImageIfAvailable(tokenIndex: tokenIndex))
+        XCTAssertEqual(cell.descriptor, fixture.large)
+
+        cell.configureGridImage(fixture.sources, variant: .downsampled(maxPixelWidth: 640), policy: .cachedOnly)
+        XCTAssertNil(cell.displayedLargeImageWindowEntry)
+        XCTAssertEqual(cell.descriptor, fixture.large)
+        cell.updateLocalFileAvailability(
+            notification: Notification(
+                name: .downloadableMediaCacheFileAvailabilityDidChange,
+                object: DownloadableMediaCacheFileAvailabilityChange.becameAvailable
+            ),
+            isAvailable: true
+        )
+        XCTAssertNil(cell.displayedLargeImageWindowEntry)
+        cache.installDecodedImageForTesting(gridImage(width: 256), for: fixture.thumbnail)
+        XCTAssertFalse(cell.refreshCachedImageIfAvailable(tokenIndex: tokenIndex))
+        XCTAssertEqual(cell.descriptor, fixture.large)
+
+        cache.installDecodedImageForTesting(gridImage(width: 640), for: fixture.thumbnail)
+        XCTAssertTrue(cell.refreshCachedImageIfAvailable(tokenIndex: tokenIndex))
+        XCTAssertEqual(cell.descriptor, fixture.thumbnail)
+        XCTAssertEqual(cell.displayedImageSize.width, 640)
     }
 
     func testUnchangedForegroundConfigurationInstallsCachedUpgrade() throws {
