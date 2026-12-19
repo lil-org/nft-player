@@ -8,8 +8,6 @@ import AppKit
 import UIKit
 #endif
 
-private let collectionsGridScrollCoordinateSpaceName = "CollectionsGridScrollCoordinateSpace"
-
 @MainActor
 enum CollectionsGridScrollViewRestorer {
     private static let maximumRestoreAttempts = 6
@@ -105,41 +103,27 @@ enum CollectionsGridScrollViewRestorer {
 }
 
 extension View {
-    func collectionsGridScrollMemoryContent() -> some View {
-        background {
-            GeometryReader { geometryProxy in
-                Color.clear.preference(
-                    key: CollectionsGridScrollMetricsPreferenceKey.self,
-                    value: CollectionsGridScrollMetrics(
-                        contentMinY: geometryProxy
-                            .frame(in: .named(collectionsGridScrollCoordinateSpaceName))
-                            .minY,
-                        contentWidth: geometryProxy.size.width
-                    )
-                )
-            }
-        }
-    }
-
     func collectionsGridScrollMemoryTracking(
         tracker: CollectionsGridScrollMemoryTracker,
+        gridWidth: CGFloat? = nil,
         minimumItemWidth: CGFloat,
         columnSpacing: CGFloat,
         rowSpacing: CGFloat,
         visibleItemCount: Int
     ) -> some View {
-        coordinateSpace(name: collectionsGridScrollCoordinateSpaceName)
-            .onPreferenceChange(CollectionsGridScrollMetricsPreferenceKey.self) { metrics in
-                guard let displayedIndex = metrics?.estimatedDisplayedIndex(
-                    minimumItemWidth: minimumItemWidth,
-                    columnSpacing: columnSpacing,
-                    rowSpacing: rowSpacing,
-                    visibleItemCount: visibleItemCount
-                ) else {
-                    return
-                }
-                tracker.visibleDisplayedIndexDidChange(displayedIndex)
-            }
+        onScrollGeometryChange(for: CollectionsGridVisibleRow?.self) { geometry in
+            CollectionsGridVisibleRow(
+                gridWidth: gridWidth ?? geometry.contentSize.width,
+                contentOffsetY: geometry.contentOffset.y,
+                minimumItemWidth: minimumItemWidth,
+                columnSpacing: columnSpacing,
+                rowSpacing: rowSpacing,
+                visibleItemCount: visibleItemCount
+            )
+        } action: { _, row in
+            guard let row else { return }
+            tracker.visibleDisplayedIndexDidChange(row.firstDisplayedIndex)
+        }
     }
 
     func collectionsGridMemoryItem(
@@ -228,20 +212,22 @@ private struct CollectionsGridScrollMemoryLifecycleFlushModifier: ViewModifier {
     }
 }
 
-private struct CollectionsGridScrollMetrics: Equatable {
-    let contentMinY: CGFloat
-    let contentWidth: CGFloat
+nonisolated struct CollectionsGridVisibleRow: Equatable {
+    let gridWidth: CGFloat
+    let firstDisplayedIndex: Int
 
-    func estimatedDisplayedIndex(
+    init?(
+        gridWidth: CGFloat,
+        contentOffsetY: CGFloat,
         minimumItemWidth: CGFloat,
         columnSpacing: CGFloat,
         rowSpacing: CGFloat,
         visibleItemCount: Int
-    ) -> Int? {
+    ) {
         guard visibleItemCount > 0,
-              contentMinY.isFinite,
-              contentWidth.isFinite,
-              contentWidth > 0,
+              contentOffsetY.isFinite,
+              gridWidth.isFinite,
+              gridWidth > 0,
               minimumItemWidth.isFinite,
               minimumItemWidth > 0,
               columnSpacing.isFinite,
@@ -251,26 +237,15 @@ private struct CollectionsGridScrollMetrics: Equatable {
 
         let resolvedColumnSpacing = max(columnSpacing, 0)
         let columnCount = max(
-            Int((contentWidth + resolvedColumnSpacing) / (minimumItemWidth + resolvedColumnSpacing)),
+            Int((gridWidth + resolvedColumnSpacing) / (minimumItemWidth + resolvedColumnSpacing)),
             1
         )
         let itemWidth = (
-            contentWidth - CGFloat(columnCount - 1) * resolvedColumnSpacing
+            gridWidth - CGFloat(columnCount - 1) * resolvedColumnSpacing
         ) / CGFloat(columnCount)
         let rowHeight = max(itemWidth + max(rowSpacing, 0), 1)
-        let visibleTopOffset = max(-contentMinY, 0)
-        let topRow = max(Int(floor(visibleTopOffset / rowHeight)), 0)
-        return min(topRow * columnCount, visibleItemCount - 1)
-    }
-}
-
-private struct CollectionsGridScrollMetricsPreferenceKey: PreferenceKey {
-    static var defaultValue: CollectionsGridScrollMetrics? = nil
-
-    static func reduce(
-        value: inout CollectionsGridScrollMetrics?,
-        nextValue: () -> CollectionsGridScrollMetrics?
-    ) {
-        value = nextValue() ?? value
+        let topRow = Int(max(contentOffsetY, 0) / rowHeight)
+        self.gridWidth = gridWidth
+        firstDisplayedIndex = min(topRow * columnCount, visibleItemCount - 1)
     }
 }

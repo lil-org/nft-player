@@ -232,7 +232,7 @@ nonisolated enum TokenGenerator {
     }
 
     private static let cardNft2RangedTokenCount: Int = {
-#if os(watchOS) || os(visionOS) || os(tvOS)
+#if os(visionOS) || os(tvOS)
         return 0
 #else
         return CardNft2CardMetadata.tokenCount

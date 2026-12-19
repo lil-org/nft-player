@@ -55,6 +55,8 @@ final class GridTransitionDisplayLinkFrameDriver:
         }
     }
 
+    weak var viewportView: UIView?
+
     private let mode: Mode
     private let displayLinkTarget = DisplayLinkTarget()
     private var displayLink: CADisplayLink?
@@ -125,7 +127,8 @@ final class GridTransitionDisplayLinkFrameDriver:
     }
 
     private func configureMaximumFrameRate(of displayLink: CADisplayLink) {
-        let maximum = min(UIScreen.main.maximumFramesPerSecond, 120)
+        guard let screen = viewportView?.window?.screen else { return }
+        let maximum = min(screen.maximumFramesPerSecond, 120)
         displayLink.preferredFrameRateRange = CAFrameRateRange(
             minimum: Float(maximum),
             maximum: Float(maximum),

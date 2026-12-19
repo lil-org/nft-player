@@ -76,11 +76,6 @@ final class GridMaterializer: GridMaterializationWork {
             image: UIImage,
             variant: DownloadableMediaImageDecodeVariant
         )
-        typealias LegacyCachedImage = (
-            descriptor: DownloadableMediaDescriptor,
-            quality: CollectionBrowseImageQuality,
-            image: UIImage
-        )
         typealias LoadedImage = DownloadableMediaImageEntry
 
         private let cachedImageProvider: (
@@ -108,39 +103,6 @@ final class GridMaterializer: GridMaterializationWork {
         ) {
             cachedImageProvider = cachedImage
             imageLoader = loadImage
-        }
-
-        init(
-            cachedImage: @escaping (
-                CollectionBrowseImageSources,
-                CachedImageSelectionPolicy
-            ) -> LegacyCachedImage?,
-            loadImage: @escaping (
-                DownloadableMediaDescriptor,
-                @escaping @MainActor @Sendable (UIImage?) -> Void
-            ) -> (@MainActor @Sendable () -> Void)?
-        ) {
-            cachedImageProvider = { sources, policy, _ in
-                guard let cachedImage = cachedImage(sources, policy) else {
-                    return nil
-                }
-                return (
-                    cachedImage.descriptor,
-                    cachedImage.quality,
-                    cachedImage.image,
-                    .full
-                )
-            }
-            imageLoader = { descriptor, _, completion in
-                loadImage(descriptor) { image in
-                    completion(image.map {
-                        DownloadableMediaImageEntry(
-                            image: $0,
-                            variant: .full
-                        )
-                    })
-                }
-            }
         }
 
         func cachedImage(

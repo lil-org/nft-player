@@ -188,23 +188,12 @@ struct CollectionOfTheDayWidgetView: View {
     private var widgetImage: some View {
         if let imageData = entry.imageData,
            let image = CollectionOfTheDayWidgetData.platformImage(data: imageData) {
-            fullColorWidgetImage(platformImage(image))
-        } else {
-            Color.black
-        }
-    }
-
-    @ViewBuilder
-    private func fullColorWidgetImage(_ image: Image) -> some View {
-        if #available(iOS 18.0, macOS 15.0, watchOS 11.0, visionOS 26.0, *) {
-            image
+            platformImage(image)
                 .resizable()
                 .widgetAccentedRenderingMode(.fullColor)
                 .scaledToFill()
         } else {
-            image
-                .resizable()
-                .scaledToFill()
+            Color.black
         }
     }
 

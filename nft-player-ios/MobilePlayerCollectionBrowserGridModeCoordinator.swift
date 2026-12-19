@@ -182,6 +182,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         guard !isInvalidated, renderer == nil else { return }
         self.collectionView = collectionView
         self.viewportView = viewportView
+        (frameDriver as? GridTransitionDisplayLinkFrameDriver)?.viewportView = viewportView
         browserCollectionLayout = collectionLayout
         self.scrollCoordinator = scrollCoordinator
         self.imagePipeline = imagePipeline

@@ -255,6 +255,7 @@
 		2DC103032FD0000000000001 /* PlayerMediaMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC103002FD0000000000001 /* PlayerMediaMetadata.swift */; };
 		2DC104012FD0000000000001 /* PlayerWebContentLoadCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC104002FD0000000000001 /* PlayerWebContentLoadCoordinatorTests.swift */; };
 		2DC105012FD0000000000001 /* PlayerWebDependencyLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC105002FD0000000000001 /* PlayerWebDependencyLoaderTests.swift */; };
+		FAA34047E41B474B96743AE2 /* CollectionsGridVisibleRowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF456F628F0741B585C997A4 /* CollectionsGridVisibleRowTests.swift */; };
 		2DC106012FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */; };
 		2DC106022FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */; };
 		2DC106032FD0000000000001 /* PlayerViewingProgressRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */; };
@@ -378,6 +379,7 @@
 		8BFD0E748F3518BCD925D85A /* PersistentJavaScriptLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96828DAB00AFD584931A050 /* PersistentJavaScriptLibrary.swift */; };
 		935B67DB389D420E9CA47449 /* ArtworkMediaResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D93861F45753478381CC487B /* ArtworkMediaResolver.swift */; };
 		98ADC025355BBB87C2D7CCFD /* CollectionOpeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBC0C249D50CE3E032F4DFA1 /* CollectionOpeningView.swift */; };
+		AB79C08AE2E94B868E3EFF03 /* ContinueViewingPills.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC50BD3262EC48D2A7BA0A9C /* ContinueViewingPills.swift */; };
 		9AEDD87A507EF2F19EFA8165 /* PersistentCollectionTokenCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00A7DCBA477571B21E0EB48B /* PersistentCollectionTokenCache.swift */; };
 		9C4189B2F60E4D6985BC6D2A /* CompactTokenManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13A8589EB05F4C8FA439C9C2 /* CompactTokenManifest.swift */; };
 		9DAB3869B3FE4479A81EE374 /* CompactTokenManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13A8589EB05F4C8FA439C9C2 /* CompactTokenManifest.swift */; };
@@ -417,6 +419,7 @@
 		DDFA1C35E9F22CBB2ECDB50D /* PersistentJavaScriptLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B8A752674CE8F7CFDD0295F /* PersistentJavaScriptLibraryTests.swift */; };
 		DF377F40C3AB42C48740027B /* PersistentCollectionCoverCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B56945C9D424F02B9A6EAB4 /* PersistentCollectionCoverCache.swift */; };
 		DF8BA9B2456555C4E1E5419C /* CollectionOpeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBC0C249D50CE3E032F4DFA1 /* CollectionOpeningView.swift */; };
+		89BDE06E4B434BF887B419C9 /* ContinueViewingPills.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC50BD3262EC48D2A7BA0A9C /* ContinueViewingPills.swift */; };
 		E1800E153074370914D3AEAC /* PlayerBookmarkController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF170287D1DFD9E7A5198D0E /* PlayerBookmarkController.swift */; };
 		E1CC6462671B41118E738CAF /* ArtworkContentResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A56CE627B7945F6ABC1D88D /* ArtworkContentResolver.swift */; };
 		E4C0928C23614E0693D7656A /* CollectionCoverRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D8366B62533413FB6870768 /* CollectionCoverRecovery.swift */; };
@@ -669,6 +672,7 @@
 		2DC103002FD0000000000001 /* PlayerMediaMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerMediaMetadata.swift; sourceTree = "<group>"; };
 		2DC104002FD0000000000001 /* PlayerWebContentLoadCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerWebContentLoadCoordinatorTests.swift; sourceTree = "<group>"; };
 		2DC105002FD0000000000001 /* PlayerWebDependencyLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerWebDependencyLoaderTests.swift; sourceTree = "<group>"; };
+		FF456F628F0741B585C997A4 /* CollectionsGridVisibleRowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionsGridVisibleRowTests.swift; sourceTree = "<group>"; };
 		2DC106002FD0000000000001 /* PlayerViewingProgressRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewingProgressRefresh.swift; sourceTree = "<group>"; };
 		2DC107002FD0000000000001 /* PlayerZoomGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerZoomGeometry.swift; sourceTree = "<group>"; };
 		2E0000000000053BA7B2B190 /* PlayerCollectionBrowserSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerCollectionBrowserSupport.swift; sourceTree = "<group>"; };
@@ -743,6 +747,7 @@
 		D93861F45753478381CC487B /* ArtworkMediaResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkMediaResolver.swift; sourceTree = "<group>"; };
 		DA0BDB5ECB9F658120D6C4AB /* CollectionPreparationState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionPreparationState.swift; sourceTree = "<group>"; };
 		EBC0C249D50CE3E032F4DFA1 /* CollectionOpeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionOpeningView.swift; sourceTree = "<group>"; };
+		BC50BD3262EC48D2A7BA0A9C /* ContinueViewingPills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinueViewingPills.swift; sourceTree = "<group>"; };
 		EC91FFAD6AC54A525A147F2C /* nft_player_vision_widget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = nft_player_vision_widget.entitlements; sourceTree = "<group>"; };
 		EE5F857CE081552F72574F61 /* JavaScriptLibraryFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JavaScriptLibraryFixtures.swift; sourceTree = "<group>"; };
 		EEDE9772604F3354A2A430A9 /* JavaScriptLibraries */ = {isa = PBXFileReference; lastKnownFileType = folder; path = JavaScriptLibraries; sourceTree = "<group>"; };
@@ -820,6 +825,7 @@
 			isa = PBXGroup;
 			children = (
 				EBC0C249D50CE3E032F4DFA1 /* CollectionOpeningView.swift */,
+				BC50BD3262EC48D2A7BA0A9C /* ContinueViewingPills.swift */,
 				A5F362FB51EF4E58A0A1FA47 /* CollectionCoverImage.swift */,
 			);
 			path = Views;
@@ -1255,6 +1261,7 @@
 				2DB900082FD0000000000001 /* DownloadableMediaMemoryCacheTests.swift */,
 				2DBB00042FD0000000000001 /* PlayerMediaLoaderTests.swift */,
 				2DC105002FD0000000000001 /* PlayerWebDependencyLoaderTests.swift */,
+				FF456F628F0741B585C997A4 /* CollectionsGridVisibleRowTests.swift */,
 			);
 			path = "nft-player-visionTests";
 			sourceTree = "<group>";
@@ -1696,6 +1703,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				98ADC025355BBB87C2D7CCFD /* CollectionOpeningView.swift in Sources */,
+				AB79C08AE2E94B868E3EFF03 /* ContinueViewingPills.swift in Sources */,
 				D6C26EBD972FC4044CABF114 /* CollectionPreparationState.swift in Sources */,
 				3870BB23B2E13CC492E30D30 /* PersistentCollectionTokenCache.swift in Sources */,
 				864F6A102D164653B44A2761 /* CompactTokenManifest.swift in Sources */,
@@ -1946,6 +1954,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DF8BA9B2456555C4E1E5419C /* CollectionOpeningView.swift in Sources */,
+				89BDE06E4B434BF887B419C9 /* ContinueViewingPills.swift in Sources */,
 				6A08345998A3018C1B2D8452 /* CollectionPreparationState.swift in Sources */,
 				43CCFF64D82A8E1C2EF85682 /* PersistentCollectionTokenCache.swift in Sources */,
 				9DAB3869B3FE4479A81EE374 /* CompactTokenManifest.swift in Sources */,
@@ -2146,6 +2155,7 @@
 				2DB900022FD0000000000001 /* DownloadableMediaMemoryCacheTests.swift in Sources */,
 				2DBB00052FD0000000000001 /* PlayerMediaLoaderTests.swift in Sources */,
 				2DC105012FD0000000000001 /* PlayerWebDependencyLoaderTests.swift in Sources */,
+				FAA34047E41B474B96743AE2 /* CollectionsGridVisibleRowTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2210,7 +2220,6 @@
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2249,7 +2258,6 @@
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2296,7 +2304,6 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2,7";
-				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Debug;
 		};
@@ -2329,7 +2336,6 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2,7";
 				VALIDATE_PRODUCT = YES;
-				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Release;
 		};
@@ -2366,7 +2372,6 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 3;
-				TVOS_DEPLOYMENT_TARGET = 17.0;
 			};
 			name = Debug;
 		};
@@ -2403,7 +2408,6 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 3;
-				TVOS_DEPLOYMENT_TARGET = 17.0;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -2462,8 +2466,9 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -2474,6 +2479,8 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Debug;
 		};
@@ -2525,8 +2532,9 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = macosx;
@@ -2535,6 +2543,8 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Release;
 		};
@@ -2575,7 +2585,6 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 2.1.78;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder";
 				PRODUCT_NAME = "NFT Player";
@@ -2623,7 +2632,6 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 2.1.78;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder";
 				PRODUCT_NAME = "NFT Player";
@@ -2646,7 +2654,6 @@
 				INFOPLIST_FILE = "nft-player-ios-widget/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "NFT Player";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2679,7 +2686,6 @@
 				INFOPLIST_FILE = "nft-player-ios-widget/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "NFT Player";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2725,7 +2731,6 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 2.1.78;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder.collection-widget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -2760,7 +2765,6 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 2.1.78;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder.collection-widget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -2801,7 +2805,6 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 7;
-				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Debug;
 		};
@@ -2835,7 +2838,6 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 7;
 				VALIDATE_PRODUCT = YES;
-				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Release;
 		};
@@ -2846,7 +2848,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 8DXC3N7E7P;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder.tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -2870,7 +2871,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 8DXC3N7E7P;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.lil.nft-folder.tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -2903,7 +2903,6 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				TARGETED_DEVICE_FAMILY = 7;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nft-player-vision.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nft-player-vision";
-				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Debug;
 		};
@@ -2923,7 +2922,6 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				TARGETED_DEVICE_FAMILY = 7;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nft-player-vision.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nft-player-vision";
-				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Release;
 		};

@@ -396,7 +396,6 @@ struct MobilePlayerView: View {
                     PlayerBottomControls(
                         isVisible: chrome.showControls,
                         progress: isCurrentPagePositionInsertedWidgetToken ? nil : currentProgress,
-                        showsNavigationArrows: true,
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         onBack: goBack,
@@ -430,8 +429,9 @@ struct MobilePlayerView: View {
                     HStack {
                         Spacer()
                         if chrome.showControls, canBookmarkCurrentToken {
-                            PlayerBookmarkButton(
-                                isBookmarked: isCurrentTokenBookmarked,
+                            PlayerIconButton(
+                                image: isCurrentTokenBookmarked ? Images.bookmarkFill : Images.bookmark,
+                                accessibilityLabel: isCurrentTokenBookmarked ? Strings.removeBookmark : Strings.bookmark,
                                 isEnabled: canToggleCurrentTokenBookmark,
                                 action: toggleCurrentTokenBookmark
                             )
@@ -775,12 +775,7 @@ struct PlayerCollectionTitlePill: View {
     let progressText: String
 
     var body: some View {
-        titleLabel
-    }
-
-    @ViewBuilder
-    private var titleLabel: some View {
-        let label = VStack(spacing: 1) {
+        VStack(spacing: 1) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
@@ -795,24 +790,16 @@ struct PlayerCollectionTitlePill: View {
                     .minimumScaleFactor(0.8)
             }
         }
-            .padding(.horizontal, 14)
-            .frame(minWidth: playerNavigationTitleMinimumWidth, maxWidth: 220)
-            .frame(height: playerNavigationBarControlSize)
-
-        if #available(iOS 26.0, *) {
-            label
-                .glassEffect(.regular, in: Capsule())
-        } else {
-            label
-                .background(.ultraThinMaterial, in: Capsule())
-        }
+        .padding(.horizontal, 14)
+        .frame(minWidth: playerNavigationTitleMinimumWidth, maxWidth: 220)
+        .frame(height: playerNavigationBarControlSize)
+        .glassEffect(.regular, in: Capsule())
     }
 }
 
 private struct PlayerBottomControls: View {
     let isVisible: Bool
     let progress: MobileViewingProgress?
-    let showsNavigationArrows: Bool
     let canGoBack: Bool
     let canGoForward: Bool
     let onBack: () -> Void
@@ -821,31 +808,20 @@ private struct PlayerBottomControls: View {
     let onFinish: () -> Void
 
     var body: some View {
-        controlsStack
-    }
-
-    private var controlsStack: some View {
         VStack(spacing: 12) {
             if progress?.hasBeenViewedToEnd == true {
-                completionActions
-            }
-            if showsNavigationArrows {
-                progressNavigationControls
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var completionActions: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 18) {
-                if isVisible {
-                    completionActionsRow
+                GlassEffectContainer(spacing: 18) {
+                    if isVisible {
+                        completionActionsRow
+                    }
                 }
             }
-        } else if isVisible {
-            completionActionsRow
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            if isVisible {
+                GlassEffectContainer(spacing: playerNavigationArrowSpacing) {
+                    progressNavigationRow
+                }
+                .transition(.opacity)
+            }
         }
     }
 
@@ -862,31 +838,16 @@ private struct PlayerBottomControls: View {
         }
     }
 
-    @ViewBuilder
-    private var progressNavigationControls: some View {
-        if isVisible {
-            if #available(iOS 26.0, *) {
-                GlassEffectContainer(spacing: playerNavigationArrowSpacing) {
-                    progressNavigationRow
-                }
-                .transition(.opacity)
-            } else {
-                progressNavigationRow
-                    .transition(.opacity)
-            }
-        }
-    }
-
     private var progressNavigationRow: some View {
         HStack(spacing: playerNavigationArrowSpacing) {
-            PlayerProgressArrowButton(
+            PlayerIconButton(
                 image: Images.back,
                 accessibilityLabel: Strings.back,
                 isEnabled: canGoBack,
                 action: onBack
             )
 
-            PlayerProgressArrowButton(
+            PlayerIconButton(
                 image: Images.forward,
                 accessibilityLabel: Strings.forward,
                 isEnabled: canGoForward,
@@ -901,9 +862,8 @@ private struct PlayerProgressActionButton: View {
     let title: String
     let action: () -> Void
 
-    @ViewBuilder
     var body: some View {
-        let button = Button(action: action) {
+        Button(action: action) {
             HStack(spacing: 6) {
                 image
                     .font(.caption.weight(.semibold))
@@ -919,29 +879,20 @@ private struct PlayerProgressActionButton: View {
             .contentShape(Capsule())
         }
         .accessibilityLabel(title)
-
-        if #available(iOS 26.0, *) {
-            button
-                .buttonStyle(.glass)
-                .buttonBorderShape(.capsule)
-                .glassEffectTransition(.materialize)
-        } else {
-            button
-                .buttonStyle(.plain)
-                .background(.ultraThinMaterial, in: Capsule())
-        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .glassEffectTransition(.materialize)
     }
 }
 
-private struct PlayerProgressArrowButton: View {
+private struct PlayerIconButton: View {
     let image: Image
     let accessibilityLabel: String
-    let isEnabled: Bool
+    var isEnabled = true
     let action: () -> Void
 
-    @ViewBuilder
     var body: some View {
-        let button = Button(action: action) {
+        Button(action: action) {
             image
                 .font(.body.weight(.semibold))
                 .imageScale(.large)
@@ -950,17 +901,9 @@ private struct PlayerProgressArrowButton: View {
         }
         .accessibilityLabel(accessibilityLabel)
         .disabled(!isEnabled)
-
-        if #available(iOS 26.0, *) {
-            button
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .glassEffectTransition(.materialize)
-        } else {
-            button
-                .buttonStyle(.plain)
-                .background(.ultraThinMaterial, in: Circle())
-        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .glassEffectTransition(.materialize)
     }
 }
 
@@ -1059,32 +1002,13 @@ private struct PlayerShareButton: View {
     let shareItem: MobilePlayerFileShareItem
     @State private var isShareSheetPresented = false
 
-    @ViewBuilder
     var body: some View {
-        let button = Button {
+        PlayerIconButton(image: Images.share, accessibilityLabel: Strings.share) {
             Haptic.selectionChanged()
             isShareSheetPresented = true
-        } label: {
-            Images.share
-                .font(.body.weight(.semibold))
-                .imageScale(.large)
-                .frame(width: playerProgressControlSize, height: playerProgressControlSize)
-                .contentShape(Circle())
         }
-        .accessibilityLabel(Strings.share)
         .sheet(isPresented: $isShareSheetPresented) {
             PlayerFileShareSheet(shareItem: shareItem)
-        }
-
-        if #available(iOS 26.0, *) {
-            button
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .glassEffectTransition(.materialize)
-        } else {
-            button
-                .buttonStyle(.plain)
-                .background(.ultraThinMaterial, in: Circle())
         }
     }
 }
@@ -1138,35 +1062,5 @@ private final class PlayerFileActivityItemSource: NSObject, UIActivityItemSource
         }
 
         return metadata
-    }
-}
-
-private struct PlayerBookmarkButton: View {
-    let isBookmarked: Bool
-    let isEnabled: Bool
-    let action: () -> Void
-
-    @ViewBuilder
-    var body: some View {
-        let button = Button(action: action) {
-            (isBookmarked ? Images.bookmarkFill : Images.bookmark)
-                .font(.body.weight(.semibold))
-                .imageScale(.large)
-                .frame(width: playerProgressControlSize, height: playerProgressControlSize)
-                .contentShape(Circle())
-        }
-        .accessibilityLabel(isBookmarked ? Strings.removeBookmark : Strings.bookmark)
-        .disabled(!isEnabled)
-
-        if #available(iOS 26.0, *) {
-            button
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .glassEffectTransition(.materialize)
-        } else {
-            button
-                .buttonStyle(.plain)
-                .background(.ultraThinMaterial, in: Circle())
-        }
     }
 }

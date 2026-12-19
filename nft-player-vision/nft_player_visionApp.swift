@@ -47,16 +47,14 @@ final class VisionAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         if !isHostingUnitTests {
             PlayerICloudSync.shared.start()
+            backgroundSync.observeBackgrounding(in: application)
         }
         return true
     }
 
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        flushPendingPlayerSync(application)
-    }
-
     func applicationWillTerminate(_ application: UIApplication) {
-        flushPendingPlayerSync(application)
+        guard !isHostingUnitTests else { return }
+        backgroundSync.flush(in: application)
     }
 
     func application(
@@ -72,11 +70,6 @@ final class VisionAppDelegate: NSObject, UIApplicationDelegate {
             config.delegateClass = VisionSceneDelegate.self
         }
         return config
-    }
-
-    private func flushPendingPlayerSync(_ application: UIApplication) {
-        guard !isHostingUnitTests else { return }
-        backgroundSync.flush(in: application)
     }
 }
 

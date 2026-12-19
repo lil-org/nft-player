@@ -1,6 +1,6 @@
 # nft-player
 
-ios / macos / visionos / tvos
+Requires iOS, iPadOS, macOS, visionOS, or tvOS 26.0 or later.
 
 download on the [app store](https://player.lil.org)
 
@@ -11,13 +11,13 @@ download on the [app store](https://player.lil.org)
 
 ## development
 
-Open `nft-player.xcodeproj` in Xcode to run the app. Install Node.js and an iPhone simulator runtime, then run the tooling, Swift package, and iOS tests:
+Open `nft-player.xcodeproj` in Xcode to run the app. Install Node.js and an iOS 26 or later simulator runtime, then run the tooling, Swift package, and iOS tests:
 
 ```sh
 scripts/test.sh
 ```
 
-The script verifies generated metadata, prepares artwork fixtures, and selects the first available iPhone simulator. iOS tests run serially to avoid contention between WebKit renderers in simulator workers. Derived data defaults to the ignored `build/test-derived-data` directory. Override either setting when needed:
+The script verifies generated metadata, prepares artwork fixtures, and selects the first available iPhone simulator running iOS 26 or later. iOS tests run serially to avoid contention between WebKit renderers in simulator workers. Derived data defaults to the ignored `build/test-derived-data` directory. Override either setting when needed:
 
 ```sh
 IOS_TEST_DESTINATION='platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \

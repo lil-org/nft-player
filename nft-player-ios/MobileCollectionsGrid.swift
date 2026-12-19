@@ -517,8 +517,7 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
         }
 
         private func displayScale(in collectionView: UICollectionView) -> CGFloat {
-            let scale = collectionView.traitCollection.displayScale
-            return scale > 0 ? scale : UIScreen.main.scale
+            resolvedDisplayScale(collectionView.traitCollection.displayScale)
         }
 
         private func consumeInitialCoverFade(at indexPath: IndexPath) -> Bool {

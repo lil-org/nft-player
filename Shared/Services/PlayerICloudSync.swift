@@ -15,6 +15,17 @@ final class PlayerBackgroundSyncCoordinator {
     typealias Completion = @MainActor @Sendable () -> Void
 
     private var currentTask: (id: UUID, end: () -> Void)?
+    private var backgroundObserver: NotificationCenter.ObservationToken?
+
+    func observeBackgrounding(in application: UIApplication) {
+        guard backgroundObserver == nil else { return }
+        backgroundObserver = NotificationCenter.default.addObserver(
+            of: application,
+            for: .didEnterBackground
+        ) { [weak self] _ in
+            self?.flush(in: application)
+        }
+    }
 
     func flush(in application: UIApplication) {
         flush(

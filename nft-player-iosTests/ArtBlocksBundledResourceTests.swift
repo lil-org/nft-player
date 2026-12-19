@@ -48,7 +48,7 @@ private final class HypertypeOfflineFixture: NSObject, WKNavigationDelegate {
         ))
         assetHandler = HypertypeFixtureAssetHandler(data: asset)
         configuration.setURLSchemeHandler(assetHandler, forURLScheme: "hypertype-fixture")
-        webView = WKWebView(frame: scene.coordinateSpace.bounds, configuration: configuration)
+        webView = WKWebView(frame: scene.effectiveGeometry.coordinateSpace.bounds, configuration: configuration)
         window = UIWindow(windowScene: scene)
         super.init()
         previousKeyWindow = scene.windows.first { $0.isKeyWindow }

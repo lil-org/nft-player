@@ -1,4 +1,3 @@
-import Observation
 import UIKit
 
 final class MobilePlayerBrowserPageViewController: UIViewController {
@@ -13,7 +12,6 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     private let tokenProvider: @MainActor (PlayerPagePosition) -> GeneratedToken
     private let externalDisplayTokenUpdater: @MainActor (GeneratedToken) -> Void
     private var playerPageBackgroundColor = MobilePlayerBackgroundColor.defaultColor
-    private var chromeObservationGeneration: UInt = 0
     private lazy var moreMenu = makeMoreMenu()
     private lazy var moreBarButtonItem = makeMoreBarButtonItem()
 
@@ -90,32 +88,18 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         ])
         contentViewController.view.makeBackgroundTransparent()
 
-        chromeObservationGeneration &+= 1
         applyPlayerContentVisibility()
-        observePlayerContentVisibility(
-            generation: chromeObservationGeneration
-        )
+    }
+
+    override func updateProperties() {
+        super.updateProperties()
+        applyPlayerContentVisibility()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         applyPlayerPageBackground()
         onPlayerLayout?()
-    }
-
-    private func observePlayerContentVisibility(generation: UInt) {
-        withObservationTracking {
-            _ = chrome.isPlayerContentHiddenForCardTransition
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      chromeObservationGeneration == generation else {
-                    return
-                }
-                applyPlayerContentVisibility()
-                observePlayerContentVisibility(generation: generation)
-            }
-        }
     }
 
     private func applyPlayerContentVisibility() {

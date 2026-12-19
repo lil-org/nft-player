@@ -880,15 +880,8 @@ final class PlayerNavigationController: UINavigationController {
     }()
 
     var interactiveBackGestureRecognizers: [UIGestureRecognizer] {
-        var gestureRecognizers = [UIGestureRecognizer]()
-        if let interactivePopGestureRecognizer {
-            gestureRecognizers.append(interactivePopGestureRecognizer)
-        }
-        if #available(iOS 26.0, *),
-           let interactiveContentPopGestureRecognizer {
-            gestureRecognizers.append(interactiveContentPopGestureRecognizer)
-        }
-        return gestureRecognizers
+        [interactivePopGestureRecognizer, interactiveContentPopGestureRecognizer]
+            .compactMap { $0 }
     }
 
     override func viewDidLoad() {

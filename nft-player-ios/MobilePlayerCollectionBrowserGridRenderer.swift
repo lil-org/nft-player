@@ -1053,7 +1053,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     private func sourceGeometrySignature(session: GridRenderSession) -> Int {
         let displayScale = max(
             collectionView?.traitCollection.displayScale
-                ?? UIScreen.main.scale,
+                ?? UIGraphicsImageRendererFormat.preferred().scale,
             1
         )
         let step = 0.5 / displayScale

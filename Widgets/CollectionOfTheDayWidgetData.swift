@@ -187,17 +187,11 @@ nonisolated enum CollectionOfTheDayWidgetData {
 
     @MainActor
     static func platformImage(data: Data) -> WidgetPlatformImage? {
-#if canImport(UIKit)
-        guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
+        guard let image = WidgetPlatformImage(data: data),
+              image.size.width > 0, image.size.height > 0 else {
             return nil
         }
         return image
-#elseif canImport(AppKit)
-        guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else {
-            return nil
-        }
-        return image
-#endif
     }
 
     private static func catalogCollections() -> [WidgetCollection] {

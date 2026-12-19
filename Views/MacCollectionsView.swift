@@ -4,12 +4,6 @@ import Cocoa
 import SwiftUI
 
 private let continueViewingButtonPadding: CGFloat = 16
-private let maximumVisibleRecentContinueViewingCount = 10
-private let continueViewingCollectionNameMaxWidth: CGFloat = 250
-private let continueViewingCoverThumbnailSize: CGFloat = 14
-private let continueViewingCoverThumbnailCornerRadius: CGFloat = 3
-private let continueViewingPillSpacing: CGFloat = 8
-private let continueViewingPillScrollHorizontalInset: CGFloat = 16
 private let collectionsGridMinimumItemWidth: CGFloat = 100
 private let collectionsGridColumnSpacing: CGFloat = 0
 private let collectionsGridRowSpacing: CGFloat = 0
@@ -51,7 +45,6 @@ struct MacCollectionsView: View {
             ScrollView {
                 createGrid()
                     .frame(maxWidth: .infinity)
-                    .collectionsGridScrollMemoryContent()
             }
             .collectionsGridScrollMemoryTracking(
                 tracker: gridScrollMemoryTracker,
@@ -80,11 +73,8 @@ struct MacCollectionsView: View {
                     VStack {
                         Spacer()
                         ContinueViewingPillsScrollView(
-                            progresses: Array(
-                                recentContinueViewingProgresses.prefix(maximumVisibleRecentContinueViewingCount)
-                            ),
+                            progresses: recentContinueViewingProgresses,
                             availableWidth: geometry.size.width,
-                            horizontalContentInset: continueViewingPillScrollHorizontalInset,
                             resetID: continueViewingScrollResetID,
                             coverAssetName: coverAssetName(for:),
                             onSelect: resumeViewing
@@ -334,144 +324,4 @@ private struct CollectionTile: View {
             .padding(.trailing, 4)
     }
 
-}
-
-private struct ContinueViewingPillsScrollView: View {
-    let progresses: [PlayerViewingProgress]
-    let availableWidth: CGFloat
-    let horizontalContentInset: CGFloat
-    let resetID: Int
-    let coverAssetName: (String) -> String
-    let onSelect: (PlayerViewingProgress) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: continueViewingPillSpacing) {
-                ForEach(Array(progresses.enumerated()), id: \.element.collectionId) { index, progress in
-                    ContinueViewingButton(
-                        progress: progress,
-                        coverAssetName: coverAssetName(progress.collectionId),
-                        isDefaultKeyboardShortcut: index == 0
-                    ) {
-                        onSelect(progress)
-                    }
-                }
-            }
-            .padding(.horizontal, horizontalContentInset)
-            .frame(
-                minWidth: availableWidth,
-                alignment: progresses.count == 1 ? .center : .leading
-            )
-        }
-        .frame(width: availableWidth)
-        .id(resetID)
-    }
-}
-
-private struct ContinueViewingButton: View {
-    let progress: PlayerViewingProgress
-    let coverAssetName: String
-    let isDefaultKeyboardShortcut: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                ContinueViewingCoverThumbnail(assetName: coverAssetName)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Strings.continueViewing)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                    Text(progress.collectionName)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: continueViewingCollectionNameMaxWidth, alignment: .leading)
-                        .layoutPriority(1)
-                }
-
-                Text(Strings.percent(progress.percent))
-                    .font(.subheadline.weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background {
-                ContinueViewingCapsuleBackground()
-            }
-            .clipShape(Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .modifier(DefaultReturnKeyboardShortcut(isEnabled: isDefaultKeyboardShortcut))
-        .accessibilityLabel(Text(verbatim: "\(Strings.continueViewing), \(progress.collectionName)"))
-    }
-}
-
-private struct ContinueViewingCoverThumbnail: View {
-    let assetName: String
-
-    var body: some View {
-        CollectionCoverImage(
-            assetName: assetName,
-            hasCover: SuggestedItemsService.item(resourceName: assetName)?.hasCover != false
-        )
-            .frame(width: continueViewingCoverThumbnailSize, height: continueViewingCoverThumbnailSize)
-            .clipShape(
-                RoundedRectangle(
-                    cornerRadius: continueViewingCoverThumbnailCornerRadius,
-                    style: .continuous
-                )
-            )
-            .overlay {
-                RoundedRectangle(
-                    cornerRadius: continueViewingCoverThumbnailCornerRadius,
-                    style: .continuous
-                )
-                .stroke(.white.opacity(0.22), lineWidth: 0.5)
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-private struct DefaultReturnKeyboardShortcut: ViewModifier {
-    let isEnabled: Bool
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.keyboardShortcut(.return, modifiers: [])
-        } else {
-            content
-        }
-    }
-}
-
-private struct ContinueViewingCapsuleBackground: View {
-    var body: some View {
-        base
-    }
-
-    @ViewBuilder
-    private var base: some View {
-        if #available(macOS 26.0, *) {
-            liquidGlassBase
-        } else {
-            Capsule()
-                .fill(.black.opacity(0.66))
-                .background(.ultraThinMaterial, in: Capsule())
-        }
-    }
-
-    @available(macOS 26.0, *)
-    private var liquidGlassBase: some View {
-        Capsule()
-            .fill(.white.opacity(0.08))
-            .glassEffect(.regular.tint(.black.opacity(0.42)).interactive(), in: Capsule())
-            .glassEffectTransition(.materialize)
-    }
 }

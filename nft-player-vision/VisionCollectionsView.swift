@@ -78,7 +78,6 @@ struct VisionCollectionsView: View {
                 ScrollView {
                     createGrid()
                         .frame(maxWidth: .infinity)
-                        .collectionsGridScrollMemoryContent()
                 }
                 .collectionsGridScrollMemoryTracking(
                     tracker: gridScrollMemoryTracker,

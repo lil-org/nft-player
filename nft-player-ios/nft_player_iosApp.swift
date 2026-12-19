@@ -33,11 +33,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         PlayerICloudSync.shared.start()
+        backgroundSync.observeBackgrounding(in: application)
         return true
-    }
-
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        backgroundSync.flush(in: application)
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

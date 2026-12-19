@@ -5,6 +5,38 @@ import UIKit
 import XCTest
 @testable import nft_player_ios
 
+extension GridMaterializer.ImageAccess {
+    typealias LegacyCachedImage = (
+        descriptor: DownloadableMediaDescriptor,
+        quality: CollectionBrowseImageQuality,
+        image: UIImage
+    )
+
+    init(
+        cachedImage: @escaping (
+            CollectionBrowseImageSources,
+            CachedImageSelectionPolicy
+        ) -> LegacyCachedImage?,
+        loadImage: @escaping (
+            DownloadableMediaDescriptor,
+            @escaping @MainActor @Sendable (UIImage?) -> Void
+        ) -> (@MainActor @Sendable () -> Void)?
+    ) {
+        self.init(
+            cachedImage: { sources, policy, _ in
+                cachedImage(sources, policy).map {
+                    ($0.descriptor, $0.quality, $0.image, .full)
+                }
+            },
+            loadImage: { descriptor, _, completion in
+                loadImage(descriptor) { image in
+                    completion(image.map { LoadedImage(image: $0, variant: .full) })
+                }
+            }
+        )
+    }
+}
+
 @MainActor
 func runMainTrackingRunLoop(
     until condition: () -> Bool,

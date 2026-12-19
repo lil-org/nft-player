@@ -173,18 +173,9 @@ struct MobileCollectionsView: View {
                     VStack {
                         Spacer()
                         ContinueViewingPillsScrollView(
-                            progresses: Array(
-                                sessionCoordinator
-                                    .recentContinueViewingProgresses
-                                    .prefix(
-                                    MobileCollectionsContinueViewingMetrics.maximumVisibleCount
-                                    )
-                            ),
+                            progresses: sessionCoordinator.recentContinueViewingProgresses,
                             availableWidth: geometry.size.width,
-                            horizontalContentInset:
-                                MobileCollectionsContinueViewingMetrics.horizontalContentInset,
-                            resetID:
-                                sessionCoordinator.continueViewingScrollResetID,
+                            resetID: sessionCoordinator.continueViewingScrollResetID,
                             coverAssetName: coverAssetName(for:),
                             onSelect: { progress in
                                 _ = sessionCoordinator
@@ -232,7 +223,7 @@ struct MobileCollectionsView: View {
                 width: MobileCollectionsSearchMetrics.coverThumbnailSize,
                 height: MobileCollectionsSearchMetrics.coverThumbnailSize
             ),
-            displayScale: displayScale > 0 ? displayScale : UIScreen.main.scale
+            displayScale: resolvedDisplayScale(displayScale)
         )
         withAnimation(playerCrossfadeAnimation) {
             isSearchActive = true

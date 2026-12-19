@@ -20,6 +20,7 @@ struct TvCollectionsView: View {
     private let collectionItems: [CollectionCatalogItem]
     @FocusState private var focusedGridDisplayedIndex: Int?
     @State private var gridPassCount: Int
+    @State private var gridWidth: CGFloat = 0
     @State private var gridScrollMemoryTracker: CollectionsGridScrollMemoryTracker
     @State private var hasRestoredInitialGridScrollPosition: Bool
     @State private var playerModel: PlayerModel?
@@ -50,6 +51,7 @@ struct TvCollectionsView: View {
                 }
                 .collectionsGridScrollMemoryTracking(
                     tracker: gridScrollMemoryTracker,
+                    gridWidth: gridWidth,
                     minimumItemWidth: tvCollectionGridMinimumItemWidth,
                     columnSpacing: tvCollectionGridColumnSpacing,
                     rowSpacing: tvCollectionGridRowSpacing,
@@ -255,7 +257,9 @@ struct TvCollectionsView: View {
             }
         }
         return grid
-            .collectionsGridScrollMemoryContent()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                gridWidth = width
+            }
             .padding(.horizontal)
     }
 

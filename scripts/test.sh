@@ -22,23 +22,27 @@ node "$repo_root/scripts/update-token-metadata.mjs" --manifest-directory "$repo_
 if [[ -n "${IOS_TEST_DESTINATION:-}" ]]; then
   ios_test_destination="$IOS_TEST_DESTINATION"
 else
-  if ! simulator_list="$(xcrun simctl list devices available)"; then
+  if ! iphone_udid="$(xcrun simctl list devices available -j | node -e '
+    const { devices } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    for (const [runtime, simulators] of Object.entries(devices)) {
+      const version = runtime.match(/\.iOS-(\d+)/);
+      if (!version || Number(version[1]) < 26) continue;
+      const iphone = simulators.find(device =>
+        device.deviceTypeIdentifier?.includes(".iPhone-") &&
+        (device.state === "Booted" || device.state === "Shutdown")
+      );
+      if (iphone) {
+        console.log(iphone.udid);
+        break;
+      }
+    }
+  ')"; then
     echo "Could not list available simulators. Open Xcode and install an iOS Simulator runtime." >&2
     exit 1
   fi
 
-  iphone_udid=""
-  iphone_pattern='^[[:space:]]*iPhone.*[[:space:]]+\(([[:xdigit:]-]{36})\)[[:space:]]+\((Booted|Shutdown)\)[[:space:]]*$'
-
-  while IFS= read -r simulator; do
-    if [[ "$simulator" =~ $iphone_pattern ]]; then
-      iphone_udid="${BASH_REMATCH[1]}"
-      break
-    fi
-  done <<< "$simulator_list"
-
   if [[ -z "$iphone_udid" ]]; then
-    echo "No available iPhone simulator found. Open Xcode and install an iOS Simulator runtime." >&2
+    echo "No available iPhone simulator found. Install an iOS 26 or later simulator runtime in Xcode." >&2
     exit 1
   fi
 

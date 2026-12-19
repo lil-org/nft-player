@@ -6,7 +6,7 @@ let package = Package(
     name: "NftPlayerSyncCore",
     defaultLocalization: "en",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v26)
     ],
     targets: [
         .target(

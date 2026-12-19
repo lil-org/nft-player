@@ -934,12 +934,10 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
 extension UIScrollView {
     
     func hideAutomaticScrollEdgeEffects() {
-        if #available(iOS 26.0, *) {
-            topEdgeEffect.isHidden = true
-            bottomEdgeEffect.isHidden = true
-            leftEdgeEffect.isHidden = true
-            rightEdgeEffect.isHidden = true
-        }
+        topEdgeEffect.isHidden = true
+        bottomEdgeEffect.isHidden = true
+        leftEdgeEffect.isHidden = true
+        rightEdgeEffect.isHidden = true
     }
     
 }

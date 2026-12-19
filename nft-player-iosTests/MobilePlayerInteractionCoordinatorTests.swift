@@ -69,14 +69,18 @@ private final class PlayerInteractionTestFixture {
             (@MainActor (PlayerPagePosition) -> GeneratedToken)? = nil,
         externalDisplayTokenUpdater:
             (@MainActor (GeneratedToken) -> Void)? = nil,
-        windowScene: UIWindowScene? = nil,
         installDownloadableMediaWindow: @escaping @MainActor (
             PlayerDownloadableMediaWindow,
             UUID
         ) -> Void = {
             DownloadableMediaCache.shared.prepareWindow($0, ownerId: $1)
         }
-    ) {
+    ) throws {
+        let foregroundScene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+        )
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
                 makeViewingSessionTracker: { _ in
@@ -140,8 +144,7 @@ private final class PlayerInteractionTestFixture {
             animated: false
         )
 
-        let window = windowScene.map(UIWindow.init(windowScene:))
-            ?? UIWindow(frame: .zero)
+        let window = UIWindow(windowScene: foregroundScene)
         window.frame = CGRect(
             x: 0,
             y: 0,
@@ -193,6 +196,37 @@ private final class PlayerInteractionTestFixture {
 @MainActor
 extension MobilePlayerInteractionCoordinatorTests {
 
+    func testBrowserTracksCardTransitionVisibilityWhenRevealedAndOnscreen() async throws {
+        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        defer { fixture.tearDown() }
+        let browser = fixture.browserViewController
+        let content = try XCTUnwrap(browser.children.first?.view)
+        let moreButton = try XCTUnwrap(browser.navigationItem.rightBarButtonItem)
+
+        XCTAssertNil(browser.view.window)
+        fixture.chrome.setPlayerContentHiddenForCardTransition(true)
+        fixture.navigationController.popViewController(animated: false)
+        fixture.navigationController.view.layoutIfNeeded()
+        XCTAssertNotNil(browser.view.window)
+        XCTAssertEqual(content.alpha, 0)
+        XCTAssertFalse(content.isUserInteractionEnabled)
+        XCTAssertNil(moreButton.menu)
+
+        browser.seedNavigationTitles()
+        XCTAssertNil(moreButton.menu)
+        fixture.chrome.setPlayerContentHiddenForCardTransition(false)
+        let didReveal = await waitUntil {
+            content.alpha == 1 && content.isUserInteractionEnabled && moreButton.menu != nil
+        }
+        XCTAssertTrue(didReveal)
+
+        fixture.chrome.setPlayerContentHiddenForCardTransition(true)
+        let didHide = await waitUntil {
+            content.alpha == 0 && !content.isUserInteractionEnabled && moreButton.menu == nil
+        }
+        XCTAssertTrue(didHide)
+    }
+
     func testBrowserFocusDefersTokenAndExternalDisplayUntilSettle() throws {
         let item = try XCTUnwrap(
             SuggestedItemsService.visibleItems.first {
@@ -226,7 +260,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         )
         var resolvedPagePositions = [PlayerPagePosition]()
         var externalDisplayTokens = [GeneratedToken]()
-        let fixture = PlayerInteractionTestFixture(
+        let fixture = try PlayerInteractionTestFixture(
             displayMode: .collectionBrowser,
             config: MobilePlayerConfig(
                 initialItemId: item.id,
@@ -304,7 +338,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         )
         var resolvedPagePositions = [PlayerPagePosition]()
         var externalDisplayTokens = [GeneratedToken]()
-        let fixture = PlayerInteractionTestFixture(
+        let fixture = try PlayerInteractionTestFixture(
             displayMode: .collectionBrowser,
             tokenProvider: {
                 resolvedPagePositions.append($0)
@@ -380,19 +414,13 @@ extension MobilePlayerInteractionCoordinatorTests {
             ),
             isAnchorProgressResolved: true
         )
-        let foregroundScene = try XCTUnwrap(
-            UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive }
-        )
         var installedWindows = [PlayerDownloadableMediaWindow]()
-        let fixture = PlayerInteractionTestFixture(
+        let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
             config: MobilePlayerConfig(
                 initialItemId: item.id,
                 widgetTokenInsertion: insertion
             ),
-            windowScene: foregroundScene,
             installDownloadableMediaWindow: { window, _ in
                 installedWindows.append(window)
             }
@@ -484,7 +512,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testUninstalledControllerHasNoSideEffectsAndDeallocates() async throws {
-        let fixture = PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         weak var weakController: PlayerInteractionController?
 
@@ -519,7 +547,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testInstallAndInvalidateAreIdempotentAndCleanUp() throws {
-        let fixture = PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let controller = try XCTUnwrap(fixture.interactionController)
         let playerGestureIdentifiersBeforeInstall = gestureIdentifiers(
@@ -608,7 +636,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testInvalidatedFacadeDeallocates() throws {
-        let fixture = PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         weak var weakController: PlayerInteractionController?
 
@@ -624,7 +652,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testReinstallRestoresChromeStateAndObservations() async throws {
-        let fixture = PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let controller = try XCTUnwrap(fixture.interactionController)
         let didFinishInitialNavigationTransition = await waitUntil {
@@ -684,7 +712,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testBackAndAccessibilityRoutingAndObservationTeardown() async throws {
-        let fixture = PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let layoutStateProviderID = UUID()
         fixture.chrome.setLiveLayoutInteractionStateProvider(
@@ -755,7 +783,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testExpandFallbackZoomRejectionAndCallbackClearing() throws {
-        let fixture = PlayerInteractionTestFixture(
+        let fixture = try PlayerInteractionTestFixture(
             displayMode: .collectionBrowser
         )
         defer { fixture.tearDown() }

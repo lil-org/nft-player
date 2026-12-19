@@ -4,7 +4,6 @@ nonisolated enum CollectionPlatformAvailability {
         case macOS
         case visionOS
         case tvOS
-        case watchOS
 
         static var current: Self {
 #if os(iOS)
@@ -13,8 +12,6 @@ nonisolated enum CollectionPlatformAvailability {
             .visionOS
 #elseif os(tvOS)
             .tvOS
-#elseif os(watchOS)
-            .watchOS
 #else
             .macOS
 #endif
@@ -34,7 +31,7 @@ nonisolated enum CollectionPlatformAvailability {
         isNative: Bool,
         on platform: Platform = .current
     ) -> Bool {
-        if isNative, platform == .visionOS || platform == .tvOS || platform == .watchOS {
+        if isNative, platform == .visionOS || platform == .tvOS {
             return false
         }
 
