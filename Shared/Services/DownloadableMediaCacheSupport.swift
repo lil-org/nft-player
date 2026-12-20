@@ -476,6 +476,13 @@ nonisolated final class DownloadableMediaAsyncRequest<Value: Sendable>:
     private var continuation: CheckedContinuation<Value, Never>?
     private var cancellation: (@MainActor @Sendable () -> Void)?
 
+    var isCancelled: Bool {
+        lock.withLock {
+            if case .completed(_, cancelled: true) = state { return true }
+            return false
+        }
+    }
+
     func wait() async -> Value {
         await withCheckedContinuation { continuation in
             let completed = lock.withLock { () -> (Bool, Value?) in

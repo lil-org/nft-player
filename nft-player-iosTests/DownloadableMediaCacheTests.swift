@@ -3494,6 +3494,58 @@ extension DownloadableMediaCacheTests {
         XCTAssertEqual(finalSnapshot.activeRequestCount, 0)
     }
 
+    func testPrefetchWaitsForCachedForegroundDecode() async throws {
+        try await assertPrefetchWaitsForForegroundDecode(cached: true)
+    }
+
+    func testPrefetchWaitsForDownloadedForegroundDecode() async throws {
+        try await assertPrefetchWaitsForForegroundDecode(cached: false)
+    }
+
+    private func assertPrefetchWaitsForForegroundDecode(cached: Bool) async throws {
+        let fixture = try makeControlledCacheFixture()
+        let current = makeDescriptor(name: "current", collectionId: "decode", tokenIndex: 0)
+        let neighbor = makeDescriptor(name: "neighbor", collectionId: "decode", tokenIndex: 1)
+        if cached {
+            let location = fixture.layout.location(for: current)
+            try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+            try Data([1]).write(to: location.mediaURL)
+        }
+        fixture.cache.prepareWindow(
+            PlayerDownloadableMediaWindow(
+                currentDescriptor: current,
+                descriptors: [current, neighbor],
+                decodedDescriptors: [current],
+                adjacentDescriptor: neighbor
+            ),
+            ownerId: UUID()
+        )
+        if !cached {
+            try await waitForControlledEvent("current download") {
+                await fixture.downloader.waitForStartedRequestCount(1)
+            }
+            let first = await fixture.downloader.startedRequest(at: 0)
+            XCTAssertEqual(first.sourceURL, current.url)
+            let succeeded = await fixture.downloader.succeed(requestID: first.id, data: Data([1]))
+            XCTAssertTrue(succeeded)
+        }
+
+        try await waitForControlledEvent("current decode") {
+            await fixture.decoder.waitForStartedDecodeCount(1)
+        }
+        XCTAssertTrue(fixture.cache.hasScheduledFileWorkForTesting(for: neighbor))
+        let before = await fixture.downloader.startedRequest(for: neighbor.url)
+        XCTAssertNil(before)
+
+        let completed = await fixture.decoder.completeNext(with: .init(image: makeImage(.orange)))
+        XCTAssertTrue(completed)
+        try await waitForControlledEvent("neighbor download") {
+            await fixture.downloader.waitForStartedRequestCount(cached ? 1 : 2)
+        }
+        let after = await fixture.downloader.startedRequest(for: neighbor.url)
+        XCTAssertEqual(after?.priority, 0.5)
+    }
+
     func testForegroundDemandPromotesAndRestoresWindowPrefetchPriority() async throws {
         let fixture = try makeControlledCacheFixture()
         let ownerID = UUID()
