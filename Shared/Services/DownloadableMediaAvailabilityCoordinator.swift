@@ -93,9 +93,11 @@ final class DownloadableMediaAvailabilityCoordinator {
                     await discardWindowSnapshot(snapshot)
                     return
                 }
-                let applied = applySnapshot(snapshot, to: locations) { discoveredFile in
+                let applied = applySnapshot(snapshot, to: locations) { [self] discovered in
                     windowTask = nil
-                    if discoveredFile { publisher.post(.becameAvailable) }
+                    if !discovered.keys.isEmpty {
+                        publisher.post(.becameAvailable, scope: .files(discovered))
+                    }
                     apply(snapshot.availability)
                 }
                 if applied { return }
@@ -115,16 +117,18 @@ final class DownloadableMediaAvailabilityCoordinator {
     private func applySnapshot(
         _ snapshot: DownloadableMediaDiskAvailabilitySnapshot,
         to locations: [DownloadableMediaDiskLocation],
-        onCommit: (Bool) -> Void = { _ in }
+        onCommit: ((DownloadableMediaAvailabilityPublisher.FileBatch) -> Void)? = nil
     ) -> Bool {
         store.fileStateRevision.withCurrent(snapshot.mutationGeneration) {
-            var discoveredFile = false
+            var discovered = DownloadableMediaAvailabilityPublisher.FileBatch()
             for location in locations {
                 guard let available = snapshot.availability.hasFile(forKey: location.key) else { continue }
-                if available && knownFiles[location.key] == nil { discoveredFile = true }
+                if onCommit != nil, available, knownFiles[location.key] == nil {
+                    discovered.insert(location)
+                }
                 knownFiles[location.key] = available ? location.mediaURL : nil
             }
-            onCommit(discoveredFile)
+            onCommit?(discovered)
             store.acknowledgeUnavailablePaths(snapshot.unavailablePathClaims)
         }
     }

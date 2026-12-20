@@ -7,7 +7,7 @@ protocol PlayerPageMediaRendering: AnyObject {
     func displayProvisionalImageOverLoadingWebContent(_ image: UIImage)
     func invalidateLocalWebContentLoad()
     func renderWebContent(
-        _ html: String,
+        _ source: ArtworkSource,
         hidesEmptyWebContent: Bool,
         onBegin: (() -> Void)?
     )
@@ -36,11 +36,10 @@ extension FullscreenTokenMediaRenderer: PlayerPageMediaRendering {}
 @MainActor
 final class PlayerPageMediaCoordinator {
     enum Request {
-        case image(DownloadableMediaDescriptor, fallbackHTML: String, cached: DownloadableMediaImageEntry? = nil)
+        case image(DownloadableMediaDescriptor, cached: DownloadableMediaImageEntry? = nil)
         case downloadableWebMedia(
             DownloadableMediaDescriptor,
             adjacentDescriptor: DownloadableMediaDescriptor?,
-            fallbackHTML: String,
             kind: DownloadableWebMediaKind
         )
         case nativeCard(
@@ -48,7 +47,7 @@ final class PlayerPageMediaCoordinator {
             kind: NativeMetalCardRenderKind,
             descriptor: DownloadableMediaDescriptor?
         )
-        case web(String, onBegin: (() -> Void)? = nil)
+        case web(ArtworkSource, onBegin: (() -> Void)? = nil)
     }
 
     enum ContentMetrics: Equatable {
@@ -153,19 +152,18 @@ final class PlayerPageMediaCoordinator {
     func render(_ request: Request) {
         cancelPresentation()
         switch request {
-        case let .image(descriptor, fallbackHTML, cached):
-            renderImage(descriptor, fallbackHTML: fallbackHTML, cached: cached ?? cachedPlaybackImage(for: descriptor))
-        case let .downloadableWebMedia(descriptor, adjacentDescriptor, fallbackHTML, kind):
+        case let .image(descriptor, cached):
+            renderImage(descriptor, cached: cached ?? cachedPlaybackImage(for: descriptor))
+        case let .downloadableWebMedia(descriptor, adjacentDescriptor, kind):
             renderDownloadableWebMedia(
                 descriptor,
                 adjacentDescriptor: adjacentDescriptor,
-                fallbackHTML: fallbackHTML,
                 mediaKind: kind
             )
         case let .nativeCard(tokenId, kind, descriptor):
             renderNativeMetalCard(tokenId: tokenId, renderKind: kind, descriptor: descriptor)
-        case let .web(html, onBegin):
-            renderer.renderWebContent(html, hidesEmptyWebContent: false, onBegin: onBegin)
+        case let .web(source, onBegin):
+            renderer.renderWebContent(source, hidesEmptyWebContent: false, onBegin: onBegin)
         }
     }
 
@@ -189,7 +187,6 @@ final class PlayerPageMediaCoordinator {
         let id = UUID()
         let descriptor: DownloadableMediaDescriptor
         let adjacentDescriptor: DownloadableMediaDescriptor?
-        let fallbackHTML: String
         let mediaKind: DownloadableWebMediaKind
     }
 
@@ -235,7 +232,6 @@ final class PlayerPageMediaCoordinator {
 
     private func renderImage(
         _ descriptor: DownloadableMediaDescriptor,
-        fallbackHTML: String,
         cached: DownloadableMediaImageEntry?
     ) {
         if let cached, cached.variant == .full {
@@ -286,7 +282,7 @@ final class PlayerPageMediaCoordinator {
             await pending?.value
             guard !Task.isCancelled, let self, displayedWidth == 0 else { return }
             removeMediaObserver()
-            renderFallback(fallbackHTML)
+            renderFallback(descriptor)
         }
 
         guard let thumbnail, dependencies.cachedImage(thumbnail) == nil else { return }
@@ -350,15 +346,14 @@ final class PlayerPageMediaCoordinator {
         )
     }
 
-    private func renderFallback(_ html: String) {
+    private func renderFallback(_ descriptor: DownloadableMediaDescriptor) {
         publishContentMetrics(.viewport)
-        renderer.renderWebContent(html, hidesEmptyWebContent: false, onBegin: nil)
+        renderer.renderWebContent(.html(descriptor.fallbackHTML), hidesEmptyWebContent: false, onBegin: nil)
     }
 
     private func renderDownloadableWebMedia(
         _ descriptor: DownloadableMediaDescriptor,
         adjacentDescriptor: DownloadableMediaDescriptor? = nil,
-        fallbackHTML: String,
         mediaKind: DownloadableWebMediaKind
     ) {
         let thumbnailDescriptor = standardThumbnailDescriptor(matching: descriptor)
@@ -374,15 +369,18 @@ final class PlayerPageMediaCoordinator {
         let context = AnimatedRenderContext(
             descriptor: descriptor,
             adjacentDescriptor: adjacentDescriptor,
-            fallbackHTML: fallbackHTML,
             mediaKind: mediaKind
         )
         animatedRenderContext = context
         provisionalAnimatedMediaImage = provisionalImage
         mediaObserver = notificationCenter.addObserver(
             forName: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.renderAvailableAnimatedLocalContent() }
+        ) { [weak self, cache = dependencies.cache] notification in
+            guard cache.fileAvailabilityChange(notification, affects: descriptor, or: adjacentDescriptor) else { return }
+            MainActor.assumeIsolated {
+                guard self?.animatedRenderContext == context else { return }
+                self?.renderAvailableAnimatedLocalContent()
+            }
         }
         if fullThumbnail == nil, let thumbnailDescriptor {
             loadProvisionalAnimatedMediaImage(
@@ -720,7 +718,7 @@ final class PlayerPageMediaCoordinator {
         }
 
         cancelPresentation()
-        renderFallback(context.fallbackHTML)
+        renderFallback(context.descriptor)
     }
 
     private func loadImageSizeIfNeeded(

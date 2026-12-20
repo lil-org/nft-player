@@ -118,32 +118,13 @@ nonisolated enum PlayerCollectionBrowserSupport {
 }
 
 nonisolated enum PlayerCollectionBrowseMediaWindowLayout {
-    static let fileDescriptorCapacity = 60
-    static let decodedDescriptorCapacity = 30
-
-    static func fileOffsets(
-        prefetchStride: Int,
-        direction: DownloadableMediaCache.PrefetchDirection
-    ) -> [Int] {
-        offsets(
-            direction: direction,
-            radii: PlayerCollectionBrowseMediaWindowPolicy.fileRadii(
-                prefetchStride: prefetchStride
-            )
-        )
+    enum Candidate {
+        case request(CollectionCatalogDownloadableMediaDescriptor)
+        case retain(CollectionCatalogDownloadableMediaDescriptor)
     }
 
-    static func decodedOffsets(
-        prefetchStride: Int,
-        direction: DownloadableMediaCache.PrefetchDirection
-    ) -> [Int] {
-        offsets(
-            direction: direction,
-            radii: PlayerCollectionBrowseMediaWindowPolicy.decodedRadii(
-                prefetchStride: prefetchStride
-            )
-        )
-    }
+    private static let fileDescriptorCapacity = 60
+    private static let decodedDescriptorCapacity = 30
 
     static func makeWindow(
         centeredAt tokenIndex: Int,
@@ -155,146 +136,77 @@ nonisolated enum PlayerCollectionBrowseMediaWindowLayout {
         visibleTokenRange: ClosedRange<Int>? = nil,
         includesDecodedDescriptors: Bool = true,
         decodeVariant: DownloadableMediaImageDecodeVariant = .full,
-        descriptorForTokenIndex: (Int) -> CollectionCatalogDownloadableMediaDescriptor?
+        candidateForTokenIndex: (Int) -> Candidate?
     ) -> PlayerDownloadableMediaWindow? {
         guard itemCount > 0, (0..<itemCount).contains(tokenIndex) else { return nil }
 
-        let compactCoverage = validatedCompactCoverage(
-            compactCoverage,
-            centeredAt: tokenIndex,
-            itemCount: itemCount
-        )
-        let effectiveVisibleTokenRange = visibleTokenRange
-            ?? compactCoverage?.decodedRange
-        let rawFileTokenIndices: [Int]
-        let rawDecodedTokenIndices: [Int]
-        if let compactCoverage {
-            rawFileTokenIndices = directionallyOrderedTokenIndices(
-                centeredAt: tokenIndex,
-                in: compactCoverage.fileRange,
-                direction: direction
+        typealias Policy = PlayerCollectionBrowseMediaWindowPolicy
+        let compact = validatedCompactCoverage(compactCoverage, centeredAt: tokenIndex, itemCount: itemCount)
+        let forward = direction == .forward
+        var visited = Set<Int>()
+        var requests = [CollectionCatalogDownloadableMediaDescriptor]()
+        var retained = [CollectionCatalogDownloadableMediaDescriptor]()
+
+        func append(_ indices: [Int], upTo capacity: Int) {
+            for index in indices {
+                guard requests.count < capacity else { break }
+                guard visited.insert(index).inserted else { continue }
+                switch candidateForTokenIndex(index) {
+                case let .request(descriptor):
+                    if PlayerCollectionBrowserSupport.isAvailable(for: descriptor) {
+                        requests.append(descriptor)
+                    }
+                case let .retain(descriptor):
+                    retained.append(descriptor)
+                case nil:
+                    continue
+                }
+            }
+        }
+
+        func nearestFirst(_ range: ClosedRange<Int>) -> [Int] {
+            Policy.nearestFirstTokenIndices(
+                centeredAt: min(max(tokenIndex, range.lowerBound), range.upperBound),
+                in: range,
+                prefersIncreasingIndices: forward
             )
-            rawDecodedTokenIndices = PlayerCollectionBrowseMediaWindowPolicy
-                .nearestFirstTokenIndices(
-                    centeredAt: tokenIndex,
-                    in: compactCoverage.decodedRange,
-                    prefersIncreasingIndices: direction == .forward
-                )
+        }
+
+        func directional(_ radii: Policy.Radii) -> [Int] {
+            let offsets = PlayerDownloadableMediaWindowLayout.orderedOffsets(
+                direction: direction, preferredRadius: radii.preferred, oppositeRadius: radii.opposite
+            )
+            return PlayerDownloadableMediaWindowLayout.indices(
+                currentIndex: tokenIndex, tokenCount: itemCount, offsets: offsets
+            )
+        }
+
+        let bounds = 0...(itemCount - 1)
+        if let visible = visibleTokenRange ?? compact?.decodedRange, visible.overlaps(bounds) {
+            append(nearestFirst(visible.clamped(to: bounds)), upTo: itemCount)
+        }
+
+        let lookahead = Policy.rowAlignedRefreshDistance(prefetchStride: prefetchStride, columnCount: columnCount)
+        let fileLimit = max(fileDescriptorCapacity, requests.count + min(lookahead, itemCount - requests.count))
+        if includesDecodedDescriptors, requests.count < decodedDescriptorCapacity {
+            let indices = compact.map { nearestFirst($0.decodedRange) }
+                ?? directional(Policy.decodedRadii(prefetchStride: prefetchStride))
+            append(indices, upTo: decodedDescriptorCapacity)
+        }
+        let decodeCount = includesDecodedDescriptors ? requests.count : 0
+
+        let fileRadii: Policy.Radii
+        if let range = compact?.fileRange {
+            let before = tokenIndex - range.lowerBound
+            let after = range.upperBound - tokenIndex
+            fileRadii = .init(preferred: forward ? after : before, opposite: forward ? before : after)
         } else {
-            rawFileTokenIndices = PlayerDownloadableMediaWindowLayout.indices(
-                currentIndex: tokenIndex,
-                tokenCount: itemCount,
-                offsets: fileOffsets(
-                    prefetchStride: prefetchStride,
-                    direction: direction
-                )
-            )
-            rawDecodedTokenIndices = PlayerDownloadableMediaWindowLayout.indices(
-                currentIndex: tokenIndex,
-                tokenCount: itemCount,
-                offsets: decodedOffsets(
-                    prefetchStride: prefetchStride,
-                    direction: direction
-                )
-            )
+            fileRadii = Policy.fileRadii(prefetchStride: prefetchStride)
         }
-        let orderedFileTokenIndices = prioritizedTokenIndices(
-            currentIndex: tokenIndex,
-            candidateTokenIndices: rawFileTokenIndices,
-            visibleTokenRange: effectiveVisibleTokenRange,
-            itemCount: itemCount,
-            direction: direction
-        )
-        let orderedDecodedTokenIndices = includesDecodedDescriptors
-            ? prioritizedTokenIndices(
-                currentIndex: tokenIndex,
-                candidateTokenIndices: rawDecodedTokenIndices,
-                visibleTokenRange: effectiveVisibleTokenRange,
-                itemCount: itemCount,
-                direction: direction
-            )
-            : []
-        var descriptorLookup = [Int: CollectionCatalogDownloadableMediaDescriptor]()
-        var resolvedTokenIndices = Set<Int>()
+        append(directional(fileRadii), upTo: fileLimit)
 
-        func descriptor(at index: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
-            guard resolvedTokenIndices.insert(index).inserted else {
-                return descriptorLookup[index]
-            }
-            guard let descriptor = descriptorForTokenIndex(index),
-                  PlayerCollectionBrowserSupport.isAvailable(for: descriptor) else {
-                return nil
-            }
-            descriptorLookup[index] = descriptor
-            return descriptor
-        }
-
-        let visibleTokenIndices: [Int] = effectiveVisibleTokenRange.map {
-            range -> [Int] in
-            let lowerBound = max(range.lowerBound, 0)
-            let upperBound = min(range.upperBound, itemCount - 1)
-            return lowerBound <= upperBound
-                ? Array(lowerBound...upperBound)
-                : []
-        } ?? []
-        let availableVisibleTokenIndices = Set<Int>(visibleTokenIndices.filter {
-            descriptor(at: $0) != nil
-        })
-        let decodedTokenIndices = availableTokenIndices(
-            orderedTokenIndices: orderedDecodedTokenIndices,
-            requiredTokenIndices: availableVisibleTokenIndices,
-            capacity: max(
-                decodedDescriptorCapacity,
-                availableVisibleTokenIndices.count
-            ),
-            descriptorForTokenIndex: descriptor(at:)
-        )
-        let fileLookahead = PlayerCollectionBrowseMediaWindowPolicy
-            .rowAlignedRefreshDistance(
-                prefetchStride: prefetchStride,
-                columnCount: columnCount
-            )
-        let visibleFileCapacity = availableVisibleTokenIndices.count
-            .addingReportingOverflow(fileLookahead)
-        let fileTokenIndices = availableTokenIndices(
-            orderedTokenIndices: orderedFileTokenIndices,
-            requiredTokenIndices: availableVisibleTokenIndices.union(
-                decodedTokenIndices
-            ),
-            capacity: max(
-                fileDescriptorCapacity,
-                visibleFileCapacity.overflow
-                    ? Int.max
-                    : visibleFileCapacity.partialValue
-            ),
-            descriptorForTokenIndex: descriptor(at:)
-        )
-
-        let descriptors = fileTokenIndices.compactMap { descriptorLookup[$0] }
-        guard let currentDescriptor = descriptorLookup[tokenIndex] ?? descriptors.min(by: {
-            let lhsDistance = abs($0.tokenIndex - tokenIndex)
-            let rhsDistance = abs($1.tokenIndex - tokenIndex)
-            return lhsDistance == rhsDistance
-                ? $0.tokenIndex < $1.tokenIndex
-                : lhsDistance < rhsDistance
-        }) else {
-            return nil
-        }
-
-        let decodedDescriptors = decodedTokenIndices.compactMap { descriptorLookup[$0] }
-        let adjacentTokenIndex = PlayerDownloadableMediaWindowLayout.indices(
-            currentIndex: tokenIndex,
-            tokenCount: itemCount,
-            offsets: [direction.adjacentOffset]
-        ).first
         return PlayerDownloadableMediaWindow(
-            currentDescriptor: currentDescriptor,
-            descriptors: descriptors,
-            decodedDescriptors: decodedDescriptors,
-            adjacentDescriptor: adjacentTokenIndex.flatMap { descriptorLookup[$0] },
-            decodedDescriptorCapacity: max(decodedDescriptors.count, 1),
-            includesCurrentInDecodedDescriptors: includesDecodedDescriptors,
-            decodeVariant: decodeVariant
+            browsing: requests, decodeCount: decodeCount, retaining: retained, decodeVariant: decodeVariant
         )
     }
 
@@ -313,125 +225,5 @@ nonisolated enum PlayerCollectionBrowseMediaWindowLayout {
             return nil
         }
         return coverage
-    }
-
-    private static func directionallyOrderedTokenIndices(
-        centeredAt tokenIndex: Int,
-        in range: ClosedRange<Int>,
-        direction: DownloadableMediaCache.PrefetchDirection
-    ) -> [Int] {
-        var indices = [tokenIndex]
-
-        func appendIncreasingIndices() {
-            var index = tokenIndex
-            while index < range.upperBound {
-                index += 1
-                indices.append(index)
-            }
-        }
-
-        func appendDecreasingIndices() {
-            var index = tokenIndex
-            while index > range.lowerBound {
-                index -= 1
-                indices.append(index)
-            }
-        }
-
-        switch direction {
-        case .forward:
-            appendIncreasingIndices()
-            appendDecreasingIndices()
-        case .backward:
-            appendDecreasingIndices()
-            appendIncreasingIndices()
-        }
-        return indices
-    }
-
-    private static func prioritizedTokenIndices(
-        currentIndex: Int,
-        candidateTokenIndices: [Int],
-        visibleTokenRange: ClosedRange<Int>?,
-        itemCount: Int,
-        direction: DownloadableMediaCache.PrefetchDirection
-    ) -> [Int] {
-        let visibleIndices: [Int]
-        if let visibleTokenRange {
-            let lowerBound = max(visibleTokenRange.lowerBound, 0)
-            let upperBound = min(visibleTokenRange.upperBound, itemCount - 1)
-            visibleIndices = lowerBound <= upperBound
-                ? Array(lowerBound...upperBound)
-                : []
-        } else {
-            visibleIndices = []
-        }
-        let candidates = Set(candidateTokenIndices).union(visibleIndices)
-        guard !candidates.isEmpty else { return [] }
-        let visibleCandidates = candidates.filter {
-            visibleTokenRange?.contains($0) == true
-        }
-        var result = [Int]()
-        var included = Set<Int>()
-
-        func append(_ index: Int) {
-            guard candidates.contains(index), included.insert(index).inserted else {
-                return
-            }
-            result.append(index)
-        }
-
-        append(currentIndex)
-        visibleCandidates.sorted {
-            let lhsDistance = abs($0 - currentIndex)
-            let rhsDistance = abs($1 - currentIndex)
-            guard lhsDistance == rhsDistance else { return lhsDistance < rhsDistance }
-            switch direction {
-            case .forward:
-                return $0 > $1
-            case .backward:
-                return $0 < $1
-            }
-        }.forEach(append)
-        candidateTokenIndices.forEach(append)
-        return result
-    }
-
-    private static func availableTokenIndices(
-        orderedTokenIndices: [Int],
-        requiredTokenIndices: Set<Int>,
-        capacity: Int,
-        descriptorForTokenIndex: (Int) -> CollectionCatalogDownloadableMediaDescriptor?
-    ) -> [Int] {
-        var remainingRequiredTokenIndices = requiredTokenIndices.intersection(
-            orderedTokenIndices
-        )
-        let limit = max(capacity, remainingRequiredTokenIndices.count)
-        var result = [Int]()
-        result.reserveCapacity(min(limit, orderedTokenIndices.count))
-
-        for tokenIndex in orderedTokenIndices {
-            guard descriptorForTokenIndex(tokenIndex) != nil else { continue }
-            if remainingRequiredTokenIndices.remove(tokenIndex) != nil {
-                result.append(tokenIndex)
-            } else if result.count + remainingRequiredTokenIndices.count < limit {
-                result.append(tokenIndex)
-            }
-            if result.count >= limit, remainingRequiredTokenIndices.isEmpty {
-                break
-            }
-        }
-        return result
-    }
-
-    private static func offsets(
-        direction: DownloadableMediaCache.PrefetchDirection,
-        radii: PlayerCollectionBrowseMediaWindowPolicy.Radii
-    ) -> [Int] {
-        return PlayerDownloadableMediaWindowLayout.orderedOffsets(
-            direction: direction,
-            preferredRadius: radii.preferred,
-            oppositeRadius: radii.opposite
-        )
     }
 }

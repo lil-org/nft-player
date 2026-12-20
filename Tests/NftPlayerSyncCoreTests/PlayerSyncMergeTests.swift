@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import XCTest
+import os
 @testable import NftPlayerSyncCore
 
 final class PlayerSyncMergeTests: XCTestCase {
@@ -88,6 +89,112 @@ final class PlayerSyncMergeTests: XCTestCase {
 
         XCTAssertEqual(snapshot.progress(collectionId: collectionId), savedProgress)
         XCTAssertGreaterThan(nextTimestamp, futureTimestamp)
+    }
+
+    func testCachedContinueViewingHonorsNewerRemovalAfterClockCorrection() async {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let nearLimit = now.addingTimeInterval(PlayerSyncTimestampPolicy.maximumFutureSkew - 60)
+        writeProgress([
+            "A": progress(collectionId: "A", tokenId: "1", tokenIndex: 1, updatedAt: now),
+            "B": progress(collectionId: "B", tokenId: "2", tokenIndex: 2, updatedAt: now),
+            "C": progress(collectionId: "C", tokenId: "3", tokenIndex: 3, updatedAt: nearLimit)
+        ])
+        writeContinueViewing(PlayerContinueViewingState(entries: [
+            .init(collectionId: "A", updatedAt: now.addingTimeInterval(3_600), isRemoved: true),
+            .init(collectionId: "B", updatedAt: now)
+        ]))
+        let before = await continueViewingCollectionIds()
+        XCTAssertEqual(before, ["B"])
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(-300))
+        _ = await progressStore.progress(collectionId: "A")
+        await progressStore.setContinueViewingCollectionId("A")
+        let after = await continueViewingCollectionIds()
+        XCTAssertEqual(after, ["A", "B"])
+    }
+
+    func testClockRepairSurvivesSavingOneCollectionAndReopeningHistory() async {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let future = now.addingTimeInterval(25 * 3600)
+        let other = progress(collectionId: "B", tokenId: "1", tokenIndex: 1, updatedAt: now)
+        writeProgress([
+            "A": progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: future),
+            "B": other
+        ])
+        let viewed = progress(collectionId: "A", tokenId: "7", tokenIndex: 7, updatedAt: now)
+        await progressStore.markViewed(viewed, expectedCollectionId: "A")
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(2 * 3600))
+        let reopened = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        let snapshot = await reopened.progressSnapshot()
+        XCTAssertEqual(snapshot.progress(collectionId: "A"), viewed)
+        XCTAssertEqual(snapshot.progress(collectionId: "B"), other)
+        XCTAssertEqual(snapshot.recentContinueViewingProgresses, [viewed])
+    }
+
+    func testProgressStoresRevalidateBeforeLocalWritesAndCloudMerges() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        let early = progress(collectionId: "A", tokenId: "1", tokenIndex: 1, updatedAt: now)
+        let stale = progress(collectionId: "A", tokenId: "3", tokenIndex: 3, updatedAt: now.addingTimeInterval(1))
+        let completed = progress(collectionId: "A", tokenId: "9", tokenIndex: 9, updatedAt: now.addingTimeInterval(2))
+        let other = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        await progressStore.save(early)
+        await other.save(completed)
+        let saved = await progressStore.save(stale)
+        XCTAssertFalse(saved)
+        let first = await progressStore.progress(collectionId: "A")
+        XCTAssertTrue(first?.hasBeenViewedToEnd == true)
+
+        let newest = progress(collectionId: "A", tokenId: "0", tokenIndex: 0, updatedAt: now.addingTimeInterval(4))
+        await other.save(newest)
+        let remote = progress(collectionId: "A", tokenId: "4", tokenIndex: 4, updatedAt: now.addingTimeInterval(3))
+        let result = await progressStore.mergeSyncedProgressData(try encodedProgress(["A": remote]))
+        XCTAssertEqual(result, .remoteWasStale)
+        let restarted = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        let persisted = await restarted.progress(collectionId: "A")
+        XCTAssertEqual(persisted?.tokenIndex, 0)
+        XCTAssertTrue(persisted?.hasBeenViewedToEnd == true)
+    }
+
+    func testWarmProgressStoreDiscoversExternalChangesOnSingleAndAggregateReads() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        let first = progress(collectionId: "A", tokenId: "1", tokenIndex: 1, updatedAt: now)
+        let second = progress(collectionId: "B", tokenId: "2", tokenIndex: 2, updatedAt: now)
+        let newer = progress(collectionId: "A", tokenId: "3", tokenIndex: 3, updatedAt: now.addingTimeInterval(1))
+        let other = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        _ = await progressStore.progressSnapshot()
+        await other.save(first)
+        let current = await progressStore.progress(collectionId: "A")
+        XCTAssertEqual(current, first)
+        await other.save(second)
+        let snapshot = await progressStore.progressSnapshot()
+        XCTAssertEqual(snapshot.progress(collectionId: "B"), second)
+        await other.save(newer)
+        let cloud = await progressStore.syncedProgressData()
+        XCTAssertEqual(try JSONDecoder().decode([String: PlayerViewingProgress].self, from: XCTUnwrap(cloud)), [
+            "A": newer, "B": second
+        ])
+    }
+
+    func testConcurrentProgressWritersPreserveCompletionAndLatestPosition() async {
+        let first = progressStore
+        let second = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        let completion = progress(collectionId: "A", tokenId: "9", tokenIndex: 9, updatedAt: now)
+        let stop = progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: now.addingTimeInterval(1))
+        async let a = first.save(completion)
+        async let b = second.save(stop)
+        _ = await (a, b)
+
+        let restarted = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        let persisted = await restarted.progress(collectionId: "A")
+        var expected = stop
+        expected.hasViewedToEnd = true
+        XCTAssertEqual(persisted, expected)
     }
 
     func testProgressMergeKeepsNewerLocalProgressOverStaleRemoteForwardProgress() async throws {
@@ -407,6 +514,39 @@ final class PlayerSyncMergeTests: XCTestCase {
         let agedProgress = await progressStore.progress(collectionId: "collection")
         XCTAssertEqual(agedResult, .localChanged)
         XCTAssertEqual(agedProgress, invalidRemoteProgress)
+    }
+
+    func testRepeatedRejectionRestoresQuarantineClearedByAnotherStore() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let local = progress(collectionId: "A", tokenId: "1", tokenIndex: 1, updatedAt: now)
+        writeProgress(["A": local])
+        writeContinueViewing(PlayerContinueViewingState(entries: [.init(collectionId: "A", updatedAt: now)]))
+        let future = now.addingTimeInterval(PlayerSyncTimestampPolicy.maximumFutureSkew + 3_600)
+        let position = try encodedProgress([
+            "A": progress(collectionId: "A", tokenId: "5", tokenIndex: 5, updatedAt: future)
+        ])
+        let removal = try JSONEncoder().encode(PlayerContinueViewingState(entries: [
+            .init(collectionId: "A", updatedAt: future, isRemoved: true)
+        ]))
+        func mergeRemoteRecords(into store: PlayerViewingProgressStore) async {
+            _ = await store.mergeSyncedProgressData(position)
+            _ = await store.mergeSyncedContinueViewingStateData(removal)
+        }
+
+        await mergeRemoteRecords(into: progressStore)
+        let other = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        _ = await other.mergeSyncedProgressData(nil)
+        _ = await other.mergeSyncedContinueViewingStateData(nil)
+        await mergeRemoteRecords(into: progressStore)
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        let reopened = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!)
+        await mergeRemoteRecords(into: reopened)
+        let snapshot = await reopened.progressSnapshot()
+        XCTAssertEqual(snapshot.progress(collectionId: "A"), local)
+        XCTAssertEqual(snapshot.recentContinueViewingProgresses, [local])
     }
 
     func testQuarantinedProgressPreservesValidSiblingSync() async throws {
@@ -2313,8 +2453,8 @@ final class PlayerSyncMergeTests: XCTestCase {
             )
         )
 
-        await progressStore.updateContinueViewingCollection(
-            for: progress(
+        await progressStore.markViewed(
+            progress(
                 collectionId: recent,
                 tokenId: "token-9",
                 tokenIndex: 9,
@@ -2560,8 +2700,8 @@ final class PlayerSyncMergeTests: XCTestCase {
             )
         ])
 
-        await progressStore.updateContinueViewingCollection(
-            for: progress(
+        await progressStore.markViewed(
+            progress(
                 collectionId: collectionId,
                 tokenId: "token-2",
                 tokenIndex: 2,
@@ -2614,6 +2754,58 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertEqual(savedProgress?.tokenId, newerProgress.tokenId)
         XCTAssertEqual(state.entries, [removal])
         XCTAssertTrue(collectionIds.isEmpty)
+    }
+
+    func testViewingEventsPublishOnceAfterBothWritesAndIgnoreDuplicates() async throws {
+        let tracker = PlayerViewingSessionTracker(
+            continueViewingCollectionId: "collection",
+            progressStore: progressStore
+        )
+        let viewed = progress(
+            collectionId: "collection",
+            tokenId: "token-2",
+            tokenIndex: 2,
+            updatedAt: Date(timeIntervalSinceReferenceDate: 100)
+        )
+        let suite = userDefaultsSuiteName
+        let observations = OSAllocatedUnfairLock(initialState: [Bool]())
+        let observer = NotificationCenter.default.addObserver(
+            forName: .playerViewingProgressDidChange, object: nil, queue: nil
+        ) { _ in
+            let defaults = UserDefaults(suiteName: suite)!
+            let entries = defaults.data(forKey: PlayerSyncDomain.continueViewingState.key)
+                .flatMap { try? JSONDecoder().decode(PlayerContinueViewingState.self, from: $0) }?.entries
+            let records = defaults.data(forKey: PlayerSyncDomain.viewingProgress.key)
+                .flatMap { try? JSONDecoder().decode([String: PlayerViewingProgress].self, from: $0) }
+            observations.withLock {
+                $0.append(records?[viewed.collectionId] == viewed && entries?.first?.collectionId == viewed.collectionId)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        await tracker.markViewed(viewed)
+        await tracker.markViewed(viewed)
+        XCTAssertEqual(observations.withLock { $0 }, [true])
+    }
+
+    func testViewingEventIncludesClockRepairInSameNotification() async {
+        let id = "collection"
+        let invalid = progress(collectionId: id, tokenId: "0", tokenIndex: 0, updatedAt: .distantFuture)
+        writeProgress([id: invalid])
+        writeContinueViewing(PlayerContinueViewingState(entries: [
+            PlayerContinueViewingEntry(collectionId: id, updatedAt: .distantFuture)
+        ]))
+        let events = OSAllocatedUnfairLock(initialState: 0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .playerViewingProgressDidChange, object: nil, queue: nil
+        ) { _ in events.withLock { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let viewed = progress(collectionId: id, tokenId: "1", tokenIndex: 1, updatedAt: Date())
+        await progressStore.markViewed(viewed, expectedCollectionId: id)
+
+        let snapshot = await progressStore.progressSnapshot()
+        XCTAssertEqual(snapshot.recentContinueViewingProgresses, [viewed])
+        XCTAssertEqual(events.withLock { $0 }, 1)
     }
 
     func testSessionTrackerSavesProgressAndSetsContinueViewingForExpectedCollection() async throws {

@@ -1129,6 +1129,39 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         XCTAssertEqual(visibleCellScans, 0)
     }
 
+    func testWindowDiscoveryLeavesUnrelatedMemoryOnlyCellUnchanged() async {
+        let id = UUID().uuidString
+        let (target, descriptor) = makeFileAvailabilityCell(collectionID: id, tokenIndex: 4)
+        let (unrelated, _) = makeFileAvailabilityCell(collectionID: id, tokenIndex: 5)
+        let (_, other) = makeFileAvailabilityCell(collectionID: id, tokenIndex: 6)
+        var batch = DownloadableMediaAvailabilityPublisher.FileBatch()
+        for item in [descriptor, other] { batch.insert(DownloadableMediaCacheLayout.live.location(for: item)) }
+
+        var refreshed = Set<Int>()
+        var visibleCellScans = 0
+        let pipeline = MobilePlayerCollectionBrowserImagePipeline()
+        pipeline.configure(contentAccess: makeImageContentAccess(
+            cell: { [4: target, 5: unrelated][$0.item] },
+            visibleCells: {
+                visibleCellScans += 1
+                return [target, unrelated]
+            },
+            viewportRenderCells: {
+                if let index = $0 { refreshed.insert(index) }
+                return []
+            },
+            collectionID: { id }
+        ))
+        pipeline.setActive(true)
+        defer { pipeline.invalidate() }
+        await deliverFileAvailability(.becameAvailable, scope: .files(batch), to: pipeline)
+
+        XCTAssertEqual(visibleCellScans, 0)
+        XCTAssertEqual(refreshed, [4, 6])
+        XCTAssertEqual(target.displayedLargeImageWindowEntry?.isLocallyAvailable, true)
+        XCTAssertEqual(unrelated.displayedLargeImageWindowEntry?.isLocallyAvailable, false)
+    }
+
     func testBroadFileAvailabilityPreservesVisibleCellRefresh() async {
         let collectionID = "broad-availability-\(UUID())"
         let (first, _) = makeFileAvailabilityCell(

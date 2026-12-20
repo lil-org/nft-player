@@ -68,7 +68,6 @@ final class MacPlayerMediaContainerView: NSView {
     nonisolated private struct WebMediaContext: Hashable, Sendable {
         let descriptor: CollectionCatalogDownloadableMediaDescriptor
         let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-        let fallbackHTML: String
         let mediaKind: WebMediaKind
     }
 
@@ -233,30 +232,19 @@ final class MacPlayerMediaContainerView: NSView {
         let tokenContext = CollectionCatalog.tokenContext(for: token)
         currentTokenContext = tokenContext
         let direction = Self.prefetchDirection(from: previousContext, to: tokenContext)
-        let isDownloadableToken = tokenContext.map {
-            CollectionCatalog.isDownloadableCollection(specificCollectionId: $0.collectionId)
-        } == true
-
-        if let nativeRenderKind = token.nativeMetalCardRenderKind {
+        let descriptor: CollectionCatalogDownloadableMediaDescriptor
+        switch token.content {
+        case let .nativeCard(kind):
             clearWebMediaContext()
             clearManagedDownloadableMediaWindow()
-            renderNativeMetalCard(token, renderKind: nativeRenderKind)
+            renderNativeMetalCard(token, renderKind: kind)
             return
-        }
-
-        guard let descriptor = downloadableMediaWindow?.currentDescriptor
-                ?? CollectionCatalog.downloadableMediaDescriptor(for: tokenContext) else {
-            clearWebMediaContext()
+        case let .web(source):
             clearManagedDownloadableMediaWindow()
-            if !mode.canDemandLoad, isDownloadableToken {
-                clearVisibleContentForPendingDownload()
-                return
-            }
-            renderWebContent(
-                token.html,
-                layout: webGenerativeWebContentLayout(for: token, context: tokenContext)
-            )
+            renderWebContent(source, layout: webGenerativeWebContentLayout(for: token, context: tokenContext))
             return
+        case let .downloadable(media):
+            descriptor = media
         }
 
         if mode.managesDownloadWindow {
@@ -270,9 +258,9 @@ final class MacPlayerMediaContainerView: NSView {
         switch descriptor.media {
         case .staticImage:
             clearWebMediaContext()
-            renderImage(descriptor, fallbackHTML: token.html, mode: mode)
+            renderImage(descriptor, mode: mode)
             if modeChanged, mode == .active, isShowingStaticImageFallback {
-                webView?.ensureImageFallback(token.html) { [weak self] in
+                webView?.ensureImageFallback(descriptor.fallbackHTML) { [weak self] in
                     guard let self, self.renderMode == .active, self.isShowingStaticImageFallback,
                           self.representedImageDescriptor == descriptor else { return }
                     self.webView?.callAsyncJavaScript(
@@ -290,14 +278,13 @@ final class MacPlayerMediaContainerView: NSView {
                 adjacentDescriptor: mode.managesDownloadWindow && downloadableMediaWindow == nil
                     ? DownloadableMediaCache.adjacentDescriptor(for: tokenContext, direction: direction)
                     : adjacentDescriptor,
-                fallbackHTML: token.html,
                 mediaKind: .image,
                 mode: mode
             )
         case .video:
-            renderDownloadableWebMedia(descriptor, fallbackHTML: token.html, mediaKind: .video, mode: mode)
+            renderDownloadableWebMedia(descriptor, mediaKind: .video, mode: mode)
         case .html:
-            renderDownloadableWebMedia(descriptor, fallbackHTML: token.html, mediaKind: .html, mode: mode)
+            renderDownloadableWebMedia(descriptor, mediaKind: .html, mode: mode)
         }
     }
 
@@ -396,7 +383,6 @@ final class MacPlayerMediaContainerView: NSView {
 
     private func renderImage(
         _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fallbackHTML: String,
         mode: MacPlayerMediaRenderMode
     ) {
         if representedImageDescriptor != descriptor {
@@ -455,9 +441,9 @@ final class MacPlayerMediaContainerView: NSView {
 
             if self.displayedImageVariant == nil {
                 if self.isShowingStaticImageFallback {
-                    self.webView?.ensureImageFallback(fallbackHTML)
+                    self.webView?.ensureImageFallback(descriptor.fallbackHTML)
                 } else {
-                    self.renderWebContent(fallbackHTML)
+                    self.renderWebContent(.html(descriptor.fallbackHTML))
                     self.representedImageDescriptor = descriptor
                 }
             }
@@ -495,14 +481,12 @@ final class MacPlayerMediaContainerView: NSView {
     private func renderDownloadableWebMedia(
         _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
         adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor? = nil,
-        fallbackHTML: String,
         mediaKind: WebMediaKind,
         mode: MacPlayerMediaRenderMode
     ) {
         let context = WebMediaContext(
             descriptor: descriptor,
             adjacentDescriptor: adjacentDescriptor,
-            fallbackHTML: fallbackHTML,
             mediaKind: mediaKind
         )
         if webMediaContext != context {
@@ -747,7 +731,7 @@ final class MacPlayerMediaContainerView: NSView {
 
             guard let renderedDocument else {
                 self.clearWebMediaContext()
-                self.renderWebContent(context.fallbackHTML)
+                self.renderWebContent(.html(context.descriptor.fallbackHTML))
                 return
             }
 
@@ -776,10 +760,11 @@ final class MacPlayerMediaContainerView: NSView {
         isShowingWebDownloadFallback = false
         let generation = localWebGeneration
         pendingLocalWebVersion = localContentVersion
-        displayWebHTML(
+        let webView = prepareWebView(isEmpty: html.isEmpty)
+        webView.loadLocalHTMLString(
             html,
             htmlDirectoryURL: htmlDirectoryURL,
-            readAccessURL: readAccessURL,
+            allowingReadAccessTo: readAccessURL,
             onSuccess: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self,
@@ -804,7 +789,7 @@ final class MacPlayerMediaContainerView: NSView {
                           ) else { return }
 
                     self.clearWebMediaContext()
-                    self.renderWebContent(context.fallbackHTML)
+                    self.renderWebContent(.html(context.descriptor.fallbackHTML))
                 }
             }
         )
@@ -912,7 +897,7 @@ final class MacPlayerMediaContainerView: NSView {
     private func renderWebMediaFallback(for context: WebMediaContext) {
         guard webMediaContext == context else { return }
         guard renderMode?.managesDownloadWindow == true else {
-            renderWebContent(context.fallbackHTML)
+            renderWebContent(.html(context.descriptor.fallbackHTML))
             return
         }
         if DownloadableMediaCache.shared.knownLocalFileURL(for: context.descriptor) != nil {
@@ -921,7 +906,7 @@ final class MacPlayerMediaContainerView: NSView {
         }
         isShowingWebDownloadFallback = true
         setZoomContentLayout(.viewport)
-        displayWebHTML(context.fallbackHTML)
+        displayWebContent(.html(context.descriptor.fallbackHTML))
     }
 
     private func preloadWebImage(_ imageURL: URL, completion: ((Bool) -> Void)? = nil) {
@@ -945,10 +930,10 @@ final class MacPlayerMediaContainerView: NSView {
         }
     }
 
-    private func renderWebContent(_ html: String, layout: ZoomContentLayout = .viewport) {
+    private func renderWebContent(_ source: ArtworkSource, layout: ZoomContentLayout = .viewport) {
         clearWebMediaContext()
         setZoomContentLayout(layout)
-        displayWebHTML(html)
+        displayWebContent(source)
     }
 
     /// Web generative pieces are authored for a specific aspect ratio; iOS
@@ -960,8 +945,7 @@ final class MacPlayerMediaContainerView: NSView {
         context: PlayerTokenContext?
     ) -> ZoomContentLayout {
         guard let context,
-              token.nativeMetalCardRenderKind == nil,
-              TokenGenerator.isWebGenerativeCollection(id: context.collectionId),
+              token.isWebGenerative,
               let aspectRatio = CollectionCatalog.collectionBrowseThumbnailDescriptor(
                 specificCollectionId: context.collectionId,
                 tokenIndex: context.tokenIndex
@@ -976,32 +960,19 @@ final class MacPlayerMediaContainerView: NSView {
         return .fittedWebContent(size)
     }
 
-    private func displayWebHTML(
-        _ html: String,
-        htmlDirectoryURL: URL? = nil,
-        readAccessURL: URL? = nil,
-        onSuccess: (() -> Void)? = nil,
-        onFailure: (() -> Void)? = nil
-    ) {
+    private func displayWebContent(_ source: ArtworkSource) {
+        prepareWebView(isEmpty: source.isEmpty).loadArtwork(source)
+    }
+
+    private func prepareWebView(isEmpty: Bool) -> PlayerWebView {
         hideImageView()
         hideNativeMetalCardView()
         let webView = ensureWebView()
         webView.allowsDependencyDownloads = renderMode?.canDemandLoad == true
             || currentToken?.fullCollectionId == MacNavigationModel.shared.session?.playerModel.currentToken.fullCollectionId
-        webViewMayContainContent = !html.isEmpty
+        webViewMayContainContent = !isEmpty
         webView.isHidden = false
-        if let htmlDirectoryURL, let readAccessURL {
-            webView.loadLocalHTMLString(
-                html,
-                htmlDirectoryURL: htmlDirectoryURL,
-                allowingReadAccessTo: readAccessURL,
-                onSuccess: onSuccess,
-                onFailure: onFailure
-            )
-        } else {
-            webView.loadHTMLString(html, baseURL: nil)
-            onSuccess?()
-        }
+        return webView
     }
 
     private func renderNativeMetalCard(_ token: GeneratedToken, renderKind: NativeMetalCardRenderKind) {
@@ -1223,15 +1194,9 @@ final class MacPlayerMediaContainerView: NSView {
             renderAvailableLocalWebContent()
             return
         }
-        let descriptors = [context.descriptor, context.adjacentDescriptor].compactMap { $0 }
-        guard descriptors.contains(where: {
-            DownloadableMediaCache.shared.fileAvailabilityChange(
-                notification,
-                affects: $0
-            )
-        }) else {
-            return
-        }
+        guard DownloadableMediaCache.shared.fileAvailabilityChange(
+            notification, affects: context.descriptor, or: context.adjacentDescriptor
+        ) else { return }
         if pendingLocalWebVersion == nil,
            pendingNextLocalWebVersion == nil {
             advanceLocalWebGeneration()

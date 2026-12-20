@@ -8,18 +8,8 @@ nonisolated enum ArtworkContentResolver {
         case emptyArtwork
     }
 
-    private struct Request: Codable {
-        let collectionId: String
-        let tokenId: String
-        let tokenIndex: Int?
-        let sha256: String
-    }
-
-    private static let referencePrefix = "nft-player-artwork:"
-    private static let versionedReferencePrefix = referencePrefix + "v1:"
-
     @MainActor
-    static func makeLoadGate() -> PersistentWebContentLoadGate<String> {
+    static func makeLoadGate() -> PersistentWebContentLoadGate<ArtworkSource, String> {
         PersistentWebContentLoadGate(
             requiresPreparation: requiresPreparation,
             resolve: { try await resolve($0, cache: $1, allowsDownloads: $2) }
@@ -27,77 +17,74 @@ nonisolated enum ArtworkContentResolver {
     }
 
     @MainActor
-    static func makeDocumentLoadGate() -> PersistentWebContentLoadGate<ArtworkDocument> {
+    static func makeDocumentLoadGate() -> PersistentWebContentLoadGate<ArtworkSource, ArtworkDocument> {
         PersistentWebContentLoadGate(
             requiresPreparation: requiresPreparation,
             resolve: { try await resolveDocument($0, cache: $1, allowsDownloads: $2) }
         )
     }
 
-    static func reference(collectionId: String, tokenId: String, tokenIndex: Int? = nil, sha256: String) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let request = Request(collectionId: collectionId, tokenId: tokenId, tokenIndex: tokenIndex, sha256: sha256)
-        return versionedReferencePrefix + (try! encoder.encode(request)).base64EncodedString()
-    }
-
-    static func requiresPreparation(_ html: String) -> Bool {
-        html.hasPrefix(referencePrefix)
-            || !PersistentJavaScriptLibrary.requiredDependencies(in: html).isEmpty
+    static func requiresPreparation(_ source: ArtworkSource) -> Bool {
+        switch source {
+        case .generative: true
+        case let .html(html): !PersistentJavaScriptLibrary.requiredDependencies(in: html).isEmpty
+        }
     }
 
     @concurrent
     static func resolve(
-        _ html: String,
+        _ source: ArtworkSource,
         cache: PersistentArtworkDependencyCache = .shared,
         allowsDownloads: Bool = true
     ) async throws -> String {
-        try await resolveDocument(html, cache: cache, allowsDownloads: allowsDownloads).html
+        try await resolveDocument(source, cache: cache, allowsDownloads: allowsDownloads).html
     }
 
     @concurrent
     static func resolveDocument(
-        _ html: String,
+        _ source: ArtworkSource,
         cache: PersistentArtworkDependencyCache = .shared,
         allowsDownloads: Bool = true
     ) async throws -> ArtworkDocument {
         try Task.checkCancellation()
-        let generated: ArtworkDocument?
-        if html.hasPrefix(referencePrefix) {
-            guard html.hasPrefix(versionedReferencePrefix),
-                  let data = Data(base64Encoded: String(html.dropFirst(versionedReferencePrefix.count))),
-                  let request = try? JSONDecoder().decode(Request.self, from: data) else {
-                throw Failure.invalidReference
-            }
-            guard let item = SuggestedItemsService.scriptItem(collectionId: request.collectionId),
+        let document: ArtworkDocument
+        switch source {
+        case let .generative(collectionId, tokenId, tokenIndex, sha256):
+            guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId),
                   let dependency = item.scriptDependency,
-                  dependency.sha256 == request.sha256 else {
+                  dependency.sha256 == sha256 else {
                 throw Failure.invalidReference
             }
             try await CollectionCatalog.prepareCollection(
                 collectionId: item.id, allowsDownloads: allowsDownloads
             )
-            guard let tokenIndex = request.tokenIndex ?? TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: request.tokenId),
-                  let token = TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: tokenIndex),
-                  token.id == request.tokenId else {
+            guard let token = TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: tokenIndex),
+                  token.id == tokenId else {
                 throw Failure.unavailableToken
             }
-            let script = try await script(collectionId: item.id, cache: cache, allowsDownloads: allowsDownloads)
+            let value = try await cache.javaScript(for: dependency, allowsDownloads: allowsDownloads)
             try Task.checkCancellation()
-            generated = RawHtmlGenerator.createDocument(script: script, token: token)
-            guard generated?.html.isEmpty == false else { throw Failure.emptyArtwork }
-        } else {
-            generated = nil
+            guard let script = Script(item: item, value: value) else { throw Failure.unavailableCollection }
+            document = RawHtmlGenerator.createDocument(script: script, token: token)
+            guard !document.html.isEmpty else { throw Failure.emptyArtwork }
+        case let .html(html):
+            let resolved = try await resolveHTML(html, cache: cache, allowsDownloads: allowsDownloads)
+            return inlineDocument(resolved)
         }
+        let html = try await resolveHTML(document.html, cache: cache, allowsDownloads: allowsDownloads)
+        return ArtworkDocument(html: html, startup: document.startup, logicalRenderSize: document.logicalRenderSize)
+    }
+
+    private static func resolveHTML(
+        _ html: String,
+        cache: PersistentArtworkDependencyCache,
+        allowsDownloads: Bool
+    ) async throws -> String {
         let resolved = try await PersistentJavaScriptLibrary.resolve(
-            generated?.html ?? html, cache: cache, allowsDownloads: allowsDownloads
+            html, cache: cache, allowsDownloads: allowsDownloads
         )
         try Task.checkCancellation()
-        let protected = ArtworkAssetPolicy.protectHTML(resolved)
-        if let generated {
-            return ArtworkDocument(html: protected, startup: generated.startup, logicalRenderSize: generated.logicalRenderSize)
-        }
-        return inlineDocument(protected)
+        return ArtworkAssetPolicy.protectHTML(resolved)
     }
 
     private static func inlineDocument(_ html: String) -> ArtworkDocument {

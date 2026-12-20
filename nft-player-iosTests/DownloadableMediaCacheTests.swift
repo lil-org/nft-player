@@ -26,6 +26,53 @@ nonisolated private final class DecodedImageAvailabilityRecorder:
 extension DownloadableMediaCacheTests {
 
 #if DEBUG
+    func testWindowDiscoveryPublishesOnlyNewFilesInOneBatch() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let collection = "window-discovery"
+        let items = (0..<3).map {
+            makeDescriptor(name: "image-\($0)", collectionId: collection, tokenIndex: $0)
+        }
+        let locations = items.map { fixture.layout.location(for: $0) }
+        try FileManager.default.createDirectory(at: locations[0].collectionDirectoryURL, withIntermediateDirectories: true)
+        for location in locations { try Data([1]).write(to: location.mediaURL) }
+        let known = await fixture.cache.existingFileURL(for: items[0])
+        XCTAssertEqual(known, locations[0].mediaURL)
+
+        let received = expectation(description: "Window discovery")
+        let arrivals = OSAllocatedUnfairLock(initialState: [[String: DownloadableMediaAvailabilityPublisher.Scope]]())
+        let observer = fixture.notificationCenter.addObserver(
+            forName: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, queue: nil
+        ) { notification in
+            guard notification.object as? DownloadableMediaCacheFileAvailabilityChange == .becameAvailable,
+                  let info = notification.userInfo as? [String: DownloadableMediaAvailabilityPublisher.Scope] else { return }
+            arrivals.withLock { $0.append(info) }
+            received.fulfill()
+        }
+        defer { fixture.notificationCenter.removeObserver(observer) }
+        fixture.cache.prepareWindow(PlayerDownloadableMediaWindow(
+            currentDescriptor: items[0], descriptors: items, decodedDescriptors: [],
+            adjacentDescriptor: items[1], includesCurrentInDecodedDescriptors: false
+        ), ownerId: UUID())
+        await fulfillment(of: [received], timeout: 2)
+
+        let events = arrivals.withLock { $0 }
+        XCTAssertEqual(events.count, 1)
+        let change = Notification(
+            name: .downloadableMediaCacheFileAvailabilityDidChange,
+            object: DownloadableMediaCacheFileAvailabilityChange.becameAvailable,
+            userInfo: try XCTUnwrap(events.first)
+        )
+        XCTAssertEqual(fixture.cache.fileAvailabilityTokenIndices(change, inCollection: collection), [1, 2])
+        XCTAssertFalse(fixture.cache.fileAvailabilityChange(change, affectsCollection: "other"))
+        XCTAssertFalse(fixture.cache.fileAvailabilityChange(change, affects: items[0]))
+        XCTAssertTrue(fixture.cache.fileAvailabilityChange(change, affects: items[1]))
+        XCTAssertTrue(fixture.cache.fileAvailabilityChange(change, affects: items[2]))
+        let otherVariant = makeDescriptor(name: "preview-1", collectionId: collection, tokenIndex: 1)
+        XCTAssertFalse(fixture.cache.fileAvailabilityChange(change, affects: otherVariant))
+        XCTAssertFalse(fixture.cache.fileAvailabilityChange(change, affects: items[0], or: otherVariant))
+        XCTAssertTrue(fixture.cache.fileAvailabilityChange(change, affects: items[0], or: items[1]))
+    }
+
     func testFileAvailabilityTokenIndexRoutesPublishedArrivalsAndRemovals()
         async throws {
         let fixture = try makeControlledCacheFixture()
@@ -3988,7 +4035,7 @@ extension DownloadableMediaCacheTests {
         }
         updateExternalDisplayToken(GeneratedToken(
             fullCollectionId: id, collectionName: "Allstarz", address: "", id: item.tokenId, tokenIndex: 0,
-            html: "<html>offline</html>", displayName: "", displayTokenId: "", url: nil, media: item.media
+            content: .downloadable(item), displayName: "", displayTokenId: "", url: nil
         ))
         try await waitForControlledEvent("external display joins the transfer") {
             await fixture.downloader.waitForPriorityUpdateCount(1)
@@ -4070,7 +4117,7 @@ extension DownloadableMediaCacheTests {
         try await waitForControlledEvent("offline download") {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
-        coordinator.render(.image(item, fallbackHTML: "<html></html>"))
+        coordinator.render(.image(item))
         try await waitForControlledEvent("visible demand joins download") {
             await fixture.downloader.waitForPriorityUpdateCount(1)
         }
@@ -4094,7 +4141,7 @@ extension DownloadableMediaCacheTests {
             await fixture.decoder.waitForStartedDecodeCount(1)
         }
         if navigateAway {
-            coordinator.render(.image(thumbnail, fallbackHTML: "", cached: .init(image: preview, variant: .full)))
+            coordinator.render(.image(thumbnail, cached: .init(image: preview, variant: .full)))
         }
         let decoded = await fixture.decoder.completeNext(with: .init(image: original))
         XCTAssertTrue(decoded)
@@ -4616,6 +4663,55 @@ extension DownloadableMediaCacheTests {
         )
         let snapshot = await fixture.downloader.snapshot()
         XCTAssertTrue(snapshot.activeRequestIDs.contains(requestID))
+    }
+
+    func testCachedWindowProtectsFilePairsWithoutStartingOrKeepingPrefetches() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let owner = UUID()
+        let cached = makeDescriptor(name: "cached", collectionId: "grid", tokenIndex: 0)
+        let missing = makeDescriptor(name: "missing", collectionId: "grid", tokenIndex: 1)
+        let next = makeDescriptor(name: "next", collectionId: "grid", tokenIndex: 2)
+        let cachedPaths = Set(fixture.layout.diskPaths(for: cached))
+        let nextPaths = Set(fixture.layout.diskPaths(for: next))
+        let cache = fixture.cache
+        cache.prepareWindow(PlayerDownloadableMediaWindow(
+            currentDescriptor: missing, descriptors: [missing], decodedDescriptors: [],
+            adjacentDescriptor: nil, retainedOnly: [cached], includesCurrentInDecodedDescriptors: false
+        ), ownerId: owner)
+        try await waitForControlledEvent("Only the missing thumbnail starts") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let request = await fixture.downloader.startedRequest(at: 0)
+        XCTAssertEqual(request.sourceURL, missing.url)
+        XCTAssertFalse(cache.hasScheduledFileWorkForTesting(for: cached))
+        XCTAssertEqual(cache.protectedDiskPathsForTesting(), cachedPaths.union(fixture.layout.diskPaths(for: missing)))
+
+        let allCached = try XCTUnwrap(PlayerDownloadableMediaWindow(
+            browsing: [], decodeCount: 0, retaining: [next, cached], decodeVariant: .full
+        ))
+        cache.prepareWindow(allCached, ownerId: owner)
+        try await waitForControlledEvent("The previous prefetch stops") {
+            await fixture.downloader.waitForCancellation(of: request.id)
+        }
+        XCTAssertEqual(cache.protectedDiskPathsForTesting(), cachedPaths.union(nextPaths))
+        cache.handleMemoryWarningForTesting()
+        XCTAssertFalse(cache.hasScheduledFileWorkForTesting(for: next))
+        let downloads = await fixture.downloader.snapshot()
+        XCTAssertEqual(downloads.startedRequestIDs, [request.id])
+
+        let lease = cache.fileLease(for: cached)
+        let shifted = try XCTUnwrap(PlayerDownloadableMediaWindow(
+            browsing: [], decodeCount: 0, retaining: [next], decodeVariant: .full
+        ))
+        cache.prepareWindow(shifted, ownerId: owner)
+        XCTAssertEqual(cache.protectedDiskPathsForTesting(), cachedPaths.union(nextPaths))
+        lease.release()
+        try await waitForControlledEvent("Cached thumbnail lease release") {
+            await cache.waitForFileLeaseCountForTesting(for: cached, expectedCount: 0)
+        }
+        XCTAssertEqual(cache.protectedDiskPathsForTesting(), nextPaths)
+        cache.clearActiveWindow(ownerId: owner)
+        XCTAssertTrue(cache.protectedDiskPathsForTesting().isEmpty)
     }
 
     func testClearingWindowKeepsOnlyLeasedDownloadProtected() async throws {

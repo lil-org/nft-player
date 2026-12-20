@@ -21,7 +21,7 @@ extension ArtBlocksPlaybackErrorTests {
     func testArtworkErrorUsesGenericNativeRetryAndRejectsStaleErrorsAfterRecovery() async throws {
         let collectionId = "0x47a91457a3a1f700097199fd63c039c4784384ab80"
         let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: collectionId, tokenIndex: 0))
-        XCTAssertFalse(token.html.isEmpty)
+        XCTAssertTrue(token.isWebGenerative)
         XCTAssertNil(token.media)
         XCTAssertNotNil(CollectionCatalog.collectionBrowseThumbnailDescriptor(specificCollectionId: collectionId, tokenIndex: 0))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -57,7 +57,7 @@ extension ArtBlocksPlaybackErrorTests {
             renderer.clearContent()
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "playbackErrorDocumentProbe")
         }
-        renderer.renderWebContent(token.html)
+        renderer.renderWebContent(try token.webSource())
         window.layoutIfNeeded()
         try await waitUntil { webView.artworkIsPresented && probe.documents.count == 1 }
         let originalGeneration = try XCTUnwrap(probe.documents.first?["generation"])

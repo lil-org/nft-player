@@ -786,6 +786,10 @@ final class DownloadableMediaCache {
         }
     }
 
+    func decodedImageSnapshot() -> DownloadableMediaMemoryCache.Snapshot? {
+        memoryCache.snapshot(layout: layout)
+    }
+
     func cachedDecodedImage(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         variant: DownloadableMediaImageDecodeVariant = .full
@@ -837,14 +841,14 @@ final class DownloadableMediaCache {
         layout.webViewReadAccessURL
     }
 
-    func fileAvailabilityChange(
+    nonisolated func fileAvailabilityChange(
         _ notification: Notification,
-        affects descriptor: CollectionCatalogDownloadableMediaDescriptor
+        affects descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        or adjacent: CollectionCatalogDownloadableMediaDescriptor? = nil
     ) -> Bool {
-        files.publisher.change(
-            notification,
-            affects: descriptor
-        )
+        if files.publisher.change(notification, affects: descriptor) { return true }
+        guard let adjacent else { return false }
+        return files.publisher.change(notification, affects: adjacent)
     }
 
     func fileAvailabilityChange(
@@ -857,14 +861,20 @@ final class DownloadableMediaCache {
         )
     }
 
+    func fileAvailabilityTokenIndices(
+        _ notification: Notification,
+        inCollection collectionId: String
+    ) -> Set<Int>? {
+        files.publisher.tokenIndices(notification, inCollection: collectionId)
+    }
+
     func fileAvailabilityTokenIndex(
         _ notification: Notification,
         inCollection collectionId: String
     ) -> Int? {
-        files.publisher.tokenIndex(
-            notification,
-            inCollection: collectionId
-        )
+        guard let indices = fileAvailabilityTokenIndices(notification, inCollection: collectionId),
+              indices.count == 1 else { return nil }
+        return indices.first
     }
 
 #if os(iOS)

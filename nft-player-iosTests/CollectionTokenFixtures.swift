@@ -219,7 +219,7 @@ extension CollectionTokenColdPreparationTests {
                 XCTAssertEqual(insertion.anchorTokenIndex, expectedIndex)
             }
             if let hash = fixture.tokens.items[3].hash {
-                let html = try await ArtworkContentResolver.resolve(token.html, cache: JavaScriptLibraryFixtures.cache)
+                let html = try await ArtworkContentResolver.resolve(token.webSource(), cache: JavaScriptLibraryFixtures.cache)
                 XCTAssertTrue(html.contains(hash))
             } else {
                 XCTAssertEqual(CollectionCatalog.downloadableMediaDescriptor(for: context)?.tokenIndex, 3)
@@ -288,3 +288,13 @@ extension CollectionTokenColdPreparationTests {
     }
 }
 #endif
+
+nonisolated extension GeneratedToken {
+    func webSource() throws -> ArtworkSource {
+        guard case let .web(source) = content else {
+            XCTFail("Expected a web token")
+            throw ArtworkContentResolver.Failure.invalidReference
+        }
+        return source
+    }
+}

@@ -366,8 +366,7 @@ final class PlayerICloudSyncTests: XCTestCase {
     func testQueuedFullSyncPreservesActivityUntilTheNextPoll() async throws {
         let sync = try makeSync()
         func queueAllDomains() {
-            sync.playerProgressDidChange()
-            sync.playerContinueViewingStateDidChange()
+            sync.scheduleLocalSync(for: [.viewingProgress, .continueViewingState])
             sync.playerBookmarksDidChange()
         }
         func flush() async {
@@ -449,7 +448,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         weak var scheduler: PlayerICloudSync?
         let sync = try makeSync { delay in
             if delay == 5 {
-                for _ in 0..<20 { scheduler?.playerProgressDidChange() }
+                for _ in 0..<20 { scheduler?.scheduleLocalSync(for: [.viewingProgress]) }
             } else {
                 try await Task.sleep(for: .seconds(30))
             }

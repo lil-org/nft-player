@@ -43,7 +43,7 @@ extension PlayerPageMediaCoordinatorTests {
         fixture.onMetrics = { metrics, _ in
             if metrics == .staticImage(original.size) { done.fulfill() }
         }
-        coordinator.render(.image(fixture.descriptor, fallbackHTML: "", cached: .init(
+        coordinator.render(.image(fixture.descriptor, cached: .init(
             image: testImage(width: 140), variant: .downsampled(maxPixelWidth: 140)
         )))
         cache.installDecodedImageForTesting(preview, for: fixture.descriptor, variant: .playbackPreview)
@@ -72,7 +72,7 @@ extension PlayerPageMediaCoordinatorTests {
         }
         fixture.onMetrics = { _, _ in loaded.fulfill() }
 
-        coordinator.render(.image(fixture.descriptor, fallbackHTML: ""))
+        coordinator.render(.image(fixture.descriptor))
         fixture.isZooming = true
         await fulfillment(of: [loaded], timeout: 1)
 
@@ -100,7 +100,7 @@ extension PlayerPageMediaCoordinatorTests {
         fixture.onMetrics = { metrics, _ in
             if metrics == .staticImage(thumbnail.size) { ready.fulfill() }
         }
-        coordinator.render(.image(fixture.descriptor, fallbackHTML: "fallback"))
+        coordinator.render(.image(fixture.descriptor))
         fixture.isZooming = true
         let cache = DownloadableMediaCache.shared
         cache.installDecodedImageForTesting(testImage(width: 140), for: fixture.descriptor, variant: .playbackPreview)
@@ -250,7 +250,7 @@ extension PlayerPageMediaCoordinatorTests {
             onContentMetrics: { _, policy in if policy == .preserveActiveZoom { upgraded.fulfill() } },
             hasActiveZoomTransform: { true }
         )
-        coordinator.render(.image(original, fallbackHTML: "fallback"))
+        coordinator.render(.image(original))
         let imageView = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
         XCTAssertEqual(imageView.image?.cgImage?.width, onDisk ? 140 : 640)
         if !onDisk {
@@ -278,9 +278,9 @@ extension PlayerPageMediaCoordinatorTests {
             cancelled.fulfill()
             return image
         }
-        coordinator.render(.image(fixture.descriptor, fallbackHTML: "fallback"))
+        coordinator.render(.image(fixture.descriptor))
         await fulfillment(of: [started], timeout: 1)
-        coordinator.render(.image(fixture.descriptor, fallbackHTML: "", cached: .init(
+        coordinator.render(.image(fixture.descriptor, cached: .init(
             image: testImage(width: 640), variant: .full
         )))
         await original.release()
@@ -373,7 +373,7 @@ extension PlayerPageMediaCoordinatorTests {
         let readsAfterFallback = fixture.localFileReadCount
         fixture.publishAvailability()
 
-        XCTAssertEqual(fixture.renderer.webContents, ["fallback"])
+        XCTAssertEqual(fixture.renderer.webContents, [.html(fixture.descriptor.fallbackHTML)])
         XCTAssertEqual(fixture.localFileReadCount, readsAfterFallback)
         XCTAssertEqual(fixture.metrics.last?.value, .viewport)
     }
@@ -449,7 +449,7 @@ extension PlayerPageMediaCoordinatorTests {
         coordinator.render(fixture.request())
         await fulfillment(of: [firstRender], timeout: 1)
         let first = try XCTUnwrap(fixture.renderer.localContents.last)
-        coordinator.render(.web("another page"))
+        coordinator.render(.web(.html("another page")))
 
         let secondRender = expectation(description: "Same descriptor presented again")
         fixture.renderer.onLocalContent = { secondRender.fulfill() }
@@ -593,7 +593,7 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.nativeTokenIDs, ["42"])
 
         coordinator.render(.image(
-            fixture.descriptor, fallbackHTML: "", cached: .init(image: fixture.thumbnailImage, variant: .full)
+            fixture.descriptor, cached: .init(image: fixture.thumbnailImage, variant: .full)
         ))
         XCTAssertEqual(fixture.metrics.last?.value, .staticImage(fixture.thumbnailImage.size))
         XCTAssertEqual(fixture.metrics.last?.policy, .reset)
@@ -694,7 +694,6 @@ private final class PageMediaFixture {
         .downloadableWebMedia(
             descriptor,
             adjacentDescriptor: adjacentDescriptor,
-            fallbackHTML: "fallback",
             kind: kind
         )
     }
@@ -732,7 +731,7 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
     var localContents = [LocalContent]()
     var displayedImages = [UIImage]()
     var provisionalImages = [UIImage]()
-    var webContents = [String]()
+    var webContents = [ArtworkSource]()
     var preloadedURLs = [URL]()
     var nativeTokenIDs = [String]()
     var clearCount = 0
@@ -751,8 +750,8 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
         provisionalImages.append(image)
         onProvisionalImage?()
     }
-    func renderWebContent(_ html: String, hidesEmptyWebContent: Bool, onBegin: (() -> Void)?) {
-        webContents.append(html)
+    func renderWebContent(_ source: ArtworkSource, hidesEmptyWebContent: Bool, onBegin: (() -> Void)?) {
+        webContents.append(source)
         onBegin?()
     }
     func renderLocalWebContent(

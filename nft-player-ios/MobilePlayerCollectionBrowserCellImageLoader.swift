@@ -646,23 +646,10 @@ extension CollectionBrowseImageSources {
                   !allowsLocalLargeUpgrade else {
                 return descriptorsByDescendingQuality
             }
-            if requiredQuality == .thumbnail {
-                return [thumbnailDescriptor]
-            }
-            let descriptors = requiredQuality == .smallestThumbnail
-                ? [
-                    smallestThumbnailDescriptor,
-                    smallThumbnailDescriptor,
-                    thumbnailDescriptor,
-                ]
-                : [smallThumbnailDescriptor, thumbnailDescriptor]
-            return descriptors
-                .compactMap { $0 }
-                .reduce(into: []) { descriptors, descriptor in
-                    if !descriptors.contains(descriptor) {
-                        descriptors.append(descriptor)
-                    }
-                }
+            return candidateDescriptors(
+                satisfying: requiredQuality,
+                allowsLocalLargeUpgrade: allowsLocalLargeUpgrade
+            )
         }
     }
 

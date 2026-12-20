@@ -253,7 +253,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             collectionName: item.name,
             address: item.address,
             id: "1",
-            html: "",
+            content: .web(.html("")),
             displayName: item.name,
             displayTokenId: "#1",
             url: nil
@@ -331,7 +331,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             collectionName: "Collection",
             address: "",
             id: "1",
-            html: "",
+            content: .web(.html("")),
             displayName: "Collection #1",
             displayTokenId: "#1",
             url: nil
@@ -398,7 +398,7 @@ extension MobilePlayerInteractionCoordinatorTests {
                 collectionName: item.name,
                 address: item.address,
                 id: "widget-token",
-                html: "",
+                content: .web(.html("")),
                 displayName: "Widget token",
                 displayTokenId: "widget-token",
                 url: nil

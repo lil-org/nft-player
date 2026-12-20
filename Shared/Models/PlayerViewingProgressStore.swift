@@ -190,6 +190,7 @@ actor PlayerViewingProgressStore {
 
     private static let progressSyncDomain = PlayerSyncDomain.viewingProgress
     private static let continueViewingSyncDomain = PlayerSyncDomain.continueViewingState
+    private static let progressLock = NSLock()
     private static let quarantinedProgressKey = "\(progressSyncDomain.key).quarantinedRemote"
     private static let quarantinedContinueViewingEntriesKey =
         "\(continueViewingSyncDomain.key).quarantinedRemoteEntries"
@@ -199,6 +200,8 @@ actor PlayerViewingProgressStore {
     private static let maximumRemovedContinueViewingEntryCount = 20
     private let userDefaults: UserDefaults
     private var cachedProgress: (data: Data?, records: ProgressByCollectionId, latestTimestamp: Date)?
+    private var localChanges: Set<PlayerSyncDomain>?
+    private var cachedContinueViewing: (data: Data, state: PlayerContinueViewingState, latestTimestamp: Date)?
     private var quarantinedRemoteProgress = ProgressByCollectionId()
     private var quarantinedRemoteContinueViewingEntries = [PlayerContinueViewingEntry]()
     private var quarantinedRemoteContinueViewingClear: PlayerContinueViewingState?
@@ -225,7 +228,12 @@ actor PlayerViewingProgressStore {
 
     @discardableResult
     func save(_ incomingProgress: PlayerViewingProgress) async -> Bool {
-        var allProgress = allProgressByCollectionId()
+        await commitLocalChanges { recordProgress(incomingProgress).changed }
+    }
+
+    @discardableResult
+    private func recordProgress(_ incomingProgress: PlayerViewingProgress) -> (saved: PlayerViewingProgress, changed: Bool) {
+        var allProgress = readProgress()
         let existingProgress = allProgress[incomingProgress.collectionId]
         let progress: PlayerViewingProgress
         if PlayerSyncTimestampPolicy.isPlausible(
@@ -242,15 +250,12 @@ actor PlayerViewingProgressStore {
                 )
             )
         }
-        var updatedProgress = existingProgress
-            .map { latestProgressEntry($0, progress) }
-            ?? progress
-        updatedProgress.hasViewedToEnd = progress.hasBeenViewedToEnd
-            || existingProgress?.hasBeenViewedToEnd == true
-        guard updatedProgress != existingProgress else { return false }
+        let updatedProgress = mergedProgressEntry(existingProgress, progress)
+        guard updatedProgress != existingProgress else { return (updatedProgress, false) }
         allProgress[incomingProgress.collectionId] = updatedProgress
-        await save(allProgress)
-        return true
+        persistProgress(allProgress)
+        recordLocalChange(.viewingProgress)
+        return (updatedProgress, true)
     }
 
     func syncedProgressData(ifDifferentFrom remote: Data? = nil) -> Data? {
@@ -322,9 +327,7 @@ actor PlayerViewingProgressStore {
         isRemoved: Bool = false
     ) -> PlayerContinueViewingUpdate? {
         guard !collectionId.isEmpty else { return nil }
-        let state = normalizedContinueViewingState(
-            continueViewingState() ?? PlayerContinueViewingState(entries: [])
-        )
+        let state = continueViewingState() ?? PlayerContinueViewingState(entries: [])
         return PlayerContinueViewingUpdate(
             collectionId: collectionId,
             updatedAt: PlayerSyncLogicalClock.next(
@@ -335,20 +338,20 @@ actor PlayerViewingProgressStore {
         )
     }
 
-    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async {
-        await recordContinueViewingCollectionId(
-            update.collectionId,
-            updatedAt: update.updatedAt,
-            isRemoved: update.isRemoved
-        )
+    func applyContinueViewingUpdate(
+        _ update: PlayerContinueViewingUpdate,
+        saving progress: PlayerViewingProgress? = nil
+    ) async {
+        await commitLocalChanges {
+            if let progress { recordProgress(progress) }
+            recordContinueViewing(update)
+        }
     }
 
     func rebasedRestartContinueViewingUpdate(
         _ update: PlayerContinueViewingUpdate
     ) -> PlayerContinueViewingUpdate {
-        let state = normalizedContinueViewingState(
-            continueViewingState() ?? PlayerContinueViewingState(entries: [])
-        )
+        let state = continueViewingState() ?? PlayerContinueViewingState(entries: [])
         let existingEntry = state.entries.first {
             $0.collectionId == update.collectionId
         }
@@ -373,45 +376,32 @@ actor PlayerViewingProgressStore {
         )
     }
 
-    func updateContinueViewingCollection(
-        for progress: PlayerViewingProgress,
+    @discardableResult
+    func markViewed(
+        _ progress: PlayerViewingProgress,
         expectedCollectionId: String?,
-        after continueViewingTimestamp: Date? = nil
-    ) async {
-        let updatedAt: Date
-        if let continueViewingTimestamp,
-           continueViewingTimestamp >= progress.updatedAt {
-            updatedAt = PlayerSyncLogicalClock.next(
-                for: .continueViewingState,
-                after: continueViewingTimestamp
-            )
-        } else {
-            updatedAt = progress.updatedAt
-        }
-        guard let expectedCollectionId,
-              progress.collectionId == expectedCollectionId else {
-            await recordContinueViewingCollectionId(
-                expectedCollectionId ?? progress.collectionId,
+        restart: PlayerContinueViewingUpdate? = nil
+    ) async -> PlayerContinueViewingUpdate? {
+        await commitLocalChanges {
+            let saved = recordProgress(progress).saved
+            let removal = restart.map(rebasedRestartContinueViewingUpdate)
+            if let removal, progress.collectionId != removal.collectionId || progress.tokenIndex <= 0 {
+                recordContinueViewing(removal)
+                return removal
+            }
+            let updatedAt: Date
+            if let removal, removal.updatedAt >= progress.updatedAt {
+                updatedAt = PlayerSyncLogicalClock.next(for: .continueViewingState, after: removal.updatedAt)
+            } else {
+                updatedAt = progress.updatedAt
+            }
+            recordContinueViewing(PlayerContinueViewingUpdate(
+                collectionId: expectedCollectionId ?? progress.collectionId,
                 updatedAt: updatedAt,
-                isRemoved: true
-            )
-            return
+                isRemoved: expectedCollectionId != progress.collectionId || saved.hasBeenViewedToEnd
+            ))
+            return nil
         }
-
-        let savedProgress = allProgressByCollectionId()[progress.collectionId] ?? progress
-        guard !savedProgress.hasBeenViewedToEnd else {
-            await recordContinueViewingCollectionId(
-                progress.collectionId,
-                updatedAt: updatedAt,
-                isRemoved: true
-            )
-            return
-        }
-
-        await recordContinueViewingCollectionId(
-            progress.collectionId,
-            updatedAt: updatedAt
-        )
     }
 
     func mergeSyncedProgressData(_ data: Data?) async -> PlayerSyncMergeResult {
@@ -420,7 +410,15 @@ actor PlayerViewingProgressStore {
             return .ignored
         }
         guard let decodedRemoteProgress = decodeProgress(from: data) else { return .ignored }
-        let localProgress = allProgressByCollectionId()
+        let result = Self.progressLock.withLock {
+            mergeRemoteProgress(decodedRemoteProgress)
+        }
+        if result.didChangeLocalValue { notifyObservers() }
+        return result
+    }
+
+    private func mergeRemoteProgress(_ decodedRemoteProgress: ProgressByCollectionId) -> PlayerSyncMergeResult {
+        let localProgress = readProgress()
         let remotePayload = filteredRemoteProgress(
             decodedRemoteProgress,
             relativeTo: PlayerSyncTimestampPolicy.currentDate,
@@ -434,9 +432,7 @@ actor PlayerViewingProgressStore {
             with: remotePayload.rejectedProgress.keys
         )
         let localChanged = mergedProgress != localProgress
-        if localChanged {
-            await save(mergedProgress, mirrorToICloud: false)
-        }
+        if localChanged { persistProgress(mergedProgress) }
         if hasQuarantinedLocalProgress {
             return .remoteWasPartiallyUntrusted(localChanged: localChanged)
         }
@@ -500,7 +496,8 @@ actor PlayerViewingProgressStore {
 
         let localChanged = mergedState != localState
         if localChanged {
-            await saveContinueViewingState(mergedState, mirrorToICloud: false)
+            persistContinueViewing(mergedState)
+            notifyObservers()
         }
         if remotePayload.rejectedClear != nil
             || (mergedState.entries.isEmpty && !remotePayload.rejectedEntries.isEmpty) {
@@ -516,6 +513,7 @@ actor PlayerViewingProgressStore {
 #if SWIFT_PACKAGE
     func resetForTesting() {
         cachedProgress = nil
+        cachedContinueViewing = nil
         quarantinedRemoteProgress = [:]
         quarantinedRemoteContinueViewingEntries = []
         quarantinedRemoteContinueViewingClear = nil
@@ -530,8 +528,7 @@ actor PlayerViewingProgressStore {
 
     private func recentContinueViewingProgresses(in progressByCollectionId: ProgressByCollectionId) -> [PlayerViewingProgress] {
         guard let state = continueViewingState() else { return [] }
-        let normalizedState = normalizedContinueViewingState(state)
-        return normalizedState.entries.compactMap { entry -> PlayerViewingProgress? in
+        return state.entries.compactMap { entry -> PlayerViewingProgress? in
             guard !entry.isRemoved,
                   let progress = progressByCollectionId[entry.collectionId],
                   !progress.hasBeenViewedToEnd else {
@@ -542,6 +539,10 @@ actor PlayerViewingProgressStore {
     }
 
     private func allProgressByCollectionId() -> ProgressByCollectionId {
+        Self.progressLock.withLock { readProgress() }
+    }
+
+    private func readProgress() -> ProgressByCollectionId {
         let storedData = userDefaults.data(forKey: Self.progressSyncDomain.key)
         let now = PlayerSyncTimestampPolicy.currentDate
         let records: ProgressByCollectionId
@@ -556,13 +557,19 @@ actor PlayerViewingProgressStore {
 
         let progress = normalizedLocalProgress(records, relativeTo: now)
         if progress != records {
-            saveProgressWithoutMirroring(progress)
-            scheduleProgressSync()
+            persistProgress(progress)
+            recordLocalChange(.viewingProgress)
         } else {
             let latestTimestamp = observeTimestamps(in: progress)
             cachedProgress = (storedData, progress, latestTimestamp)
         }
         return progress
+    }
+
+    private func persistProgress(_ progress: ProgressByCollectionId) {
+        guard let data = encodeProgress(progress) else { return }
+        cachedProgress = (data, progress, observeTimestamps(in: progress))
+        userDefaults.set(data, forKey: Self.progressSyncDomain.key)
     }
 
     private func decodeProgress(from data: Data?) -> ProgressByCollectionId? {
@@ -639,122 +646,80 @@ actor PlayerViewingProgressStore {
         try? JSONEncoder().encode(progress)
     }
 
-    private func save(_ progress: ProgressByCollectionId, mirrorToICloud: Bool = true) async {
-        saveProgressWithoutMirroring(progress)
+    private func notifyObservers() {
+        NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
+    }
+
+    private func commitLocalChanges<Result>(_ update: () -> Result) async -> Result {
+        localChanges = []
+        let result = Self.progressLock.withLock(update)
+        let domains = localChanges ?? []
+        localChanges = nil
+        guard !domains.isEmpty else { return result }
+        notifyObservers()
 #if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
-        if mirrorToICloud {
-            await PlayerICloudSync.shared.playerProgressDidChange()
+        await PlayerICloudSync.shared.scheduleLocalSync(for: domains)
+#endif
+        return result
+    }
+
+    private func recordLocalChange(_ domain: PlayerSyncDomain) {
+        if localChanges != nil {
+            localChanges?.insert(domain)
+            return
+        }
+        notifyObservers()
+#if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
+        Task { @MainActor in
+            PlayerICloudSync.shared.scheduleLocalSync(for: [domain])
         }
 #endif
     }
 
-    private func saveProgressWithoutMirroring(_ progress: ProgressByCollectionId) {
-        let latestTimestamp = observeTimestamps(in: progress)
-        guard let data = encodeProgress(progress) else { return }
-        cachedProgress = (data, progress, latestTimestamp)
-        userDefaults.set(data, forKey: Self.progressSyncDomain.key)
-        NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
-    }
-
     private func continueViewingState() -> PlayerContinueViewingState? {
-        guard let decodedState = decodeContinueViewingState(
-            from: userDefaults.data(forKey: Self.continueViewingSyncDomain.key)
-        ) else {
-            return nil
+        guard let data = userDefaults.data(forKey: Self.continueViewingSyncDomain.key) else { return nil }
+        let now = PlayerSyncTimestampPolicy.currentDate
+        if let cachedContinueViewing, cachedContinueViewing.data == data,
+           PlayerSyncTimestampPolicy.isPlausible(cachedContinueViewing.latestTimestamp, relativeTo: now) {
+            PlayerSyncLogicalClock.observe(cachedContinueViewing.latestTimestamp, for: .continueViewingState)
+            return cachedContinueViewing.state
         }
-        let timestampNormalizedState = normalizedLocalContinueViewingState(
-            decodedState,
-            relativeTo: PlayerSyncTimestampPolicy.currentDate
-        )
-        let state = normalizedContinueViewingState(timestampNormalizedState)
-        if state != decodedState {
-            saveContinueViewingStateWithoutMirroring(state)
-            scheduleContinueViewingSync()
+        guard let decoded = decodeContinueViewingState(from: data) else { return nil }
+        let state = normalizedContinueViewingState(normalizedLocalContinueViewingState(decoded, relativeTo: now))
+        if state != decoded {
+            persistContinueViewing(state)
+            recordLocalChange(.continueViewingState)
         } else {
-            observeTimestamps(in: state)
+            cachedContinueViewing = (data, state, observeTimestamps(in: state))
         }
         return state
     }
 
-    private func saveContinueViewingState(
-        _ state: PlayerContinueViewingState,
-        mirrorToICloud: Bool = true
-    ) async {
-        saveContinueViewingStateWithoutMirroring(state)
-#if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
-        if mirrorToICloud {
-            await PlayerICloudSync.shared.playerContinueViewingStateDidChange()
-        }
-#endif
-    }
-
-    private func saveContinueViewingStateWithoutMirroring(
-        _ state: PlayerContinueViewingState
-    ) {
-        let normalizedState = normalizedContinueViewingState(state)
-        observeTimestamps(in: normalizedState)
-        guard let data = encodeContinueViewingState(normalizedState) else { return }
-
+    private func persistContinueViewing(_ state: PlayerContinueViewingState) {
+        guard let data = encodeContinueViewingState(state) else { return }
+        cachedContinueViewing = (data, state, observeTimestamps(in: state))
         userDefaults.set(data, forKey: Self.continueViewingSyncDomain.key)
-        NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
     }
 
-    private func stateByRecordingContinueViewingCollectionId(
-        _ collectionId: String,
-        in state: PlayerContinueViewingState,
-        updatedAt: Date,
-        isRemoved: Bool = false
-    ) -> PlayerContinueViewingState {
-        guard !collectionId.isEmpty else { return state }
-
-        let normalizedState = normalizedContinueViewingState(state)
-        if normalizedState.entries.isEmpty,
-           normalizedState.updatedAt >= updatedAt {
-            return normalizedState
-        }
-
+    private func recordContinueViewing(_ update: PlayerContinueViewingUpdate) {
+        guard !update.collectionId.isEmpty else { return }
+        let state = continueViewingState() ?? PlayerContinueViewingState(entries: [])
+        let updatedAt = PlayerSyncTimestampPolicy.isPlausible(
+            update.updatedAt,
+            relativeTo: PlayerSyncTimestampPolicy.currentDate
+        ) ? update.updatedAt : PlayerSyncLogicalClock.next(for: .continueViewingState, after: state.updatedAt)
+        guard !state.entries.isEmpty || state.updatedAt < updatedAt else { return }
         let entry = PlayerContinueViewingEntry(
-            collectionId: collectionId,
+            collectionId: update.collectionId,
             updatedAt: updatedAt,
-            isRemoved: isRemoved
+            isRemoved: update.isRemoved
         )
-        return normalizedContinueViewingState(
-            PlayerContinueViewingState(entries: [entry] + normalizedState.entries)
-        )
-    }
-
-    private func recordContinueViewingCollectionId(
-        _ collectionId: String,
-        updatedAt: Date? = nil,
-        isRemoved: Bool = false
-    ) async {
-        guard !collectionId.isEmpty else { return }
-
-        let state = normalizedContinueViewingState(
-            continueViewingState() ?? PlayerContinueViewingState(entries: [])
-        )
-
-        let eventUpdatedAt: Date
-        if let updatedAt,
-           PlayerSyncTimestampPolicy.isPlausible(
-               updatedAt,
-               relativeTo: PlayerSyncTimestampPolicy.currentDate
-           ) {
-            eventUpdatedAt = updatedAt
-        } else {
-            eventUpdatedAt = PlayerSyncLogicalClock.next(
-                for: .continueViewingState,
-                after: state.updatedAt
-            )
-        }
-        let updatedState = stateByRecordingContinueViewingCollectionId(
-            collectionId,
-            in: state,
-            updatedAt: eventUpdatedAt,
-            isRemoved: isRemoved
+        let updatedState = normalizedContinueViewingState(
+            PlayerContinueViewingState(entries: [entry] + state.entries)
         )
         guard updatedState != state else { return }
-        await saveContinueViewingState(updatedState)
+        persistContinueViewing(updatedState)
+        recordLocalChange(.continueViewingState)
     }
 
     private func normalizedContinueViewingState(_ state: PlayerContinueViewingState) -> PlayerContinueViewingState {
@@ -922,22 +887,6 @@ actor PlayerViewingProgressStore {
         }
     }
 
-    private func scheduleProgressSync() {
-#if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
-        Task { @MainActor in
-            PlayerICloudSync.shared.playerProgressDidChange()
-        }
-#endif
-    }
-
-    private func scheduleContinueViewingSync() {
-#if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
-        Task { @MainActor in
-            PlayerICloudSync.shared.playerContinueViewingStateDidChange()
-        }
-#endif
-    }
-
     @discardableResult
     private func observeTimestamps(in progress: ProgressByCollectionId) -> Date {
         guard let latestTimestamp = progress.values.lazy.map(\.updatedAt).max() else { return .distantPast }
@@ -945,11 +894,13 @@ actor PlayerViewingProgressStore {
         return latestTimestamp
     }
 
-    private func observeTimestamps(in state: PlayerContinueViewingState) {
+    @discardableResult
+    private func observeTimestamps(in state: PlayerContinueViewingState) -> Date {
         let latestTimestamp = state.entries.reduce(state.updatedAt) {
             max($0, $1.updatedAt)
         }
         PlayerSyncLogicalClock.observe(latestTimestamp, for: .continueViewingState)
+        return latestTimestamp
     }
 
     private func mergeProgress(
@@ -962,11 +913,17 @@ actor PlayerViewingProgressStore {
                 return
             }
 
-            var mergedEntry = latestProgressEntry(localEntry, entry.value)
-            let hasViewedToEnd = localEntry.hasBeenViewedToEnd || entry.value.hasBeenViewedToEnd
-            mergedEntry.hasViewedToEnd = hasViewedToEnd
-            result[entry.key] = mergedEntry
+            result[entry.key] = mergedProgressEntry(localEntry, entry.value)
         }
+    }
+
+    private func mergedProgressEntry(
+        _ existing: PlayerViewingProgress?,
+        _ incoming: PlayerViewingProgress
+    ) -> PlayerViewingProgress {
+        var merged = existing.map { latestProgressEntry($0, incoming) } ?? incoming
+        merged.hasViewedToEnd = incoming.hasBeenViewedToEnd || existing?.hasBeenViewedToEnd == true
+        return merged
     }
 
     private func latestProgressEntry(

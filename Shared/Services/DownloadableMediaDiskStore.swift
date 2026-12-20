@@ -336,6 +336,11 @@ actor DownloadableMediaDiskStore {
         let context: DownloadableMediaDiskPruneContext
     }
 
+    private struct WindowProbe {
+        let available: Bool
+        let expiresAt: TimeInterval
+    }
+
     let layout: DownloadableMediaCacheLayout
 
     private nonisolated let pruneGate = DownloadableMediaDiskPruneGate()
@@ -349,7 +354,7 @@ actor DownloadableMediaDiskStore {
     private var tombstoneRecovery: Task<Void, Never>?
     private var pendingTombstones = Set<URL>()
     private var preparation: DownloadableMediaDiskPreparation?
-    private var windowFiles = [URL: TimeInterval]()
+    private var windowProbes = [URL: WindowProbe]()
 #if DEBUG && os(iOS)
     private(set) var windowProbesForTesting = 0
 #endif
@@ -410,43 +415,56 @@ actor DownloadableMediaDiskStore {
         availabilitySnapshot(for: locations).availability
     }
 
+    private func probeFile(at url: URL) -> Bool {
+        let available = FileManager.default.fileExists(atPath: url.path)
+        if let previous = windowProbes[url], previous.available != available {
+            windowProbes.removeValue(forKey: url)
+        }
+        return available
+    }
+
     func availabilitySnapshot(
         for locations: [DownloadableMediaDiskLocation],
-        windowForegroundKey: String? = nil
+        windowForegroundKey: String? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> DownloadableMediaDiskAvailabilitySnapshot {
         _ = prepareIfNeeded()
-        let fileManager = FileManager.default
         var checkedKeys = Set<String>()
         var availableKeys = Set<String>()
         var unavailablePathClaims =
             Set<DownloadableMediaDiskUnavailablePathClaim>()
-        let now = ProcessInfo.processInfo.systemUptime
-        var nextWindow = [URL: TimeInterval]()
+        var nextWindow = [URL: WindowProbe]()
+        if windowForegroundKey != nil { nextWindow.reserveCapacity(locations.count) }
         for location in locations {
             guard !Task.isCancelled else { break }
             checkedKeys.insert(location.key)
             if let windowForegroundKey, location.key != windowForegroundKey,
-               let checked = windowFiles[location.mediaURL], now - checked < 10 {
-                availableKeys.insert(location.key)
-                nextWindow[location.mediaURL] = checked
+               let probe = windowProbes[location.mediaURL], now < probe.expiresAt {
+                if probe.available { availableKeys.insert(location.key) }
+                nextWindow[location.mediaURL] = probe
                 continue
             }
 #if DEBUG && os(iOS)
             if windowForegroundKey != nil { windowProbesForTesting += 1 }
 #endif
             let path = layout.diskPath(for: location.mediaURL)
-            if fileManager.fileExists(atPath: location.mediaURL.path) {
-                if windowForegroundKey != nil { nextWindow[location.mediaURL] = now }
+            let available = probeFile(at: location.mediaURL)
+            if windowForegroundKey != nil {
+                nextWindow[location.mediaURL] = WindowProbe(
+                    available: available,
+                    expiresAt: now + (available ? 10 : 1)
+                )
+            }
+            if available {
                 availableKeys.insert(location.key)
                 availabilityGate.markAvailable(path)
             } else {
-                windowFiles.removeValue(forKey: location.mediaURL)
                 unavailablePathClaims.insert(
                     availabilityGate.markUnavailable(path)
                 )
             }
         }
-        if windowForegroundKey != nil, !Task.isCancelled { windowFiles = nextWindow }
+        if windowForegroundKey != nil, !Task.isCancelled { windowProbes = nextWindow }
         return DownloadableMediaDiskAvailabilitySnapshot(
             availability: DownloadableMediaFileAvailability(
                 checkedKeys: checkedKeys,
@@ -467,7 +485,7 @@ actor DownloadableMediaDiskStore {
         var unavailablePathClaims =
             Set<DownloadableMediaDiskUnavailablePathClaim>()
         for mediaURL in mediaURLs {
-            windowFiles.removeValue(forKey: mediaURL)
+            windowProbes.removeValue(forKey: mediaURL)
             let standardizedURL = mediaURL.standardizedFileURL
             let path = layout.diskPath(for: standardizedURL)
             checkedURLs.insert(standardizedURL)
@@ -504,8 +522,7 @@ actor DownloadableMediaDiskStore {
     ) -> URL? {
         _ = prepareIfNeeded()
         let path = layout.diskPath(for: location.mediaURL)
-        guard FileManager.default.fileExists(atPath: location.mediaURL.path) else {
-            windowFiles.removeValue(forKey: location.mediaURL)
+        guard probeFile(at: location.mediaURL) else {
             _ = availabilityGate.markUnavailable(path)
             return nil
         }
@@ -537,7 +554,7 @@ actor DownloadableMediaDiskStore {
     ) -> DownloadableMediaDiskFinalization {
         _ = prepareIfNeeded()
         beginForegroundMutation()
-        windowFiles.removeValue(forKey: location.mediaURL)
+        windowProbes.removeValue(forKey: location.mediaURL)
         let fileManager = FileManager.default
         let mediaPath = layout.diskPath(for: location.mediaURL)
         var didRemoveExistingItem = false
@@ -847,7 +864,7 @@ actor DownloadableMediaDiskStore {
         token: DownloadableMediaFileRemovalToken
     ) -> DownloadableMediaDiskMediaPairRemoval {
         let mediaPath = layout.diskPath(for: mediaURL)
-        windowFiles.removeValue(forKey: mediaURL)
+        windowProbes.removeValue(forKey: mediaURL)
         let claim = availabilityGate.markUnavailable(mediaPath)
         let result = token.removePairIfActive(
             primaryURL: mediaURL,
@@ -1112,7 +1129,7 @@ actor DownloadableMediaDiskStore {
         didRemoveItem: Bool
     ) -> UInt64 {
         if didRemoveItem {
-            windowFiles.removeAll(keepingCapacity: true)
+            windowProbes.removeAll(keepingCapacity: true)
             fileStateRevision.invalidate()
         }
         return fileStateRevision.snapshot()

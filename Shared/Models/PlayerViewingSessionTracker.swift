@@ -177,16 +177,9 @@ final class PlayerPresentationRequestGate {
 
 actor PlayerViewingSessionTracker {
 
-    private struct RestartSuppression {
-        let generation: UInt
-        var update: PlayerContinueViewingUpdate
-    }
-
     private let progressStore: PlayerViewingProgressStore
     private let continueViewingCollectionId: String?
-    private var restartSuppression: RestartSuppression?
-    private var restartGeneration: UInt = 0
-    private var updateGeneration: UInt = 0
+    private var restartSuppression: PlayerContinueViewingUpdate?
 
     init(
         continueViewingCollectionId: String?,
@@ -197,11 +190,18 @@ actor PlayerViewingSessionTracker {
     }
 
     func markViewed(_ progress: PlayerViewingProgress) async {
-        updateGeneration &+= 1
-        let generation = updateGeneration
-        await progressStore.save(progress)
-        guard generation == updateGeneration else { return }
-        await updateContinueViewingCollection(for: progress)
+        let restart = restartSuppression
+        if progress.collectionId != restart?.collectionId || progress.tokenIndex > 0 {
+            restartSuppression = nil
+        }
+        let removal = await progressStore.markViewed(
+            progress,
+            expectedCollectionId: continueViewingCollectionId,
+            restart: restart
+        )
+        if let restart, restartSuppression == restart {
+            restartSuppression = removal
+        }
     }
 
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? {
@@ -213,57 +213,11 @@ actor PlayerViewingSessionTracker {
     }
 
     func beginRestart(update: PlayerContinueViewingUpdate?) async {
-        updateGeneration &+= 1
-        guard let update else {
-            restartSuppression = nil
-            return
-        }
-
-        restartGeneration &+= 1
-        let generation = restartGeneration
-        restartSuppression = RestartSuppression(
-            generation: generation,
-            update: update
-        )
-        let committedUpdate = await progressStore.rebasedRestartContinueViewingUpdate(update)
-        guard var restartSuppression,
-              restartSuppression.generation == generation else {
-            return
-        }
-        restartSuppression.update = committedUpdate
-        self.restartSuppression = restartSuppression
-        await progressStore.applyContinueViewingUpdate(committedUpdate)
+        restartSuppression = update
+        guard let update else { return }
+        let removal = await progressStore.rebasedRestartContinueViewingUpdate(update)
+        guard restartSuppression == update else { return }
+        restartSuppression = removal
+        await progressStore.applyContinueViewingUpdate(removal)
     }
-
-    private func updateContinueViewingCollection(for progress: PlayerViewingProgress) async {
-        var restartUpdatedAt: Date?
-        if let restartSuppression {
-            let update = restartSuppression.update
-            guard progress.collectionId == update.collectionId else {
-                self.restartSuppression = nil
-                let removal = await progressStore.rebasedRestartContinueViewingUpdate(update)
-                await progressStore.applyContinueViewingUpdate(removal)
-                return
-            }
-
-            let removal = await progressStore.rebasedRestartContinueViewingUpdate(update)
-            guard self.restartSuppression?.generation == restartSuppression.generation else {
-                return
-            }
-            guard progress.tokenIndex > 0 else {
-                self.restartSuppression?.update = removal
-                await progressStore.applyContinueViewingUpdate(removal)
-                return
-            }
-            restartUpdatedAt = removal.updatedAt
-            self.restartSuppression = nil
-        }
-
-        await progressStore.updateContinueViewingCollection(
-            for: progress,
-            expectedCollectionId: continueViewingCollectionId,
-            after: restartUpdatedAt
-        )
-    }
-
 }

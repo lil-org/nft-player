@@ -23,8 +23,8 @@ private var shouldSampleTvFallback: Bool {
     !shouldAlwaysFallback && !shouldSkipTvFallbackCheck
 }
 
-enum TvWebContent: Equatable {
-    case html(String)
+enum TvWebContent<Value: Equatable>: Equatable {
+    case web(Value)
     case localHTML(string: String, directoryURL: URL)
 }
 
@@ -52,25 +52,13 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
     static let localMediaFailureURLString = "nft-player-tvos-media-failed://load"
 
-    let webContent: TvWebContent
+    let webContent: TvWebContent<ArtworkSource>
     let fallbackURL: URL?
     let onLocalLoadFailure: (() -> Void)?
     let onDependencyFailureChange: ((Bool) -> Void)?
 
     init(
-        contentString: String,
-        fallbackURL: URL?,
-        onLocalLoadFailure: (() -> Void)? = nil,
-        onDependencyFailureChange: ((Bool) -> Void)? = nil
-    ) {
-        self.webContent = .html(contentString)
-        self.fallbackURL = fallbackURL
-        self.onLocalLoadFailure = onLocalLoadFailure
-        self.onDependencyFailureChange = onDependencyFailureChange
-    }
-
-    init(
-        webContent: TvWebContent,
+        webContent: TvWebContent<ArtworkSource>,
         fallbackURL: URL? = nil,
         onLocalLoadFailure: (() -> Void)? = nil,
         onDependencyFailureChange: ((Bool) -> Void)? = nil
@@ -223,7 +211,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
                 webView?.perform(Self.stopLoadingSelector)
             }
             switch content {
-            case let .html(string):
+            case let .web(string):
                 coordinator.localFile.reset()
                 target?.perform(container.loadSelector, with: string, with: nil)
                 coordinator.applyFallback(url, in: target)
@@ -264,20 +252,23 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     }
 
     private func prepareContent(
-        _ request: LoadRequest,
+        _ request: LoadRequest<ArtworkSource>,
         in view: UIView,
         coordinator: Coordinator,
         loadGeneration: Int
     ) {
         guard coordinator.isCurrentGeneration(loadGeneration) else { return }
-        let ready: (LoadRequest) -> Void = { [weak view, weak coordinator] preparedRequest in
+        let ready: (LoadRequest<String>) -> Void = { [weak view, weak coordinator] preparedRequest in
             guard let view, let coordinator, coordinator.isCurrentGeneration(loadGeneration) else { return }
             coordinator.clearDependencyStatus()
             loadContentWhenReady(preparedRequest, in: view, coordinator: coordinator, loadGeneration: loadGeneration)
         }
-        if case let .html(html) = request.webContent {
+        switch request.webContent {
+        case let .localHTML(string, directoryURL):
+            ready(LoadRequest(webContent: .localHTML(string: string, directoryURL: directoryURL), fallbackURL: request.fallbackURL))
+        case let .web(source):
             if shouldAlwaysFallback, request.fallbackURL != nil {
-                ready(LoadRequest(webContent: .html(unloadedHTML), fallbackURL: request.fallbackURL))
+                ready(LoadRequest(webContent: .web(unloadedHTML), fallbackURL: request.fallbackURL))
                 return
             }
             coordinator.retryDependencies = { [weak view, weak coordinator] in
@@ -285,21 +276,22 @@ struct TvGeneratedTokenView: UIViewRepresentable {
                 prepareContent(request, in: view, coordinator: coordinator, loadGeneration: loadGeneration)
             }
             let handled = coordinator.dependencyLoadGate.load(
-                html,
+                source,
                 context: String(loadGeneration),
                 onStart: { [weak coordinator] in coordinator?.prepareForDependencies() },
                 onReady: { preparedHTML in
-                    ready(LoadRequest(webContent: .html(preparedHTML), fallbackURL: request.fallbackURL))
+                    ready(LoadRequest(webContent: .web(preparedHTML), fallbackURL: request.fallbackURL))
                 },
                 onFailure: { [weak coordinator] _ in coordinator?.showDependencyStatus(failed: true) }
             )
-            if handled { return }
+            if !handled, case let .html(html) = source {
+                ready(LoadRequest(webContent: .web(html), fallbackURL: request.fallbackURL))
+            }
         }
-        ready(request)
     }
 
     private func loadContentWhenReady(
-        _ request: LoadRequest,
+        _ request: LoadRequest<String>,
         in view: UIView,
         coordinator: Coordinator,
         loadGeneration: Int,
@@ -348,7 +340,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
     }
     
-    private func loadContentInto(_ request: LoadRequest, view: UIView, coordinator: Coordinator) {
+    private func loadContentInto(_ request: LoadRequest<String>, view: UIView, coordinator: Coordinator) {
         let fallbackURL: URL?
         if shouldSkipTvFallbackCheck {
             fallbackURL = nil
@@ -363,7 +355,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         coordinator.loadContent?(request.webContent, fallbackURL)
     }
 
-    private func loadContentWithoutSampling(_ request: LoadRequest, coordinator: Coordinator, loadGeneration: Int) {
+    private func loadContentWithoutSampling(_ request: LoadRequest<String>, coordinator: Coordinator, loadGeneration: Int) {
         coordinator.finishWithoutSampling(loadGeneration: loadGeneration)
         let fallbackURL = shouldSkipTvFallbackCheck ? nil : request.fallbackURL
         coordinator.loadContent?(request.webContent, fallbackURL)
@@ -393,8 +385,8 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         return (r.isZero && g.isZero && b.isZero) || a.isZero
     }
 
-    struct LoadRequest: Equatable {
-        let webContent: TvWebContent
+    struct LoadRequest<Value: Equatable>: Equatable {
+        let webContent: TvWebContent<Value>
         let fallbackURL: URL?
     }
 
@@ -404,14 +396,14 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         var loadSample: (() -> Void)?
-        var loadContent: ((TvWebContent, URL?) -> Void)?
+        var loadContent: ((TvWebContent<String>, URL?) -> Void)?
         var unloadContent: (() -> Void)?
         let dependencyLoadGate = ArtworkContentResolver.makeLoadGate()
         var retryDependencies: (() -> Void)?
         var onDependencyFailureChange: ((Bool) -> Void)?
         private var dependencyStatusView: UIView?
         private var loadGeneration = 0
-        private var currentRequest: LoadRequest?
+        private var currentRequest: LoadRequest<ArtworkSource>?
         private var currentFallbackImageTask: Task<Void, Never>?
         private weak var fallbackView: UIImageView?
         private var needsSampleReload = false
@@ -422,7 +414,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         let localFile = PlayerLocalHTMLFile()
 
         func beginLoading(
-            _ request: LoadRequest,
+            _ request: LoadRequest<ArtworkSource>,
             onLocalLoadFailure: (() -> Void)?
         ) -> Int? {
             self.onLocalLoadFailure = onLocalLoadFailure

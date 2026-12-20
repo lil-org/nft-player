@@ -15,13 +15,13 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
     }
 
     private struct Request: Equatable {
-        let html: String
+        let source: ArtworkSource
         let baseURL: URL?
         let allowsDownloads: Bool
     }
 
     private let coordinator: PlayerWebContentLoadCoordinator
-    private let gate: PersistentWebContentLoadGate<String>
+    private let gate: PersistentWebContentLoadGate<ArtworkSource, String>
     private let updateStatus: (Status?) -> Void
     private var request: Request?
 
@@ -33,7 +33,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
 
     init(
         coordinator: PlayerWebContentLoadCoordinator,
-        gate: PersistentWebContentLoadGate<String> = ArtworkContentResolver.makeLoadGate(),
+        gate: PersistentWebContentLoadGate<ArtworkSource, String> = ArtworkContentResolver.makeLoadGate(),
         updateStatus: @escaping (Status?) -> Void
     ) {
         self.coordinator = coordinator
@@ -43,12 +43,17 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
 
     @discardableResult
     func loadHTMLString(_ html: String, baseURL: URL?) -> WKNavigation? {
-        let request = Request(html: html, baseURL: baseURL, allowsDownloads: allowsDownloads)
+        load(.html(html), baseURL: baseURL)
+    }
+
+    @discardableResult
+    func load(_ source: ArtworkSource, baseURL: URL?) -> WKNavigation? {
+        let request = Request(source: source, baseURL: baseURL, allowsDownloads: allowsDownloads)
         guard self.request != request else { return nil }
         self.request = request
 
         let handled = gate.load(
-            html,
+            source,
             context: baseURL?.absoluteString ?? "",
             allowsDownloads: request.allowsDownloads,
             onStart: {
@@ -64,7 +69,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
                 self?.updateStatus(request.allowsDownloads ? .failed : .preview)
             }
         )
-        guard !handled else { return nil }
+        guard !handled, case let .html(html) = source else { return nil }
         self.request = nil
         updateStatus(nil)
         return coordinator.loadHTMLString(html, baseURL: baseURL)
@@ -81,7 +86,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
         guard let request else { return }
         self.request = nil
         gate.cancel()
-        loadHTMLString(request.html, baseURL: request.baseURL)
+        load(request.source, baseURL: request.baseURL)
     }
 
     func reset() {

@@ -246,6 +246,10 @@ final class PlayerWebView: WebViewWithMenu {
         dependencyLoader.loadHTMLString(string, baseURL: baseURL)
     }
 
+    func loadArtwork(_ source: ArtworkSource) {
+        dependencyLoader.load(source, baseURL: nil)
+    }
+
     func ensureImageFallback(_ html: String, onCommit: (() -> Void)? = nil) {
         dependencyLoader.ensureImageFallback(html, onCommit: onCommit)
     }

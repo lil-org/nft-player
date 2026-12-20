@@ -69,10 +69,13 @@ extension ArtworkContentResolverTests {
         for item in SuggestedItemsService.allItems where item.scriptDependency != nil {
             let first = try token(item)
             let repeated = try token(item)
-            XCTAssertEqual(first.html, repeated.html, item.name)
-            XCTAssertTrue(ArtworkContentResolver.requiresPreparation(first.html), item.name)
-            XCTAssertFalse(first.html.hasPrefix("<html>"), item.name)
-            XCTAssertLessThan(first.html.utf8.count, 1_024, item.name)
+            XCTAssertEqual(first.content, repeated.content, item.name)
+            let source = try first.webSource()
+            XCTAssertTrue(ArtworkContentResolver.requiresPreparation(source), item.name)
+            XCTAssertEqual(source, .generative(
+                collectionId: item.id, tokenId: first.id, tokenIndex: 0,
+                sha256: try XCTUnwrap(item.scriptDependency).sha256
+            ))
             XCTAssertTrue(TokenGenerator.needsArtworkPreparation(collectionId: item.id), item.name)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: SuggestedItemsService.bundle.bundleURL.appendingPathComponent("Scripts").path))
@@ -120,10 +123,10 @@ extension ArtworkContentResolverTests {
         let directory = root()
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await probe.download($0) })
         let generated = try token(item)
-        let html = try await ArtworkContentResolver.resolve(generated.html, cache: cache)
+        let html = try await ArtworkContentResolver.resolve(generated.webSource(), cache: cache)
         XCTAssertTrue(html.contains(expected.value))
-        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(html))
-        let warm = try await ArtworkContentResolver.resolve(generated.html, cache: cache)
+        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(.html(html)))
+        let warm = try await ArtworkContentResolver.resolve(generated.webSource(), cache: cache)
         XCTAssertEqual(warm, html)
         let urls = await probe.urls
         XCTAssertEqual(urls, [dependency.remoteURL])
@@ -131,7 +134,7 @@ extension ArtworkContentResolverTests {
             XCTFail("Offline source should already be cached")
             throw URLError(.notConnectedToInternet)
         }
-        let reopened = try await ArtworkContentResolver.resolve(generated.html, cache: offline)
+        let reopened = try await ArtworkContentResolver.resolve(generated.webSource(), cache: offline)
         XCTAssertEqual(reopened, html)
     }
 
@@ -144,13 +147,13 @@ extension ArtworkContentResolverTests {
         gate.cache = JavaScriptLibraryFixtures.makeCache(rootURL: root())
         let ready = expectation(description: "Prepared artwork")
         var prepared: ArtworkDocument?
-        gate.load(generated.html, context: generated.id, onStart: {}, onReady: {
+        gate.load(try generated.webSource(), context: generated.id, onStart: {}, onReady: {
             prepared = $0
             ready.fulfill()
         }, onFailure: { XCTFail(String(describing: $0)) })
         await fulfillment(of: [ready], timeout: 5)
         let document = try XCTUnwrap(prepared)
-        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(document.html))
+        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(.html(document.html)))
         XCTAssertTrue(document.html.contains("artblocks-review-startup"))
         XCTAssertEqual(document.startupProfile(collectionId: collection.id, tokenId: generated.id), profile)
         XCTAssertNil(document.startupProfile(collectionId: "other", tokenId: generated.id))
@@ -159,7 +162,7 @@ extension ArtworkContentResolverTests {
 
         gate.cancel()
         prepared = nil
-        gate.load(generated.html, context: generated.id, onStart: { XCTFail("Reprepared cached artwork") },
+        gate.load(try generated.webSource(), context: generated.id, onStart: { XCTFail("Reprepared cached artwork") },
                   onReady: { prepared = $0 }, onFailure: { XCTFail(String(describing: $0)) })
         XCTAssertEqual(prepared?.html, document.html)
         XCTAssertEqual(prepared?.startupProfile(collectionId: collection.id, tokenId: generated.id), profile)
@@ -167,15 +170,15 @@ extension ArtworkContentResolverTests {
 
     func testInlineArtworkPreservesRenderSizeAndMarkerPlacement() async throws {
         let html = #"<html><head><meta name="artblocks-review-render-size" content="640,480"></head></html>"#
-        let document = try await ArtworkContentResolver.resolveDocument(html, allowsDownloads: false)
+        let document = try await ArtworkContentResolver.resolveDocument(.html(html), allowsDownloads: false)
         XCTAssertEqual(document.logicalRenderSize, CGSize(width: 640, height: 480))
         XCTAssertTrue(document.insertingInHead("marker").hasPrefix("<html><head>marker"))
         for invalid in ["0,480", "640,16385", "nan,480"] {
             let source = html.replacingOccurrences(of: "640,480", with: invalid)
-            let result = try await ArtworkContentResolver.resolveDocument(source, allowsDownloads: false)
+            let result = try await ArtworkContentResolver.resolveDocument(.html(source), allowsDownloads: false)
             XCTAssertNil(result.logicalRenderSize)
         }
-        let fragment = try await ArtworkContentResolver.resolveDocument("<body>🌱</body>", allowsDownloads: false)
+        let fragment = try await ArtworkContentResolver.resolveDocument(.html("<body>🌱</body>"), allowsDownloads: false)
         XCTAssertEqual(fragment.insertingInHead("marker"), "marker" + fragment.html)
         XCTAssertNil(fragment.startup)
     }
@@ -185,13 +188,13 @@ extension ArtworkContentResolverTests {
         let probe = ArtworkSourceTransport(held: true)
         let cache = PersistentArtworkDependencyCache(rootURL: root(), transport: { try await probe.download($0) })
         let tokens = try (0..<8).map { try token(item, index: $0) }
-        let tasks = tokens.map { token in Task { try await ArtworkContentResolver.resolve(token.html, cache: cache) } }
+        let tasks = tokens.map { token in Task { try await ArtworkContentResolver.resolve(token.webSource(), cache: cache) } }
         try await waitUntil { await probe.urls.count == 1 }
         await probe.release()
         for (token, task) in zip(tokens, tasks) {
             let html = try await task.value
             XCTAssertTrue(html.contains(token.id))
-            XCTAssertFalse(ArtworkContentResolver.requiresPreparation(html))
+            XCTAssertFalse(ArtworkContentResolver.requiresPreparation(.html(html)))
         }
         let urls = await probe.urls
         XCTAssertEqual(urls, [try XCTUnwrap(item.scriptDependency).remoteURL])
@@ -204,7 +207,7 @@ extension ArtworkContentResolverTests {
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await probe.download($0) })
         let generated = try token(item)
         do {
-            _ = try await ArtworkContentResolver.resolve(generated.html, cache: cache, allowsDownloads: false)
+            _ = try await ArtworkContentResolver.resolve(generated.webSource(), cache: cache, allowsDownloads: false)
             XCTFail("Cold preview should fail without a source")
         } catch let failure as PersistentArtworkDependencyCache.Failure { XCTAssertEqual(failure, .notCached) }
         var urls = await probe.urls
@@ -212,15 +215,15 @@ extension ArtworkContentResolverTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
         _ = try await ArtworkContentResolver.script(collectionId: item.id, cache: cache)
         do {
-            _ = try await ArtworkContentResolver.resolve(generated.html, cache: cache, allowsDownloads: false)
+            _ = try await ArtworkContentResolver.resolve(generated.webSource(), cache: cache, allowsDownloads: false)
             XCTFail("Preview should fail without its library")
         } catch let failure as PersistentArtworkDependencyCache.Failure { XCTAssertEqual(failure, .notCached) }
         urls = await probe.urls
         XCTAssertEqual(urls, [try XCTUnwrap(item.scriptDependency).remoteURL])
         try await ArtworkContentResolver.prepareCollection(collectionId: item.id, cache: cache)
         let preparedURLs = await probe.urls
-        let html = try await ArtworkContentResolver.resolve(generated.html, cache: cache, allowsDownloads: false)
-        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(html))
+        let html = try await ArtworkContentResolver.resolve(generated.webSource(), cache: cache, allowsDownloads: false)
+        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(.html(html)))
         urls = await probe.urls
         XCTAssertEqual(urls, preparedURLs)
         XCTAssertEqual(urls.count, 2)
@@ -231,16 +234,18 @@ extension ArtworkContentResolverTests {
         let generated = try token(item)
         let probe = ArtworkSourceTransport()
         let cache = PersistentArtworkDependencyCache(rootURL: root(), transport: { try await probe.download($0) })
-        for reference in [
-            "nft-player-artwork:v2:invalid",
-            "nft-player-artwork:v1:invalid",
-            ArtworkContentResolver.reference(collectionId: item.id, tokenId: generated.id, sha256: String(repeating: "0", count: 64))
-        ] {
+        let pin = try XCTUnwrap(item.scriptDependency).sha256
+        let cases: [(ArtworkSource, ArtworkContentResolver.Failure)] = [
+            (.generative(collectionId: "missing", tokenId: generated.id, tokenIndex: 0, sha256: pin), .invalidReference),
+            (.generative(collectionId: item.id, tokenId: generated.id, tokenIndex: 0, sha256: String(repeating: "0", count: 64)), .invalidReference),
+            (.generative(collectionId: item.id, tokenId: "wrong", tokenIndex: 0, sha256: pin), .unavailableToken)
+        ]
+        for (reference, expected) in cases {
             XCTAssertTrue(ArtworkContentResolver.requiresPreparation(reference))
             do {
                 _ = try await ArtworkContentResolver.resolve(reference, cache: cache)
                 XCTFail("Invalid reference should fail")
-            } catch let failure as ArtworkContentResolver.Failure { XCTAssertEqual(failure, .invalidReference) }
+            } catch let failure as ArtworkContentResolver.Failure { XCTAssertEqual(failure, expected) }
         }
         let urls = await probe.urls
         XCTAssertEqual(urls, [])
@@ -250,13 +255,13 @@ extension ArtworkContentResolverTests {
         let item = try item()
         let probe = ArtworkSourceTransport(failures: 1)
         let cache = PersistentArtworkDependencyCache(rootURL: root(), transport: { try await probe.download($0) })
-        let reference = try token(item).html
+        let reference = try token(item).webSource()
         do {
             _ = try await ArtworkContentResolver.resolve(reference, cache: cache)
             XCTFail("First source request should fail")
         } catch let failure as PersistentArtworkDependencyCache.Failure { XCTAssertEqual(failure, .httpStatus(503)) }
         let html = try await ArtworkContentResolver.resolve(reference, cache: cache)
-        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(html))
+        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(.html(html)))
         let urls = await probe.urls
         XCTAssertEqual(urls.count, 2)
     }
@@ -358,7 +363,7 @@ final class DependencyRendererFixture {
         renderer = FullscreenTokenMediaRenderer(containerView: container, artworkDependencyCache: cache)
         renderer.configureArtBlocksRendering(collectionId: collectionId, tokenId: "0")
         if !TokenGenerator.usesArtBlocksRenderer(collectionId: collectionId) {
-            renderer.renderWebContent("", hidesEmptyWebContent: true)
+            renderer.renderWebContent(.html(""), hidesEmptyWebContent: true)
         }
         webView = try XCTUnwrap(Self.descendants(container).compactMap { $0 as? AutoReloadingWebView }.first)
         webView.artworkDependencyCache = cache
@@ -374,7 +379,7 @@ final class DependencyRendererFixture {
         let id = collectionId
         let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: id, tokenIndex: index))
         renderer.configureArtBlocksRendering(collectionId: id, tokenId: token.id)
-        renderer.renderWebContent(token.html)
+        renderer.renderWebContent(try token.webSource())
         window.layoutIfNeeded()
     }
 
@@ -539,7 +544,7 @@ extension PersistentArtworkDependencyLoadingTests {
             tokenIndex: 0
         ))
         _ = try await fixture.webView.evaluateJavaScript("window.persistentDependencySentinel = 42")
-        fixture.webView.loadHTMLString(token.html, baseURL: nil)
+        fixture.webView.loadArtwork(try token.webSource(), baseURL: nil)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(fixture.probe.documentCount, 1)
         let sentinel = try await fixture.webView.evaluateJavaScript("window.persistentDependencySentinel")

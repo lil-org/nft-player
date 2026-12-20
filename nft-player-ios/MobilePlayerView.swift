@@ -535,11 +535,7 @@ struct MobilePlayerView: View {
 
     private var canToggleWebGenerativeFullscreen: Bool {
         guard let currentPagePosition,
-              currentToken.media == nil,
-              currentToken.nativeMetalCardRenderKind == nil,
-              TokenGenerator.isWebGenerativeCollection(
-                id: currentToken.fullCollectionId
-              ) else {
+              currentToken.isWebGenerative else {
             return false
         }
 

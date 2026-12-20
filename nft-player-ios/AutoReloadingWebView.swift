@@ -56,15 +56,15 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     private var artworkCollectionId: String?
     private var artworkTokenId: String?
     private var artworkErrorHandler: ((String) -> Void)?
-    private var artworkHTML: String?
+    private var artworkSource: ArtworkSource?
     private var preparedArtwork: ArtworkDocument?
     private let dependencyLoadGate = ArtworkContentResolver.makeDocumentLoadGate()
-    private var dependencySourceHTML: (html: String, baseURL: URL?)?
+    private var dependencyRequest: (source: ArtworkSource, baseURL: URL?)?
     private var dependencyNavigation: WKNavigation?
     private var didReportDependencyError = false
     private var artworkDependencyCover: UIView?
     var dependencyErrorHandler: ((String) -> Void)?
-    var hasPersistentDependencyContent: Bool { dependencySourceHTML != nil }
+    var hasPersistentDependencyContent: Bool { dependencyRequest != nil }
     var artworkDependencyCache: PersistentArtworkDependencyCache {
         get { dependencyLoadGate.cache }
         set { dependencyLoadGate.cache = newValue }
@@ -166,10 +166,10 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         artworkCollectionId = nil
         artworkTokenId = nil
         artworkErrorHandler = nil
-        artworkHTML = nil
+        artworkSource = nil
         preparedArtwork = nil
         dependencyLoadGate.reset()
-        dependencySourceHTML = nil
+        dependencyRequest = nil
         dependencyNavigation = nil
         didReportDependencyError = false
         removeArtworkDependencyCover()
@@ -193,15 +193,15 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     func retryArtwork() {
-        if let source = dependencySourceHTML {
+        if let request = dependencyRequest {
             invalidateRequestedContent()
-            loadHTMLString(source.html, baseURL: source.baseURL)
+            loadArtwork(request.source, baseURL: request.baseURL)
             return
         }
-        guard artworkCollectionId != nil, let artworkHTML else { return }
+        guard artworkCollectionId != nil, let artworkSource else { return }
         let baseURL = artworkBaseURL
         invalidateRequestedContent()
-        loadHTMLString(artworkHTML, baseURL: baseURL)
+        loadArtwork(artworkSource, baseURL: baseURL)
     }
 
     static func scheduleFirstUsePrewarm() {
@@ -285,18 +285,23 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
     
     @discardableResult override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
+        loadArtwork(.html(string), baseURL: baseURL)
+    }
+
+    @discardableResult
+    func loadArtwork(_ source: ArtworkSource, baseURL: URL?) -> WKNavigation? {
         let resolvedBaseURL = artworkCollectionId != nil
             ? (baseURL ?? URL(string: "https://preview.artblocks.invalid/"))
             : baseURL
         let context = [artworkCollectionId ?? "", artworkTokenId ?? "", resolvedBaseURL?.absoluteString ?? ""].joined(separator: "|")
         let handled = dependencyLoadGate.load(
-            string, context: context, forcePreparation: artworkCollectionId != nil,
+            source, context: context, forcePreparation: artworkCollectionId != nil,
             onStart: { [weak self] in
                 guard let self else { return }
                 self.invalidateRequestedContent(preservingDependencyRequest: true)
-                self.dependencySourceHTML = (string, resolvedBaseURL)
+                self.dependencyRequest = (source, resolvedBaseURL)
                 self.didReportDependencyError = false
-                self.artworkHTML = self.artworkCollectionId == nil ? nil : string
+                self.artworkSource = self.artworkCollectionId == nil ? nil : source
                 self.preparedArtwork = nil
                 self.artworkBaseURL = resolvedBaseURL
                 self.artworkStartupProfile = nil
@@ -306,14 +311,14 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
             },
             onReady: { [weak self] document in
                 guard let self else { return }
-                self.dependencySourceHTML = (string, resolvedBaseURL)
+                self.dependencyRequest = (source, resolvedBaseURL)
                 self.didReportDependencyError = false
-                self.loadPreparedHTML(document, originalHTML: string, baseURL: resolvedBaseURL)
+                self.loadPreparedHTML(document, originalSource: source, baseURL: resolvedBaseURL)
             },
             onFailure: { [weak self] _ in self?.reportDependencyError() }
         )
-        guard !handled else { return nil }
-        dependencySourceHTML = nil
+        guard !handled, case let .html(string) = source else { return nil }
+        dependencyRequest = nil
         dependencyNavigation = nil
         didReportDependencyError = false
         removeArtworkDependencyCover()
@@ -322,16 +327,16 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
 
     private func loadPreparedHTML(
         _ document: ArtworkDocument,
-        originalHTML: String,
+        originalSource: ArtworkSource,
         baseURL resolvedBaseURL: URL?
     ) {
-        if artworkStartupProfile != nil, artworkHTML == originalHTML, artworkBaseURL == resolvedBaseURL,
+        if artworkStartupProfile != nil, artworkSource == originalSource, artworkBaseURL == resolvedBaseURL,
            artworkGeneration != nil, !didReportArtworkError, artworkPendingStartup == nil,
            artworkRenderedSize == bounds.size {
             return
         }
         if artworkCollectionId != nil {
-            artworkHTML = originalHTML
+            artworkSource = originalSource
             preparedArtwork = document
             artworkBaseURL = resolvedBaseURL
             artworkStartupProfile = document.startupProfile(collectionId: artworkCollectionId, tokenId: artworkTokenId)
@@ -357,7 +362,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         onFailure: (() -> Void)? = nil
     ) {
         dependencyLoadGate.reset()
-        dependencySourceHTML = nil
+        dependencyRequest = nil
         dependencyNavigation = nil
         removeArtworkDependencyCover()
         contentLoadCoordinator.loadLocalHTMLString(
@@ -374,7 +379,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func invalidateRequestedContent(preservingDependencyRequest: Bool) {
-        if !preservingDependencyRequest { dependencySourceHTML = nil }
+        if !preservingDependencyRequest { dependencyRequest = nil }
         artworkStartupTask?.cancel()
         artworkStartupTask = nil
         cancelArtworkStartupFrame()
@@ -389,7 +394,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     override func stopLoading() {
-        dependencySourceHTML = nil
+        dependencyRequest = nil
         artworkStartupTask?.cancel()
         artworkStartupTask = nil
         cancelArtworkStartupFrame()
@@ -431,7 +436,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
         guard artworkCollectionId != nil, let preparedArtwork else {
             let navigation = super.loadHTMLString(string, baseURL: baseURL)
-            dependencyNavigation = dependencySourceHTML == nil ? nil : navigation
+            dependencyNavigation = dependencyRequest == nil ? nil : navigation
             return navigation
         }
         cancelArtworkLoad()
@@ -467,7 +472,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         let document = preparedArtwork.insertingInHead(marker)
         let navigation = super.loadHTMLString(document, baseURL: baseURL)
         artworkNavigation = navigation
-        dependencyNavigation = dependencySourceHTML == nil ? nil : navigation
+        dependencyNavigation = dependencyRequest == nil ? nil : navigation
         if artworkStartupProfile != nil, artworkResolutionState.ignoresReports { saveStartupCalibration() }
         var timeout: Duration = .seconds(60)
 #if DEBUG || targetEnvironment(simulator)
@@ -827,7 +832,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func reportDependencyError() {
-        guard dependencySourceHTML != nil, !didReportDependencyError else { return }
+        guard dependencyRequest != nil, !didReportDependencyError else { return }
         didReportDependencyError = true
         let message = "The artwork dependencies could not be loaded. Retry or move to another item."
         if let dependencyErrorHandler { dependencyErrorHandler(message) }
@@ -862,7 +867,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     func reloadStableArtworkAfterResize() {
         guard artworkStartupProfile != nil else { return }
         if artworkPendingStartup != nil { scheduleArtworkStartup(); return }
-        guard let renderedSize = artworkRenderedSize, let html = artworkHTML else { return }
+        guard let renderedSize = artworkRenderedSize, let source = artworkSource else { return }
         guard abs(renderedSize.width - bounds.width) > 1 / artworkScreenScale
                 || abs(renderedSize.height - bounds.height) > 1 / artworkScreenScale else {
             artworkStartupTask?.cancel()
@@ -879,7 +884,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
             self.artworkStartupTask = nil
             self.showArtworkCover(image: snapshot)
             self.contentLoadCoordinator.invalidateRequestedContent()
-            self.loadHTMLString(html, baseURL: self.artworkBaseURL)
+            self.loadArtwork(source, baseURL: self.artworkBaseURL)
         }
     }
     

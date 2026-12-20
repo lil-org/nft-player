@@ -12,6 +12,7 @@ nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
     let visibleTokenRange: ClosedRange<Int>?
     var isFileOnly = false
     var decodeVariant: DownloadableMediaImageDecodeVariant = .full
+    var cachedImages: DownloadableMediaMemoryCache.Snapshot?
     var displayedHigherQualityThumbnailTokenIndices: Set<Int> = []
     var displayedLargeTokenIndices: Set<Int> = []
     var locallyAvailableLargeTokenIndices: Set<Int> = []
@@ -36,17 +37,36 @@ nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
         )
     }
 
-    fileprivate func quality(for index: Int) -> CollectionBrowseImageQuality? {
-        switch CollectionBrowseImageWindowSelection.resolve(
+    fileprivate func candidate(
+        for index: Int,
+        sources: @autoclosure () -> CollectionBrowseImageSources?
+    ) -> PlayerCollectionBrowseMediaWindowLayout.Candidate? {
+        let selection = CollectionBrowseImageWindowSelection.resolve(
             requiredQuality: quality,
             isDisplayingSatisfyingThumbnail: displayedHigherQualityThumbnailTokenIndices.contains(index),
             isDisplayingLargeImage: displayedLargeTokenIndices.contains(index),
             largeImageIsLocallyAvailable: locallyAvailableLargeTokenIndices.contains(index)
-        ) {
-        case .requestedQuality: quality
-        case .locallyAvailableLarge: .large
-        case .omitSatisfiedToken: nil
+        )
+        if selection == .omitSatisfiedToken,
+           cachedImages == nil || !displayedHigherQualityThumbnailTokenIndices.contains(index) {
+            return nil
         }
+        guard let sources = sources() else { return nil }
+        let requiredQuality: CollectionBrowseImageQuality = selection == .locallyAvailableLarge ? .large : quality
+        guard let descriptor = sources.descriptor(for: requiredQuality) else { return nil }
+        if let cachedImages {
+            let candidates = sources.candidateDescriptors(
+                satisfying: requiredQuality,
+                allowsLocalLargeUpgrade: !isFileOnly
+            )
+            if let cached = candidates.first(where: {
+                (selection != .omitSatisfiedToken || $0 != descriptor)
+                    && cachedImages.contains($0, satisfying: decodeVariant)
+            }) {
+                return .retain(cached)
+            }
+        }
+        return selection == .omitSatisfiedToken ? nil : .request(descriptor)
     }
 }
 
@@ -246,8 +266,10 @@ actor CollectionBrowseThumbnailWindowPlanner: CollectionBrowseThumbnailWindowPla
             includesDecodedDescriptors: !request.isFileOnly,
             decodeVariant: request.decodeVariant
         ) { index in
-            guard let quality = request.quality(for: index) else { return nil }
-            return imageSources(snapshot: snapshot, tokenIndex: index)?.descriptor(for: quality)
+            request.candidate(
+                for: index,
+                sources: imageSources(snapshot: snapshot, tokenIndex: index)
+            )
         }
         return Task.isCancelled ? nil : window
     }

@@ -78,11 +78,11 @@ extension VisionPlayerWidgetTests {
         let savedURL = try XCTUnwrap(saved.descriptor?.url.absoluteString)
 
         XCTAssertEqual(widget.window?.adjacentDescriptor?.tokenId, "4")
-        XCTAssertEqual(widget.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+        XCTAssertEqual(widget.fallbackHTML(for: try XCTUnwrap(widget.descriptor)), DownloadableTokenHTML.createImageHTML(
             imageURL: widgetURL, nextImageURL: savedURL
         ))
         XCTAssertEqual(saved.window?.adjacentDescriptor?.tokenId, "0")
-        XCTAssertEqual(saved.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+        XCTAssertEqual(saved.fallbackHTML(for: try XCTUnwrap(saved.descriptor)), DownloadableTokenHTML.createImageHTML(
             imageURL: savedURL, nextImageURL: widgetURL
         ))
     }
@@ -96,12 +96,15 @@ extension VisionPlayerWidgetTests {
         XCTAssertNil(inactive.window)
         for page in [end, inactive, beforeHTML, beforeVideo] {
             let url = try XCTUnwrap(page.descriptor?.url.absoluteString)
-            XCTAssertEqual(page.fallbackHTML, DownloadableTokenHTML.createImageHTML(imageURL: url))
+            XCTAssertEqual(page.fallbackHTML(for: try XCTUnwrap(page.descriptor)), DownloadableTokenHTML.createImageHTML(imageURL: url))
         }
         for offset in [-1, -2] {
             let page = model.pageMedia(for: .initial.advanced(by: offset), direction: .forward, ownsWindow: true)
-            XCTAssertNotNil(page.descriptor)
-            XCTAssertEqual(page.fallbackHTML, page.token.html)
+            let descriptor = try XCTUnwrap(page.descriptor)
+            let expected = offset == -1
+                ? DownloadableTokenHTML.createHTMLDocumentPlaceholder()
+                : DownloadableTokenHTML.createVideoHTML(videoURL: descriptor.url.absoluteString)
+            XCTAssertEqual(page.fallbackHTML(for: descriptor), expected)
         }
     }
 }

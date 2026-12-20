@@ -10,10 +10,9 @@ nonisolated protocol MobileCollectionsProgressStoring: Sendable {
         collectionId: String,
         isRemoved: Bool
     ) async -> PlayerContinueViewingUpdate?
-    @discardableResult
-    func save(_ progress: MobileViewingProgress) async -> Bool
     func applyContinueViewingUpdate(
-        _ update: PlayerContinueViewingUpdate
+        _ update: PlayerContinueViewingUpdate,
+        saving progress: MobileViewingProgress?
     ) async
 }
 
@@ -579,11 +578,9 @@ final class MobileCollectionsSessionCoordinator {
                 dependencies.emitSelectionHaptic()
             },
             persist: {
-                if let anchorProgress {
-                    _ = await progressStore.save(anchorProgress)
-                }
                 await progressStore.applyContinueViewingUpdate(
-                    continueViewingUpdate
+                    continueViewingUpdate,
+                    saving: anchorProgress
                 )
             },
             discard: { [weak self] in

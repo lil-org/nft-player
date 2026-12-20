@@ -166,8 +166,9 @@ nonisolated enum TokenGenerator {
         if isRangedNativeCollection(specificCollectionId) {
             guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
             guard let item = generativeItem(specificCollectionId: specificCollectionId),
-                  let token = collection.randomToken(notTokenId: notTokenId) else { return nil }
-            return generateToken(token, item: item, tokenIndex: collection.tokenIndex(for: token.id))
+                  let token = collection.randomToken(notTokenId: notTokenId),
+                  let index = collection.tokenIndex(for: token.id) else { return nil }
+            return generateToken(token, item: item, tokenIndex: index)
         }
 
         guard let collectionData = collectionData(specificCollectionId: specificCollectionId) else { return nil }
@@ -250,35 +251,33 @@ nonisolated enum TokenGenerator {
         return SuggestedItemsService.item(id: specificCollectionId)
     }
     
-    private static func generateToken(_ token: CollectionTokens.Item, item: SuggestedItem, tokenIndex: Int?) -> GeneratedToken? {
+    private static func generateToken(_ token: CollectionTokens.Item, item: SuggestedItem, tokenIndex: Int) -> GeneratedToken? {
         guard let metadata = item.script else { return nil }
-        let renderKind = metadata.kind.generatedTokenRenderKind
-        let html: String
-        if metadata.kind.isNativeRenderer {
-            html = ""
+        let content: GeneratedToken.Content
+        if let kind = metadata.kind.nativeMetalCardRenderKind {
+            content = .nativeCard(kind)
         } else {
-            guard let dependency = item.scriptDependency else { return nil }
-            html = ArtworkContentResolver.reference(
-                collectionId: item.id, tokenId: token.id, tokenIndex: tokenIndex, sha256: dependency.sha256
-            )
+            guard let sha256 = metadata.sha256 else { return nil }
+            content = .web(.generative(
+                collectionId: item.id, tokenId: token.id, tokenIndex: tokenIndex, sha256: sha256
+            ))
         }
         let projectId = item.scriptProjectId
         let cleanId = (token.id.hasPrefix(projectId) && token.id != projectId) ? String(token.id.dropFirst(projectId.count).drop(while: { $0 == "0" })) : token.id
         let displayTokenId = "#" + (cleanId.isEmpty ? "0" : cleanId)
         let name = item.name + " " + displayTokenId
         
-        let webURL = webURL(item: item, token: token)
-        let generatedToken = GeneratedToken(fullCollectionId: item.id,
-                                            collectionName: item.name,
-                                            address: item.address,
-                                            id: token.id,
-                                            tokenIndex: tokenIndex,
-                                            html: html,
-                                            displayName: name,
-                                            displayTokenId: displayTokenId,
-                                            url: webURL,
-                                            renderKind: renderKind)
-        return generatedToken
+        return GeneratedToken(
+            fullCollectionId: item.id,
+            collectionName: item.name,
+            address: item.address,
+            id: token.id,
+            tokenIndex: tokenIndex,
+            content: content,
+            displayName: name,
+            displayTokenId: displayTokenId,
+            url: webURL(item: item, token: token)
+        )
     }
 
     private static func webURL(item: SuggestedItem, token: CollectionTokens.Item) -> URL? {

@@ -237,6 +237,35 @@ extension PlayerMediaWindowTests {
         XCTAssertNil(planner.activeWindow)
     }
 
+    func testCachedBrowserProtectsFilesWithoutTakingForegroundFromPager() throws {
+        let planner = DownloadableMediaWindowPlanner(layout: .live)
+        let pagerID = UUID()
+        let browserID = UUID()
+        let page = descriptor("photos", 1)
+        let thumbnail = descriptor("photos", 2, source: "260")
+        let browser = try XCTUnwrap(PlayerDownloadableMediaWindow(
+            browsing: [], decodeCount: 0, retaining: [thumbnail], decodeVariant: .full
+        ))
+        let pager = PlayerDownloadableMediaWindow(
+            currentDescriptor: page, descriptors: [page], decodedDescriptors: [page], adjacentDescriptor: nil
+        )
+        planner.install(pager, ownerId: pagerID, ownership: .cooperative(.macPlayerPager))
+        planner.install(browser, ownerId: browserID, ownership: .cooperative(.macCollectionBrowser))
+        XCTAssertEqual(planner.foreground, pager)
+        XCTAssertEqual(planner.work?.downloadDescriptors, [page])
+        XCTAssertEqual(planner.work?.decodedRequests.map(\.descriptor), [page])
+        XCTAssertEqual(planner.activeWindow?.allowedKeys, [planner.key(for: page)])
+        XCTAssertEqual(planner.activeWindow?.protectedPaths, Set([page, thumbnail].flatMap(planner.paths(for:))))
+
+        XCTAssertTrue(planner.remove(ownerId: pagerID))
+        XCTAssertNil(planner.foreground)
+        XCTAssertNil(planner.work)
+        XCTAssertEqual(planner.activeWindow?.allowedKeys, [])
+        XCTAssertEqual(planner.activeWindow?.protectedPaths, Set(planner.paths(for: thumbnail)))
+        XCTAssertTrue(planner.remove(ownerId: browserID))
+        XCTAssertNil(planner.activeWindow)
+    }
+
     func testNetworkResizePreservesWidgetNeighborsAndCooperativeBrowserOwnership() throws {
         let builder = PlayerMediaWindowBuilder { self.descriptor($0, $1) }
         let insertion = PlayerWidgetTokenInsertion(
@@ -268,6 +297,57 @@ extension PlayerMediaWindowTests {
         XCTAssertTrue(planner.suspend(ownerId: pagerID))
         XCTAssertFalse(planner.resizePlayback(for: .high, using: builder))
         XCTAssertNil(planner.work)
+    }
+
+    func testColdWindowRechecksOnlyForegroundAndNewNeighborsUntilMissesExpire() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let layout = DownloadableMediaCacheLayout(cacheRoot: directory, stagingRoot: directory)
+        let store = DownloadableMediaDiskStore(layout: layout)
+        let files = (0..<70).map { layout.location(for: descriptor("photos", $0)) }
+        let first = await store.availabilitySnapshot(
+            for: Array(files.dropLast()), windowForegroundKey: files[8].key, now: 1
+        )
+        XCTAssertTrue(first.availability.availableKeys.isEmpty)
+        store.acknowledgeUnavailablePaths(first.unavailablePathClaims)
+
+        try FileManager.default.createDirectory(at: files[0].collectionDirectoryURL, withIntermediateDirectories: true)
+        for index in [9, 10, 69] { try Data([1]).write(to: files[index].mediaURL) }
+        let shifted = Array(files.dropFirst())
+        let next = await store.availabilitySnapshot(for: shifted, windowForegroundKey: files[9].key, now: 1.1)
+        XCTAssertEqual(next.availability.availableKeys, [files[9].key, files[69].key])
+        XCTAssertEqual(next.availability.hasFile(forKey: files[10].key), false)
+#if DEBUG
+        let probes = await store.windowProbesForTesting
+        XCTAssertEqual(probes, 69 + 2)
+#endif
+        let refreshed = await store.availabilitySnapshot(for: shifted, windowForegroundKey: files[9].key, now: 2)
+        XCTAssertEqual(refreshed.availability.hasFile(forKey: files[10].key), true)
+    }
+
+    func testNewFilesInvalidateCachedWindowMissesImmediately() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let layout = DownloadableMediaCacheLayout(cacheRoot: directory, stagingRoot: directory)
+        let store = DownloadableMediaDiskStore(layout: layout)
+        let files = (0..<4).map { layout.location(for: descriptor("photos", $0)) }
+        let first = await store.availabilitySnapshot(for: files, windowForegroundKey: files[0].key, now: 1)
+        store.acknowledgeUnavailablePaths(first.unavailablePathClaims)
+
+        let staged = directory.appendingPathComponent("staged")
+        try Data([1]).write(to: staged)
+        let result = await store.finalizeDownload(
+            at: staged, location: files[1], sourceURL: files[1].descriptor.url
+        )
+        XCTAssertTrue(result.succeeded)
+        for file in files.suffix(2) { try Data([1]).write(to: file.mediaURL) }
+        let direct = await store.existingFileURL(at: files[2], recordsAccess: false)
+        let standalone = await store.availability(for: [files[3]])
+        XCTAssertEqual(direct, files[2].mediaURL)
+        XCTAssertEqual(standalone.availableKeys, [files[3].key])
+
+        let next = await store.availabilitySnapshot(for: files, windowForegroundKey: files[0].key, now: 1.1)
+        XCTAssertEqual(next.availability.availableKeys, Set(files.dropFirst().map(\.key)))
     }
 
     func testWindowRechecksForegroundNewAndInvalidatedFiles() async throws {

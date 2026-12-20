@@ -62,7 +62,7 @@ final class DownloadableMediaWindowPlanner {
     }
 
     var foreground: PlayerDownloadableMediaWindow? {
-        registrations.first { !$0.suspended }?.window
+        registrations.first { !$0.suspended && !$0.window.descriptors.isEmpty }?.window
     }
 
     var hasActivePlayback: Bool {
@@ -169,8 +169,11 @@ final class DownloadableMediaWindowPlanner {
                 if !registration.suspended { active.allowedKeys.insert(file.location.key) }
             }
             for descriptor in window.retainedOnly {
-                active.fileNames.formUnion(file(for: descriptor).names)
+                let file = file(for: descriptor)
+                active.fileNames.formUnion(file.names)
+                active.protectedPaths.formUnion(file.paths)
             }
+            guard !window.descriptors.isEmpty else { continue }
             if registration.suspended {
                 if window.currentDescriptor.isStaticImage {
                     active.decodedKeys.insert(file(for: window.currentDescriptor).location.key)
@@ -178,7 +181,6 @@ final class DownloadableMediaWindowPlanner {
                 continue
             }
             appendDownload(window.currentDescriptor)
-            window.preferredDownloadDescriptors.forEach(appendDownload)
             for descriptor in window.decodedDescriptors {
                 appendDownload(descriptor)
                 let key = file(for: descriptor).location.key

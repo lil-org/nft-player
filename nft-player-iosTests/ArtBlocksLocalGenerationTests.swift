@@ -122,10 +122,10 @@ extension ArtBlocksLocalGenerationTests {
                 XCTAssertEqual(token.id, project.tokenId(at: index))
                 XCTAssertEqual(token.displayTokenId, "#\(index)")
                 XCTAssertEqual(token.displayName, "\(project.name) #\(index)")
-                XCTAssertEqual(token.renderKind ?? .html, .html)
+                XCTAssertTrue(token.isWebGenerative)
                 XCTAssertNil(token.media)
-                XCTAssertTrue(ArtworkContentResolver.requiresPreparation(token.html))
-                let html = try await ArtworkContentResolver.resolve(token.html, cache: JavaScriptLibraryFixtures.cache)
+                XCTAssertTrue(ArtworkContentResolver.requiresPreparation(try token.webSource()))
+                let html = try await ArtworkContentResolver.resolve(token.webSource(), cache: JavaScriptLibraryFixtures.cache)
                 XCTAssertTrue(html.hasPrefix("<html>"))
                 XCTAssertTrue(html.contains(script.value), project.name)
                 let context = try XCTUnwrap(CollectionCatalog.tokenContext(for: token))
@@ -189,7 +189,7 @@ extension ArtBlocksLocalGenerationTests {
                 let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: index))
                 XCTAssertEqual(token.fullCollectionId, id)
                 XCTAssertEqual(token.id, String(project.projectId * 1_000_000 + index))
-                XCTAssertFalse(token.html.isEmpty)
+                XCTAssertNotNil(token.downloadableMediaDescriptor)
                 XCTAssertEqual(token.media, .staticImage(
                     url: try XCTUnwrap(URL(string: "https://cdn.lil.org/player/\(project.slug)/\(index).png")),
                     fileExtension: "png"
@@ -260,7 +260,7 @@ extension ArtBlocksLocalGenerationTests {
         XCTAssertTrue(tuning.contains("document.documentElement.style.height"))
         XCTAssertTrue(tuning.contains("document.body.style.minHeight"))
         XCTAssertTrue(tuning.contains("100%"))
-        let html = try await ArtworkContentResolver.resolve(token.html, cache: JavaScriptLibraryFixtures.cache)
+        let html = try await ArtworkContentResolver.resolve(token.webSource(), cache: JavaScriptLibraryFixtures.cache)
         XCTAssertTrue(html.contains(tuning))
         XCTAssertEqual(SuggestedItemsService.item(id: project.id)?.iosCollectionBrowserColumnCount, 2)
         for other in projects where other.id != project.id {

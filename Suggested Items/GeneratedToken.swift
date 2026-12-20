@@ -2,10 +2,14 @@
 
 import Foundation
 
-nonisolated enum GeneratedTokenRenderKind: String, Hashable, Sendable {
-    case html
-    case ponchoDrifellaMetal
-    case cardNft2Metal
+nonisolated enum ArtworkSource: Hashable, Sendable {
+    case html(String)
+    case generative(collectionId: String, tokenId: String, tokenIndex: Int, sha256: String)
+
+    var isEmpty: Bool {
+        if case let .html(html) = self { return html.isEmpty }
+        return false
+    }
 }
 
 nonisolated enum NativeMetalCardRenderKind: String, Hashable, CaseIterable, Sendable {
@@ -28,19 +32,6 @@ nonisolated extension NativeMetalCardRenderKind {
             return nil
         }
         self = renderKind
-    }
-}
-
-nonisolated extension GeneratedTokenRenderKind {
-    var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
-        switch self {
-        case .ponchoDrifellaMetal:
-            return .ponchoDrifella
-        case .cardNft2Metal:
-            return .cardNft2
-        case .html:
-            return nil
-        }
     }
 }
 
@@ -74,20 +65,37 @@ nonisolated enum GeneratedTokenMedia: Hashable, Sendable {
 }
 
 nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
+    enum Content: Hashable, Sendable {
+        case web(ArtworkSource)
+        case downloadable(CollectionCatalogDownloadableMediaDescriptor)
+        case nativeCard(NativeMetalCardRenderKind)
+    }
+
     let fullCollectionId: String
     let collectionName: String
     let address: String
     let id: String
     let tokenIndex: Int?
-    let html: String
+    let content: Content
     let displayName: String
     let displayTokenId: String
     let url: URL?
-    let media: GeneratedTokenMedia?
-    let renderKind: GeneratedTokenRenderKind?
+
+    var downloadableMediaDescriptor: CollectionCatalogDownloadableMediaDescriptor? {
+        guard case let .downloadable(descriptor) = content else { return nil }
+        return descriptor
+    }
+
+    var media: GeneratedTokenMedia? { downloadableMediaDescriptor?.media }
 
     var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
-        renderKind?.nativeMetalCardRenderKind
+        guard case let .nativeCard(kind) = content else { return nil }
+        return kind
+    }
+
+    var isWebGenerative: Bool {
+        if case .web(.generative) = content { return true }
+        return false
     }
 
     init(
@@ -96,24 +104,20 @@ nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
         address: String,
         id: String,
         tokenIndex: Int? = nil,
-        html: String,
+        content: Content,
         displayName: String,
         displayTokenId: String,
-        url: URL?,
-        media: GeneratedTokenMedia? = nil,
-        renderKind: GeneratedTokenRenderKind? = nil
+        url: URL?
     ) {
         self.fullCollectionId = fullCollectionId
         self.collectionName = collectionName
         self.address = address
         self.id = id
         self.tokenIndex = tokenIndex
-        self.html = html
+        self.content = content
         self.displayName = displayName
         self.displayTokenId = displayTokenId
         self.url = url
-        self.media = media
-        self.renderKind = renderKind
     }
 
     static let empty = GeneratedToken(
@@ -121,7 +125,7 @@ nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
         collectionName: "",
         address: "",
         id: "",
-        html: "",
+        content: .web(.html("")),
         displayName: "",
         displayTokenId: "",
         url: nil

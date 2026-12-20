@@ -84,117 +84,6 @@ extension MobilePlayerFileShareItem {
 @MainActor
 enum MobileCollectionBrowseMediaResolver {
 
-    nonisolated static func collectionBrowseThumbnailDescriptor(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenIndex: Int
-    ) -> DownloadableMediaDescriptor? {
-        guard snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
-
-        return MobileCollectionCatalog.collectionBrowseThumbnailDescriptor(
-            specificCollectionId: snapshot.collectionId,
-            tokenIndex: tokenIndex
-        )
-    }
-
-    nonisolated static func collectionBrowseImageSources(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenIndex: Int
-    ) -> CollectionBrowseImageSources? {
-        guard snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
-
-        return MobileCollectionCatalog.collectionBrowseImageSources(
-            specificCollectionId: snapshot.collectionId,
-            tokenIndex: tokenIndex
-        )
-    }
-
-    nonisolated static func collectionBrowseImageDescriptor(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenIndex: Int,
-        quality: CollectionBrowseImageQuality
-    ) -> DownloadableMediaDescriptor? {
-        switch quality {
-        case .smallestThumbnail:
-            guard snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else {
-                return nil
-            }
-            return MobileCollectionCatalog.collectionBrowseSizedThumbnailDescriptor(
-                specificCollectionId: snapshot.collectionId,
-                tokenIndex: tokenIndex,
-                width: .width140
-            )
-        case .smallThumbnail:
-            guard snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else {
-                return nil
-            }
-            return MobileCollectionCatalog.collectionBrowseSizedThumbnailDescriptor(
-                specificCollectionId: snapshot.collectionId,
-                tokenIndex: tokenIndex,
-                width: .width260
-            ) ?? collectionBrowseThumbnailDescriptor(
-                snapshot: snapshot,
-                tokenIndex: tokenIndex
-            )
-        case .thumbnail:
-            return collectionBrowseThumbnailDescriptor(
-                snapshot: snapshot,
-                tokenIndex: tokenIndex
-            )
-        case .large:
-            return collectionBrowseImageSources(
-                snapshot: snapshot,
-                tokenIndex: tokenIndex
-            )?.largeDescriptor
-        }
-    }
-
-    static func collectionBrowsePrefetchDescriptor(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenIndex: Int,
-        quality: CollectionBrowseImageQuality
-    ) -> DownloadableMediaDescriptor? {
-        guard let sources = collectionBrowseImageSources(
-            snapshot: snapshot,
-            tokenIndex: tokenIndex
-        ) else {
-            return nil
-        }
-        guard let requestedDescriptor = sources.descriptor(for: quality) else {
-            return nil
-        }
-        let cache = DownloadableMediaCache.shared
-        if quality == .thumbnail,
-           sources.largeDescriptor != requestedDescriptor,
-           cache.cachedDecodedImage(for: sources.largeDescriptor) != nil {
-            return nil
-        }
-        if cache.cachedDecodedImage(for: requestedDescriptor) != nil {
-            return nil
-        }
-        guard quality.isDenseGridThumbnail else {
-            return requestedDescriptor
-        }
-        let satisfyingDescriptors: [DownloadableMediaDescriptor]
-        switch quality {
-        case .smallestThumbnail:
-            satisfyingDescriptors = [
-                sources.smallThumbnailDescriptor,
-                sources.thumbnailDescriptor,
-            ]
-        case .smallThumbnail:
-            satisfyingDescriptors = [sources.thumbnailDescriptor]
-        case .thumbnail, .large:
-            satisfyingDescriptors = []
-        }
-        if satisfyingDescriptors.contains(where: {
-            $0 != requestedDescriptor
-                && cache.cachedDecodedImage(for: $0) != nil
-        }) {
-            return nil
-        }
-        return requestedDescriptor
-    }
-
     static func collectionBrowseAspectRatioProfile(
         snapshot: PlayerCollectionBrowseSnapshot
     ) -> AspectRatioProfile? {
@@ -271,6 +160,7 @@ final class MobilePlaybackSession {
     fileprivate let mediaWindowOwnerID = UUID()
     private let disconnect: @MainActor (MobilePlaybackSession) -> Void
     private let preloadArtworkDependency: @MainActor (String) -> Void
+    private let clearActiveMediaWindow: @MainActor (UUID) -> Void
     private var preloadedArtworkCollectionIDs = Set<String>()
     private var lifecycleState = LifecycleState.active
     private var navigationRequestGeneration: UInt = 0
@@ -299,6 +189,7 @@ final class MobilePlaybackSession {
         viewingSessionTracker: any MobilePlaybackViewingSessionTracking,
         thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning,
         installDownloadableMediaWindow: @escaping @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void,
+        clearActiveMediaWindow: @escaping @MainActor (UUID) -> Void,
         preloadArtworkDependency: @escaping @MainActor (String) -> Void,
         disconnect: @escaping @MainActor (MobilePlaybackSession) -> Void
     ) {
@@ -306,6 +197,7 @@ final class MobilePlaybackSession {
         self.viewingSessionTracker = viewingSessionTracker
         self.thumbnailPlanner = thumbnailPlanner
         self.installDownloadableMediaWindow = installDownloadableMediaWindow
+        self.clearActiveMediaWindow = clearActiveMediaWindow
         self.preloadArtworkDependency = preloadArtworkDependency
         self.disconnect = disconnect
     }
@@ -398,7 +290,7 @@ final class MobilePlaybackSession {
         guard lifecycleState != .disconnected else { return }
         let completion =
             detachPendingCollectionBrowseThumbnailWindowPreparation()
-        DownloadableMediaCache.shared.clearActiveWindow(ownerId: mediaWindowOwnerID)
+        clearActiveMediaWindow(mediaWindowOwnerID)
         completion?(.superseded)
     }
 
@@ -496,9 +388,7 @@ final class MobilePlaybackSession {
             pagePosition: pagePosition,
             direction: direction
         ) else {
-            DownloadableMediaCache.shared.clearActiveWindow(
-                ownerId: mediaWindowOwnerID
-            )
+            clearActiveMediaWindow(mediaWindowOwnerID)
             completion?(.superseded)
             return nil
         }
@@ -537,9 +427,7 @@ final class MobilePlaybackSession {
             detachPendingCollectionBrowseThumbnailWindowPreparation()
         guard let snapshot = explicitSnapshot ?? collectionBrowseSnapshot() else {
             thumbnailPlanner.imageSourcesCache.clear()
-            DownloadableMediaCache.shared.clearActiveWindow(
-                ownerId: mediaWindowOwnerID
-            )
+            clearActiveMediaWindow(mediaWindowOwnerID)
             supersededCompletion?(.superseded)
             completion(.unavailable)
             return
@@ -557,6 +445,7 @@ final class MobilePlaybackSession {
             visibleTokenRange: visibleTokenRange,
             isFileOnly: isFileOnly,
             decodeVariant: decodeVariant,
+            cachedImages: DownloadableMediaCache.shared.decodedImageSnapshot(),
             displayedHigherQualityThumbnailTokenIndices:
                 displayedHigherQualityThumbnailTokenIndices,
             displayedLargeTokenIndices: displayedLargeTokenIndices,
@@ -588,25 +477,23 @@ final class MobilePlaybackSession {
             guard hasPreparedImageSources else {
                 if self.collectionBrowseSnapshot() == snapshot,
                    shouldApply() {
-                    DownloadableMediaCache.shared.clearActiveWindow(
-                        ownerId: self.mediaWindowOwnerID
-                    )
+                    self.clearActiveMediaWindow(self.mediaWindowOwnerID)
                 }
                 completion?(.unavailable)
                 return
             }
-            guard let preparedWindow,
-                  self.collectionBrowseSnapshot() == snapshot,
+            guard self.collectionBrowseSnapshot() == snapshot,
                   shouldApply(),
                   Self.collectionBrowseThumbnailWindowPreparationOrder
                     .commitIfNewer(claim) else {
                 completion?(.planned)
                 return
             }
-            self.installDownloadableMediaWindow(
-                preparedWindow,
-                self.mediaWindowOwnerID
-            )
+            if let preparedWindow {
+                self.installDownloadableMediaWindow(preparedWindow, self.mediaWindowOwnerID)
+            } else {
+                self.clearActiveMediaWindow(self.mediaWindowOwnerID)
+            }
             completion?(.committed)
         }
         supersededCompletion?(.superseded)
@@ -838,6 +725,7 @@ final class MobilePlaybackSessionRegistry {
             ),
             thumbnailPlanner: dependencies.makeThumbnailPlanner(),
             installDownloadableMediaWindow: dependencies.installDownloadableMediaWindow,
+            clearActiveMediaWindow: dependencies.clearActiveMediaWindow,
             preloadArtworkDependency: dependencies.preloadArtworkDependency
         ) { [weak self] session in
             self?.disconnect(session)

@@ -257,9 +257,24 @@ nonisolated struct PlayerDownloadableMediaWindow: Hashable, Sendable {
     let descriptors: [CollectionCatalogDownloadableMediaDescriptor]
     let retainedOnly: [CollectionCatalogDownloadableMediaDescriptor]
     let decodedDescriptors: [CollectionCatalogDownloadableMediaDescriptor]
-    let preferredDownloadDescriptors: [CollectionCatalogDownloadableMediaDescriptor]
     let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     let decodeVariant: DownloadableMediaImageDecodeVariant
+
+    init?(
+        browsing requests: [CollectionCatalogDownloadableMediaDescriptor],
+        decodeCount: Int,
+        retaining cached: [CollectionCatalogDownloadableMediaDescriptor],
+        decodeVariant: DownloadableMediaImageDecodeVariant
+    ) {
+        guard let first = requests.first ?? cached.first else { return nil }
+        playback = nil
+        currentDescriptor = first
+        descriptors = requests
+        retainedOnly = cached
+        decodedDescriptors = Array(requests.prefix(decodeCount))
+        adjacentDescriptor = nil
+        self.decodeVariant = decodeVariant.normalized
+    }
 
     init(
         playback: PlayerMediaWindowBuilder.Playback? = nil,
@@ -268,19 +283,15 @@ nonisolated struct PlayerDownloadableMediaWindow: Hashable, Sendable {
         decodedDescriptors: [CollectionCatalogDownloadableMediaDescriptor],
         adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?,
         retainedOnly: [CollectionCatalogDownloadableMediaDescriptor] = [],
-        preferredDownloadDescriptors: [CollectionCatalogDownloadableMediaDescriptor] = [],
-        decodedDescriptorCapacity: Int = PlayerDownloadableMediaWindowLayout.decodedWindowCapacity,
         includesCurrentInDecodedDescriptors: Bool = true,
         decodeVariant: DownloadableMediaImageDecodeVariant = .full
     ) {
-        let decodedDescriptorCapacity = max(decodedDescriptorCapacity, 1)
-        let descriptors = Self.uniqueDescriptors(
+        self.descriptors = Self.uniqueDescriptors(
             currentDescriptor: currentDescriptor,
             descriptors: descriptors
         )
         self.playback = playback
         self.currentDescriptor = currentDescriptor
-        self.descriptors = descriptors
         self.retainedOnly = retainedOnly
         self.decodedDescriptors = Array(
             Self.uniqueDescriptors(
@@ -290,13 +301,8 @@ nonisolated struct PlayerDownloadableMediaWindow: Hashable, Sendable {
                 descriptors: decodedDescriptors
             )
             .filter(\.isStaticImage)
-            .prefix(decodedDescriptorCapacity)
+            .prefix(PlayerDownloadableMediaWindowLayout.decodedWindowCapacity)
         )
-        if preferredDownloadDescriptors.isEmpty {
-            self.preferredDownloadDescriptors = []
-        } else {
-            self.preferredDownloadDescriptors = preferredDownloadDescriptors.filter(Set(descriptors).contains)
-        }
         self.adjacentDescriptor = adjacentDescriptor
         self.decodeVariant = decodeVariant.normalized
     }
@@ -1135,7 +1141,6 @@ nonisolated private enum DownloadableCollectionService {
         tokenIndex: Int
     ) -> (
         collection: DownloadableCollectionIndexItem,
-        tokenData: CollectionTokenIndex,
         token: CollectionTokens.Item
     )? {
         guard let collection = index.collectionById[collectionId],
@@ -1143,7 +1148,7 @@ nonisolated private enum DownloadableCollectionService {
               let token = tokenData.token(at: tokenIndex) else {
             return nil
         }
-        return (collection, tokenData, token)
+        return (collection, token)
     }
 
 #if os(macOS)
@@ -1169,10 +1174,9 @@ nonisolated private enum DownloadableCollectionService {
             return nil
         }
         let collection = source.collection
-        let tokenData = source.tokenData
         let token = source.token
 
-        guard let media = token.resolvedMedia(collection: collection) else {
+        guard let descriptor = mediaDescriptor(collection: collection, token: token, tokenIndex: tokenIndex) else {
             return nil
         }
 
@@ -1183,31 +1187,16 @@ nonisolated private enum DownloadableCollectionService {
         )
         let webURL = Self.webURL(collection: collection, tokenId: token.id)
 
-        let html: String
-        switch media {
-        case .staticImage, .animatedImage:
-            let nextMedia = tokenData.token(at: tokenIndex + 1)?.resolvedMedia(collection: collection)
-            html = DownloadableTokenHTML.createImageHTML(
-                imageURL: media.url.absoluteString,
-                nextImageURL: nextMedia?.url.absoluteString
-            )
-        case .video:
-            html = DownloadableTokenHTML.createVideoHTML(videoURL: media.url.absoluteString)
-        case .html:
-            html = DownloadableTokenHTML.createHTMLDocumentPlaceholder()
-        }
-
         return GeneratedToken(
             fullCollectionId: collection.id,
             collectionName: collection.name,
             address: collection.address,
             id: token.id,
             tokenIndex: tokenIndex,
-            html: html,
+            content: .downloadable(descriptor),
             displayName: token.name ?? "\(collection.name) \(displayTokenId)",
             displayTokenId: displayTokenId,
-            url: webURL,
-            media: media
+            url: webURL
         )
     }
 
@@ -1218,15 +1207,20 @@ nonisolated private enum DownloadableCollectionService {
         ) else {
             return nil
         }
-        let collection = source.collection
-        let token = source.token
+        return mediaDescriptor(collection: source.collection, token: source.token, tokenIndex: tokenIndex)
+    }
 
+    private static func mediaDescriptor(
+        collection: DownloadableCollectionIndexItem,
+        token: CollectionTokens.Item,
+        tokenIndex: Int
+    ) -> CollectionCatalogDownloadableMediaDescriptor? {
         guard let media = token.resolvedMedia(collection: collection) else {
             return nil
         }
 
         return CollectionCatalogDownloadableMediaDescriptor(
-            collectionId: collectionId,
+            collectionId: collection.id,
             tokenId: token.id,
             tokenIndex: tokenIndex,
             media: media,
@@ -1351,6 +1345,24 @@ nonisolated extension CollectionTokens.Item {
             return .html(url: resolved.url, fileExtension: fileExtension)
         case .staticImage:
             return .staticImage(url: resolved.url, fileExtension: fileExtension)
+        }
+    }
+}
+
+nonisolated extension CollectionCatalogDownloadableMediaDescriptor {
+    var fallbackHTML: String {
+        switch media {
+        case .staticImage, .animatedImage:
+            let next = CollectionCatalog.downloadableMediaDescriptor(
+                specificCollectionId: collectionId, tokenIndex: tokenIndex + 1
+            )
+            return DownloadableTokenHTML.createImageHTML(
+                imageURL: url.absoluteString, nextImageURL: next?.url.absoluteString
+            )
+        case .video:
+            return DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString)
+        case .html:
+            return DownloadableTokenHTML.createHTMLDocumentPlaceholder()
         }
     }
 }

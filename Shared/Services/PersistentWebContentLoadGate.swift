@@ -1,9 +1,9 @@
 import Foundation
 
 @MainActor
-final class PersistentWebContentLoadGate<Content: Sendable> {
-    typealias PreparationCheck = @Sendable (String) -> Bool
-    typealias Resolver = @Sendable (String, PersistentArtworkDependencyCache, Bool) async throws -> Content
+final class PersistentWebContentLoadGate<Source: Equatable & Sendable, Content: Sendable> {
+    typealias PreparationCheck = @Sendable (Source) -> Bool
+    typealias Resolver = @Sendable (Source, PersistentArtworkDependencyCache, Bool) async throws -> Content
 
     var cache: PersistentArtworkDependencyCache = .shared
 
@@ -11,7 +11,7 @@ final class PersistentWebContentLoadGate<Content: Sendable> {
     private let resolveContent: Resolver
 
     private struct Request: Equatable {
-        let html: String
+        let source: Source
         let context: String
         let allowsDownloads: Bool
     }
@@ -37,7 +37,7 @@ final class PersistentWebContentLoadGate<Content: Sendable> {
         self.resolveContent = resolve
     }
 
-    convenience init() where Content == String {
+    convenience init() where Source == String, Content == String {
         self.init(
             requiresPreparation: { !PersistentJavaScriptLibrary.requiredDependencies(in: $0).isEmpty },
             resolve: { try await PersistentJavaScriptLibrary.resolve($0, cache: $1, allowsDownloads: $2) }
@@ -50,7 +50,7 @@ final class PersistentWebContentLoadGate<Content: Sendable> {
 
     @discardableResult
     func load(
-        _ html: String,
+        _ source: Source,
         context: String,
         allowsDownloads: Bool = true,
         forcePreparation: Bool = false,
@@ -58,11 +58,11 @@ final class PersistentWebContentLoadGate<Content: Sendable> {
         onReady: @escaping @MainActor (Content) -> Void,
         onFailure: @escaping @MainActor (Error) -> Void
     ) -> Bool {
-        guard forcePreparation || requiresPreparation(html) else {
+        guard forcePreparation || requiresPreparation(source) else {
             cancel()
             return false
         }
-        let request = Request(html: html, context: context, allowsDownloads: allowsDownloads)
+        let request = Request(source: source, context: context, allowsDownloads: allowsDownloads)
         if pending == request {
             callbacks = Callbacks(ready: onReady, failure: onFailure)
             return true
@@ -81,7 +81,7 @@ final class PersistentWebContentLoadGate<Content: Sendable> {
         guard self.generation == generation, pending == request else { return true }
         task = Task { [weak self] in
             do {
-                let resolved = try await resolveContent(html, cache, allowsDownloads)
+                let resolved = try await resolveContent(source, cache, allowsDownloads)
                 guard let self, !Task.isCancelled, self.generation == generation, self.pending == request else { return }
                 let callback = self.callbacks?.ready
                 self.prepared = Prepared(request: request, content: resolved)

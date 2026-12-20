@@ -140,23 +140,25 @@ class ExternalDisplayViewController: UIViewController {
         htmlDocumentTask = nil
         imageCoordinator = nil
         renderedTokenKey = tokenKey
-        if let nativeRenderKind = currentToken.nativeMetalCardRenderKind {
-            renderNativeMetalCard(currentToken, renderKind: nativeRenderKind)
-        } else if case .staticImage = currentToken.media {
-            renderImage(currentToken)
-        } else if case .html = currentToken.media {
-            renderHTMLDocument(currentToken, tokenKey: tokenKey)
-        } else {
-            renderWebContent(currentToken.html)
+        switch currentToken.content {
+        case let .nativeCard(kind):
+            renderNativeMetalCard(currentToken, renderKind: kind)
+        case let .downloadable(descriptor):
+            switch descriptor.media {
+            case .staticImage:
+                renderImage(descriptor)
+            case .html:
+                renderHTMLDocument(descriptor, tokenKey: tokenKey)
+            case .animatedImage, .video:
+                renderWebContent(.html(descriptor.fallbackHTML))
+            }
+        case let .web(source):
+            renderWebContent(source)
         }
     }
 
-    private func renderHTMLDocument(_ token: GeneratedToken, tokenKey: String) {
-        renderWebContent(token.html)
-        guard let descriptor = CollectionCatalog.downloadableMediaDescriptor(
-            for: CollectionCatalog.tokenContext(for: token)
-        ) else { return }
-
+    private func renderHTMLDocument(_ descriptor: DownloadableMediaDescriptor, tokenKey: String) {
+        renderWebContent(.html(descriptor.fallbackHTML))
         let mediaCache = mediaCache
         htmlDocumentTask = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
@@ -175,17 +177,11 @@ class ExternalDisplayViewController: UIViewController {
                   ),
                   !Task.isCancelled,
                   let self, self.renderedTokenKey == tokenKey else { return }
-            self.renderWebContent(document.html)
+            self.renderWebContent(.html(document.html))
         }
     }
 
-    private func renderImage(_ token: GeneratedToken) {
-        guard let descriptor = CollectionCatalog.downloadableMediaDescriptor(
-            for: CollectionCatalog.tokenContext(for: token)
-        ) else {
-            renderWebContent(token.html)
-            return
-        }
+    private func renderImage(_ descriptor: DownloadableMediaDescriptor) {
         placeholderStack.isHidden = false
         let coordinator = PlayerPageMediaCoordinator(
             renderer: mediaRenderer,
@@ -194,20 +190,20 @@ class ExternalDisplayViewController: UIViewController {
             hasActiveZoomTransform: { false }
         )
         imageCoordinator = coordinator
-        coordinator.render(.image(descriptor, fallbackHTML: token.html))
+        coordinator.render(.image(descriptor))
     }
 
-    private func renderWebContent(_ html: String) {
+    private func renderWebContent(_ source: ArtworkSource) {
         ensurePlaceholder()
         mediaRenderer.configureArtBlocksRendering(
             collectionId: currentToken.fullCollectionId,
             tokenId: currentToken.id
         )
         mediaRenderer.renderWebContent(
-            html,
+            source,
             hidesEmptyWebContent: true,
             onBegin: { [weak self] in
-                self?.placeholderStack.isHidden = !html.isEmpty
+                self?.placeholderStack.isHidden = !source.isEmpty
             }
         )
     }

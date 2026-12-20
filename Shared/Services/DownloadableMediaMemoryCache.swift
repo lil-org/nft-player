@@ -99,7 +99,7 @@ final class DownloadableMediaMemoryCache {
         let recordsDiskAccess: Bool
     }
 
-    private struct CachedMedia {
+    nonisolated fileprivate struct CachedMedia: Sendable {
         let collectionId: String
         var variants = [DownloadableMediaImageDecodeVariant]()
 
@@ -109,6 +109,20 @@ final class DownloadableMediaMemoryCache {
             } ?? variants.endIndex
             guard index == variants.endIndex || variants[index] != variant else { return }
             variants.insert(variant, at: index)
+        }
+    }
+
+    nonisolated struct Snapshot: Sendable {
+        fileprivate let layout: DownloadableMediaCacheLayout
+        fileprivate let mediaByKey: [String: CachedMedia]
+
+        func contains(
+            _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
+            satisfying variant: DownloadableMediaImageDecodeVariant
+        ) -> Bool {
+            mediaByKey[layout.cacheKey(for: descriptor)]?.variants.contains {
+                $0.satisfies(variant)
+            } == true
         }
     }
 
@@ -142,6 +156,11 @@ final class DownloadableMediaMemoryCache {
             .decodedWindowCapacity
     ) {
         configureLimits(decodedDescriptorCount: decodedDescriptorCount)
+    }
+
+    func snapshot(layout: DownloadableMediaCacheLayout) -> Snapshot? {
+        reconcileEvictions()
+        return mediaByKey.isEmpty ? nil : Snapshot(layout: layout, mediaByKey: mediaByKey)
     }
 
     func lookup(

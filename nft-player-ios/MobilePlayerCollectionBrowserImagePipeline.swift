@@ -623,27 +623,28 @@ final class MobilePlayerCollectionBrowserImagePipeline {
            ) {
             return
         }
-        let tokenIndex = collectionID.flatMap {
-            cache.fileAvailabilityTokenIndex(notification, inCollection: $0)
-        }
-        let cells: [MobilePlayerCollectionBrowserCell]
-        if let tokenIndex {
-            let indexPath = IndexPath(item: tokenIndex, section: 0)
-            cells = contentAccess.cell(indexPath).map { [$0] } ?? []
-        } else {
-            cells = contentAccess.visibleCells()
-        }
-        cells.forEach {
-            $0.updateLocalFileAvailability(
+        func update(_ cell: MobilePlayerCollectionBrowserCell) {
+            cell.updateLocalFileAvailability(
                 notification: notification,
                 isAvailable: change == .becameAvailable
             )
         }
-        if defersDenseGridImageLoading || change == .becameUnavailable {
-            return
+        let refreshImages = !defersDenseGridImageLoading && change == .becameAvailable
+        func refresh(_ tokenIndex: Int?) {
+            guard refreshImages else { return }
+            contentAccess.viewportRenderCells(tokenIndex).forEach {
+                $0.refreshAvailableImageIfNeeded(notification: notification)
+            }
         }
-        contentAccess.viewportRenderCells(tokenIndex).forEach {
-            $0.refreshAvailableImageIfNeeded(notification: notification)
+        if let collectionID,
+           let indices = cache.fileAvailabilityTokenIndices(notification, inCollection: collectionID) {
+            for index in indices {
+                if let cell = contentAccess.cell(IndexPath(item: index, section: 0)) { update(cell) }
+                refresh(index)
+            }
+        } else {
+            contentAccess.visibleCells().forEach(update)
+            refresh(nil)
         }
     }
 

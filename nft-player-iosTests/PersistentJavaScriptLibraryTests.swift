@@ -135,8 +135,8 @@ extension PersistentJavaScriptLibraryTests {
         try FileManager.default.removeItem(at: root)
         for index in 0..<2 {
             let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: index))
-            let html = try await ArtworkContentResolver.resolve(token.html, cache: cache, allowsDownloads: false)
-            XCTAssertFalse(ArtworkContentResolver.requiresPreparation(html))
+            let html = try await ArtworkContentResolver.resolve(token.webSource(), cache: cache, allowsDownloads: false)
+            XCTAssertFalse(ArtworkContentResolver.requiresPreparation(.html(html)))
             XCTAssertTrue(html.contains(token.id))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
@@ -173,13 +173,13 @@ extension PersistentJavaScriptLibraryTests {
         let cache = PersistentArtworkDependencyCache(rootURL: root, transport: { try await probe.download($0) })
         let fixture = try DependencyRendererFixture(cache: cache, collectionId: script.id)
         defer { fixture.close() }
-        fixture.renderer.renderWebContent("<html><body><script>window.previousArtwork = true</script></body></html>")
+        fixture.renderer.renderWebContent(.html("<html><body><script>window.previousArtwork = true</script></body></html>"))
         fixture.window.layoutIfNeeded()
         try await waitUntil { (try await fixture.webView.evaluateJavaScript("window.previousArtwork")) as? Bool == true }
 
         let simple = script.replacing(value: "window.libraryFixture = typeof p5;")
         let html = RawHtmlGenerator.createHtml(script: simple, token: token(for: script))
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         try await waitUntil { await probe.urls.count == 1 }
         XCTAssertTrue(fixture.webView.hasPersistentDependencyContent)
         fixture.webView.webViewWebContentProcessDidTerminate(fixture.webView)
@@ -215,7 +215,7 @@ extension PersistentJavaScriptLibraryTests {
         defer { fixture.close() }
         let simple = script.replacing(value: "window.libraryFixture = typeof p5;")
         let html = RawHtmlGenerator.createHtml(script: simple, token: token(for: script))
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         fixture.window.layoutIfNeeded()
         try await waitUntil { (try await fixture.webView.evaluateJavaScript("window.libraryFixture")) as? String == "function" }
         XCTAssertTrue(fixture.webView.hasPersistentDependencyContent)
@@ -226,7 +226,7 @@ extension PersistentJavaScriptLibraryTests {
         fixture.webView.webViewWebContentProcessDidTerminate(fixture.webView)
         XCTAssertFalse(fixture.showsRetry)
 
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         try await waitUntil { fixture.probe.documentCount == 2 }
         XCTAssertTrue(fixture.webView.hasPersistentDependencyContent)
         fixture.webView.webViewWebContentProcessDidTerminate(fixture.webView)
@@ -246,7 +246,7 @@ extension PersistentJavaScriptLibraryTests {
         let html = RawHtmlGenerator.createHtml(script: script, token: token(for: script))
 
         fixture.renderer.renderNativeMetalCard(tokenId: "0", renderKind: .cardNft2)
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         try await waitUntil { fixture.showsRetry }
         fixture.renderer.renderNativeMetalCard(tokenId: "1", renderKind: .cardNft2)
         XCTAssertFalse(fixture.showsRetry)
@@ -256,12 +256,12 @@ extension PersistentJavaScriptLibraryTests {
             context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
         }
         fixture.renderer.displayLoadedImage(image, key: "existing-image")
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         try await waitUntil { fixture.showsRetry }
         fixture.renderer.displayLoadedImage(nil, key: "loading-image")
         XCTAssertFalse(fixture.showsRetry)
 
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         try await waitUntil { fixture.showsRetry }
         fixture.renderer.displayLoadedImage(image, key: "cached-image")
         XCTAssertFalse(fixture.showsRetry)
@@ -276,7 +276,7 @@ extension PersistentJavaScriptLibraryTests {
         XCTAssertTrue(fixture.webView.configuration.suppressesIncrementalRendering)
         let simple = script.replacing(value: "window.libraryFixture = typeof p5;")
         let html = RawHtmlGenerator.createHtml(script: simple, token: token(for: script))
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         fixture.window.layoutIfNeeded()
         try await waitUntil { fixture.showsRetry }
         XCTAssertEqual(fixture.probe.documentCount, 0)
@@ -286,7 +286,7 @@ extension PersistentJavaScriptLibraryTests {
         XCTAssertEqual(fixture.probe.documentCount, 1)
         let urls = await probe.urls
         XCTAssertEqual(urls.count, 2)
-        fixture.renderer.renderWebContent(html)
+        fixture.renderer.renderWebContent(.html(html))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.probe.documentCount, 1)
     }

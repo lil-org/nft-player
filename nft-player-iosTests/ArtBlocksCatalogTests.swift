@@ -265,6 +265,24 @@ extension ArtBlocksCatalogTests {
         XCTAssertEqual(restored.items.map(\.urlSuffix), bundled.items.map(\.urlSuffix))
     }
 
+    func testDownloadableTokenCarriesItsDescriptorAndBuildsImageFallbackWithNeighbor() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "tigerbob"))
+        let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
+        XCTAssertGreaterThan(count, 1)
+        for index in [0, count - 1] {
+            let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: index))
+            let primary = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
+                specificCollectionId: item.id, tokenIndex: index
+            ))
+            XCTAssertEqual(token.content, .downloadable(primary))
+            let next = CollectionCatalog.downloadableMediaDescriptor(specificCollectionId: item.id, tokenIndex: index + 1)
+            XCTAssertEqual(next == nil, index == count - 1)
+            XCTAssertEqual(primary.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+                imageURL: primary.url.absoluteString, nextImageURL: next?.url.absoluteString
+            ))
+        }
+    }
+
     func testDownloadableMediaWrappersProtectAssetsBeforeScripts() throws {
         let documents = [
             DownloadableTokenHTML.createImageHTML(imageURL: "https://cdn.lil.org/image.png"),
@@ -811,7 +829,7 @@ extension ArtBlocksCatalogTests {
             XCTAssertTrue(TokenGenerator.canGenerate(id: item.id))
             let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: 0))
             XCTAssertEqual(token.fullCollectionId, item.id)
-            XCTAssertEqual(token.renderKind, script.kind.generatedTokenRenderKind)
+            XCTAssertEqual(token.nativeMetalCardRenderKind, script.kind.nativeMetalCardRenderKind)
         }
     }
 
@@ -909,7 +927,7 @@ extension ArtBlocksCatalogTests {
             XCTAssertTrue(descriptor.isCollectionBrowserThumbnail)
             let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 0))
             XCTAssertNil(token.media)
-            XCTAssertFalse(token.html.isEmpty)
+            XCTAssertTrue(token.isWebGenerative)
         }
         XCTAssertEqual(PlayerDisplayMode.initialMode(hasWidgetTokenInsertion: false, collectionBrowserAvailable: true), .collectionBrowser)
         XCTAssertEqual(PlayerDisplayMode.initialMode(hasWidgetTokenInsertion: true, collectionBrowserAvailable: true), .onePerPage)
@@ -968,7 +986,7 @@ extension ArtBlocksCatalogTests {
             let generated = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: index))
             XCTAssertEqual(generated.id, tokens[index].id)
             XCTAssertNil(generated.media)
-            XCTAssertFalse(generated.html.isEmpty)
+            XCTAssertTrue(generated.isWebGenerative)
         }
         XCTAssertEqual(TokenGenerator.aspectRatioProfile(specificCollectionId: item.id), .variable(tokens.compactMap(\.aspectRatio)))
     }
@@ -1006,7 +1024,7 @@ extension ArtBlocksCatalogTests {
                 let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: index))
                 XCTAssertEqual(token.fullCollectionId, item.id)
                 XCTAssertNil(token.media)
-                XCTAssertFalse(token.html.isEmpty)
+                XCTAssertTrue(token.isWebGenerative)
                 XCTAssertEqual(TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: token.id), index)
             }
             XCTAssertNil(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: count))

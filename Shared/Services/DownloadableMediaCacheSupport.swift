@@ -704,13 +704,25 @@ extension DownloadableMediaVariantImageDecoding {
 
 @MainActor
 final class DownloadableMediaAvailabilityPublisher {
+    struct FileBatch: Sendable {
+        private(set) var keys = Set<String>()
+        private(set) var tokenIndicesByCollection = [String: Set<Int>]()
+
+        mutating func insert(_ location: DownloadableMediaDiskLocation) {
+            keys.insert(location.key)
+            let descriptor = location.descriptor
+            tokenIndicesByCollection[descriptor.collectionId, default: []].insert(descriptor.tokenIndex)
+        }
+    }
+
     enum Scope: Sendable {
         case file(URL)
+        case files(FileBatch)
         case collection(URL)
         case all
     }
 
-    private static let scopeUserInfoKey =
+    private nonisolated static let scopeUserInfoKey =
         "DownloadableMediaCacheFileAvailabilityScope"
 
     private let layout: DownloadableMediaCacheLayout
@@ -726,7 +738,7 @@ final class DownloadableMediaAvailabilityPublisher {
 
     func post(
         _ change: DownloadableMediaCacheFileAvailabilityChange,
-        scope: Scope = .all
+        scope: Scope
     ) {
         Task { @MainActor [notificationCenter] in
             notificationCenter.post(
@@ -752,7 +764,7 @@ final class DownloadableMediaAvailabilityPublisher {
         }
     }
 
-    func change(
+    nonisolated func change(
         _ notification: Notification,
         affects descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> Bool {
@@ -764,6 +776,8 @@ final class DownloadableMediaAvailabilityPublisher {
         case let .file(fileURL):
             return fileURL.standardizedFileURL
                 == layout.location(for: descriptor).mediaURL.standardizedFileURL
+        case let .files(batch):
+            return batch.keys.contains(layout.cacheKey(for: descriptor))
         case let .collection(directoryURL):
             return directoryURL.standardizedFileURL
                 == layout.collectionDirectory(
@@ -774,20 +788,23 @@ final class DownloadableMediaAvailabilityPublisher {
         }
     }
 
-    func tokenIndex(
+    func tokenIndices(
         _ notification: Notification,
         inCollection collectionId: String
-    ) -> Int? {
+    ) -> Set<Int>? {
         guard let scope = notification.userInfo?[Self.scopeUserInfoKey]
-            as? Scope,
-              case let .file(fileURL) = scope,
-              fileURL.deletingLastPathComponent().standardizedFileURL
-                == layout.collectionDirectory(
-                    collectionId: collectionId
-                ).standardizedFileURL else {
+            as? Scope else { return nil }
+        switch scope {
+        case let .file(fileURL):
+            guard fileURL.deletingLastPathComponent().standardizedFileURL
+                == layout.collectionDirectory(collectionId: collectionId).standardizedFileURL,
+                  let index = layout.tokenIndex(forMediaURL: fileURL) else { return nil }
+            return [index]
+        case let .files(batch):
+            return batch.tokenIndicesByCollection[collectionId]
+        case .collection, .all:
             return nil
         }
-        return layout.tokenIndex(forMediaURL: fileURL)
     }
 
     func change(
@@ -798,15 +815,15 @@ final class DownloadableMediaAvailabilityPublisher {
             as? Scope else {
             return true
         }
-        let directoryURL = layout.collectionDirectory(
-            collectionId: collectionId
-        ).standardizedFileURL
         switch scope {
         case let .file(fileURL):
             return fileURL.deletingLastPathComponent().standardizedFileURL
-                == directoryURL
+                == layout.collectionDirectory(collectionId: collectionId).standardizedFileURL
+        case let .files(batch):
+            return batch.tokenIndicesByCollection[collectionId] != nil
         case let .collection(changedDirectoryURL):
-            return changedDirectoryURL.standardizedFileURL == directoryURL
+            return changedDirectoryURL.standardizedFileURL
+                == layout.collectionDirectory(collectionId: collectionId).standardizedFileURL
         case .all:
             return true
         }

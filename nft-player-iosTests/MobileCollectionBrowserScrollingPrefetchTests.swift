@@ -41,7 +41,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             CollectionCatalog.collectionBrowseThumbnailDescriptor(
                 specificCollectionId: collectionId,
                 tokenIndex: $0
-            )
+            ).map(PlayerCollectionBrowseMediaWindowLayout.Candidate.request)
         })
         for descriptor in window.descriptors {
             XCTAssertEqual(planner.imageSourcesCache.cachedImageSources(
@@ -406,9 +406,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
         })
         XCTAssertEqual(
             window.descriptors.map(\.tokenIndex),
-            [100, 99, 101]
+            [100, 99, 101] + Array(102...107)
                 + Array(stride(from: 98, through: 48, by: -1))
-                + Array(102...107)
         )
         XCTAssertEqual(
             window.decodedDescriptors.map(\.tokenIndex),
@@ -1299,13 +1298,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let metadata = try collectionMetadata(
             requiresWebGenerativeToken: true
         )
-        let snapshot = PlayerCollectionBrowseSnapshot(
-            collectionId: metadata.id,
-            itemCount: CollectionCatalog.tokenCount(
-                specificCollectionId: metadata.id
-            ),
-            initialTokenIndex: 0
-        )
         let sources = try XCTUnwrap(
             CollectionCatalog.collectionBrowseImageSources(
                 specificCollectionId: metadata.id,
@@ -1332,19 +1324,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
             smallestThumbnailURL
         )
         XCTAssertEqual(
-            MobileCollectionBrowseMediaResolver.collectionBrowseImageDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 0,
-                quality: .smallThumbnail
-            ),
+            sources.descriptor(for: MobileCollectionBrowserGridMode.fiveColumns.requiredImageQuality),
             sources.smallThumbnailDescriptor
         )
         XCTAssertEqual(
-            MobileCollectionBrowseMediaResolver.collectionBrowseImageDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 0,
-                quality: .smallestThumbnail
-            ),
+            sources.descriptor(for: MobileCollectionBrowserGridMode.nineColumns.requiredImageQuality),
             smallestThumbnailDescriptor
         )
     }
@@ -1467,11 +1451,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 URL(string: "https://cdn.lil.org/player/planet_peppa/thumbs/140/\(row.index).webp")
             )
             XCTAssertEqual(
-                MobileCollectionBrowseMediaResolver.collectionBrowseImageDescriptor(
-                    snapshot: snapshot,
-                    tokenIndex: row.index,
-                    quality: .large
-                ),
+                sources.descriptor(for: MobileCollectionBrowserGridMode.large.requiredImageQuality),
                 primaryDescriptor
             )
         }
@@ -1594,117 +1574,180 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
 #if DEBUG
-    func testPlanetPeppaLargePrefetchReusesPrimaryImageCache() throws {
-        let collectionId = try collectionId(internalSlug: "planet_peppa")
-        let snapshot = PlayerCollectionBrowseSnapshot(
-            collectionId: collectionId,
-            itemCount: CollectionCatalog.tokenCount(
-                specificCollectionId: collectionId
-            ),
-            initialTokenIndex: 0
-        )
-        let primaryDescriptor = try XCTUnwrap(
-            CollectionCatalog.downloadableMediaDescriptor(
-                specificCollectionId: collectionId,
-                tokenIndex: 1501
+    func testCachedCenterKeepsVisibleThumbnailsAheadOfOffscreenPrefetch() async throws {
+        let id = try collectionId(internalSlug: "planet_peppa")
+        let cache = DownloadableMediaMemoryCache()
+        let image = gridImage(width: 260)
+        let cached = try (5...19).map { index in
+            try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(
+                specificCollectionId: id, tokenIndex: index
+            )).smallThumbnailDescriptor
+        }
+        for descriptor in cached {
+            cache.installInjectedImage(
+                image, forKey: DownloadableMediaCacheLayout.live.cacheKey(for: descriptor),
+                collectionId: id, variant: .full
             )
-        )
-        let cache = DownloadableMediaCache.shared
-        cache.removeDecodedImageForTesting(for: primaryDescriptor)
-        defer { cache.removeDecodedImageForTesting(for: primaryDescriptor) }
-
-        XCTAssertEqual(
-            MobileCollectionBrowseMediaResolver.collectionBrowsePrefetchDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 1501,
-                quality: .large
-            ),
-            primaryDescriptor
-        )
-
-        let image = UIGraphicsImageRenderer(
-            size: CGSize(width: 2, height: 2)
-        ).image { _ in }
-        cache.installDecodedImageForTesting(image, for: primaryDescriptor)
-
-        XCTAssertNil(
-            MobileCollectionBrowseMediaResolver.collectionBrowsePrefetchDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 1501,
-                quality: .large
-            )
-        )
+        }
+        let planner = CollectionBrowseThumbnailWindowPlanner()
+        let planned = await planner.makeWindow(for: .init(
+            snapshot: .init(collectionId: id, itemCount: 60, initialTokenIndex: 11),
+            tokenIndex: 11, direction: .backward, prefetchStride: 25, columnCount: 5,
+            quality: .smallThumbnail, requiredTokenRange: 0...59, visibleTokenRange: 5...59,
+            decodeVariant: .downsampled(maxPixelWidth: 256), cachedImages: cache.snapshot(layout: .live)
+        ))
+        let window = try XCTUnwrap(planned)
+        XCTAssertEqual(window.currentDescriptor.tokenIndex, 20)
+        XCTAssertEqual(window.decodedDescriptors.map(\.tokenIndex), Array(20...59))
+        XCTAssertTrue(window.descriptors.contains { $0.tokenIndex == 4 })
+        XCTAssertEqual(Set(window.retainedOnly), Set(cached))
     }
 
-    func testNineColumnPrefetchReusesCachedHigherQualityThumbnails() throws {
-        let metadata = try collectionMetadata(
-            requiresWebGenerativeToken: true
-        )
-        let snapshot = PlayerCollectionBrowseSnapshot(
-            collectionId: metadata.id,
-            itemCount: CollectionCatalog.tokenCount(
-                specificCollectionId: metadata.id
-            ),
-            initialTokenIndex: 0
-        )
-        let sources = try XCTUnwrap(
-            CollectionCatalog.collectionBrowseImageSources(
-                specificCollectionId: metadata.id,
-                tokenIndex: 0
+    func testPlanetPeppaLargePrefetchReusesPrimaryImageCache() async throws {
+        let collectionId = try collectionId(internalSlug: "planet_peppa")
+        let index = 1501
+        let primary = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
+            specificCollectionId: collectionId, tokenIndex: index
+        ))
+        let sources = CollectionBrowseImageSourcesCache { snapshot, requested in
+            guard requested == index else { return nil }
+            return CollectionCatalog.collectionBrowseImageSources(
+                specificCollectionId: snapshot.collectionId, tokenIndex: requested
             )
-        )
+        }
+        var installed = [PlayerDownloadableMediaWindow]()
+        var cleared = 0
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { PlayerViewingSessionTracker(continueViewingCollectionId: $0) },
+            clearActiveMediaWindow: { _ in cleared += 1 },
+            cancelAllMediaDownloads: {},
+            makeThumbnailPlanner: { CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: sources) },
+            installDownloadableMediaWindow: { window, _ in installed.append(window) }
+        ))
+        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: collectionId))
         let cache = DownloadableMediaCache.shared
-        let smallestThumbnailDescriptor = try XCTUnwrap(
-            sources.smallestThumbnailDescriptor
-        )
-        let descriptors = [
-            smallestThumbnailDescriptor,
-            sources.smallThumbnailDescriptor,
-            sources.thumbnailDescriptor,
-        ]
-        descriptors.forEach { cache.removeDecodedImageForTesting(for: $0) }
+        cache.resetDecodedImagesForTesting()
         defer {
-            descriptors.forEach { cache.removeDecodedImageForTesting(for: $0) }
+            session.stopAndDisconnect()
+            cache.resetDecodedImagesForTesting()
         }
 
-        XCTAssertEqual(
-            MobileCollectionBrowseMediaResolver.collectionBrowsePrefetchDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 0,
-                quality: .smallestThumbnail
-            ),
-            smallestThumbnailDescriptor
-        )
-
-        let image = UIGraphicsImageRenderer(
-            size: CGSize(width: 2, height: 2)
-        ).image { _ in }
-        cache.installDecodedImageForTesting(
-            image,
-            for: sources.smallThumbnailDescriptor
-        )
-        XCTAssertNil(
-            MobileCollectionBrowseMediaResolver.collectionBrowsePrefetchDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 0,
-                quality: .smallestThumbnail
+        func prepare(shouldApply: Bool) async {
+            let completion = expectation(description: "Large prefetch completed")
+            session.prepareCollectionBrowseThumbnailWindow(
+                centeredAt: index,
+                direction: .forward,
+                prefetchStride: 1,
+                columnCount: 1,
+                quality: .large,
+                requiredTokenRange: index...index,
+                visibleTokenRange: index...index,
+                displayedHigherQualityThumbnailTokenIndices: [],
+                displayedLargeTokenIndices: [],
+                locallyAvailableLargeTokenIndices: [],
+                shouldApply: { shouldApply },
+                completion: {
+                    XCTAssertEqual($0, shouldApply ? .committed : .planned)
+                    completion.fulfill()
+                }
             )
-        )
+            await fulfillment(of: [completion], timeout: 1)
+        }
 
-        cache.removeDecodedImageForTesting(
-            for: sources.smallThumbnailDescriptor
-        )
-        cache.installDecodedImageForTesting(
-            image,
-            for: sources.thumbnailDescriptor
-        )
-        XCTAssertNil(
-            MobileCollectionBrowseMediaResolver.collectionBrowsePrefetchDescriptor(
-                snapshot: snapshot,
-                tokenIndex: 0,
-                quality: .smallestThumbnail
+        await prepare(shouldApply: true)
+        XCTAssertEqual(installed.map(\.currentDescriptor), [primary])
+        cache.installDecodedImageForTesting(gridImage(width: 320), for: primary)
+        await prepare(shouldApply: false)
+        XCTAssertEqual(cleared, 0)
+        await prepare(shouldApply: true)
+        XCTAssertEqual(cleared, 0)
+        XCTAssertEqual(installed.count, 2)
+        let cached = try XCTUnwrap(installed.last)
+        XCTAssertTrue(cached.descriptors.isEmpty)
+        XCTAssertTrue(cached.decodedDescriptors.isEmpty)
+        XCTAssertEqual(cached.retainedOnly, [primary])
+    }
+
+    func testNineColumnPrefetchReusesCachedHigherQualityThumbnails() async throws {
+        let metadata = try collectionMetadata(minimumTokenCount: 10, requiresWebGenerativeToken: true)
+        let sources = try (0...4).map {
+            try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(
+                specificCollectionId: metadata.id, tokenIndex: $0
+            ))
+        }
+        var installed: PlayerDownloadableMediaWindow?
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { PlayerViewingSessionTracker(continueViewingCollectionId: $0) },
+            clearActiveMediaWindow: { _ in installed = nil },
+            cancelAllMediaDownloads: {},
+            installDownloadableMediaWindow: { window, _ in installed = window }
+        ))
+        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: metadata.id))
+        let cache = DownloadableMediaCache.shared
+        cache.resetDecodedImagesForTesting()
+        defer {
+            session.stopAndDisconnect()
+            cache.resetDecodedImagesForTesting()
+        }
+
+        func prepare(
+            _ mode: MobileCollectionBrowserGridMode, width: Int, fileOnly: Bool
+        ) async throws -> PlayerDownloadableMediaWindow {
+            installed = nil
+            let completion = expectation(description: "Grid prefetch completed")
+            session.prepareCollectionBrowseThumbnailWindow(
+                centeredAt: 0,
+                direction: .forward,
+                prefetchStride: mode.columnCount,
+                columnCount: mode.columnCount,
+                quality: mode.requiredImageQuality,
+                requiredTokenRange: 0...4,
+                visibleTokenRange: 0...4,
+                isFileOnly: fileOnly,
+                decodeVariant: .downsampled(maxPixelWidth: width),
+                displayedHigherQualityThumbnailTokenIndices: [],
+                displayedLargeTokenIndices: [],
+                locallyAvailableLargeTokenIndices: [],
+                completion: {
+                    XCTAssertEqual($0, .committed)
+                    completion.fulfill()
+                }
             )
+            await fulfillment(of: [completion], timeout: 1)
+            return try XCTUnwrap(installed)
+        }
+
+        let fiveColumns = try await prepare(.fiveColumns, width: 256, fileOnly: false)
+        XCTAssertEqual(fiveColumns.currentDescriptor, sources[0].smallThumbnailDescriptor)
+        let image = gridImage(width: 256)
+        cache.installDecodedImageForTesting(
+            image, for: fiveColumns.currentDescriptor, variant: fiveColumns.decodeVariant
         )
+        cache.installDecodedImageForTesting(image, for: sources[1].thumbnailDescriptor)
+        cache.installDecodedImageForTesting(
+            gridImage(width: 96), for: sources[2].smallThumbnailDescriptor,
+            variant: .downsampled(maxPixelWidth: 96)
+        )
+        cache.installDecodedImageForTesting(image, for: sources[3].largeDescriptor)
+        cache.installDecodedImageForTesting(image, for: try XCTUnwrap(sources[4].smallestThumbnailDescriptor))
+
+        for fileOnly in [true, false] {
+            let nineColumns = try await prepare(.nineColumns, width: 160, fileOnly: fileOnly)
+            let visible = nineColumns.descriptors.filter { $0.tokenIndex <= 4 }
+            XCTAssertEqual(visible.map(\.tokenIndex), [2, 3])
+            XCTAssertEqual(nineColumns.currentDescriptor, sources[2].smallestThumbnailDescriptor)
+            XCTAssertEqual(nineColumns.decodedDescriptors.isEmpty, fileOnly)
+            XCTAssertEqual(Set(nineColumns.retainedOnly), [
+                sources[0].smallThumbnailDescriptor,
+                sources[1].thumbnailDescriptor,
+                try XCTUnwrap(sources[4].smallestThumbnailDescriptor)
+            ])
+        }
+
+        cache.removeDecodedImageForTesting(for: fiveColumns.currentDescriptor, variant: fiveColumns.decodeVariant)
+        let afterEviction = try await prepare(.nineColumns, width: 160, fileOnly: true)
+        XCTAssertEqual(afterEviction.currentDescriptor, sources[0].smallestThumbnailDescriptor)
+        XCTAssertFalse(afterEviction.retainedOnly.contains(fiveColumns.currentDescriptor))
     }
 #endif
 
@@ -1794,7 +1837,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     decodedRange: 3...8,
                     fileRange: 0...11
                 ),
-                descriptorForTokenIndex: descriptor
+                candidateForTokenIndex: { .request(descriptor($0)) }
             )
         )
         let backward = try XCTUnwrap(
@@ -1808,7 +1851,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     decodedRange: 2...7,
                     fileRange: 0...11
                 ),
-                descriptorForTokenIndex: descriptor
+                candidateForTokenIndex: { .request(descriptor($0)) }
             )
         )
         let standard = try XCTUnwrap(
@@ -1818,7 +1861,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 direction: .forward,
                 prefetchStride: 1,
                 columnCount: 1,
-                descriptorForTokenIndex: descriptor
+                candidateForTokenIndex: { .request(descriptor($0)) }
             )
         )
 
@@ -1858,7 +1901,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 prefetchStride: 25,
                 columnCount: 5,
                 visibleTokenRange: 46...55,
-                descriptorForTokenIndex: descriptor
+                candidateForTokenIndex: { .request(descriptor($0)) }
             )
         )
 
@@ -1883,8 +1926,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 prefetchStride: 1,
                 columnCount: 1,
                 includesDecodedDescriptors: false,
-                descriptorForTokenIndex: { tokenIndex in
-                    CollectionCatalogDownloadableMediaDescriptor(
+                candidateForTokenIndex: { tokenIndex in
+                    .request(CollectionCatalogDownloadableMediaDescriptor(
                         collectionId: "file-only-window",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -1894,7 +1937,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                             fileExtension: "webp"
                         ),
                         purpose: .collectionBrowserThumbnail
-                    )
+                    ))
                 }
             )
         )
@@ -1945,7 +1988,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                         columnCount: layout.columnCount,
                         visibleTokenRange: visibleRange,
                         includesDecodedDescriptors: false,
-                        descriptorForTokenIndex: descriptor
+                        candidateForTokenIndex: { .request(descriptor($0)) }
                     )
                 )
                 let requiredLookahead: ClosedRange<Int>
@@ -1980,8 +2023,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 prefetchStride: 25,
                 columnCount: 5,
                 visibleTokenRange: visibleRange,
-                descriptorForTokenIndex: { tokenIndex in
-                    CollectionCatalogDownloadableMediaDescriptor(
+                candidateForTokenIndex: { tokenIndex in
+                    .request(CollectionCatalogDownloadableMediaDescriptor(
                         collectionId: "visible-floor-window",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -1991,7 +2034,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                             fileExtension: "webp"
                         ),
                         purpose: .collectionBrowserThumbnail
-                    )
+                    ))
                 }
             )
         )
@@ -2015,11 +2058,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 prefetchStride: 25,
                 columnCount: 5,
                 visibleTokenRange: visibleRange,
-                descriptorForTokenIndex: { tokenIndex in
+                candidateForTokenIndex: { tokenIndex in
                     guard !omittedTokenIndices.contains(tokenIndex) else {
                         return nil
                     }
-                    return CollectionCatalogDownloadableMediaDescriptor(
+                    return .request(CollectionCatalogDownloadableMediaDescriptor(
                         collectionId: "backfilled-window",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -2029,7 +2072,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                             fileExtension: "webp"
                         ),
                         purpose: .collectionBrowserThumbnail
-                    )
+                    ))
                 }
             )
         )
@@ -2058,8 +2101,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 columnCount: 5,
                 compactCoverage: coverage,
                 visibleTokenRange: 445...499,
-                descriptorForTokenIndex: { tokenIndex in
-                    CollectionCatalogDownloadableMediaDescriptor(
+                candidateForTokenIndex: { tokenIndex in
+                    .request(CollectionCatalogDownloadableMediaDescriptor(
                         collectionId: "dense-boundary",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -2069,7 +2112,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                             fileExtension: "webp"
                         ),
                         purpose: .collectionBrowserThumbnail
-                    )
+                    ))
                 }
             )
         )
@@ -2137,13 +2180,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     tokenIndex: 0
                 )
             )
-            let width140Descriptor = try XCTUnwrap(
-                CollectionCatalog.collectionBrowseSizedThumbnailDescriptor(
-                    specificCollectionId: collectionId,
-                    tokenIndex: 0,
-                    width: .width140
-                )
-            )
             let smallestThumbnailDescriptor = try XCTUnwrap(
                 sources.smallestThumbnailDescriptor
             )
@@ -2159,7 +2195,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 entry.internalSlug
             )
             XCTAssertEqual(
-                width140Descriptor,
+                sources.descriptor(for: MobileCollectionBrowserGridMode.nineColumns.requiredImageQuality),
                 smallestThumbnailDescriptor,
                 entry.internalSlug
             )
@@ -3050,6 +3086,56 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
 #if DEBUG
+    func testThreeColumnTransitionPrefetchMatchesDestinationCellCachePolicy() async throws {
+        let collectionId = try collectionId(internalSlug: "planet_peppa")
+        let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(
+            specificCollectionId: collectionId, tokenIndex: 0
+        ))
+        XCTAssertNotEqual(sources.largeDescriptor, sources.thumbnailDescriptor)
+        let mode = MobileCollectionBrowserGridMode.threeColumns
+        let phantom = GridMaterializer.CellConfiguration.destinationPhantom(
+            requiredImageQuality: mode.requiredImageQuality,
+            imageDecodeVariant: .downsampled(maxPixelWidth: 384)
+        )
+        let cache = DownloadableMediaCache.shared
+        cache.resetDecodedImagesForTesting()
+        defer { cache.resetDecodedImagesForTesting() }
+        cache.installDecodedImageForTesting(gridImage(width: 640), for: sources.largeDescriptor)
+        XCTAssertNil(sources.highestQualityCachedImageEntry(
+            in: cache,
+            selectionPolicy: .base(
+                requiredQuality: mode.requiredImageQuality,
+                allowsLocalLargeUpgrade: phantom.allowsLocalLargeImageUpgrade
+            ),
+            variant: phantom.imageDecodeVariant
+        ))
+
+        let planner = CollectionBrowseThumbnailWindowPlanner()
+        var request = CollectionBrowseThumbnailWindowPlanRequest(
+            snapshot: .init(collectionId: collectionId, itemCount: 1, initialTokenIndex: 0),
+            tokenIndex: 0, direction: .forward, prefetchStride: 3, columnCount: mode.columnCount,
+            quality: mode.requiredImageQuality, visibleTokenRange: 0...0,
+            isFileOnly: true, decodeVariant: phantom.imageDecodeVariant,
+            cachedImages: cache.decodedImageSnapshot()
+        )
+        let transition = await planner.makeWindow(for: request)
+        XCTAssertEqual(transition?.descriptors, [sources.thumbnailDescriptor])
+        XCTAssertEqual(transition?.decodedDescriptors, [])
+
+        request.isFileOnly = false
+        let settled = await planner.makeWindow(for: request)
+        XCTAssertEqual(settled?.descriptors, [])
+        XCTAssertEqual(settled?.decodedDescriptors, [])
+        XCTAssertEqual(settled?.retainedOnly, [sources.largeDescriptor])
+
+        cache.installDecodedImageForTesting(gridImage(width: 384), for: sources.thumbnailDescriptor)
+        request.isFileOnly = true
+        request.cachedImages = cache.decodedImageSnapshot()
+        let cachedTransition = await planner.makeWindow(for: request)
+        XCTAssertEqual(cachedTransition?.descriptors, [])
+        XCTAssertEqual(cachedTransition?.retainedOnly, [sources.thumbnailDescriptor])
+    }
+
     func testHeldPinchPreparesSourcesBeyondTheInitialThumbnailWindow()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 300)

@@ -87,19 +87,19 @@ nonisolated struct Script: Sendable {
         case ponchoDrifellaNative = "native.poncho-drifella"
         case cardNft2Native = "native.card-nft-2"
 
-        var generatedTokenRenderKind: GeneratedTokenRenderKind? {
+        var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
             switch self {
             case .ponchoDrifellaNative:
-                return .ponchoDrifellaMetal
+                return .ponchoDrifella
             case .cardNft2Native:
-                return .cardNft2Metal
+                return .cardNft2
             default:
                 return nil
             }
         }
 
         var isNativeRenderer: Bool {
-            generatedTokenRenderKind != nil
+            nativeMetalCardRenderKind != nil
         }
 
         var sourceFileExtension: String? {

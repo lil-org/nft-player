@@ -4,7 +4,7 @@ import SwiftUI
 import WebKit
 
 enum VisionWebContent {
-    case html(String)
+    case artwork(ArtworkSource)
     case localHTML(string: String, htmlDirectoryURL: URL, readAccessURL: URL)
 }
 
@@ -13,8 +13,8 @@ struct VisionWebView: UIViewRepresentable {
     let onLocalLoadFailure: (() -> Void)?
     let allowsDependencyDownloads: Bool
 
-    init(htmlString: String, allowsDependencyDownloads: Bool = true) {
-        self.content = .html(htmlString)
+    init(source: ArtworkSource, allowsDependencyDownloads: Bool = true) {
+        self.content = .artwork(source)
         self.onLocalLoadFailure = nil
         self.allowsDependencyDownloads = allowsDependencyDownloads
     }
@@ -177,8 +177,8 @@ final class VisionPlayerWebView: WKWebView {
         onLocalLoadFailure: (() -> Void)? = nil
     ) {
         switch content {
-        case let .html(htmlString):
-            loadHTMLString(htmlString, baseURL: nil)
+        case let .artwork(source):
+            dependencyLoader.load(source, baseURL: nil)
         case let .localHTML(htmlString, htmlDirectoryURL, readAccessURL):
             loadLocalHTMLString(
                 htmlString,

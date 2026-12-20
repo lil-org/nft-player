@@ -360,7 +360,7 @@ extension ArtBlocksExternalDisplayTests {
             GeneratedToken(
                 fullCollectionId: "fixture", collectionName: "Fixture", address: "",
                 id: "duplicate", tokenIndex: index,
-                html: "<script>window.tokenData = {tokenId: 'duplicate', hash: 'row-\(index)'}</script>",
+                content: .web(.html("<script>window.tokenData = {tokenId: 'duplicate', hash: 'row-\(index)'}</script>")),
                 displayName: "", displayTokenId: "", url: nil
             )
         }
@@ -508,7 +508,7 @@ extension ArtBlocksExternalDisplayTests {
         XCTAssertEqual(generated.id, bundled.id)
         XCTAssertEqual(generated.fullCollectionId, collectionId)
         XCTAssertNil(generated.media)
-        XCTAssertFalse(generated.html.isEmpty)
+        XCTAssertTrue(generated.isWebGenerative)
         return (generated, bundled)
     }
 

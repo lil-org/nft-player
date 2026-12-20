@@ -55,6 +55,33 @@ nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
         return nil
     }
 
+    func candidateDescriptors(
+        satisfying quality: CollectionBrowseImageQuality,
+        allowsLocalLargeUpgrade: Bool
+    ) -> [CollectionCatalogDownloadableMediaDescriptor] {
+        switch quality {
+        case .large:
+            return [largeDescriptor]
+        case .thumbnail:
+            guard allowsLocalLargeUpgrade, largeDescriptor != thumbnailDescriptor else {
+                return [thumbnailDescriptor]
+            }
+            return [largeDescriptor, thumbnailDescriptor]
+        case .smallThumbnail, .smallestThumbnail:
+            var candidates = [CollectionCatalogDownloadableMediaDescriptor]()
+            if quality == .smallestThumbnail, let smallestThumbnailDescriptor {
+                candidates.append(smallestThumbnailDescriptor)
+            }
+            if !candidates.contains(smallThumbnailDescriptor) {
+                candidates.append(smallThumbnailDescriptor)
+            }
+            if !candidates.contains(thumbnailDescriptor) {
+                candidates.append(thumbnailDescriptor)
+            }
+            return candidates
+        }
+    }
+
     var descriptorsByDescendingQuality: [CollectionCatalogDownloadableMediaDescriptor] {
         [
             largeDescriptor,
@@ -232,23 +259,6 @@ nonisolated extension CollectionCatalog {
             media: .staticImage(url: midURL, fileExtension: "webp"),
             purpose: .collectionBrowserMid,
             aspectRatio: thumbnailDescriptor.aspectRatio
-        )
-    }
-
-    static func collectionBrowseSizedThumbnailDescriptor(
-        specificCollectionId: String,
-        tokenIndex: Int,
-        width: CollectionBrowseThumbnailWidth
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard let thumbnailDescriptor = collectionBrowseThumbnailDescriptor(
-            specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
-        ) else {
-            return nil
-        }
-        return sizedThumbnailDescriptor(
-            for: thumbnailDescriptor,
-            width: width
         )
     }
 

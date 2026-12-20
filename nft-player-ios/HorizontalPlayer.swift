@@ -272,18 +272,18 @@ final class FullscreenTokenMediaRenderer {
     }
 
     func renderWebContent(
-        _ html: String,
+        _ source: ArtworkSource,
         hidesEmptyWebContent: Bool = false,
         onBegin: (() -> Void)? = nil
     ) {
         prepareWebContent(
-            html,
+            isEmpty: source.isEmpty,
             hidesEmptyWebContent: hidesEmptyWebContent,
             provisionalImage: nil,
             onBegin: onBegin
         )
-        webView.loadHTMLString(html, baseURL: nil)
-        if artworkIdentity != nil, html.isEmpty {
+        webView.loadArtwork(source, baseURL: nil)
+        if artworkIdentity != nil, source.isEmpty {
             if let artworkFailureHandler {
                 artworkFailureHandler("The artwork source or token hash is missing.")
             } else {
@@ -304,7 +304,7 @@ final class FullscreenTokenMediaRenderer {
         onLoadFailure: (() async -> Void)? = nil
     ) {
         prepareWebContent(
-            html,
+            isEmpty: html.isEmpty,
             hidesEmptyWebContent: hidesEmptyWebContent,
             provisionalImage: provisionalImage,
             onBegin: onBegin
@@ -614,7 +614,7 @@ final class FullscreenTokenMediaRenderer {
     }
 
     private func prepareWebContent(
-        _ html: String,
+        isEmpty: Bool,
         hidesEmptyWebContent: Bool,
         provisionalImage: UIImage?,
         onBegin: (() -> Void)?
@@ -631,8 +631,8 @@ final class FullscreenTokenMediaRenderer {
         }
         hideNativeMetalCardView()
         webView.stopLoading()
-        webViewMayContainContent = !html.isEmpty
-        webView.isHidden = provisionalImage != nil || (hidesEmptyWebContent && html.isEmpty)
+        webViewMayContainContent = !isEmpty
+        webView.isHidden = provisionalImage != nil || (hidesEmptyWebContent && isEmpty)
         onBegin?()
     }
 
@@ -1493,11 +1493,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         for pagePosition: PlayerPagePosition
     ) -> AspectRatio? {
         let token = getToken(pagePosition: pagePosition)
-        guard token.media == nil,
-              token.nativeMetalCardRenderKind == nil,
-              TokenGenerator.isWebGenerativeCollection(
-                id: token.fullCollectionId
-              ) else {
+        guard token.isWebGenerative else {
             return nil
         }
 
@@ -2143,36 +2139,30 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             return
         }
 
-        if let nativeRenderKind = token.nativeMetalCardRenderKind {
+        switch token.content {
+        case let .nativeCard(kind):
             playerDataSource?.clearDownloadableMediaWindow()
-            renderNativeMetalCard(token, renderKind: nativeRenderKind)
-        } else if token.media == nil {
+            renderNativeMetalCard(token, renderKind: kind)
+        case let .web(source):
             playerDataSource?.clearDownloadableMediaWindow()
-            if TokenGenerator.isWebGenerativeCollection(
-                id: token.fullCollectionId
-            ) {
-                renderWebGenerativeWebContent(token)
-            } else {
-                renderWebContent(token.html)
+            renderWebContent(source)
+        case let .downloadable(descriptor):
+            guard let window = prepareCurrentDownloadableMediaWindow() else {
+                renderWebContent(.html(descriptor.fallbackHTML))
+                break
             }
-        } else if let mediaWindow = prepareCurrentDownloadableMediaWindow() {
-            let descriptor = mediaWindow.currentDescriptor
             switch descriptor.media {
             case .staticImage:
-                renderImage(descriptor, fallbackHTML: token.html)
+                pageMedia.render(.image(descriptor))
             case .animatedImage:
-                renderAnimatedImage(
-                    descriptor,
-                    adjacentDescriptor: mediaWindow.adjacentDescriptor,
-                    fallbackHTML: token.html
-                )
+                pageMedia.render(.downloadableWebMedia(
+                    descriptor, adjacentDescriptor: window.adjacentDescriptor, kind: .image
+                ))
             case .video:
-                renderVideo(descriptor, fallbackHTML: token.html)
+                pageMedia.render(.downloadableWebMedia(descriptor, adjacentDescriptor: nil, kind: .video))
             case .html:
-                renderHTMLDocument(descriptor, fallbackHTML: token.html)
+                pageMedia.render(.downloadableWebMedia(descriptor, adjacentDescriptor: nil, kind: .htmlDocument))
             }
-        } else {
-            renderWebContent(token.html)
         }
         playerDataSource?.didRenderPagePosition(pagePosition)
     }
@@ -2182,11 +2172,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
               willOrDidAppear,
               isPlaybackActive,
               let token = playerDataSource?.getToken(pagePosition: pagePosition),
-              token.media == nil,
-              token.nativeMetalCardRenderKind == nil,
-              TokenGenerator.isWebGenerativeCollection(
-                id: token.fullCollectionId
-              ) else {
+              case let .web(source) = token.content, token.isWebGenerative else {
             return
         }
 
@@ -2194,7 +2180,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
         resetZoom(animated: false)
         pageMedia.clear()
-        renderWebGenerativeWebContent(token)
+        renderWebContent(source)
     }
 
     fileprivate func refreshDownloadableMediaWindow() {
@@ -2204,7 +2190,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             playerDataSource?.clearDownloadableMediaWindow()
             return
         }
-        guard token.media != nil else {
+        guard case .downloadable = token.content else {
             playerDataSource?.clearDownloadableMediaWindow()
             return
         }
@@ -2230,8 +2216,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         }
 
         guard let targetToken = playerDataSource?.getToken(pagePosition: targetPagePosition),
-              targetToken.nativeMetalCardRenderKind == nil,
-              let descriptor = playerDataSource?.downloadableMediaDescriptor(for: targetPagePosition),
+              let descriptor = targetToken.downloadableMediaDescriptor,
               descriptor.isStaticImage else {
             return false
         }
@@ -2240,7 +2225,6 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         return commitStaticImageReplacement(
             cached,
             descriptor: descriptor,
-            fallbackHTML: targetToken.html,
             pagePosition: targetPagePosition,
             preferredPrefetchDirection: preferredPrefetchDirection
         )
@@ -2253,7 +2237,6 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     private func commitStaticImageReplacement(
         _ cached: DownloadableMediaImageEntry,
         descriptor: DownloadableMediaDescriptor,
-        fallbackHTML: String,
         pagePosition: PlayerPagePosition,
         preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
     ) -> Bool {
@@ -2268,7 +2251,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         self.pagePosition = pagePosition
         resetZoom(animated: false)
         beginRenderingPagePosition(pagePosition)
-        pageMedia.render(.image(descriptor, fallbackHTML: fallbackHTML, cached: cached))
+        pageMedia.render(.image(descriptor, cached: cached))
         playerDataSource?.didRenderPagePosition(pagePosition)
         return true
     }
@@ -2308,22 +2291,18 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         )
     }
 
-    private func renderImage(_ descriptor: DownloadableMediaDescriptor, fallbackHTML: String) {
-        pageMedia.render(.image(descriptor, fallbackHTML: fallbackHTML))
-    }
-
-    private func renderWebContent(_ html: String) {
-        setZoomContentLayout(.viewport)
-        pageMedia.render(.web(html))
-    }
-
-    private func renderWebGenerativeWebContent(_ token: GeneratedToken) {
+    private func renderWebContent(_ source: ArtworkSource) {
+        guard case let .generative(collectionId, tokenId, _, _) = source else {
+            setZoomContentLayout(.viewport)
+            pageMedia.render(.web(source))
+            return
+        }
         if isViewLoaded {
             view.layoutIfNeeded()
         }
         setZoomContentLayout(webGenerativeWebContentLayout)
-        mediaRenderer.configureArtBlocksRendering(collectionId: token.fullCollectionId, tokenId: token.id)
-        pageMedia.render(.web(token.html, onBegin: { [weak self] in
+        mediaRenderer.configureArtBlocksRendering(collectionId: collectionId, tokenId: tokenId)
+        pageMedia.render(.web(source, onBegin: { [weak self] in
             self?.mediaContentView.layoutIfNeeded()
         }))
     }
@@ -2346,38 +2325,6 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             descriptor: playerDataSource?.downloadableMediaDescriptor(for: pagePosition)
         ))
     }
-
-    private func renderAnimatedImage(
-        _ descriptor: DownloadableMediaDescriptor,
-        adjacentDescriptor: DownloadableMediaDescriptor?,
-        fallbackHTML: String
-    ) {
-        pageMedia.render(.downloadableWebMedia(
-            descriptor,
-            adjacentDescriptor: adjacentDescriptor,
-            fallbackHTML: fallbackHTML,
-            kind: .image
-        ))
-    }
-
-    private func renderVideo(_ descriptor: DownloadableMediaDescriptor, fallbackHTML: String) {
-        pageMedia.render(.downloadableWebMedia(
-            descriptor,
-            adjacentDescriptor: nil,
-            fallbackHTML: fallbackHTML,
-            kind: .video
-        ))
-    }
-
-    private func renderHTMLDocument(_ descriptor: DownloadableMediaDescriptor, fallbackHTML: String) {
-        pageMedia.render(.downloadableWebMedia(
-            descriptor,
-            adjacentDescriptor: nil,
-            fallbackHTML: fallbackHTML,
-            kind: .htmlDocument
-        ))
-    }
-
 }
 
 private class HorizontalPageViewController: UIPageViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {

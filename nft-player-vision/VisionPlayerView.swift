@@ -369,19 +369,11 @@ final class VisionPlayerModel {
         ownsWindow: Bool
     ) -> VisionPlayerPageMedia {
         let token = dataSource.getToken(pagePosition: pagePosition)
-        let window: PlayerDownloadableMediaWindow?
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor?
-        if ownsWindow {
-            window = dataSource.downloadableMediaWindow(pagePosition: pagePosition, direction: direction)
-            descriptor = window?.currentDescriptor
-        } else {
-            window = nil
-            let context = dataSource.collectionTokenContext(pagePosition: pagePosition)
-            descriptor = CollectionCatalog.downloadableMediaDescriptor(for: context)
-        }
+        let window = ownsWindow
+            ? dataSource.downloadableMediaWindow(pagePosition: pagePosition, direction: direction)
+            : nil
         return VisionPlayerPageMedia(
             token: token,
-            descriptor: descriptor,
             window: window,
             direction: direction,
             ownsWindow: ownsWindow
@@ -483,7 +475,7 @@ final class VisionPlayerModel {
 
 struct VisionPlayerPageMedia {
     let token: GeneratedToken
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor?
+    var descriptor: CollectionCatalogDownloadableMediaDescriptor? { token.downloadableMediaDescriptor }
     let window: PlayerDownloadableMediaWindow?
     let direction: DownloadableMediaCache.PrefetchDirection
     let ownsWindow: Bool
@@ -496,8 +488,7 @@ struct VisionPlayerPageMedia {
         }
     }
 
-    var fallbackHTML: String {
-        guard let descriptor else { return token.html }
+    func fallbackHTML(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> String {
         switch descriptor.media {
         case .staticImage, .animatedImage:
             return DownloadableTokenHTML.createImageHTML(
@@ -505,7 +496,7 @@ struct VisionPlayerPageMedia {
                 nextImageURL: adjacentImage?.url.absoluteString
             )
         case .video, .html:
-            return token.html
+            return descriptor.fallbackHTML
         }
     }
 }
@@ -2249,12 +2240,15 @@ private struct VisionPlayerMediaView: View {
                     onLocalLoadFailure: { loader.webPageDidFail(page.id) }
                 )
             case .fallback:
-                VisionWebView(htmlString: media.fallbackHTML, allowsDependencyDownloads: allowsDependencyDownloads)
+                VisionWebView(
+                    source: .html(media.fallbackHTML(for: descriptor)),
+                    allowsDependencyDownloads: allowsDependencyDownloads
+                )
             case .loading:
                 Color.black
             }
-        } else {
-            VisionWebView(htmlString: media.token.html, allowsDependencyDownloads: allowsDependencyDownloads)
+        } else if case let .web(source) = media.token.content {
+            VisionWebView(source: source, allowsDependencyDownloads: allowsDependencyDownloads)
         }
     }
 

@@ -1257,7 +1257,7 @@ extension MobileCollectionsSessionCoordinatorTests {
                 collectionName: anchor.collectionName,
                 address: collectionId,
                 id: "widget-token",
-                html: "",
+                content: .web(.html("")),
                 displayName: "Widget token",
                 displayTokenId: "widget-token",
                 url: nil
@@ -1467,15 +1467,14 @@ private actor CoordinatorProgressStore: MobileCollectionsProgressStoring {
         return update
     }
 
-    func save(_ progress: MobileViewingProgress) async -> Bool {
-        orderingRecorder.record("save")
-        savedProgresses.append(progress)
-        return true
-    }
-
     func applyContinueViewingUpdate(
-        _ update: PlayerContinueViewingUpdate
+        _ update: PlayerContinueViewingUpdate,
+        saving progress: MobileViewingProgress?
     ) async {
+        if let progress {
+            orderingRecorder.record("save")
+            savedProgresses.append(progress)
+        }
         orderingRecorder.record("apply")
         appliedUpdates.append(update)
     }

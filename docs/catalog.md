@@ -36,6 +36,8 @@ This describes IDs 0–9999 with matching PNG suffixes. Serialized files are det
 
 The player keeps prepared manifests in their compact column format so an open collection stays available to every window. It creates token values on demand. Consecutive IDs use arithmetic lookup. For explicit IDs and per-token aspect ratios, the player keeps up to eight recently used indexes and rebuilds them from the prepared data when needed. Restoration uses a valid saved position first. If it needs to look up a duplicate ID, it uses the first matching row in the selected view. Downloads skip excluded rows while URL templates still use their original positions.
 
+Each generated token carries a downloadable media descriptor, a native card type, or a web source. A generative web source identifies its collection, token ID, manifest index, and pinned script digest. The resolver verifies the pin and the token at that index before loading the script. Downloadable tokens build their fallback HTML only when a renderer requests it.
+
 On macOS, collections with more than 1,000 logical pages keep up to 300 renderable neighbors on either side of the selected page. An inserted widget page has its own position even when its underlying token also appears in the window.
 
 ## Updating metadata
@@ -87,6 +89,8 @@ On iOS and macOS, native card pages on the same Metal device share a pipeline an
 
 During playback the player adjusts lookahead using recent transfer speed, connection cost and paging speed. It uses the smallest budget until it confirms an unrestricted connection. Changes in connectivity or network cost update the active playback window even if the user stays on the same page. Each playback window can prefetch one to three additional videos. Reaching the video limit still allows nearby images to load in both directions. On tvOS and visionOS the player protects nearby files from its own eviction even when the download budget is smaller. The system can still purge cached files.
 
+Overlapping prefetch windows reuse disk checks for neighboring files for up to ten seconds after a hit and one second after a miss. The current file always gets a fresh check. Downloads and removals invalidate cached checks. When a window discovers files on disk, one notification identifies the affected media keys and token indices.
+
 When the current artwork needs a download, the player gives it the next available slot and lowers the priority of useful prefetches. If all four slots are busy, it can interrupt one low-priority transfer to make room. Requests with active consumers and files held by a player are protected.
 
 On all four platforms, nearby static images use previews targeting 1,572,864 pixels and up to 2,560 pixels on the long edge. The selected page shows an available preview while requesting the original. A separate foreground decoder can start immediately while a different image is being prefetched. Requests for the same file share work. If a preview is already decoding when its page becomes active, the player can display it as soon as it arrives and then upgrade to full resolution.
@@ -95,7 +99,11 @@ The iOS player and external display share one loading path. They show the widest
 
 On tvOS and visionOS, file eviction checks the active collection. The cache looks for files left over from interrupted deletions once in the background at startup. On iOS and macOS, disk pruning waits for that cleanup before measuring free space. Foreground lookups can continue during cleanup. Later evictions and disk prunes retry only the specific deletions that failed.
 
-Grids with three or more columns on iOS request images sized to the cell in display pixels, rounded up to a 32-pixel bucket. When a cell widens and the original file is no longer cached, a sharper thumbnail can replace the smaller image. The iOS and macOS browsers plan thumbnail requests off the main actor and cache up to 512 recent entries per browser, plus any visible entries still needed.
+The collection browser prioritizes visible items nearest the focus, breaking ties in the direction of travel. It fills any remaining decode slots with nearby items, then prefetches additional files. Cached images stay protected from disk pruning without taking up download or decode slots.
+
+On iOS, grids with three or more columns request images sized to the cell in display pixels, rounded up to a 32-pixel bucket. An available 260-pixel thumbnail can satisfy a 140-pixel request when switching from five columns to nine. During a transition to three columns, temporary cells need the standard thumbnail. Once the grid settles it can reuse the large image.
+
+When a cell widens and the original file is no longer cached, a sharper thumbnail can replace the smaller image. The iOS and macOS browsers plan thumbnail requests off the main actor and cache up to 512 recent entries per browser, plus any visible entries still needed.
 
 When connectivity returns, the player retries transport failures for media it still needs, including requests that fail after the connection changes. The current artwork can replace its thumbnail or web fallback with the recovered image. Navigating away cancels that replacement.
 

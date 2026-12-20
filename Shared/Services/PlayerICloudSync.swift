@@ -141,16 +141,8 @@ final class PlayerICloudSync {
         requestRemoteRefresh()
     }
 
-    func playerProgressDidChange() {
-        scheduleLocalSync(for: .viewingProgress)
-    }
-
-    func playerContinueViewingStateDidChange() {
-        scheduleLocalSync(for: .continueViewingState)
-    }
-
     func playerBookmarksDidChange() {
-        scheduleLocalSync(for: .bookmarks)
+        scheduleLocalSync(for: [.bookmarks])
     }
 
     func flushPendingPersistenceAndChanges(
@@ -171,9 +163,9 @@ final class PlayerICloudSync {
         startPendingSync()
     }
 
-    private func scheduleLocalSync(for domain: PlayerSyncDomain) {
-        guard isStarted, polling.interval != nil || syncTask != nil else { return }
-        pendingDomains.insert(domain)
+    func scheduleLocalSync(for domains: Set<PlayerSyncDomain>) {
+        guard !domains.isEmpty, isStarted, polling.interval != nil || syncTask != nil else { return }
+        pendingDomains.formUnion(domains)
         guard syncTask == nil else { return }
         localChangeTask?.cancel()
         localChangeTask = delayedSync(after: Self.localChangeSyncDelay)

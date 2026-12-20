@@ -631,11 +631,9 @@ struct VisionCollectionsView: View {
                 playerConfig = config
             },
             persist: {
-                if let anchorProgress {
-                    await PlayerViewingProgressStore.shared.save(anchorProgress)
-                }
                 await PlayerViewingProgressStore.shared.applyContinueViewingUpdate(
-                    continueViewingUpdate
+                    continueViewingUpdate,
+                    saving: anchorProgress
                 )
             }
         )
