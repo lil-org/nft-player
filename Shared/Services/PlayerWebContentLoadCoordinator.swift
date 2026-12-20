@@ -22,6 +22,7 @@ final class PlayerWebContentLoadCoordinator {
         let content: Content
         var phase = Phase.waitingForSize(preparedFile: nil)
         var onHTMLCommit: (() -> Void)?
+        var onPresentationRetry: (() -> Void)?
         var successHandlers = [() -> Void]()
         var failureHandlers = [() -> Void]()
 
@@ -46,6 +47,8 @@ final class PlayerWebContentLoadCoordinator {
         }
     }
 
+    var onContentLoaded: (() -> Void)?
+
     private var current: Request?
     private let localFile: PlayerLocalHTMLFile
     private let hasVisibleSize: () -> Bool
@@ -68,8 +71,19 @@ final class PlayerWebContentLoadCoordinator {
     }
 
     @discardableResult
-    func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        load(.html(string, baseURL: baseURL))
+    func loadHTMLString(
+        _ string: String,
+        baseURL: URL?,
+        onPresentationRetry: (() -> Void)? = nil,
+        onSuccess: (() -> Void)? = nil,
+        onFailure: (() -> Void)? = nil
+    ) -> WKNavigation? {
+        load(
+            .html(string, baseURL: baseURL),
+            onPresentationRetry: onPresentationRetry,
+            onSuccess: onSuccess,
+            onFailure: onFailure
+        )
     }
 
     func hasHTMLRequest(_ html: String, baseURL: URL?) -> Bool {
@@ -92,11 +106,13 @@ final class PlayerWebContentLoadCoordinator {
         _ string: String,
         htmlDirectoryURL: URL,
         allowingReadAccessTo readAccessURL: URL,
+        onPresentationRetry: (() -> Void)? = nil,
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
     ) {
         load(
             .localHTML(string, directory: htmlDirectoryURL, readAccess: readAccessURL),
+            onPresentationRetry: onPresentationRetry,
             onSuccess: onSuccess,
             onFailure: onFailure
         )
@@ -106,6 +122,23 @@ final class PlayerWebContentLoadCoordinator {
         current = nil
         performStopLoading()
         localFile.reset()
+    }
+
+    func retryActionForCurrentContent() -> (() -> Void)? {
+        guard let request = current else { return nil }
+        return { [weak self] in
+            guard let self, self.current == nil || self.current === request else { return }
+            if let retry = request.onPresentationRetry {
+                guard self.current === request else { return }
+                self.invalidateRequestedContent()
+                retry()
+                return
+            }
+            self.current = request
+            request.phase = .waitingForSize(preparedFile: nil)
+            self.performStopLoading()
+            if self.hasVisibleSize() { self.start(request) }
+        }
     }
 
     func unloadContent() {
@@ -138,6 +171,7 @@ final class PlayerWebContentLoadCoordinator {
     func didFinish(_ navigation: WKNavigation?) {
         guard let request = current, request.matches(navigation) else { return }
         request.phase = .loaded
+        onContentLoaded?()
         request.deliverHTMLCommit()
         let handlers = request.successHandlers
         request.successHandlers = []
@@ -165,11 +199,13 @@ final class PlayerWebContentLoadCoordinator {
     @discardableResult
     private func load(
         _ content: Content,
+        onPresentationRetry: (() -> Void)? = nil,
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
     ) -> WKNavigation? {
         let visible = hasVisibleSize()
         if let current, current.content == content {
+            current.onPresentationRetry = onPresentationRetry
             switch current.phase {
             case .waitingForSize:
                 current.addHandlers(onSuccess: onSuccess, onFailure: onFailure)
@@ -192,6 +228,7 @@ final class PlayerWebContentLoadCoordinator {
 
         cancelPendingFile()
         let request = Request(content)
+        request.onPresentationRetry = onPresentationRetry
         request.addHandlers(onSuccess: onSuccess, onFailure: onFailure)
         let previous = current
         current = request

@@ -31,11 +31,11 @@ final class NativeMetalCardView: NSView {
         }
     }
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect = .zero, assetLoader: NativeMetalCardRendererAssetLoader = .live) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        configureMetalView()
+        configureMetalView(assetLoader: assetLoader)
     }
 
     required init?(coder: NSCoder) {
@@ -99,6 +99,11 @@ final class NativeMetalCardView: NSView {
         updatePointerTrackingTimer()
     }
 
+    func whenContentPresented(_ action: @escaping @MainActor @Sendable () -> Void) {
+        guard isDisplayed else { return }
+        renderer?.whenContentPresented(action)
+    }
+
     func stop() {
         isDisplayed = false
         updateRendererRunningState()
@@ -109,12 +114,12 @@ final class NativeMetalCardView: NSView {
         NativeMetalCardPointerStateTracker.shared.reset()
     }
 
-    private func configureMetalView() {
+    private func configureMetalView(assetLoader: NativeMetalCardRendererAssetLoader) {
         guard let device = MTLCreateSystemDefaultDevice() else {
             nativeMetalCardLogger.error("Metal device is unavailable")
             return
         }
-        guard let renderer = NativeMetalCardRenderer(device: device) else {
+        guard let renderer = NativeMetalCardRenderer(device: device, assetLoader: assetLoader) else {
             nativeMetalCardLogger.error("Metal renderer initialization failed")
             return
         }
@@ -213,7 +218,7 @@ final class NativeMetalCardView: NSView {
         if shouldRunRenderer {
             renderer?.start()
         } else {
-            renderer?.stop()
+            renderer?.stop(discardPendingPresentation: !isDisplayed)
         }
     }
 
@@ -301,9 +306,14 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
     private let rendererCore: NativeMetalCardRendererCore
     private let pointerTracker = NativeMetalCardPointerStateTracker.shared
     private var isRunning = false
+    private var pendingPresentation: (id: UUID, callback: @MainActor @Sendable () -> Void)?
 
-    init?(device: MTLDevice) {
-        guard let rendererCore = NativeMetalCardRendererCore(device: device, logger: nativeMetalCardLogger) else {
+    init?(device: MTLDevice, assetLoader: NativeMetalCardRendererAssetLoader) {
+        guard let rendererCore = NativeMetalCardRendererCore(
+            device: device,
+            logger: nativeMetalCardLogger,
+            assetLoader: assetLoader
+        ) else {
             nativeMetalCardLogger.error("Metal renderer core initialization failed")
             return nil
         }
@@ -320,7 +330,18 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
     }
 
     func display(tokenID: Int, renderKind: NativeMetalCardRenderKind) {
+        pendingPresentation = nil
         rendererCore.display(tokenID: tokenID, renderKind: renderKind)
+    }
+
+    func whenContentPresented(_ action: @escaping @MainActor @Sendable () -> Void) {
+        let id = UUID()
+        pendingPresentation = (id, { [weak self] in
+            guard let self, self.isRunning, self.pendingPresentation?.id == id else { return }
+            self.pendingPresentation = nil
+            action()
+        })
+        requestDraw()
     }
 
     func start() {
@@ -329,7 +350,10 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
         requestDraw()
     }
 
-    func stop() {
+    func stop(discardPendingPresentation: Bool) {
+        if discardPendingPresentation {
+            pendingPresentation = nil
+        }
         rendererCore.cancelPrefetchDownloads()
         guard isRunning else { return }
         isRunning = false
@@ -360,7 +384,8 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
             in: view,
             cardRect: cardRect,
             cardScale: CGSize(width: scale, height: scale),
-            interactionState: pointerTracker.state
+            interactionState: pointerTracker.state,
+            onContentFramePresented: pendingPresentation?.callback
         )
     }
 

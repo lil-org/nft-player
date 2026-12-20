@@ -1388,6 +1388,9 @@ nonisolated enum DownloadableTokenHTML {
         guard let documentHTML = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return nil
         }
+#if os(macOS)
+        guard documentHTML.contains(where: { !$0.isWhitespace }) else { return nil }
+#endif
         let viewportSize = DownloadableTokenHTMLLayout.rootSVGViewBoxSize(in: documentHTML)
         return DownloadableTokenHTMLDocument(
             html: createInlineHTMLDocumentHTML(

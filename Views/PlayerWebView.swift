@@ -5,6 +5,31 @@ import WebKit
 
 final class PlayerWebView: WebViewWithMenu {
 
+    enum ArtworkPresentation {
+        case pending, ready, failed
+    }
+
+    private final class Presentation {
+        let retry: () -> Void
+        var imageRetryURL: String?
+        var timeout: Task<Void, Never>?
+        var visibleSince: SuspendingClock.Instant?
+        var visibleDuration = Duration.zero
+
+        init(retry: @escaping () -> Void) {
+            self.retry = retry
+        }
+
+        func pause() {
+            timeout?.cancel()
+            timeout = nil
+            if let visibleSince {
+                visibleDuration += visibleSince.duration(to: .now)
+                self.visibleSince = nil
+            }
+        }
+    }
+
     private static var prewarmTimer: Timer?
     private static var prewarmedWebView: PlayerWebView?
     private static var didSchedulePrewarm = false
@@ -32,7 +57,23 @@ final class PlayerWebView: WebViewWithMenu {
         coordinator: contentLoadCoordinator,
         updateStatus: { [weak self] in self?.updateDependencyStatus($0) }
     )
-    private var dependencyStatusView: NSView?
+    private var artworkErrorView: NSView?
+    private var retryArtwork: (() -> Void)?
+    var onArtworkPresentation: ((ArtworkPresentation) -> Void)? {
+        didSet {
+            if artworkErrorView != nil { onArtworkPresentation?(.failed) }
+        }
+    }
+    private var presentation: Presentation?
+    private var occlusionObservation: NSObjectProtocol?
+#if DEBUG
+    var presentationTimeoutForTesting: Duration? {
+        didSet {
+            presentation?.pause()
+            updatePresentationTimeout()
+        }
+    }
+#endif
 
     private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
         hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
@@ -44,6 +85,13 @@ final class PlayerWebView: WebViewWithMenu {
             self?.performSuperLoadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
         }
     )
+
+    isolated deinit {
+        if let occlusionObservation {
+            NotificationCenter.default.removeObserver(occlusionObservation)
+        }
+        presentation?.pause()
+    }
 
     static func make(playerMenuDelegate: PlayerMenuDelegate?) -> PlayerWebView {
         let webView = takePrewarmedWebView(playerMenuDelegate: playerMenuDelegate)
@@ -110,11 +158,29 @@ final class PlayerWebView: WebViewWithMenu {
                 forMainFrameOnly: true
             )
         )
+        webConfiguration.userContentController.addUserScript(
+            WKUserScript(
+                source: """
+                \(RawHtmlGenerator.artworkPresentationScript)
+                if (window !== window.top) {
+                    window.__nftPlayerArtworkPresented.then(() => {
+                        const frame = window.frameElement;
+                        if (frame?.id !== "\(DownloadableTokenHTML.htmlDocumentElementId)") return;
+                        frame.dataset.artworkPresented = "true";
+                        frame.dispatchEvent(new Event("artworkPresented"));
+                    });
+                }
+                """,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
         return webConfiguration
     }
 
     private func applyPlayerDefaults() {
         navigationDelegate = dependencyLoader
+        contentLoadCoordinator.onContentLoaded = { [weak self] in self?.waitForArtworkPresentation() }
         allowsBackForwardNavigationGestures = false
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
@@ -124,8 +190,31 @@ final class PlayerWebView: WebViewWithMenu {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        if let occlusionObservation {
+            center.removeObserver(occlusionObservation)
+            self.occlusionObservation = nil
+        }
+        if let window {
+            occlusionObservation = center.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePresentationTimeout() }
+            }
+        }
+        updatePresentationTimeout()
         updateLockedCursorTrackingArea()
         invalidateCursorRects()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        presentation?.pause()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updatePresentationTimeout()
     }
 
     override var mouseDownCanMoveWindow: Bool {
@@ -133,8 +222,8 @@ final class PlayerWebView: WebViewWithMenu {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if let dependencyStatusView,
-           let hit = dependencyStatusView.hitTest(convert(point, from: superview)) {
+        if let artworkErrorView,
+           let hit = artworkErrorView.hitTest(convert(point, from: superview)) {
             return hit
         }
         guard passesPlayerGesturesThrough else {
@@ -254,10 +343,50 @@ final class PlayerWebView: WebViewWithMenu {
         dependencyLoader.ensureImageFallback(html, onCommit: onCommit)
     }
 
+    func retryFailedImageFallback(expectedURL: String) {
+        if let presentation {
+            presentation.imageRetryURL = expectedURL
+        } else if artworkErrorView != nil {
+            retryImageInPlace(expectedURL: expectedURL)
+        }
+    }
+
+    private func retryImageInPlace(expectedURL: String) {
+        updateDependencyStatus(nil)
+        beginPresentation()
+        guard let presentation else { return }
+        callAsyncJavaScript(
+            DownloadableTokenHTML.retryFailedImageJavaScript,
+            arguments: ["expectedURL": expectedURL],
+            in: nil,
+            in: .page
+        ) { [weak self, weak presentation] _ in
+            guard let self, let presentation, self.presentation === presentation else { return }
+            self.waitForArtworkPresentation()
+        }
+    }
+
+    func loadInlineArtwork(
+        _ html: String,
+        onPresentationRetry: @escaping () -> Void,
+        onSuccess: @escaping () -> Void,
+        onFailure: @escaping () -> Void
+    ) {
+        dependencyLoader.reset()
+        contentLoadCoordinator.loadHTMLString(
+            html,
+            baseURL: nil,
+            onPresentationRetry: onPresentationRetry,
+            onSuccess: onSuccess,
+            onFailure: onFailure
+        )
+    }
+
     func loadLocalHTMLString(
         _ string: String,
         htmlDirectoryURL: URL,
         allowingReadAccessTo readAccessURL: URL,
+        onPresentationRetry: (() -> Void)? = nil,
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
     ) {
@@ -266,6 +395,7 @@ final class PlayerWebView: WebViewWithMenu {
             string,
             htmlDirectoryURL: htmlDirectoryURL,
             allowingReadAccessTo: readAccessURL,
+            onPresentationRetry: onPresentationRetry,
             onSuccess: onSuccess,
             onFailure: onFailure
         )
@@ -281,38 +411,47 @@ final class PlayerWebView: WebViewWithMenu {
         contentLoadCoordinator.unloadContent()
     }
 
+    func showArtworkDownloadError(retry: @escaping () -> Void) {
+        unloadContent()
+        showArtworkError("The artwork could not be downloaded.", retry: retry)
+    }
+
     override func stopLoading() {
+        cancelPresentation()
         dependencyLoader.reset()
         contentLoadCoordinator.prepareForStopLoading()
         super.stopLoading()
     }
 
     private func updateDependencyStatus(_ status: PlayerWebDependencyLoader.Status?) {
-        dependencyStatusView?.removeFromSuperview()
-        dependencyStatusView = nil
-        guard let status else { return }
+        artworkErrorView?.removeFromSuperview()
+        artworkErrorView = nil
+        retryArtwork = nil
+        guard status == .failed, let message = status?.message else {
+            if status == .loading { onArtworkPresentation?(.pending) }
+            return
+        }
+        cancelPresentation()
+        showArtworkError(message) { [weak self] in self?.dependencyLoader.retry() }
+    }
+
+    private func showArtworkError(_ message: String, retry: @escaping () -> Void) {
+        retryArtwork = retry
+        onArtworkPresentation?(.failed)
         let overlay = NSView(frame: bounds)
         overlay.autoresizingMask = [.width, .height]
         overlay.wantsLayer = true
         overlay.layer?.backgroundColor = NSColor.black.cgColor
         addSubview(overlay)
-        dependencyStatusView = overlay
-        guard let message = status.message else { return }
+        artworkErrorView = overlay
         let label = NSTextField(wrappingLabelWithString: message)
         label.textColor = .white
         label.alignment = .center
         let stack = NSStackView(views: [label])
         stack.orientation = .vertical
         stack.spacing = 14
-        if status == .failed {
-            let retry = NSButton(title: "Retry", target: dependencyLoader, action: #selector(PlayerWebDependencyLoader.retry))
-            stack.addArrangedSubview(retry)
-        } else {
-            let progress = NSProgressIndicator()
-            progress.style = .spinning
-            progress.startAnimation(nil)
-            stack.addArrangedSubview(progress)
-        }
+        let button = NSButton(title: Strings.retry, target: self, action: #selector(retryPresentation))
+        stack.addArrangedSubview(button)
         overlay.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -322,15 +461,122 @@ final class PlayerWebView: WebViewWithMenu {
         ])
     }
 
+    private func cancelPresentation() {
+        presentation?.pause()
+        presentation = nil
+    }
+
+    private func beginPresentation() {
+        cancelPresentation()
+        guard let retry = contentLoadCoordinator.retryActionForCurrentContent() else { return }
+        presentation = Presentation(retry: retry)
+        onArtworkPresentation?(.pending)
+        updatePresentationTimeout()
+    }
+
+    private var canPresentArtwork: Bool {
+        guard let window else { return false }
+        return window.isVisible && window.occlusionState.contains(.visible) && !isHiddenOrHasHiddenAncestor
+    }
+
+    private func updatePresentationTimeout() {
+        guard let presentation, artworkErrorView == nil else { return }
+        guard canPresentArtwork else {
+            presentation.pause()
+            return
+        }
+        guard presentation.timeout == nil else { return }
+        var timeout: Duration = .seconds(60)
+#if DEBUG
+        if let presentationTimeoutForTesting { timeout = presentationTimeoutForTesting }
+#endif
+        let remaining = max(.zero, timeout - presentation.visibleDuration)
+        presentation.visibleSince = .now
+        presentation.timeout = Task { @MainActor [weak self, weak presentation] in
+            do {
+                try await Task.sleep(for: remaining, clock: .suspending)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, let presentation, self.presentation === presentation else { return }
+            presentation.pause()
+            guard self.canPresentArtwork else { return }
+            self.showArtworkError("The artwork could not finish loading.", retry: presentation.retry)
+        }
+    }
+
+    @objc private func retryPresentation() {
+        guard let retryArtwork else { return }
+        updateDependencyStatus(.loading)
+        retryArtwork()
+    }
+
+    private func waitForArtworkPresentation() {
+        guard let presentation else { return }
+        callAsyncJavaScript(
+            """
+            const image = document.getElementById("\(DownloadableTokenHTML.imageElementId)");
+            if (image instanceof HTMLImageElement) {
+                try { await image.decode(); } catch {}
+                if (!image.naturalWidth) return false;
+            }
+            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+            if (video instanceof HTMLVideoElement) {
+                if (video.error) return false;
+                if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+                    await new Promise(resolve => {
+                        video.addEventListener("loadeddata", resolve, { once: true });
+                        video.addEventListener("error", resolve, { once: true });
+                    });
+                }
+                if (video.error || !video.videoWidth) return false;
+            }
+            const frame = document.querySelector("iframe#\(DownloadableTokenHTML.htmlDocumentElementId)");
+            if (frame) {
+                if (!frame.srcdoc) return false;
+                if (!frame.dataset.artworkPresented) {
+                    await new Promise(resolve => frame.addEventListener("artworkPresented", resolve, { once: true }));
+                }
+            } else if (!image && !video) {
+                if (!window.__nftPlayerArtworkPresented) return false;
+                await window.__nftPlayerArtworkPresented;
+            } else {
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            }
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { [weak self, weak presentation] result in
+            guard let self, let presentation, self.presentation === presentation else { return }
+            guard case .success(let value) = result, let ready = value as? Bool else { return }
+            self.cancelPresentation()
+            guard ready else {
+                if let expectedURL = presentation.imageRetryURL {
+                    self.retryImageInPlace(expectedURL: expectedURL)
+                } else if self.artworkErrorView == nil {
+                    self.showArtworkError("The artwork could not be displayed.", retry: presentation.retry)
+                }
+                return
+            }
+            self.updateDependencyStatus(nil)
+            self.onArtworkPresentation?(.ready)
+        }
+    }
+
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        super.loadHTMLString(string, baseURL: baseURL)
+        if !string.isEmpty { beginPresentation() }
+        return super.loadHTMLString(string, baseURL: baseURL)
     }
 
     private func performSuperLoadFileURL(_ fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
-        super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
+        beginPresentation()
+        return super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
     }
 
     private func performSuperStopLoading() {
+        cancelPresentation()
         super.stopLoading()
     }
 

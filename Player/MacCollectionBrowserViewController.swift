@@ -32,8 +32,8 @@ final class MacCollectionBrowserViewController: NSViewController,
     private var focusedTokenIndex: Int? {
         didSet {
             guard focusedTokenIndex != oldValue, isViewLoaded else { return }
-            updateFocusRing(at: oldValue)
-            updateFocusRing(at: focusedTokenIndex)
+            updateAccessibilitySelection(at: oldValue)
+            updateAccessibilitySelection(at: focusedTokenIndex)
         }
     }
     private var lastPublishedFocusTime: CFTimeInterval?
@@ -128,6 +128,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         collectionView.isSelectable = true
         collectionView.allowsMultipleSelection = false
         collectionView.allowsEmptySelection = true
+        collectionView.focusRingType = .none
         collectionView.backgroundColors = [.clear]
         collectionView.register(
             MacCollectionBrowserItem.self,
@@ -311,6 +312,14 @@ final class MacCollectionBrowserViewController: NSViewController,
     /// media rect rather than the whole cell, so the hero card lands on the picture
     /// and not on the letterbox margins around it.
     func itemFrameInWindow(tokenIndex: Int) -> CGRect? {
+        let indexPath = IndexPath(item: tokenIndex, section: 0)
+        if let item = collectionView.item(at: indexPath) as? MacCollectionBrowserItem,
+           let image = item.displayedImage,
+           item.view.window != nil, !item.view.bounds.isEmpty {
+            let mediaRect = MacPlayerCardGeometry.expandedFrame(for: image.size, in: item.view.bounds)
+            return item.view.convert(mediaRect, to: nil)
+        }
+
         guard let layout = browserLayout.browserLayout,
               let itemFrame = layout.itemFrame(at: tokenIndex) else {
             return nil
@@ -318,8 +327,6 @@ final class MacCollectionBrowserViewController: NSViewController,
         guard let descriptor = descriptor(for: tokenIndex) else {
             return collectionView.convert(itemFrame, to: nil)
         }
-        // Use the descriptor's declared size, not the decoded image, so the rect is
-        // available before the thumbnail has loaded.
         let mediaRect = MacPlayerCardGeometry.expandedFrame(
             for: PlayerCollectionBrowserSupport.fallbackImageSize(for: descriptor),
             in: itemFrame
@@ -833,7 +840,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         ) { [weak self] in
             self?.select(tokenIndex: tokenIndex)
         }
-        browserItem.isFocused = indexPath.item == focusedTokenIndex
+        browserItem.view.setAccessibilitySelected(tokenIndex == focusedTokenIndex)
         return browserItem
     }
 
@@ -945,11 +952,10 @@ final class MacCollectionBrowserViewController: NSViewController,
         scheduleSettle()
     }
 
-    private func updateFocusRing(at tokenIndex: Int?) {
+    private func updateAccessibilitySelection(at tokenIndex: Int?) {
         guard let tokenIndex else { return }
         let indexPath = IndexPath(item: tokenIndex, section: 0)
-        (collectionView.item(at: indexPath) as? MacCollectionBrowserItem)?
-            .isFocused = tokenIndex == focusedTokenIndex
+        collectionView.item(at: indexPath)?.view.setAccessibilitySelected(tokenIndex == focusedTokenIndex)
     }
 
     fileprivate func navigateBack() {
@@ -1239,14 +1245,6 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
         thumbnailView.setAccessibilityRole(.button)
     }
 
-    var isFocused = false {
-        didSet {
-            guard oldValue != isFocused else { return }
-            thumbnailView.isFocused = isFocused
-            thumbnailView.setAccessibilitySelected(isFocused)
-        }
-    }
-
     var displayedImage: NSImage? {
         thumbnailView.image
     }
@@ -1261,7 +1259,6 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
         thumbnailView.onAccessibilityPress = nil
         thumbnailView.setAccessibilityLabel(nil)
         thumbnailView.setAccessibilitySelected(false)
-        isFocused = false
     }
 
     isolated deinit {
@@ -1347,7 +1344,6 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
 final class MacCollectionBrowserThumbnailView: NSView {
 
     private var appliedMaskBounds: CGRect?
-    private var focusRingLayer: CALayer?
 
     var onAccessibilityPress: (() -> Void)?
 
@@ -1356,15 +1352,6 @@ final class MacCollectionBrowserThumbnailView: NSView {
             guard oldValue != usesNativeMetalCardCornerMask else { return }
             appliedMaskBounds = nil
             updateCornerMask(for: bounds)
-        }
-    }
-
-    /// Marks the keyboard target. Driven by the browser's focused token index rather
-    /// than by collection view selection, which on this screen means "open".
-    var isFocused = false {
-        didSet {
-            guard oldValue != isFocused else { return }
-            updateFocusRing()
         }
     }
 
@@ -1415,7 +1402,6 @@ final class MacCollectionBrowserThumbnailView: NSView {
         super.layout()
         withoutLayerAnimations {
             layer?.contentsScale = window?.backingScaleFactor ?? 2
-            focusRingLayer?.frame = bounds
         }
         updateCornerMask(for: bounds)
     }
@@ -1424,69 +1410,6 @@ final class MacCollectionBrowserThumbnailView: NSView {
         guard let onAccessibilityPress else { return false }
         onAccessibilityPress()
         return true
-    }
-
-    private func updateFocusRing() {
-        guard isFocused else {
-            focusRingLayer?.removeFromSuperlayer()
-            focusRingLayer = nil
-            return
-        }
-        guard focusRingLayer == nil, let layer else { return }
-        let ring = CALayer()
-        ring.frame = bounds
-        ring.borderWidth = 2
-        ring.borderColor = NSColor.controlAccentColor.cgColor
-        ring.actions = ["borderColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
-        layer.addSublayer(ring)
-        focusRingLayer = ring
-    }
-
-    /// Animates the corner mask alongside an implicit frame animation. The mask is a
-    /// `CAShapeLayer`, whose path Core Animation will not interpolate on its own, so
-    /// the card would otherwise fly with one grossly oversized rounded corner.
-    func animateCornerMask(
-        fromBounds: CGRect,
-        toBounds: CGRect,
-        duration: TimeInterval,
-        timingFunction: CAMediaTimingFunction
-    ) {
-        guard usesNativeMetalCardCornerMask,
-              fromBounds.width > 0,
-              fromBounds.height > 0,
-              toBounds.width > 0,
-              toBounds.height > 0 else {
-            return
-        }
-
-        appliedMaskBounds = nil
-        updateCornerMask(for: fromBounds)
-        guard let maskLayer = layer?.mask as? CAShapeLayer else { return }
-
-        let fromPath = maskPath(for: fromBounds)
-        let toPath = maskPath(for: toBounds)
-        let fromPosition = CGPoint(x: fromBounds.midX, y: fromBounds.midY)
-        let toPosition = CGPoint(x: toBounds.midX, y: toBounds.midY)
-
-        withoutLayerAnimations {
-            maskLayer.bounds = CGRect(origin: .zero, size: toBounds.size)
-            maskLayer.position = toPosition
-            maskLayer.path = toPath
-        }
-        appliedMaskBounds = toBounds
-
-        for (keyPath, from, to) in [
-            ("path", fromPath as Any, toPath as Any),
-            ("bounds.size", NSValue(size: fromBounds.size) as Any, NSValue(size: toBounds.size) as Any),
-            ("position", NSValue(point: fromPosition) as Any, NSValue(point: toPosition) as Any)
-        ] {
-            let animation = CABasicAnimation(keyPath: keyPath)
-            animation.fromValue = from
-            animation.toValue = to
-            animation.duration = duration
-            animation.timingFunction = timingFunction
-            maskLayer.add(animation, forKey: "cardTransition.\(keyPath)")
-        }
     }
 
     private func updateCornerMask(for maskBounds: CGRect) {

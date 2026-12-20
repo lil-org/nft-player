@@ -75,6 +75,7 @@
         },
       ],
     },
+    { "kind": "folder", "path": "nft-playerTests", "target-membership": [ "nft-playerTests" ] },
     { "kind": "folder", "path": "Models", "target-membership": [ "nft-player", "nft-player-ios", "nft-player-tvos", "nft-player-vision" ] },
     {
       "kind": "folder",
@@ -377,6 +378,7 @@
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/NFT Player.app", "id": "2CA4CF512B07F75F00CC75F4", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/nft-playerTests.xctest", "id": "2DC100062FD0000000000001", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/nft-player-vision.app", "id": "2C5A59972C51073F00788870", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/nft-player-tvos.app", "id": "2C5A59AE2C51400100788870", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/nft-player-ios.app", "id": "2C2CB47C2D29545F00042E74", "type": "wrapper.application", "index": false },
@@ -447,6 +449,33 @@
         "REGISTER_APP_GROUPS": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
+      },
+    }, {
+      "name": "nft-playerTests",
+      "id": "2DC1000D2FD0000000000001",
+      "product": "Products/nft-playerTests.xctest",
+      "product-type": "bundle.unit-test",
+      "test-host-target": "nft-player",
+      "dependencies": [
+        "nft-player",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CODE_SIGN_STYLE": "Automatic",
+        "DEVELOPMENT_TEAM": "8DXC3N7E7P",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.nft-folder.macTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "macosx",
+        "SKIP_INSTALL": "YES",
+        "SUPPORTED_PLATFORMS": "macosx",
+        "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/NFT Player.app/Contents/MacOS/NFT Player",
       },
     }, {
       "name": "nft-player-vision",

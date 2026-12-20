@@ -119,7 +119,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         syncSelectionWithModel()
     }
 
-    func activateContent() {
+    func activateContent(openingThumbnail: NSImage? = nil) {
         isContentActive = true
         syncSelectionWithModel()
         guard !isTransitioning else {
@@ -128,6 +128,11 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         }
         shouldActivateContentAfterTransition = false
         renderCurrentPageViewController(mode: .active)
+        if let openingThumbnail {
+            currentPageViewController?.mediaContainerView?.showOpeningThumbnail(
+                openingThumbnail, for: playerModel.currentToken
+            )
+        }
     }
 
     func deactivateContent() {

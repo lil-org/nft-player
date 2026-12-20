@@ -127,6 +127,7 @@ private final class RenderingFixture {
 
     private static let probeSource = """
     (function () {
+      \(RawHtmlGenerator.webGLDrawValidation)
       const drawn = new WeakSet(), contexts = new WeakSet();
       const bitmapWidth = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width').get;
       const bitmapHeight = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height').get;
@@ -136,7 +137,8 @@ private final class RenderingFixture {
         const context = getContext.apply(this, arguments), canvas = this;
         if (!context || contexts.has(context)) return context;
         contexts.add(context);
-        const methods = arguments[0] === '2d'
+        const is2D = context instanceof CanvasRenderingContext2D;
+        const methods = is2D
           ? ['fill','stroke','fillRect','strokeRect','drawImage','putImageData','fillText','strokeText']
           : ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced'];
         const originals = new Map();
@@ -145,6 +147,7 @@ private final class RenderingFixture {
           if (typeof original !== 'function') return;
           const wrapper = function () {
             const result = original.apply(this, arguments);
+            if (!is2D && !drawsToDefaultFramebuffer(context, name, arguments)) return result;
             drawn.add(canvas);
             if (firstDrawAt === null) firstDrawAt = performance.now();
             originals.forEach(function (entry, method) {

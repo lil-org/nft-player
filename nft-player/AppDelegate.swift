@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hasFinishedLaunching = false
     
     func applicationDidFinishLaunching(_ aNotification: Notification) {
+#if DEBUG
+        guard NSClassFromString("XCTestCase") == nil else { return }
+#endif
         PlayerICloudSync.shared.start()
         Navigator.shared.showMainWindow()
         

@@ -106,7 +106,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
         }
 
         container.stageBehindCurrentChild(pagerViewController)
-        guard pagerViewController.anchor(toTokenIndex: snapshot.tokenIndex) else {
+        guard pagerViewController.anchor(to: snapshot) else {
             container.unstage(pagerViewController)
             return
         }
@@ -120,15 +120,22 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             return
         }
 
+        pagerViewController.view.layoutSubtreeIfNeeded()
+        container.bringCardTransitionCanvasToFront()
         let collapsedFrame = canvas.convert(snapshot.frameInWindow, from: nil)
-        let expandedFrame = MacPlayerCardGeometry.expandedFrame(
-            for: image.size,
-            in: canvas.bounds,
-            usesNativeMetalCardPresentation: snapshot.usesNativeMetalCardCornerMask
-        )
         guard collapsedFrame.width > 1, collapsedFrame.height > 1 else {
             showOnePerPageNow()
             return
+        }
+        let expandedFrame: CGRect
+        if let mediaFrame = pagerViewController.currentMediaFrameInWindow(), !mediaFrame.isEmpty {
+            expandedFrame = canvas.convert(mediaFrame, from: nil)
+        } else {
+            expandedFrame = MacPlayerCardGeometry.expandedFrame(
+                for: image.size,
+                in: canvas.bounds,
+                usesNativeMetalCardPresentation: snapshot.usesNativeMetalCardCornerMask
+            )
         }
 
         transitionGeneration &+= 1
@@ -142,8 +149,6 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             cardFrame: collapsedFrame,
             backdropAlpha: 0
         )
-        container.bringCardTransitionCanvasToFront()
-
         canvas.animate(
             toCardFrame: expandedFrame,
             backdropAlpha: 1,
@@ -225,6 +230,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             return false
         }
 
+        container.bringCardTransitionCanvasToFront()
         let sourceFrame = canvas.convert(sourceFrameInWindow, from: nil)
         let destinationFrame = canvas.convert(destinationFrameInWindow, from: nil)
         transitionGeneration &+= 1
@@ -251,7 +257,6 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             cardFrame: sourceFrame,
             backdropAlpha: 1
         )
-        container.bringCardTransitionCanvasToFront()
         return true
     }
 

@@ -65,14 +65,18 @@ final class MacPlayerCardTransitionCanvas: NSView {
     func begin(
         image: NSImage,
         usesNativeMetalCardCornerMask: Bool,
-        cardFrame: CGRect,
+        cardFrame: CGRect? = nil,
         backdropAlpha: CGFloat
     ) {
         isHidden = false
         backdropView.frame = bounds
         cardView.usesNativeMetalCardCornerMask = usesNativeMetalCardCornerMask
         cardView.image = image
-        setCardFrame(cardFrame)
+        if let cardFrame {
+            setCardFrame(cardFrame)
+        } else {
+            fitCardToBounds()
+        }
         setBackdropAlpha(backdropAlpha)
     }
 
@@ -81,6 +85,19 @@ final class MacPlayerCardTransitionCanvas: NSView {
             cardView.frame = frame
             cardView.layoutSubtreeIfNeeded()
         }
+    }
+
+    var cardFrameInWindow: CGRect {
+        cardView.convert(cardView.bounds, to: nil)
+    }
+
+    func fitCardToBounds() {
+        guard let image = cardView.image else { return }
+        setCardFrame(MacPlayerCardGeometry.expandedFrame(
+            for: image.size,
+            in: bounds,
+            usesNativeMetalCardPresentation: cardView.usesNativeMetalCardCornerMask
+        ))
     }
 
     func setBackdropAlpha(_ alpha: CGFloat) {
@@ -95,24 +112,50 @@ final class MacPlayerCardTransitionCanvas: NSView {
         duration: TimeInterval,
         completion: @MainActor @Sendable @escaping () -> Void
     ) {
+        // begin() and animate() can share a transaction, so the presentation layer
+        // may still have the zero frame from end().
+        let card = cardView.layer
+        let mask = card?.mask as? CAShapeLayer
+        let backdrop = backdropView.layer
+        let startBounds = card?.bounds
+        let startPosition = card?.position
+        let startMaskBounds = mask?.bounds
+        let startMaskPosition = mask?.position
+        let startPath = mask?.path
+        let startOpacity = backdrop?.opacity
+
+        setCardFrame(cardFrame)
+        setBackdropAlpha(backdropAlpha)
+
         let timingFunction = CAMediaTimingFunction(name: .easeOut)
-        cardView.animateCornerMask(
-            fromBounds: CGRect(origin: .zero, size: cardView.frame.size),
-            toBounds: CGRect(origin: .zero, size: cardFrame.size),
-            duration: duration,
-            timingFunction: timingFunction
-        )
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
-            context.timingFunction = timingFunction
-            context.allowsImplicitAnimation = true
-            cardView.animator().frame = cardFrame
-            backdropView.animator().alphaValue = min(max(backdropAlpha, 0), 1)
-        } completionHandler: {
+        func animate(_ layer: CALayer, _ keyPath: String, from: Any?, to: Any?) {
+            let animation = CABasicAnimation(keyPath: keyPath)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = duration
+            animation.timingFunction = timingFunction
+            layer.add(animation, forKey: "cardTransition.\(keyPath)")
+        }
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
             Task { @MainActor in
                 completion()
             }
         }
+        if let card {
+            animate(card, "bounds", from: startBounds, to: card.bounds)
+            animate(card, "position", from: startPosition, to: card.position)
+        }
+        if let mask {
+            animate(mask, "bounds", from: startMaskBounds, to: mask.bounds)
+            animate(mask, "position", from: startMaskPosition, to: mask.position)
+            animate(mask, "path", from: startPath, to: mask.path)
+        }
+        if let backdrop {
+            animate(backdrop, "opacity", from: startOpacity, to: backdrop.opacity)
+        }
+        CATransaction.commit()
     }
 
     func cancelAnimations() {

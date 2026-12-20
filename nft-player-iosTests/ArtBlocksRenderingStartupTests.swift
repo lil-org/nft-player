@@ -314,6 +314,56 @@ extension ArtBlocksRenderingStartupTests {
         XCTAssertEqual(fixture.probe.documents.count, 1)
     }
 
+    func testStartupWaitsForGeometryAfterZeroCountWebGLDraw() async throws {
+        let (fixture, script, tokens, probe) = try syntheticStartupFixture()
+        defer { fixture.close() }
+        let token = try XCTUnwrap(tokens.first)
+        try loadSyntheticStartup(fixture, script: script, token: token, source: """
+        const canvas = document.body.appendChild(document.createElement('canvas'));
+        canvas.width = canvas.height = 256;
+        canvas.style.width = canvas.style.height = '64px';
+        const gl = canvas.getContext('webgl');
+        if (gl) {
+          const program = gl.createProgram();
+          function attach(type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            gl.attachShader(program, shader);
+          }
+          attach(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){ gl_Position=vec4(p,0.,1.); gl_PointSize=8.; }');
+          attach(gl.FRAGMENT_SHADER, 'precision mediump float; void main(){ gl_FragColor=vec4(1.); }');
+          gl.linkProgram(program);
+          gl.useProgram(program);
+          const position = gl.getAttribLocation(program, 'p');
+          gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0]), gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(position);
+          gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+          gl.drawArrays(gl.POINTS, 0, 0);
+        }
+        let frames = 0;
+        requestAnimationFrame(function tick() {
+          if (++frames < 4) return requestAnimationFrame(tick);
+          window.webkit.messageHandlers.startupReadinessProbe.postMessage({ generation: window.__artBlocksPreviewGeneration });
+        });
+        """)
+        let deadline = Date().addingTimeInterval(5)
+        while probe.firstDrawByGeneration.isEmpty, fixture.errors.isEmpty, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(probe.firstDrawByGeneration.isEmpty)
+        let initial = try await fixture.evaluate("gl ? String(gl.getError()) : 'unavailable'")
+        if initial == "unavailable" { throw XCTSkip("WebGL is unavailable") }
+        XCTAssertEqual(initial, "0")
+        XCTAssertTrue(fixture.webView.usesStableArtworkPresentation)
+        XCTAssertFalse(fixture.webView.artworkIsPresented)
+        let result = try await fixture.evaluate("gl.drawArrays(gl.POINTS, 0, 1); String(gl.getError())")
+        XCTAssertEqual(result, "0")
+        _ = try await waitForSyntheticPresentation(fixture)
+        XCTAssertEqual(fixture.probe.documents.count, 1)
+    }
+
     func testStartupCorrectsUndersampledDrawingAndRestoresItsSavedCalibration() async throws {
         let (fixture, script, tokens, _) = try syntheticStartupFixture()
         defer { fixture.close() }

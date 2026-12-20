@@ -423,6 +423,19 @@ final class DownloadableMediaCache {
         return url
     }
 
+#if os(macOS)
+    func discardFailedWebMedia(_ version: PlayerMediaMetadata.FileVersion) async {
+        let descriptor = version.descriptor
+        let key = cacheKey(for: descriptor)
+        guard !descriptor.isStaticImage,
+              files.knownURL(forKey: key) == version.fileURL,
+              await PlayerMediaMetadata.FileVersion.load(fileURL: version.fileURL, descriptor: descriptor) == version,
+              !Task.isCancelled, !hasRetainedFile(forKey: key), !downloads.contains(key),
+              files.knownURL(forKey: key) == version.fileURL else { return }
+        await files.removeCorruptFile(at: planner.location(for: descriptor))
+    }
+#endif
+
     func image(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         policy: DownloadableMediaImagePolicy = .foreground,

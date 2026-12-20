@@ -189,7 +189,7 @@ nonisolated enum RawHtmlGenerator {
         fields["tokenId"] = tokenId
         let data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
         let metadata = "<meta name=\"artblocks-review-startup\" content=\"\(data.base64EncodedString())\">"
-        return bootstrap + metadata + artworkPresentationBootstrap
+        return bootstrap + metadata + scriptTag(artworkPresentationScript)
     }
 
     private static func tokenData(script: Script, token: CollectionTokens.Item, hash: String) -> String {
@@ -303,49 +303,130 @@ nonisolated enum RawHtmlGenerator {
     <style>html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; } #babylon-canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }</style>
     """
 
-    private static let artworkPresentationBootstrap = """
-    <script>
+    static let webGLDrawValidation = """
+    function drawsToDefaultFramebuffer(gl, name, args) {
+      if (gl.getParameter(gl.FRAMEBUFFER_BINDING)) return false;
+      if (name === "blitFramebuffer") {
+        return (args[8] & gl.COLOR_BUFFER_BIT) !== 0 && args[0] !== args[2] && args[1] !== args[3]
+          && args[4] !== args[6] && args[5] !== args[7];
+      }
+      const arrays = name.startsWith("drawArrays");
+      return args[arrays ? 2 : 1] > 0 && (!name.includes("Instanced") || args[arrays ? 3 : 4] > 0);
+    }
+    """
+
+    static let artworkPresentationScript = """
     (function () {
-      const drawn = new WeakSet(), contexts = new WeakSet();
-      const getContext = HTMLCanvasElement.prototype.getContext;
-      HTMLCanvasElement.prototype.getContext = function () {
-        const args = Array.from(arguments), kind = String(args[0]);
-        args[0] = kind;
-        const context = getContext.apply(this, args);
-        if (!context || contexts.has(context)) return context;
-        contexts.add(context);
-        const methods = kind === "2d"
-          ? ["fill", "stroke", "fillRect", "strokeRect", "drawImage", "putImageData", "fillText", "strokeText"]
-          : ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"];
-        const originals = new Map(), canvas = this;
-        methods.forEach(function (name) {
-          const original = context[name];
-          if (typeof original !== "function") return;
-          const descriptor = Object.getOwnPropertyDescriptor(context, name);
-          const wrapped = function () {
-            const result = original.apply(this, arguments);
-            drawn.add(canvas);
-            scheduleInspection();
-            originals.forEach(function (entry, method) {
-              if (context[method] !== entry.wrapped) return;
-              if (entry.descriptor) Object.defineProperty(context, method, entry.descriptor); else delete context[method];
-            });
-            originals.clear();
-            return result;
-          };
-          Object.defineProperty(context, name, { configurable: true, writable: true, value: wrapped });
-          originals.set(name, { descriptor: descriptor, wrapped: wrapped });
+      if (window.__nftPlayerArtworkPresented) return;
+      \(webGLDrawValidation)
+      let present;
+      window.__nftPlayerArtworkPresented = new Promise(resolve => { present = resolve; });
+      let frame, previous, stopped = false;
+      const watchers = new WeakMap(), restores = new Set();
+      function observe(target, name, after, slot = "value") {
+        const descriptor = Object.getOwnPropertyDescriptor(target, name);
+        const original = slot === "set" ? descriptor?.set : target[name];
+        if (typeof original !== "function" || (descriptor && !(slot in descriptor))) return;
+        function wrapped() {
+          const result = original.apply(this, arguments);
+          if (!stopped) after.call(this, result, arguments, name);
+          return result;
+        }
+        function restore() {
+          restores.delete(restore);
+          if (Object.getOwnPropertyDescriptor(target, name)?.[slot] !== wrapped) return;
+          if (descriptor) Object.defineProperty(target, name, descriptor); else delete target[name];
+        }
+        if (!Reflect.defineProperty(target, name, descriptor
+          ? { ...descriptor, [slot]: wrapped }
+          : { configurable: true, writable: true, value: wrapped })) return;
+        restores.add(restore);
+        return restore;
+      }
+      function resetCanvas(canvas) {
+        const watcher = watchers.get(canvas);
+        if (!watcher?.drawn) return;
+        watcher.drawn = false;
+        watcher.arm();
+        scheduleInspection();
+      }
+      const canvasPrototype = HTMLCanvasElement.prototype;
+      for (const name of ["width", "height"]) {
+        observe(canvasPrototype, name, function () { resetCanvas(this); }, "set");
+      }
+      for (const name of ["setAttribute", "removeAttribute"]) {
+        observe(canvasPrototype, name, function (_, args) {
+          if (/^(width|height)$/i.test(args[0])) resetCanvas(this);
         });
-        resizeObserver.observe(this);
-        return context;
-      };
-      let frame, previous, sent, stopped = false;
-      const metadata = JSON.parse(atob(document.querySelector('meta[name="artblocks-review-startup"]').content));
+      }
+      observe(canvasPrototype, "getContext", function (context) {
+        const canvas = this;
+        if (!context || watchers.has(canvas)) return;
+        const is2D = context instanceof CanvasRenderingContext2D;
+        const methods = is2D
+          ? ["fill", "stroke", "fillRect", "strokeRect", "drawImage", "putImageData", "fillText", "strokeText"]
+          : ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced", "blitFramebuffer"];
+        const watcher = { arm, drawn: false, pendingPixels: null };
+        const hooks = [];
+        let instancing;
+        function didDraw(_, args, name) {
+          if (watcher.drawn) return;
+          if (!is2D && !drawsToDefaultFramebuffer(context, name, args)) return;
+          if (is2D) watcher.pendingPixels = context;
+          watcher.drawn = true;
+          for (const restore of hooks) restore();
+          hooks.length = 0;
+          scheduleInspection();
+        }
+        function watch(target, names) {
+          for (const name of names) {
+            const restore = observe(target, name, didDraw);
+            if (restore) hooks.push(restore);
+          }
+        }
+        function watchInstancing() {
+          watch(instancing, ["drawArraysInstancedANGLE", "drawElementsInstancedANGLE"]);
+        }
+        function arm() {
+          watch(context, methods);
+          if (instancing) watchInstancing();
+        }
+        watchers.set(canvas, watcher);
+        arm();
+        if (is2D) {
+          observe(context, "reset", () => resetCanvas(canvas));
+          observe(context, "clearRect", () => {
+            if (!watcher.drawn) return;
+            watcher.pendingPixels = context;
+            scheduleInspection();
+          });
+        } else {
+          observe(context, "getExtension", function (extension, args) {
+            if (!extension || instancing || String(args[0]).toLowerCase() !== "angle_instanced_arrays") return;
+            instancing = extension;
+            if (!watcher.drawn) watchInstancing();
+          });
+          function clearColorBuffer() {
+            if (!watcher.drawn || context.getParameter(context.FRAMEBUFFER_BINDING)) return;
+            if (context.isEnabled(context.SCISSOR_TEST)) {
+              const [x, y, w, h] = context.getParameter(context.SCISSOR_BOX);
+              if (x > 0 || y > 0 || x + w < context.drawingBufferWidth || y + h < context.drawingBufferHeight) return;
+            }
+            if (context.getParameter(context.COLOR_WRITEMASK)?.every(Boolean)) resetCanvas(canvas);
+          }
+          observe(context, "clear", function (_, args) {
+            if (args[0] & context.COLOR_BUFFER_BIT) clearColorBuffer();
+          });
+          observe(context, "clearBufferfv", function (_, args) {
+            if (args[0] === context.COLOR && args[1] === 0) clearColorBuffer();
+          });
+        }
+        resizeObserver.observe(canvas);
+      });
       const resizeObserver = new ResizeObserver(scheduleInspection);
       const mutations = new MutationObserver(scheduleInspection);
-      resizeObserver.observe(document.documentElement);
-      mutations.observe(document, { subtree: true, childList: true, attributes: true,
-        attributeFilter: ["style", "class", "width", "height", "src"] });
+      if (document.documentElement) resizeObserver.observe(document.documentElement);
+      mutations.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
       function scheduleInspection() {
         if (stopped || frame != null) return;
         frame = requestAnimationFrame(inspect);
@@ -355,35 +436,113 @@ nonisolated enum RawHtmlGenerator {
         requestAnimationFrame(scheduleInspection);
       }
       function visible(element) {
-        const rect = element.getBoundingClientRect();
-        if (!(rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0
-            && rect.left < innerWidth && rect.top < innerHeight)) return false;
+        return visibleRect(element, element.getBoundingClientRect());
+      }
+      function visibleRect(element, rect, stroked = false) {
+        if (stroked ? !rect.width && !rect.height : !rect.width || !rect.height) return false;
+        if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth || rect.top >= innerHeight) return false;
         for (let node = element; node; node = node.parentElement) {
           const style = getComputedStyle(node);
-          if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+          if (style.display === "none" || (node === element && style.visibility !== "visible")
+              || Number(style.opacity) === 0) return false;
         }
         return true;
+      }
+      function hasPixels(context) {
+        const { width, height } = context.canvas;
+        if (!width || !height) return false;
+        const rows = Math.max(1, Math.floor(1_048_576 / width));
+        try {
+          for (let y = 0; y < height; y += rows) {
+            const data = context.getImageData(0, y, width, Math.min(rows, height - y)).data;
+            for (let i = 3; i < data.length; i += 4) {
+              if (data[i]) return true;
+            }
+          }
+          return false;
+        } catch {
+          return true;
+        }
+      }
+      function hasVisibleDrawing(canvas) {
+        const watcher = watchers.get(canvas);
+        if (!watcher?.drawn || !visible(canvas)) return false;
+        const context = watcher.pendingPixels;
+        watcher.pendingPixels = null;
+        if (!context || hasPixels(context)) return true;
+        resetCanvas(canvas);
+        return false;
+      }
+      function hasPaint(color, opacity) {
+        if (color === "none" || color === "transparent" || !(parseFloat(opacity) > 0)) return false;
+        return !/^(?:rgba\\([^)]*,|[a-z0-9-]+\\([^)]*\\/)\\s*0(?:\\.0+)?%?\\)$/i.test(color);
+      }
+      function hasSVGArtwork(svg) {
+        for (const element of svg.querySelectorAll("path,rect,circle,ellipse,line,polyline,polygon,text,use,image,foreignObject")) {
+          if (element.closest("defs,clipPath,mask,pattern,marker,symbol")) continue;
+          const style = getComputedStyle(element);
+          const stroke = parseFloat(style.strokeWidth) > 0 && hasPaint(style.stroke, style.strokeOpacity);
+          if (!stroke && (element.localName === "line" || !hasPaint(style.fill, style.fillOpacity))) continue;
+          if (visibleRect(element, element.getBoundingClientRect(), stroke)) return true;
+        }
+        return false;
+      }
+      function visibleHTMLText() {
+        if (!document.body) return;
+        const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        let state;
+        while (nodes.nextNode()) {
+          const node = nodes.currentNode;
+          const parent = node.parentElement;
+          if (!(parent instanceof HTMLElement) || parent.matches("script,style,noscript")) continue;
+          const text = node.data.trim();
+          if (!text) continue;
+          const loading = /^(?:loading|please wait)\\b/i.test(text);
+          if (state && !loading) continue;
+          range.selectNodeContents(node);
+          if (!visibleRect(parent, range.getBoundingClientRect())) continue;
+          if (loading) return "loading";
+          state = "artwork";
+        }
+        return state;
+      }
+      function hasHTMLArtwork(text) {
+        const container = document.querySelector(".wincontainer");
+        if (container?.childElementCount && visible(container)) return true;
+        return text === "artwork" && !document.querySelector("canvas,svg,video,img,iframe");
       }
       function inspect() {
         frame = null;
         if (stopped) return;
-        const loading = document.getElementById("loading-overlay");
-        const canvases = [...document.querySelectorAll("canvas")].filter(c => drawn.has(c) && visible(c));
+        const loading = document.querySelectorAll('#loading-overlay, #p5_loading, [aria-busy="true"], [role="progressbar"]');
+        const text = visibleHTMLText();
+        if (text === "loading" || [...loading].some(visible)) {
+          previous = null;
+          return;
+        }
+        const canvases = [...document.querySelectorAll("canvas")].filter(hasVisibleDrawing);
         const nonCanvas = [...document.querySelectorAll("svg,video,img")].some(e => visible(e)
+          && (e.localName !== "svg" || hasSVGArtwork(e))
           && (e.tagName !== "IMG" || e.complete && e.naturalWidth > 0)
           && (e.tagName !== "VIDEO" || e.readyState >= 2));
-        const ready = (!loading || !visible(loading)) && (canvases.length > 0 || nonCanvas);
+        const startup = document.querySelector('meta[name="artblocks-review-startup"]');
+        const ready = canvases.length > 0 || nonCanvas
+          || (!startup && document.readyState === "complete" && hasHTMLArtwork(text));
         const signature = canvases.map(c => {
           const r = c.getBoundingClientRect(); return [c.width,c.height,r.x,r.y,r.width,r.height].join(":");
         }).join("|") + ":" + nonCanvas;
         if (ready) window.dispatchEvent(new Event("artBlocksPreviewInspectResolution"));
-        if (ready && signature === previous && signature !== sent) {
-          window.webkit?.messageHandlers.artBlocksPreviewPresentation?.postMessage({
-            generation: window.__artBlocksPreviewGeneration,
-            collectionId: metadata.collectionId, tokenId: metadata.tokenId,
-            ready: true
-          });
-          sent = signature;
+        if (ready && signature === previous) {
+          present();
+          if (startup && window.webkit?.messageHandlers?.artBlocksPreviewPresentation) {
+            const metadata = JSON.parse(atob(startup.content));
+            window.webkit.messageHandlers.artBlocksPreviewPresentation.postMessage({
+              generation: window.__artBlocksPreviewGeneration,
+              collectionId: metadata.collectionId, tokenId: metadata.tokenId,
+              ready: true
+            });
+          }
           stopInspection();
           return;
         }
@@ -399,9 +558,12 @@ nonisolated enum RawHtmlGenerator {
       styleEvents.forEach(name => document.addEventListener(name, scheduleStyleInspection, true));
       function stopInspection() {
         stopped = true;
+        restores.forEach(restore => restore());
         if (frame != null) cancelAnimationFrame(frame);
         resizeObserver.disconnect();
         mutations.disconnect();
+        window.removeEventListener("pagehide", stopInspection);
+        document.removeEventListener("DOMContentLoaded", scheduleInspection);
         document.removeEventListener("load", scheduleInspection, true);
         document.removeEventListener("loadeddata", scheduleInspection, true);
         document.removeEventListener("canplay", scheduleInspection, true);
@@ -409,7 +571,6 @@ nonisolated enum RawHtmlGenerator {
       }
       window.addEventListener("pagehide", stopInspection, { once: true });
     }());
-    </script>
     """
 
     private static func insertingInHead(_ content: String, into document: String) -> String {
@@ -748,10 +909,12 @@ nonisolated enum RawHtmlGenerator {
           const canvasWidth = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width").get;
           const canvasHeight = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "height").get;
           const canvasGetContext = HTMLCanvasElement.prototype.getContext;
-          function observeDrawing(canvas, context, kind) {
+          \(webGLDrawValidation)
+          function observeDrawing(canvas, context) {
             if (observedContexts.has(context)) return;
             observedContexts.add(context);
-            const methods = kind === "2d"
+            const is2D = context instanceof CanvasRenderingContext2D;
+            const methods = is2D
               ? ["fill", "stroke", "fillRect", "strokeRect", "drawImage", "putImageData", "fillText", "strokeText"]
               : ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"];
             const originals = new Map();
@@ -761,6 +924,9 @@ nonisolated enum RawHtmlGenerator {
               const descriptor = Object.getOwnPropertyDescriptor(context, name);
               try {
                 Object.defineProperty(context, name, { configurable: true, writable: true, value: function () {
+                  if (!is2D && !drawsToDefaultFramebuffer(context, name, arguments)) {
+                    return original.apply(this, arguments);
+                  }
                   renderedCanvases.add(canvas);
                   originals.forEach(function (entry, method) {
                     if (entry.descriptor) Object.defineProperty(context, method, entry.descriptor);
@@ -775,7 +941,7 @@ nonisolated enum RawHtmlGenerator {
           }
           HTMLCanvasElement.prototype.getContext = function () {
             const context = canvasGetContext.apply(this, arguments);
-            if (context) observeDrawing(this, context, arguments[0]);
+            if (context) observeDrawing(this, context);
             return context;
           };
           const transferCanvas = HTMLCanvasElement.prototype.transferControlToOffscreen;

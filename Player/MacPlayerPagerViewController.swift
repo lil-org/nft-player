@@ -213,19 +213,19 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     /// Puts the given token index under the pager without any page animation, so a
     /// mode switch lands on the item the browser was showing.
     @discardableResult
-    func anchor(toTokenIndex tokenIndex: Int) -> Bool {
+    func anchor(to snapshot: MacPlayerBrowserItemSnapshot) -> Bool {
         playerModel.cancelPendingCollectionRestart()
         guard !pageController.isTransitionInFlight,
               !session.collectionId.isEmpty,
               let token = CollectionCatalog.generateToken(
                 specificCollectionId: session.collectionId,
-                tokenIndex: tokenIndex
+                tokenIndex: snapshot.tokenIndex
               ) else {
             return false
         }
         playerModel.acknowledgeIntentionalViewingPosition()
         playerModel.showPagedToken(token)
-        pageController.activateContent()
+        pageController.activateContent(openingThumbnail: snapshot.image)
         return true
     }
 
