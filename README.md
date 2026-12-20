@@ -43,6 +43,12 @@ xcodebuild test -project nft-player.xcodeproj -scheme nft-player-vision \
   -destination 'platform=visionOS Simulator,name=Apple Vision Pro'
 ```
 
+## iCloud sync
+
+The player fetches viewing progress, Continue Viewing, and bookmarks together on launch and activation. If a sync is still running when the app returns to the foreground, the player fetches fresh records after it finishes. The player uploads changed records together and retries conflicts after merging server values. When CloudKit rejects a batch for size, the player splits the rejected records into smaller requests. A record that exceeds the limit on its own stays pending while other records sync.
+
+While the app stays active, idle checks back off from one minute to five minutes. Applying a remote change resets the interval, even if the same batch contains invalid timestamps. Local changes sync after 1.5 seconds without further edits. New edits never postpone a scheduled retry. Signing out pauses polling until activation or an iCloud account change.
+
 ## reference
 
 - [Catalog and artwork](docs/catalog.md): metadata, compact manifests, imports, CDN assets, and test fixtures.

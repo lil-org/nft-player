@@ -312,15 +312,14 @@ actor PlayerBookmarksStore {
             }
             return !Set(localRecords.keys).isDisjoint(with: recordsByTokenId.keys)
         }
-        if mergedBookmarkRecords != localBookmarkRecords {
+        let localChanged = mergedBookmarkRecords != localBookmarkRecords
+        if localChanged {
             await save(mergedBookmarkRecords, mirrorToICloud: false)
-            return hasQuarantinedLocalBookmark
-                ? .remoteWasPartiallyUntrusted
-                : .localChanged
         }
         if hasQuarantinedLocalBookmark {
-            return .remoteWasPartiallyUntrusted
+            return .remoteWasPartiallyUntrusted(localChanged: localChanged)
         }
+        if localChanged { return .localChanged }
         return compactedRemoteBookmarkRecords == compactedLocalBookmarkRecords
             ? .ignored
             : .remoteWasStale

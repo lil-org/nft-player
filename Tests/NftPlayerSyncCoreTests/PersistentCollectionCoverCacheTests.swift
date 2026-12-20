@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import XCTest
 @testable import NftPlayerSyncCore
 
@@ -86,6 +87,25 @@ private actor CoverTransportProbe {
     }
 }
 
+private final class CoverDecodeGate: Sendable {
+    let started = XCTestExpectation(description: "Blocked decode started")
+    let release = DispatchSemaphore(value: 0)
+    let sizes = OSAllocatedUnfairLock(initialState: [Int]())
+
+    func decode(_ data: Data, side: Int) -> CGImage? {
+        let first = sizes.withLock { sizes in
+            let first = !sizes.contains(side)
+            sizes.append(side)
+            return first
+        }
+        if side == 32, first {
+            started.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
+        }
+        return CollectionCoverDecoder.thumbnail(data, pixelSide: side)
+    }
+}
+
 @MainActor
 final class PersistentCollectionCoverCacheTests: XCTestCase {
     private func directory() throws -> URL {
@@ -95,23 +115,397 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
         return url
     }
 
-    private func jpeg() throws -> Data {
+    private func jpeg(width: Int = 2, height: Int = 2, orientation: Int = 1) throws -> Data {
         let context = try XCTUnwrap(CGContext(
-            data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
         context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let image = try XCTUnwrap(context.makeImage())
         let data = NSMutableData()
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return data as Data
     }
 
     private func file(in root: URL, name: String = "0xmons") -> URL {
         root.appendingPathComponent("v1").appendingPathComponent(name + ".jpg")
+    }
+
+    private func request(_ name: String, side: Int) throws -> CollectionCoverRequest {
+        try XCTUnwrap(CollectionCoverRequest(
+            assetName: name, targetSize: CGSize(width: side, height: side), displayScale: 1
+        ))
+    }
+
+    private func waitForQueuedDecode(_ request: CollectionCoverRequest, in cache: PersistentCollectionCoverCache) async throws {
+        for _ in 0..<200 {
+            if await cache.queuedDecodes.contains(request) { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw CoverTransportProbe.Failure.timedOut
+    }
+
+    private func waitForReader(for assetName: String, in cache: PersistentCollectionCoverCache) async throws {
+        for _ in 0..<200 {
+            if await cache.pendingReaderCountForTesting(for: assetName) == 1 { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw CoverTransportProbe.Failure.timedOut
+    }
+
+    func testDisplayPixelsRoundUpAndPreserveOrientedAspectFill() throws {
+        let request = try XCTUnwrap(CollectionCoverRequest(
+            assetName: "sample", targetSize: CGSize(width: 14.25, height: 14.25), displayScale: 3
+        ))
+        XCTAssertEqual(request.pixelSide, 43)
+        XCTAssertNil(CollectionCoverRequest(assetName: "sample", targetSize: .zero, displayScale: 3))
+        XCTAssertNil(CollectionCoverRequest(
+            assetName: "sample", targetSize: CGSize(width: 14, height: 14), displayScale: .infinity
+        ))
+        let jpeg = try jpeg(width: 800, height: 400, orientation: 6)
+        let image = try XCTUnwrap(CollectionCoverDecoder.thumbnail(jpeg, pixelSide: request.pixelSide))
+        XCTAssertEqual(image.width, 43)
+        XCTAssertEqual(image.height, 86)
+        let native = try XCTUnwrap(CollectionCoverDecoder.thumbnail(jpeg, pixelSide: 900))
+        XCTAssertEqual(native.width, 400)
+        XCTAssertEqual(native.height, 800)
+    }
+
+    func testThumbnailCoversRequestedShortEdgeWhenImageIORoundsDown() throws {
+        for (width, height, side) in [(334, 334, 42), (1023, 1023, 256), (668, 334, 42), (2672, 334, 41)] {
+            let data = try jpeg(width: width, height: height, orientation: 6)
+            let image = try XCTUnwrap(CollectionCoverDecoder.thumbnail(data, pixelSide: side))
+            XCTAssertGreaterThanOrEqual(image.width, side)
+            XCTAssertLessThanOrEqual(image.width, side + 1)
+            XCTAssertEqual(Double(image.height), Double(image.width * width) / Double(height), accuracy: 1)
+        }
+    }
+
+    func testDiskHitDeliversItsSingleDecodeWhenImageExceedsCacheBudget() async throws {
+        let root = try directory()
+        let bytes = try jpeg(width: 128, height: 128)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("v1"), withIntermediateDirectories: true)
+        try bytes.write(to: file(in: root))
+        let decodes = OSAllocatedUnfairLock(initialState: 0)
+        let decoder = CollectionCoverDecoder(memoryCostLimit: 1) { data, side in
+            decodes.withLock { $0 += 1 }
+            return CollectionCoverDecoder.thumbnail(data, pixelSide: side)
+        }
+        let cache = PersistentCollectionCoverCache(rootURL: root, decoder: decoder) { _ in
+            XCTFail("A valid disk hit should not need a download")
+            throw CoverTransportProbe.Failure.offline
+        }
+        let cover = try request("0xmons", side: 64)
+        let image = try await cache.imageForDisplay(for: cover, priority: .visible)
+        XCTAssertEqual(image?.width, 64)
+        XCTAssertNil(decoder.cachedImage(for: cover))
+        XCTAssertEqual(decodes.withLock { $0 }, 1)
+    }
+
+    func testConcurrentDisplayAndPrefetchValidateAndDecodeOnlyOncePerPixelSize() async throws {
+        let root = try directory()
+        let bytes = try jpeg(width: 512, height: 512)
+        let probe = CoverTransportProbe(bytes: bytes, held: true)
+        addTeardownBlock { await probe.releaseAll() }
+        let decoded = OSAllocatedUnfairLock(initialState: [Int]())
+        let decoder = CollectionCoverDecoder { data, side in
+            XCTAssertFalse(Thread.isMainThread)
+            decoded.withLock { $0.append(side) }
+            return CollectionCoverDecoder.thumbnail(data, pixelSide: side)
+        }
+        let cache = PersistentCollectionCoverCache(rootURL: root, decoder: decoder) { try await probe.fetch($0) }
+        let images = CollectionCoverImageCache(cache: cache)
+        let size = CGSize(width: 80, height: 80)
+        let grid = try XCTUnwrap(CollectionCoverRequest(assetName: "sample", targetSize: size, displayScale: 3))
+        let equivalent = try XCTUnwrap(CollectionCoverRequest(
+            assetName: "sample", targetSize: CGSize(width: 120, height: 120), displayScale: 2
+        ))
+        XCTAssertEqual(grid, equivalent)
+        images.prefetch(assetNames: ["sample"], targetSize: size, displayScale: 3)
+        try await probe.waitForCalls(1)
+        let readers = (0..<12).map { _ in Task { await images.image(for: equivalent) } }
+        let cancelled = Task { await images.image(for: grid) }
+        cancelled.cancel()
+        let cancelledResult = await cancelled.value
+        XCTAssertNil(cancelledResult)
+        await probe.releaseAll()
+        for reader in readers {
+            let value = await reader.value
+            XCTAssertEqual(value?.width, 240)
+            XCTAssertTrue(value === images.cachedImage(for: grid))
+        }
+        XCTAssertEqual(decoded.withLock { $0 }, [240])
+
+        let smaller = try XCTUnwrap(CollectionCoverRequest(assetName: "sample", targetSize: size, displayScale: 2))
+        XCTAssertNil(images.cachedImage(for: smaller))
+        let diskReaders = (0..<12).map { _ in Task { await images.image(for: smaller) } }
+        for reader in diskReaders {
+            let value = await reader.value
+            XCTAssertEqual(value?.width, 160)
+            XCTAssertTrue(value === images.cachedImage(for: smaller))
+        }
+        XCTAssertEqual(decoded.withLock { $0 }, [240, 160])
+        let calls = await probe.names
+        XCTAssertEqual(calls, ["sample"])
+        XCTAssertEqual(try Data(contentsOf: file(in: root, name: "sample")), bytes)
+    }
+
+    func testVisibleDemandPromotesQueuedDiskAndNetworkDecodesPastAnUnrelatedPrefetch() async throws {
+        for fromDisk in [true, false] {
+            let root = try directory()
+            let bytes = try jpeg(width: 128, height: 128)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("v1"), withIntermediateDirectories: true)
+            try bytes.write(to: file(in: root, name: "blocked"))
+            if fromDisk { try bytes.write(to: file(in: root, name: "sample")) }
+            let probe = CoverTransportProbe(bytes: bytes)
+            let gate = CoverDecodeGate()
+            defer { gate.release.signal() }
+            let cache = PersistentCollectionCoverCache(rootURL: root, decoder: CollectionCoverDecoder(decode: gate.decode)) {
+                try await probe.fetch($0)
+            }
+            let images = CollectionCoverImageCache(cache: cache)
+            let blocked = try request("blocked", side: 32)
+            let sample = try request("sample", side: 64)
+            let slow = Task { await images.image(for: blocked, priority: .prefetch) }
+            await fulfillment(of: [gate.started], timeout: 2)
+            let prefetch = Task { await images.image(for: sample, priority: .prefetch) }
+            try await waitForQueuedDecode(sample, in: cache)
+            let ready = expectation(description: "Visible cover decoded while prefetch is blocked")
+            let visible = Task {
+                let image = await images.image(for: sample)
+                ready.fulfill()
+                return image
+            }
+            await fulfillment(of: [ready], timeout: 2)
+            gate.release.signal()
+            let shown = await visible.value
+            let prefetched = await prefetch.value
+            _ = await slow.value
+            XCTAssertEqual(shown?.width, 64)
+            XCTAssertTrue(shown === prefetched)
+            XCTAssertEqual(gate.sizes.withLock { $0 }, [32, 64])
+            let names = await probe.names
+            XCTAssertEqual(names, fromDisk ? [] : ["sample"])
+        }
+    }
+
+    func testRepairedBytesSurviveJoiningAQueuedOrRunningCorruptDecode() async throws {
+        for queued in [true, false] {
+            let root = try directory()
+            let bytes = try jpeg(width: 128, height: 128)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("v1"), withIntermediateDirectories: true)
+            try bytes.write(to: file(in: root, name: "blocked"))
+            try Data("broken JPEG".utf8).write(to: file(in: root, name: "sample"))
+            let probe = CoverTransportProbe(bytes: bytes)
+            let gate = CoverDecodeGate()
+            defer { gate.release.signal() }
+            let cache = PersistentCollectionCoverCache(rootURL: root, decoder: CollectionCoverDecoder(decode: gate.decode)) {
+                try await probe.fetch($0)
+            }
+            let images = CollectionCoverImageCache(cache: cache)
+            let blocked = try request("blocked", side: 32)
+            let small = try request("sample", side: queued ? 64 : 32)
+            let large = try request("sample", side: 96)
+            let slow = queued ? Task { await images.image(for: blocked, priority: .prefetch) } : nil
+            if queued { await fulfillment(of: [gate.started], timeout: 2) }
+            let prefetch = Task { await images.image(for: small, priority: .prefetch) }
+            if queued {
+                try await waitForQueuedDecode(small, in: cache)
+            } else {
+                await fulfillment(of: [gate.started], timeout: 2)
+            }
+
+            let repaired = await images.image(for: large)
+            XCTAssertEqual(repaired?.width, 96)
+            XCTAssertEqual(try Data(contentsOf: file(in: root, name: "sample")), bytes)
+            await probe.replace(bytes: Data(), offline: true)
+            let visible = Task { await images.image(for: small) }
+            if !queued {
+                for _ in 0..<200 {
+                    if await cache.decodeReaderCountForTesting(for: small) == 2 { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let readers = await cache.decodeReaderCountForTesting(for: small)
+                XCTAssertEqual(readers, 2)
+                gate.release.signal()
+            }
+            let shown = await visible.value
+            if queued { gate.release.signal() }
+            let prefetched = await prefetch.value
+            _ = await slow?.value
+            XCTAssertEqual(shown?.width, small.pixelSide)
+            XCTAssertTrue(shown === prefetched)
+            let downloads = await probe.names
+            XCTAssertEqual(downloads, ["sample"])
+        }
+    }
+
+    func testCancellingLastVisibleRequestSkipsQueuedDecodeAndKeepsDownloadedBytesOffline() async throws {
+        let root = try directory()
+        let bytes = try jpeg(width: 128, height: 128)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("v1"), withIntermediateDirectories: true)
+        for name in ["blocked", "fresh"] { try bytes.write(to: file(in: root, name: name)) }
+        let probe = CoverTransportProbe(bytes: bytes)
+        let gate = CoverDecodeGate()
+        defer { gate.release.signal() }
+        let cache = PersistentCollectionCoverCache(rootURL: root, decoder: CollectionCoverDecoder(decode: gate.decode)) {
+            try await probe.fetch($0)
+        }
+        let images = CollectionCoverImageCache(cache: cache)
+        let blocked = try request("blocked", side: 32)
+        let offscreen = try request("offscreen", side: 64)
+        let fresh = try request("fresh", side: 96)
+        let slow = Task { await images.image(for: blocked) }
+        await fulfillment(of: [gate.started], timeout: 2)
+        let abandoned = Task { await images.image(for: offscreen) }
+        try await waitForQueuedDecode(offscreen, in: cache)
+        await probe.replace(bytes: Data(), offline: true)
+        abandoned.cancel()
+        let cancelled = await abandoned.value
+        XCTAssertNil(cancelled)
+
+        let visible = Task { await images.image(for: fresh) }
+        try await waitForQueuedDecode(fresh, in: cache)
+        gate.release.signal()
+        _ = await slow.value
+        let shown = await visible.value
+        XCTAssertEqual(shown?.width, 96)
+        let recovered = try await cache.data(for: offscreen.assetName)
+        XCTAssertEqual(recovered, bytes)
+        XCTAssertEqual(try Data(contentsOf: file(in: root, name: offscreen.assetName)), bytes)
+        XCTAssertEqual(gate.sizes.withLock { $0 }, [32, 96])
+        let downloads = await probe.names
+        XCTAssertEqual(downloads, [offscreen.assetName])
+    }
+
+    func testVisibleSizeDecodesFromSameDownloadWhileSmallerPrefetchIsRunning() async throws {
+        try await checkConcurrentCoverSizes(canPersist: true)
+        try await checkConcurrentCoverSizes(canPersist: false)
+    }
+
+    private func checkConcurrentCoverSizes(canPersist: Bool) async throws {
+        let root = try directory()
+        if !canPersist {
+            try Data().write(to: root.appendingPathComponent("v1"))
+        }
+        let bytes = try jpeg(width: 128, height: 128)
+        let probe = CoverTransportProbe(bytes: bytes)
+        let gate = CoverDecodeGate()
+        defer { gate.release.signal() }
+        let cache = PersistentCollectionCoverCache(rootURL: root, decoder: CollectionCoverDecoder(decode: gate.decode)) {
+            try await probe.fetch($0)
+        }
+        let images = CollectionCoverImageCache(cache: cache)
+        let small = try request("sample", side: 32)
+        let large = try request("sample", side: 96)
+        let prefetch = Task { await images.image(for: small, priority: .prefetch) }
+        await fulfillment(of: [gate.started], timeout: 2)
+        await probe.replace(bytes: Data(), offline: true)
+        let ready = expectation(description: "Visible size ready while smaller decode remains blocked")
+        let visible = Task {
+            let image = await images.image(for: large)
+            XCTAssertEqual(image?.width, 96)
+            ready.fulfill()
+        }
+        await fulfillment(of: [ready], timeout: 2)
+        gate.release.signal()
+        await visible.value
+        let prefetched = await prefetch.value
+        XCTAssertEqual(prefetched?.width, 32)
+        XCTAssertEqual(gate.sizes.withLock { $0 }, [32, 96])
+        let downloads = await probe.names
+        XCTAssertEqual(downloads, ["sample"])
+        if canPersist {
+            XCTAssertEqual(try Data(contentsOf: file(in: root, name: "sample")), bytes)
+        } else {
+            let later = await images.image(for: try request("sample", side: 128))
+            XCTAssertNil(later)
+            let retried = await probe.names
+            XCTAssertEqual(retried, ["sample", "sample"])
+        }
+    }
+
+    func testPreemptionWhileAwaitingDecodePersistsSuccessfulTransferAndServesVisibleReaderOffline() async throws {
+        let root = try directory()
+        let bytes = try jpeg(width: 128, height: 128)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("v1"), withIntermediateDirectories: true)
+        try bytes.write(to: file(in: root, name: "blocked"))
+        let probe = CoverTransportProbe(bytes: bytes, held: true)
+        addTeardownBlock { await probe.releaseAll() }
+        let gate = CoverDecodeGate()
+        defer { gate.release.signal() }
+        let cache = PersistentCollectionCoverCache(rootURL: root, decoder: CollectionCoverDecoder(decode: gate.decode)) {
+            try await probe.fetch($0)
+        }
+        let images = CollectionCoverImageCache(cache: cache)
+        let blocked = try request("blocked", side: 32)
+        let sample = try request("sample", side: 64)
+        let slow = Task { await images.image(for: blocked, priority: .prefetch) }
+        await fulfillment(of: [gate.started], timeout: 2)
+        let prefetch = Task { await images.image(for: sample, priority: .prefetch) }
+        let busy = (0..<3).map { index in Task { try? await cache.data(for: "busy-\(index)") } }
+        try await probe.waitForCalls(4)
+        await probe.release("sample")
+        try await waitForQueuedDecode(sample, in: cache)
+        await probe.replace(bytes: Data(), offline: true)
+        let fresh = Task { try? await cache.data(for: "fresh") }
+        try await probe.waitForCalls(5)
+        XCTAssertEqual(try Data(contentsOf: file(in: root, name: "sample")), bytes)
+        await probe.releaseAll()
+        let shown = await images.image(for: sample)
+        gate.release.signal()
+        let prefetched = await prefetch.value
+        _ = await slow.value
+        _ = await fresh.value
+        for transfer in busy { _ = await transfer.value }
+        XCTAssertEqual(shown?.width, 64)
+        XCTAssertTrue(shown === prefetched)
+        XCTAssertEqual(gate.sizes.withLock { $0 }, [32, 64])
+        let names = await probe.names
+        XCTAssertEqual(names.filter { $0 == "sample" }.count, 1)
+    }
+
+    func testResizingDecodesOnlyTheSettledSizeAndSkipsDelayForWarmOrNewCovers() async throws {
+        let probe = CoverTransportProbe(bytes: try jpeg(width: 512, height: 512))
+        let decoded = OSAllocatedUnfairLock(initialState: [Int]())
+        let decoder = CollectionCoverDecoder { data, side in
+            decoded.withLock { $0.append(side) }
+            return CollectionCoverDecoder.thumbnail(data, pixelSide: side)
+        }
+        let cache = PersistentCollectionCoverCache(rootURL: try directory(), decoder: decoder) { try await probe.fetch($0) }
+        var waits = 0
+        let images = CollectionCoverImageCache(cache: cache) {
+            waits += 1
+            if waits < 10 { throw CancellationError() }
+        }
+        func request(_ side: Int, assetName: String = "sample") throws -> CollectionCoverRequest {
+            try XCTUnwrap(CollectionCoverRequest(
+                assetName: assetName, targetSize: CGSize(width: side, height: side), displayScale: 1
+            ))
+        }
+
+        let original = try request(200)
+        let first = await images.image(for: original)
+        XCTAssertEqual(first?.width, 200)
+        XCTAssertEqual(waits, 0)
+        for side in 201..<210 {
+            let superseded = await images.image(for: try request(side), replacing: original)
+            XCTAssertNil(superseded)
+        }
+        let final = try request(210)
+        let resized = await images.image(for: final, replacing: original)
+        XCTAssertEqual(resized?.width, 210)
+        XCTAssertEqual(decoded.withLock { $0 }, [200, 210])
+        let restored = await images.image(for: original, replacing: final)
+        XCTAssertTrue(restored === first)
+        let other = await images.image(for: try request(220, assetName: "other"), replacing: original)
+        XCTAssertEqual(other?.width, 220)
+        XCTAssertEqual(waits, 10)
+        let downloads = await probe.names
+        XCTAssertEqual(downloads, ["sample", "other"])
     }
 
     func testPersistsOriginalBytesAndRecreatedCacheReadsForeverWithoutNetwork() async throws {
@@ -392,7 +786,7 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
             let cancellations = await probe.cancellations
             XCTAssertEqual(cancellations, [0])
             let joined = Task { try await cache.data(for: "abandoned") }
-            try await Task.sleep(for: .milliseconds(30))
+            try await waitForReader(for: "abandoned", in: cache)
             if succeeds {
                 await probe.complete(0)
                 try await probe.waitForCalls(5)
@@ -495,7 +889,7 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
         await cache.preload(assetNames: ["0xmons"])
         try await probe.waitForCalls(1)
         let reader = Task { try await cache.data(for: "0xmons") }
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForReader(for: "0xmons", in: cache)
         await probe.releaseAll()
         let value = try await reader.value
         let diskMiss = try await cache.cachedData(for: "0xmons")
@@ -580,21 +974,27 @@ final class PersistentCollectionCoverCacheTests: XCTestCase {
         let image = try jpeg()
         let probe = CoverTransportProbe(bytes: image, statusCode: 503, held: true)
         let cache = PersistentCollectionCoverCache(rootURL: root, transport: { try await probe.fetch($0) })
+        addTeardownBlock { await probe.releaseAll() }
         await cache.preload(assetNames: ["0xmons", "0xmons"])
         try await probe.waitForCalls(1)
         let reader = Task { try await cache.data(for: "0xmons") }
-        for _ in 0..<20 { await Task.yield() }
+        try await waitForReader(for: "0xmons", in: cache)
         await probe.releaseAll()
         do { _ = try await reader.value; XCTFail("Failed preload should also fail its consumer") }
         catch let failure as PersistentCollectionCoverCache.Failure { XCTAssertEqual(failure, .httpStatus(503)) }
         await cache.preload(assetNames: ["0xmons"])
+        let pendingAfterFailure = await cache.pendingReaderCountForTesting(for: "0xmons")
+        XCTAssertNil(pendingAfterFailure)
         let afterRepeatedPreload = await probe.names
         XCTAssertEqual(afterRepeatedPreload.count, 1)
         await probe.replace(bytes: image)
         await cache.preload(assetNames: ["0xmons"], retryFailures: true)
+        try await probe.waitForCalls(2)
         let retried = try await cache.data(for: "0xmons")
         XCTAssertEqual(retried, image)
         await cache.preload(assetNames: ["0xmons"], retryFailures: true)
+        let pendingAfterSuccess = await cache.pendingReaderCountForTesting(for: "0xmons")
+        XCTAssertNil(pendingAfterSuccess)
         let names = await probe.names
         XCTAssertEqual(names.count, 2)
     }

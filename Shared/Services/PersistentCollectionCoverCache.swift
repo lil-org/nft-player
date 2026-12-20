@@ -1,5 +1,5 @@
 import Foundation
-import ImageIO
+import CoreGraphics
 import os
 
 nonisolated extension Notification.Name {
@@ -31,6 +31,19 @@ actor PersistentCollectionCoverCache {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return ArtworkAssetPolicy.makeSession(configuration: configuration)
     }()
+
+    private typealias Display = (request: CollectionCoverRequest, priority: Priority)
+    private typealias Cover = (data: Data, image: CGImage?)
+
+    private struct DisplayLoad {
+        var readers = 0
+        var bytes: Data?
+    }
+
+    private struct DecodeJob {
+        let data: Data
+        var waiters = [UUID: (priority: Priority, continuation: CheckedContinuation<Cover?, Never>)]()
+    }
 
     private struct Waiter {
         let priority: Priority
@@ -68,9 +81,15 @@ actor PersistentCollectionCoverCache {
         let newlyPersisted: Bool
     }
 
+    nonisolated let decoder: CollectionCoverDecoder
     private let rootURL: URL?
     private let transport: Transport
     private nonisolated let recoveryGeneration = OSAllocatedUnfairLock(initialState: UInt(0))
+    private var diskReads: [URL: Task<Data?, Error>] = [:]
+    private var displayLoads: [String: DisplayLoad] = [:]
+    private var decodes: [CollectionCoverRequest: DecodeJob] = [:]
+    private(set) var queuedDecodes = [CollectionCoverRequest]()
+    private var activeDecodes = Set<Priority>()
     private var pending: [String: Pending] = [:]
     private var queue: [String] = []
     private var activeJobs = 0
@@ -80,7 +99,12 @@ actor PersistentCollectionCoverCache {
     private var persistedCovers: Set<String> = []
     private var failedPreloads: Set<String> = []
 
-    init(rootURL: URL? = nil, transport: @escaping Transport = PersistentCollectionCoverCache.download) {
+    init(
+        rootURL: URL? = nil,
+        decoder: CollectionCoverDecoder = CollectionCoverDecoder(),
+        transport: @escaping Transport = PersistentCollectionCoverCache.download
+    ) {
+        self.decoder = decoder
 #if os(tvOS)
         let storageDirectory: FileManager.SearchPathDirectory = .cachesDirectory
 #else
@@ -91,22 +115,56 @@ actor PersistentCollectionCoverCache {
         self.transport = transport
     }
 
+#if SWIFT_PACKAGE
+    func pendingReaderCountForTesting(for assetName: String) -> Int? {
+        pending[assetName]?.waiters.count
+    }
+
+    func decodeReaderCountForTesting(for request: CollectionCoverRequest) -> Int {
+        decodes[request]?.waiters.count ?? 0
+    }
+#endif
+
     func data(for assetName: String, priority: Priority = .visible) async throws -> Data {
         do {
-            return try await dataForDisplay(for: assetName, priority: priority)
+            return try await cover(for: assetName, priority: priority).data
         } catch let failure as AttemptFailure {
             throw failure.error
         }
     }
 
-    func dataForDisplay(for assetName: String, priority: Priority = .visible) async throws -> Data {
+    func imageForDisplay(for request: CollectionCoverRequest, priority: Priority) async throws -> CGImage? {
         try Task.checkCancellation()
-        if pending[assetName]?.running == nil, let data = try await cachedData(for: assetName) {
+        if let image = decoder.cachedImage(for: request) { return image }
+        let name = request.assetName
+        displayLoads[name, default: DisplayLoad()].readers += 1
+        defer {
+            displayLoads[name]?.readers -= 1
+            if displayLoads[name]?.readers == 0 { displayLoads[name] = nil }
+        }
+        let cover = try await cover(for: name, priority: priority, request: request)
+        if let image = cover.image { return image }
+        let image = await decodeImage(for: request, data: cover.data, priority: priority)
+        try Task.checkCancellation()
+        return image
+    }
+
+    private func cover(
+        for assetName: String,
+        priority: Priority,
+        request: CollectionCoverRequest? = nil
+    ) async throws -> Cover {
+        try Task.checkCancellation()
+        let display = request.map { (request: $0, priority: priority) }
+        if request != nil, let data = displayLoads[assetName]?.bytes { return (data, nil) }
+        if pending[assetName]?.running == nil, let cached = try await cachedCover(for: assetName, display: display) {
             persistedCovers.insert(assetName)
             failedPreloads.remove(assetName)
             try Task.checkCancellation()
-            return data
+            return cached
         }
+        try Task.checkCancellation()
+        if request != nil, let data = displayLoads[assetName]?.bytes { return (data, nil) }
         persistedCovers.remove(assetName)
         let waiterID = UUID()
         let data = try await withTaskCancellationHandler {
@@ -124,15 +182,17 @@ actor PersistentCollectionCoverCache {
             Task { await self.cancelWaiter(waiterID, assetName: assetName) }
         }
         try Task.checkCancellation()
-        return data
+        return (data, nil)
     }
 
     func cachedData(for assetName: String) async throws -> Data? {
+        try await cachedCover(for: assetName, display: nil)?.data
+    }
+
+    private func cachedCover(for assetName: String, display: Display?) async throws -> Cover? {
         try Self.validateAssetName(assetName)
         guard let rootURL else { return nil }
-        return await Task.detached(priority: .utility) {
-            try? Self.existing(Self.file(for: assetName, rootURL: rootURL))
-        }.value
+        return try? await existing(Self.file(for: assetName, rootURL: rootURL), display: display)
     }
 
     func setPreloadWindow(_ assetNames: [String], owner: UUID) {
@@ -200,12 +260,10 @@ actor PersistentCollectionCoverCache {
             activeJobs += 1
             if priority != .visible { activeSpeculativeJobs += 1 }
             if priority == .background { activeBackgroundJobs += 1 }
-            let rootURL = rootURL
-            let transport = transport
             let task = Task.detached(priority: priority == .visible ? .userInitiated : .utility) {
                 let result: Result<Loaded, Error>
                 do {
-                    let loaded = try await Self.load(assetName, rootURL: rootURL, transport: transport)
+                    let loaded = try await self.load(assetName)
                     if loaded.newlyPersisted {
                         await MainActor.run {
                             NotificationCenter.default.post(name: .collectionCoverDidBecomeAvailable, object: assetName)
@@ -239,6 +297,7 @@ actor PersistentCollectionCoverCache {
             queue.append(assetName)
         } else {
             pending.removeValue(forKey: assetName)
+            if case let .success(loaded) = result { displayLoads[assetName]?.bytes = loaded.data }
             if case let .success(loaded) = result, loaded.persisted {
                 persistedCovers.insert(assetName)
                 failedPreloads.remove(assetName)
@@ -285,35 +344,97 @@ actor PersistentCollectionCoverCache {
               !assetName.contains("/"), !assetName.contains("\\") else { throw Failure.invalidAssetName }
     }
 
-    private nonisolated static func validate(_ data: Data) throws {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetStatus(source) == .statusComplete,
-              CGImageSourceGetCount(source) > 0,
-              CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) != nil else {
-            throw Failure.invalidImage
+    private func decodeImage(for request: CollectionCoverRequest, data: Data, priority: Priority) async -> CGImage? {
+        while !Task.isCancelled {
+            if let image = decoder.cachedImage(for: request) { return image }
+            guard let decoded = await sharedDecode(for: request, data: data, priority: priority) else { return nil }
+            if let image = decoded.image { return image }
+            if decoded.data == data { return nil }
         }
+        return nil
+    }
+
+    private func sharedDecode(for request: CollectionCoverRequest, data: Data, priority: Priority) async -> Cover? {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { return continuation.resume(returning: nil) }
+                if decodes[request] == nil {
+                    decodes[request] = DecodeJob(data: data)
+                    queuedDecodes.append(request)
+                }
+                decodes[request]?.waiters[id] = (priority, continuation)
+                scheduleDecodes()
+            }
+        } onCancel: {
+            Task { await self.cancelDecode(id, for: request) }
+        }
+    }
+
+    private func cancelDecode(_ id: UUID, for request: CollectionCoverRequest) {
+        guard let waiter = decodes[request]?.waiters.removeValue(forKey: id) else { return }
+        waiter.continuation.resume(returning: nil)
+        if decodes[request]?.waiters.isEmpty == true, let index = queuedDecodes.firstIndex(of: request) {
+            queuedDecodes.remove(at: index)
+            decodes[request] = nil
+        }
+        scheduleDecodes()
+    }
+
+    private func decodePriority(for request: CollectionCoverRequest) -> Priority {
+        return decodes[request]?.waiters.values.contains { $0.priority == .visible } == true ? .visible : .prefetch
+    }
+
+    private func scheduleDecodes() {
+        for priority in [Priority.visible, .prefetch] where !activeDecodes.contains(priority) {
+            guard let index = queuedDecodes.firstIndex(where: { decodePriority(for: $0) == priority }) else { continue }
+            let request = queuedDecodes.remove(at: index)
+            guard let data = decodes[request]?.data else { continue }
+            activeDecodes.insert(priority)
+            Task.detached(priority: priority == .visible ? .userInitiated : .utility) { [decoder] in
+                let image = decoder.image(for: request, data: data)
+                await self.finishDecode(request, priority: priority, image: image)
+            }
+        }
+    }
+
+    private func finishDecode(_ request: CollectionCoverRequest, priority: Priority, image: CGImage?) {
+        activeDecodes.remove(priority)
+        if let job = decodes.removeValue(forKey: request) {
+            for waiter in job.waiters.values { waiter.continuation.resume(returning: (job.data, image)) }
+        }
+        scheduleDecodes()
     }
 
     private nonisolated static func file(for assetName: String, rootURL: URL) -> URL {
         rootURL.appendingPathComponent("v1", isDirectory: true).appendingPathComponent(assetName + ".jpg")
     }
 
-    private nonisolated static func existing(_ file: URL) throws -> Data? {
+    private func readFile(_ file: URL) async throws -> Data? {
+        if let read = diskReads[file] { return try await read.value }
+        let read = Task.detached(priority: .utility) { try Self.read(file) }
+        diskReads[file] = read
+        defer { diskReads.removeValue(forKey: file) }
+        return try await read.value
+    }
+
+    private nonisolated static func read(_ file: URL) throws -> Data? {
         let manager = FileManager.default
         guard manager.fileExists(atPath: file.path) else { return nil }
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw Failure.unsafeCacheFile }
-        let data = try Data(contentsOf: file)
-        do {
-            try validate(data)
-            return data
-        } catch {
-            return nil
+        return try Data(contentsOf: file)
+    }
+
+    @concurrent
+    private nonisolated func existing(_ file: URL, display: Display?) async throws -> Cover? {
+        guard let data = try await readFile(file), !Task.isCancelled else { return nil }
+        if let display {
+            guard let image = await decodeImage(for: display.request, data: data, priority: display.priority) else { return nil }
+            return (data, image)
         }
+        guard CollectionCoverDecoder.thumbnail(data, pixelSide: 1) != nil else { return nil }
+        return (data, nil)
     }
 
     private nonisolated static func excludeFromBackup(_ url: URL) throws {
@@ -323,28 +444,29 @@ actor PersistentCollectionCoverCache {
         try url.setResourceValues(values)
     }
 
-    private nonisolated static func load(_ assetName: String, rootURL: URL?, transport: Transport) async throws -> Loaded {
-        var destination = rootURL.map { file(for: assetName, rootURL: $0) }
+    private nonisolated func load(_ assetName: String) async throws -> Loaded {
+        var destination = rootURL.map { Self.file(for: assetName, rootURL: $0) }
         do {
-            if let destination, let data = try existing(destination) {
-                return Loaded(data: data, persisted: true, newlyPersisted: false)
+            if let destination, let cached = try await existing(destination, display: nil) {
+                return Loaded(data: cached.data, persisted: true, newlyPersisted: false)
             }
         } catch {
             destination = nil
         }
-        let response = try await transport(baseURL.appendingPathComponent(assetName + ".jpg"))
+        try Task.checkCancellation()
+        let response = try await transport(Self.baseURL.appendingPathComponent(assetName + ".jpg"))
         guard (200..<300).contains(response.statusCode) else { throw Failure.httpStatus(response.statusCode) }
-        try validate(response.data)
+        guard CollectionCoverDecoder.thumbnail(response.data, pixelSide: 1) != nil else { throw Failure.invalidImage }
         var persisted = false
         if let destination, let rootURL {
             do {
                 let directory = destination.deletingLastPathComponent()
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try excludeFromBackup(rootURL)
-                try excludeFromBackup(directory)
+                try Self.excludeFromBackup(rootURL)
+                try Self.excludeFromBackup(directory)
                 try response.data.write(to: destination, options: .atomic)
                 persisted = true
-                try? excludeFromBackup(destination)
+                try? Self.excludeFromBackup(destination)
             } catch {}
         }
         return Loaded(data: response.data, persisted: persisted, newlyPersisted: persisted)

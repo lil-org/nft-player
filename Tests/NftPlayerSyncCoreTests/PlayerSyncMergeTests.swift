@@ -339,14 +339,16 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
         writeProgress([localCollectionId: localProgress])
 
-        let result = await progressStore.mergeSyncedProgressData(
-            try encodedProgress([
-                localCollectionId: invalidRemoteProgress,
-                remoteCollectionId: validRemoteProgress,
-            ])
-        )
+        let remoteData = try encodedProgress([
+            localCollectionId: invalidRemoteProgress,
+            remoteCollectionId: validRemoteProgress,
+        ])
+        let result = await progressStore.mergeSyncedProgressData(remoteData)
+        let repeated = await progressStore.mergeSyncedProgressData(remoteData)
 
-        XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(result, .remoteWasPartiallyUntrusted(localChanged: true))
+        XCTAssertTrue(result.didChangeLocalValue)
+        XCTAssertFalse(repeated.didChangeLocalValue)
         XCTAssertTrue(result.shouldMirrorLocalValue)
         let storedLocalProgress = await progressStore.progress(
             collectionId: localCollectionId
@@ -505,9 +507,9 @@ final class PlayerSyncMergeTests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(result, .remoteWasPartiallyUntrusted(localChanged: false))
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertEqual(repeatedResult, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(repeatedResult, result)
         XCTAssertEqual(storedProgress, localProgress)
         XCTAssertEqual(outboundProgress["collection"], rejectedProgress)
     }
@@ -1024,14 +1026,16 @@ final class PlayerSyncMergeTests: XCTestCase {
             localCollectionId: [localTokenId: localBookmark],
         ])
 
-        let result = await bookmarksStore.mergeSyncedBookmarksData(
-            try encodedBookmarks([
-                localCollectionId: [localTokenId: invalidRemoteBookmark],
-                remoteCollectionId: [remoteTokenId: validRemoteBookmark],
-            ])
-        )
+        let remoteData = try encodedBookmarks([
+            localCollectionId: [localTokenId: invalidRemoteBookmark],
+            remoteCollectionId: [remoteTokenId: validRemoteBookmark],
+        ])
+        let result = await bookmarksStore.mergeSyncedBookmarksData(remoteData)
+        let repeated = await bookmarksStore.mergeSyncedBookmarksData(remoteData)
 
-        XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(result, .remoteWasPartiallyUntrusted(localChanged: true))
+        XCTAssertTrue(result.didChangeLocalValue)
+        XCTAssertFalse(repeated.didChangeLocalValue)
         XCTAssertTrue(result.shouldMirrorLocalValue)
         let isLocalBookmarked = await bookmarksStore.isBookmarked(
             collectionId: localCollectionId,
@@ -1133,9 +1137,9 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
 
         XCTAssertTrue(isBookmarked)
-        XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(result, .remoteWasPartiallyUntrusted(localChanged: false))
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertEqual(repeatedResult, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(repeatedResult, result)
         XCTAssertEqual(outboundBookmarks["collection"]?["token"], rejectedBookmark)
     }
 
@@ -1912,10 +1916,29 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
 
         let state = try await syncedContinueViewingState()
-        XCTAssertEqual(result, .remoteWasUntrusted)
-        XCTAssertEqual(repeatedResult, .remoteWasUntrusted)
+        XCTAssertEqual(result, .remoteWasUntrusted(localChanged: false))
+        XCTAssertEqual(repeatedResult, result)
         XCTAssertFalse(result.shouldMirrorLocalValue)
         XCTAssertEqual(state.entries, [localEntry])
+    }
+
+    func testRejectedClearReportsDerivedContinueViewingChangeOnlyOnce() async throws {
+        let localProgress = progress(
+            collectionId: "collection",
+            tokenId: "local",
+            tokenIndex: 2,
+            updatedAt: Date()
+        )
+        writeProgress(["collection": localProgress])
+        let remote = try JSONEncoder().encode(PlayerContinueViewingState(entries: [], updatedAt: .distantFuture))
+        let result = await progressStore.mergeSyncedContinueViewingStateData(remote)
+        let repeated = await progressStore.mergeSyncedContinueViewingStateData(remote)
+
+        XCTAssertEqual(result, .remoteWasUntrusted(localChanged: true))
+        XCTAssertTrue(result.didChangeLocalValue)
+        XCTAssertFalse(result.shouldMirrorLocalValue)
+        XCTAssertEqual(repeated, .remoteWasUntrusted(localChanged: false))
+        XCTAssertFalse(repeated.didChangeLocalValue)
     }
 
     func testInvalidOnlyRemoteContinueViewingIsQuarantined() async throws {
@@ -1996,6 +2019,23 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertTrue(agedStoredState.entries.contains(invalidEntry))
     }
 
+    func testQuarantinedContinueViewingEntryReportsValidSiblingChangeOnlyOnce() async throws {
+        let local = PlayerContinueViewingEntry(collectionId: "local", updatedAt: Date())
+        writeContinueViewing(PlayerContinueViewingState(entries: [local]))
+        let rejected = PlayerContinueViewingEntry(collectionId: "local", updatedAt: .distantFuture)
+        let valid = PlayerContinueViewingEntry(collectionId: "remote", updatedAt: Date())
+        let remote = try JSONEncoder().encode(PlayerContinueViewingState(entries: [rejected, valid]))
+
+        let result = await progressStore.mergeSyncedContinueViewingStateData(remote)
+        let repeated = await progressStore.mergeSyncedContinueViewingStateData(remote)
+
+        XCTAssertEqual(result, .remoteWasPartiallyUntrusted(localChanged: true))
+        XCTAssertTrue(result.didChangeLocalValue)
+        XCTAssertTrue(result.shouldMirrorLocalValue)
+        XCTAssertEqual(repeated, .remoteWasPartiallyUntrusted(localChanged: false))
+        XCTAssertFalse(repeated.didChangeLocalValue)
+    }
+
     func testQuarantinedContinueViewingEntryKeepsSameKeyUpdatePending() async throws {
         let now = Date()
         let rejectedEntry = PlayerContinueViewingEntry(
@@ -2024,9 +2064,9 @@ final class PlayerSyncMergeTests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(result, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(result, .remoteWasPartiallyUntrusted(localChanged: false))
         XCTAssertTrue(result.shouldMirrorLocalValue)
-        XCTAssertEqual(repeatedResult, .remoteWasPartiallyUntrusted)
+        XCTAssertEqual(repeatedResult, result)
         XCTAssertEqual(outboundState.entries, [rejectedEntry])
     }
 
@@ -2054,7 +2094,7 @@ final class PlayerSyncMergeTests: XCTestCase {
             from: storedData
         )
 
-        XCTAssertEqual(result, .remoteWasUntrusted)
+        XCTAssertEqual(result, .remoteWasUntrusted(localChanged: false))
         XCTAssertFalse(result.shouldMirrorLocalValue)
         XCTAssertEqual(storedState, localClear)
     }

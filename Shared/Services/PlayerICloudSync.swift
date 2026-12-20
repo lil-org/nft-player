@@ -83,7 +83,6 @@ final class PlayerICloudSync {
     private static let localChangeSyncDelay: TimeInterval = 1.5
     private static let initialRetryDelay: TimeInterval = 5
     private static let maximumRetryDelay: TimeInterval = 60
-    private static let activeRemoteRefreshInterval: TimeInterval = 60
 
     private static let schemaVersionField = "schemaVersion"
     private static let domainField = "domain"
@@ -94,13 +93,18 @@ final class PlayerICloudSync {
 
     private let progressStore: PlayerViewingProgressStore
     private let bookmarksStore: PlayerBookmarksStore
-    private lazy var container = CKContainer(identifier: Self.containerIdentifier)
-    private lazy var database = container.privateCloudDatabase
+    private lazy var client = Client.live()
+    private(set) var polling = Polling()
+    private var syncingDomains = Set<PlayerSyncDomain>()
 
+    private let notificationCenter: NotificationCenter
+    private let logRecordFailure: @MainActor (String) -> Void
+    private let waitForSync: @MainActor (TimeInterval) async throws -> Void
     private var lifecycleObservers: [NSObjectProtocol] = []
+    private var needsRefreshOnActivation = false
     private var pendingDomains = Set<PlayerSyncDomain>()
-    private var pendingSyncTask: Task<Void, Never>?
-    private var pendingSyncGeneration: UInt64 = 0
+    private var localChangeTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
     private var syncTask: Task<Void, Never>?
     private var activeRemoteRefreshTask: Task<Void, Never>?
     private var activeRemoteRefreshGeneration: UInt64 = 0
@@ -110,10 +114,20 @@ final class PlayerICloudSync {
 
     init(
         progressStore: PlayerViewingProgressStore,
-        bookmarksStore: PlayerBookmarksStore
+        bookmarksStore: PlayerBookmarksStore,
+        client: Client? = nil,
+        notificationCenter: NotificationCenter = .default,
+        logRecordFailure: @escaping @MainActor (String) -> Void = { message in
+            playerICloudSyncLogger.warning("\(message, privacy: .public)")
+        },
+        waitForSync: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) {
         self.progressStore = progressStore
         self.bookmarksStore = bookmarksStore
+        self.notificationCenter = notificationCenter
+        self.logRecordFailure = logRecordFailure
+        self.waitForSync = waitForSync
+        if let client { self.client = client }
     }
 
     func start() {
@@ -121,11 +135,10 @@ final class PlayerICloudSync {
 
         isStarted = true
         installLifecycleObservers()
-        refreshActiveRemotePollingState()
         Task { [bookmarksStore] in
             await bookmarksStore.prepareSharedSnapshot()
         }
-        scheduleSync(for: Self.allDomains, delay: 0)
+        requestRemoteRefresh()
     }
 
     func playerProgressDidChange() {
@@ -155,25 +168,18 @@ final class PlayerICloudSync {
             start()
             return
         }
-        guard syncTask != nil || !pendingDomains.isEmpty else {
-            completeFlushes()
-            return
-        }
-
-        cancelPendingSyncTask()
-
-        if syncTask == nil {
-            startPendingSync()
-        }
+        startPendingSync()
     }
 
     private func scheduleLocalSync(for domain: PlayerSyncDomain) {
-        guard isStarted else { return }
-        scheduleSync(for: [domain], delay: Self.localChangeSyncDelay)
+        guard isStarted, polling.interval != nil || syncTask != nil else { return }
+        pendingDomains.insert(domain)
+        guard syncTask == nil else { return }
+        localChangeTask?.cancel()
+        localChangeTask = delayedSync(after: Self.localChangeSyncDelay)
     }
 
     private func installLifecycleObservers() {
-        let notificationCenter = NotificationCenter.default
         lifecycleObservers.append(
             notificationCenter.addObserver(
                 forName: didBecomeActiveNotificationName,
@@ -182,8 +188,17 @@ final class PlayerICloudSync {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.refreshActiveRemotePollingState()
-                    self.scheduleSync(for: Self.allDomains, delay: 0)
+                    if self.needsRefreshOnActivation || self.syncingDomains != Self.allDomains {
+                        self.requestRemoteRefresh()
+                    }
+                    self.needsRefreshOnActivation = false
+                }
+            }
+        )
+        lifecycleObservers.append(
+            notificationCenter.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.requestRemoteRefresh()
                 }
             }
         )
@@ -195,6 +210,7 @@ final class PlayerICloudSync {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.needsRefreshOnActivation = true
                     self.cancelActiveRemoteRefresh()
                 }
             }
@@ -217,12 +233,33 @@ final class PlayerICloudSync {
 #endif
     }
 
-    private func refreshActiveRemotePollingState() {
-        if isApplicationActive {
-            scheduleActiveRemoteRefreshIfNeeded()
-        } else {
-            cancelActiveRemoteRefresh()
+    struct Polling {
+        private static let initialInterval: TimeInterval = 60
+        private static let maximumInterval: TimeInterval = 300
+        private(set) var interval: TimeInterval? = initialInterval
+        private var hasBaseline = false
+
+        mutating func record(_ result: SyncResult, fullSync: Bool) {
+            if result.pausePolling {
+                interval = nil
+                hasBaseline = false
+            } else if result.didChange || !result.failedDomains.isEmpty || interval == nil {
+                interval = Self.initialInterval
+                hasBaseline = fullSync && result.failedDomains.isEmpty
+            } else if fullSync {
+                if hasBaseline, let interval {
+                    self.interval = min(interval * 2, Self.maximumInterval)
+                }
+                hasBaseline = true
+            }
         }
+    }
+
+    private func requestRemoteRefresh() {
+        polling = Polling()
+        cancelActiveRemoteRefresh()
+        pendingDomains = Self.allDomains
+        startPendingSync()
     }
 
     private var isApplicationActive: Bool {
@@ -234,12 +271,13 @@ final class PlayerICloudSync {
     }
 
     private func scheduleActiveRemoteRefreshIfNeeded() {
-        guard activeRemoteRefreshTask == nil else { return }
+        guard activeRemoteRefreshTask == nil, let interval = polling.interval,
+              isApplicationActive else { return }
 
         let generation = activeRemoteRefreshGeneration
         activeRemoteRefreshTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(Self.activeRemoteRefreshInterval))
+                try await Task.sleep(for: .seconds(interval))
             } catch {
                 return
             }
@@ -251,8 +289,8 @@ final class PlayerICloudSync {
             }
             activeRemoteRefreshTask = nil
             guard isApplicationActive else { return }
-            scheduleSync(for: Self.allDomains, delay: 0)
-            scheduleActiveRemoteRefreshIfNeeded()
+            pendingDomains.formUnion(Self.allDomains.subtracting(syncingDomains))
+            if retryTask == nil { startPendingSync() }
         }
     }
 
@@ -262,81 +300,64 @@ final class PlayerICloudSync {
         activeRemoteRefreshTask = nil
     }
 
-    private func scheduleSync(for domains: Set<PlayerSyncDomain>, delay: TimeInterval) {
-        guard !domains.isEmpty else { return }
-
-        pendingDomains.formUnion(domains)
-        cancelPendingSyncTask()
-
-        guard syncTask == nil else { return }
-
-        guard delay > 0 else {
-            startPendingSync()
-            return
-        }
-
-        let generation = pendingSyncGeneration
-        pendingSyncTask = Task { [weak self] in
+    private func delayedSync(after delay: TimeInterval) -> Task<Void, Never> {
+        Task { [weak self, waitForSync] in
             do {
-                try await Task.sleep(for: .seconds(delay))
+                try await waitForSync(delay)
             } catch {
                 return
             }
-
-            guard !Task.isCancelled,
-                  let self,
-                  pendingSyncGeneration == generation else {
-                return
-            }
-            pendingSyncTask = nil
-            startPendingSync()
+            guard !Task.isCancelled else { return }
+            self?.startPendingSync()
         }
     }
 
     private func startPendingSync() {
         guard syncTask == nil else { return }
 
+        localChangeTask?.cancel()
+        localChangeTask = nil
+        retryTask?.cancel()
+        retryTask = nil
         let domains = pendingDomains
         pendingDomains = []
-        pendingSyncTask = nil
 
         guard !domains.isEmpty else {
             completeFlushes()
             return
         }
 
+        syncingDomains = domains
+        if domains == Self.allDomains { cancelActiveRemoteRefresh() }
         syncTask = Task { [weak self] in
             guard let self else { return }
-            let failedDomains = await syncDomains(domains)
-            finishCurrentSync(failedDomains: failedDomains)
+            let result = await syncDomains(domains)
+            finishCurrentSync(result)
         }
     }
 
-    private func cancelPendingSyncTask() {
-        pendingSyncGeneration &+= 1
-        pendingSyncTask?.cancel()
-        pendingSyncTask = nil
-    }
-
-    private func finishCurrentSync(failedDomains: Set<PlayerSyncDomain>) {
+    private func finishCurrentSync(_ result: SyncResult) {
         syncTask = nil
-        let hasQueuedFollowUpWork = !pendingDomains.isEmpty
-        pendingDomains.formUnion(failedDomains)
-
-        if failedDomains.isEmpty {
-            retryAttempt = 0
+        if pendingDomains != Self.allDomains {
+            let previousInterval = polling.interval
+            polling.record(result, fullSync: syncingDomains == Self.allDomains)
+            if previousInterval != polling.interval { cancelActiveRemoteRefresh() }
+            scheduleActiveRemoteRefreshIfNeeded()
+        } else if result.didChange {
+            polling = Polling()
         }
+        syncingDomains.removeAll()
 
-        let delay = failedDomains.isEmpty || hasQueuedFollowUpWork ? 0 : nextRetryDelay()
-
-        guard !pendingDomains.isEmpty else {
+        let hasFollowUp = !pendingDomains.isEmpty
+        pendingDomains.formUnion(result.failedDomains)
+        if result.failedDomains.isEmpty { retryAttempt = 0 }
+        if hasFollowUp {
+            startPendingSync()
+        } else if !result.failedDomains.isEmpty {
+            retryTask = delayedSync(after: nextRetryDelay())
+        } else {
             completeFlushes()
-            return
         }
-
-        let domains = pendingDomains
-        pendingDomains = []
-        scheduleSync(for: domains, delay: delay)
     }
 
     private func nextRetryDelay() -> TimeInterval {
@@ -352,107 +373,159 @@ final class PlayerICloudSync {
         handlers.forEach { $0() }
     }
 
-    private func syncDomains(_ domains: Set<PlayerSyncDomain>) async -> Set<PlayerSyncDomain> {
-        let requestedDomains = domains.isEmpty ? Self.allDomains : domains
+    typealias RecordResults = [CKRecord.ID: Result<CKRecord, Error>]
 
-        do {
-            let accountStatus = try await container.accountStatus()
-            guard accountStatus == .available else {
-                logUnavailableAccountStatus(accountStatus)
-                return retryDomains(for: accountStatus, requestedDomains: requestedDomains)
-            }
+    private struct BatchFailure: Error {
+        let cause: Error
+    }
 
-            let fetchResult = await fetchRemoteRecords(for: requestedDomains)
-            let fetchedDomains = requestedDomains.subtracting(fetchResult.failedDomains)
-            guard !fetchedDomains.isEmpty else {
-                return fetchResult.failedDomains
-            }
+    struct Client {
+        let accountStatus: @MainActor () async throws -> CKAccountStatus
+        let fetch: @MainActor ([CKRecord.ID]) async throws -> RecordResults
+        let save: @MainActor ([CKRecord]) async throws -> RecordResults
 
-            let failedUploadDomains = await syncFetchedRecords(
-                fetchResult.records,
-                for: fetchedDomains
-            ) { record in
-                _ = try await database.save(record)
-            }
-            return fetchResult.failedDomains.union(failedUploadDomains)
-        } catch {
-            playerICloudSyncLogger.warning(
-                "Skipping CloudKit sync after error: \(error.localizedDescription, privacy: .public)"
+        @MainActor
+        static func live() -> Self {
+            let container = CKContainer(identifier: PlayerICloudSync.containerIdentifier)
+            let database = container.privateCloudDatabase
+            return Self(
+                accountStatus: { try await container.accountStatus() },
+                fetch: { try await database.records(for: $0) },
+                save: { records in
+                    try await database.modifyRecords(
+                        saving: records, deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: false
+                    ).saveResults
+                }
             )
-            return requestedDomains
         }
     }
 
-    private func retryDomains(
-        for accountStatus: CKAccountStatus,
-        requestedDomains: Set<PlayerSyncDomain>
-    ) -> Set<PlayerSyncDomain> {
-        switch accountStatus {
-        case .couldNotDetermine, .temporarilyUnavailable:
-            return requestedDomains
-        case .available, .noAccount, .restricted:
-            return []
-        @unknown default:
-            return requestedDomains
-        }
-    }
-
-    private func fetchRemoteRecords(
-        for domains: Set<PlayerSyncDomain>
-    ) async -> (records: [PlayerSyncDomain: CKRecord], failedDomains: Set<PlayerSyncDomain>) {
-        var records: [PlayerSyncDomain: CKRecord] = [:]
+    struct SyncResult {
         var failedDomains = Set<PlayerSyncDomain>()
-        for domain in PlayerSyncDomain.allCases where domains.contains(domain) {
-            do {
-                records[domain] = try await fetchRecord(for: domain)
-            } catch {
-                failedDomains.insert(domain)
-                playerICloudSyncLogger.warning(
-                    "Skipping \(domain.logLabel, privacy: .public) CloudKit fetch after error: \(error.localizedDescription, privacy: .public)"
-                )
-            }
-        }
-        return (records, failedDomains)
+        var didChange = false
+        var pausePolling = false
     }
 
-    private func fetchRecord(for domain: PlayerSyncDomain) async throws -> CKRecord? {
+    func syncDomains(_ domains: Set<PlayerSyncDomain>) async -> SyncResult {
+        guard !domains.isEmpty else { return SyncResult() }
         do {
-            return try await database.record(for: recordID(for: domain))
-        } catch let error as CKError where error.code == .unknownItem {
-            return nil
+            let status = try await client.accountStatus()
+            guard status == .available else {
+                logUnavailableAccountStatus(status)
+                let pause = status == .noAccount || status == .restricted
+                return SyncResult(failedDomains: pause ? [] : domains, pausePolling: pause)
+            }
+        } catch {
+            playerICloudSyncLogger.warning("CloudKit account check failed: \(error.localizedDescription, privacy: .public)")
+            return SyncResult(failedDomains: domains)
         }
-    }
 
-    func syncFetchedRecords(
-        _ records: [PlayerSyncDomain: CKRecord],
-        for fetchedDomains: Set<PlayerSyncDomain>,
-        save: (CKRecord) async throws -> Void
-    ) async -> Set<PlayerSyncDomain> {
-        var domainsNeedingUpload = [PlayerSyncDomain]()
-        for domain in PlayerSyncDomain.allCases where fetchedDomains.contains(domain) {
-            if await shouldUpload(afterMerging: records[domain], for: domain) {
-                domainsNeedingUpload.append(domain)
+        let requested = PlayerSyncDomain.allCases.filter(domains.contains)
+        let ids = requested.map(recordID(for:))
+        let fetched = await batchResults(ids, id: \.self, operation: client.fetch)
+        var result = SyncResult()
+
+        func fail(_ domain: PlayerSyncDomain, operation: String, response: Result<CKRecord, Error>?) {
+            result.failedDomains.insert(domain)
+            let reason: String
+            if case .failure(let error) = response {
+                let cause = ((error as? BatchFailure)?.cause ?? error) as NSError
+                reason = "\(cause.domain) code \(cause.code)"
+            } else {
+                reason = "missing result"
+            }
+            logRecordFailure("CloudKit \(operation) failed for \(domain.logLabel) (\(reason))")
+        }
+
+        var snapshots: [(domain: PlayerSyncDomain, record: CKRecord?)] = []
+        for (domain, id) in zip(requested, ids) {
+            let response = fetched[id]
+            switch response {
+            case .success(let record):
+                snapshots.append((domain, record))
+            case .failure(let error) where (error as? CKError)?.code == .unknownItem:
+                snapshots.append((domain, nil))
+            default:
+                fail(domain, operation: "fetch", response: response)
             }
         }
 
-        var failedDomains = Set<PlayerSyncDomain>()
-        for domain in domainsNeedingUpload {
-            do {
-                try await uploadLocalSnapshot(for: domain, replacing: records[domain], save: save)
-            } catch {
-                failedDomains.insert(domain)
-                playerICloudSyncLogger.warning(
-                    "Skipping \(domain.logLabel, privacy: .public) CloudKit upload after error: \(error.localizedDescription, privacy: .public)"
-                )
+        for attempt in 0...1 {
+            var candidates: [(domain: PlayerSyncDomain, record: CKRecord?)] = []
+            for snapshot in snapshots {
+                let merge = await mergeRecord(snapshot.record, for: snapshot.domain)
+                if merge.didChangeLocalValue { result.didChange = true }
+                if snapshot.record == nil || merge.shouldMirrorLocalValue { candidates.append(snapshot) }
             }
+            var uploads: [(domain: PlayerSyncDomain, record: CKRecord)] = []
+            for candidate in candidates {
+                if let record = await cloudRecord(for: candidate.domain, replacing: candidate.record) {
+                    uploads.append((candidate.domain, record))
+                }
+            }
+            guard !uploads.isEmpty else { break }
+            result.didChange = true
+            let saved = await batchResults(uploads.map(\.record), id: \.recordID, operation: client.save)
+            snapshots.removeAll(keepingCapacity: true)
+            for (domain, record) in uploads {
+                let response = saved[record.recordID]
+                if case .success = response { continue }
+                if attempt == 0, case .failure(let error) = response,
+                   let conflict = error as? CKError, conflict.code == .serverRecordChanged,
+                   let server = conflict.serverRecord {
+                    snapshots.append((domain, server))
+                } else {
+                    fail(domain, operation: attempt == 0 ? "save" : "save retry", response: response)
+                }
+            }
+            if snapshots.isEmpty { break }
         }
-        return failedDomains
+
+        return result
     }
 
-    private func shouldUpload(
-        afterMerging record: CKRecord?,
+    private func batchResults<Item>(
+        _ items: [Item],
+        id: (Item) -> CKRecord.ID,
+        operation: @MainActor ([Item]) async throws -> RecordResults
+    ) async -> RecordResults {
+        var results: RecordResults
+        do {
+            results = try await operation(items)
+        } catch {
+            let ids = items.map(id)
+            if let partial = (error as? CKError)?.partialErrorsByItemID {
+                results = Dictionary(uniqueKeysWithValues: ids.compactMap { id in
+                    partial[id].map { (id, .failure($0)) }
+                })
+            } else {
+                let isBatchFailure = ids.count > 1 && (error as? CKError)?.code != .limitExceeded
+                let failure: Error = isBatchFailure ? BatchFailure(cause: error) : error
+                results = Dictionary(uniqueKeysWithValues: ids.map { ($0, .failure(failure)) })
+            }
+        }
+
+        guard items.count > 1 else { return results }
+        let oversized = items.filter { item in
+            guard case .failure(let error) = results[id(item)] else { return false }
+            return (error as? CKError)?.code == .limitExceeded
+        }
+        guard !oversized.isEmpty else { return results }
+        let middle = oversized.count / 2
+        for half in [oversized.prefix(middle), oversized.dropFirst(middle)] where !half.isEmpty {
+            let retried = await batchResults(Array(half), id: id, operation: operation)
+            for item in half {
+                let key = id(item)
+                results[key] = retried[key]
+            }
+        }
+        return results
+    }
+
+    private func mergeRecord(
+        _ record: CKRecord?,
         for domain: PlayerSyncDomain
-    ) async -> Bool {
+    ) async -> PlayerSyncMergeResult {
         let data = record?[Self.payloadDataField] as? Data
         if let record {
             guard record.recordType == Self.recordType,
@@ -464,35 +537,17 @@ final class PlayerICloudSync {
                 playerICloudSyncLogger.warning(
                     "Skipping incompatible \(domain.logLabel, privacy: .public) CloudKit record"
                 )
-                return false
+                return .ignored
             }
         }
 
-        let result: PlayerSyncMergeResult
         switch domain {
         case .viewingProgress:
-            result = await progressStore.mergeSyncedProgressData(data)
+            return await progressStore.mergeSyncedProgressData(data)
         case .continueViewingState:
-            result = await progressStore.mergeSyncedContinueViewingStateData(data)
+            return await progressStore.mergeSyncedContinueViewingStateData(data)
         case .bookmarks:
-            result = await bookmarksStore.mergeSyncedBookmarksData(data)
-        }
-        return record == nil || result.shouldMirrorLocalValue
-    }
-
-    private func uploadLocalSnapshot(
-        for domain: PlayerSyncDomain,
-        replacing existingRecord: CKRecord?,
-        save: (CKRecord) async throws -> Void
-    ) async throws {
-        guard let record = await cloudRecord(for: domain, replacing: existingRecord) else { return }
-        do {
-            try await save(record)
-        } catch let error as CKError where error.code == .serverRecordChanged {
-            guard let serverRecord = error.serverRecord else { throw error }
-            guard await shouldUpload(afterMerging: serverRecord, for: domain),
-                  let retryRecord = await cloudRecord(for: domain, replacing: serverRecord) else { return }
-            try await save(retryRecord)
+            return await bookmarksStore.mergeSyncedBookmarksData(data)
         }
     }
 
@@ -544,8 +599,9 @@ final class PlayerICloudSync {
     }
 
     isolated deinit {
-        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
-        pendingSyncTask?.cancel()
+        lifecycleObservers.forEach(notificationCenter.removeObserver)
+        localChangeTask?.cancel()
+        retryTask?.cancel()
         activeRemoteRefreshTask?.cancel()
         syncTask?.cancel()
     }

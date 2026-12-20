@@ -433,15 +433,14 @@ actor PlayerViewingProgressStore {
         let hasQuarantinedLocalProgress = !Set(localProgress.keys).isDisjoint(
             with: remotePayload.rejectedProgress.keys
         )
-        if mergedProgress != localProgress {
+        let localChanged = mergedProgress != localProgress
+        if localChanged {
             await save(mergedProgress, mirrorToICloud: false)
-            return hasQuarantinedLocalProgress
-                ? .remoteWasPartiallyUntrusted
-                : .localChanged
         }
         if hasQuarantinedLocalProgress {
-            return .remoteWasPartiallyUntrusted
+            return .remoteWasPartiallyUntrusted(localChanged: localChanged)
         }
+        if localChanged { return .localChanged }
         return remotePayload.progress == localProgress ? .ignored : .remoteWasStale
     }
 
@@ -491,7 +490,7 @@ actor PlayerViewingProgressStore {
                 && !remotePayload.rejectedEntries.isEmpty
             return (remotePayload.rejectedClear != nil && localState != nil)
                 || cannotPreserveLocalClear
-                ? .remoteWasUntrusted
+                ? .remoteWasUntrusted(localChanged: false)
                 : .ignored
         }
         let mergedCollectionIds = Set(mergedState.entries.map(\.collectionId))
@@ -499,25 +498,19 @@ actor PlayerViewingProgressStore {
             with: rejectedCollectionIds
         )
 
-        guard mergedState != localState else {
-            if remotePayload.rejectedClear != nil
-                || (mergedState.entries.isEmpty && !remotePayload.rejectedEntries.isEmpty) {
-                return .remoteWasUntrusted
-            }
-            if hasQuarantinedMergedEntry {
-                return .remoteWasPartiallyUntrusted
-            }
-            return remotePayload.state == localState ? .ignored : .remoteWasStale
+        let localChanged = mergedState != localState
+        if localChanged {
+            await saveContinueViewingState(mergedState, mirrorToICloud: false)
         }
-
-        await saveContinueViewingState(mergedState, mirrorToICloud: false)
         if remotePayload.rejectedClear != nil
             || (mergedState.entries.isEmpty && !remotePayload.rejectedEntries.isEmpty) {
-            return .remoteWasUntrusted
+            return .remoteWasUntrusted(localChanged: localChanged)
         }
-        return hasQuarantinedMergedEntry
-            ? .remoteWasPartiallyUntrusted
-            : .localChanged
+        if hasQuarantinedMergedEntry {
+            return .remoteWasPartiallyUntrusted(localChanged: localChanged)
+        }
+        if localChanged { return .localChanged }
+        return remotePayload.state == localState ? .ignored : .remoteWasStale
     }
 
 #if SWIFT_PACKAGE

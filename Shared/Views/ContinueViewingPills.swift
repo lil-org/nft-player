@@ -84,13 +84,18 @@ struct CollectionCoverThumbnail: View {
     }
 
     private var image: some View {
-#if os(macOS)
         CollectionCoverImage(
             assetName: assetName,
-            hasCover: SuggestedItemsService.item(resourceName: assetName)?.hasCover != false
+            hasCover: SuggestedItemsService.item(resourceName: assetName)?.hasCover != false,
+            placeholder: placeholder
         )
+    }
+
+    private var placeholder: Color {
+#if os(macOS)
+        .black
 #else
-        MobileCollectionCoverThumbnailImage(assetName: assetName, size: size)
+        .white.opacity(0.18)
 #endif
     }
 }

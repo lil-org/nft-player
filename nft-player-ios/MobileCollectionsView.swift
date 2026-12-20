@@ -217,8 +217,8 @@ struct MobileCollectionsView: View {
 
     private func activateSearch() {
         collectionSearchQuery = ""
-        MobileCollectionCoverImageCache.shared.prefetch(
-            assetNames: collectionItems.prefix(24).map(\.coverAssetName),
+        CollectionCoverImageCache.shared.prefetch(
+            assetNames: collectionItems.prefix(24).filter(\.hasCover).map(\.coverAssetName),
             targetSize: CGSize(
                 width: MobileCollectionsSearchMetrics.coverThumbnailSize,
                 height: MobileCollectionsSearchMetrics.coverThumbnailSize

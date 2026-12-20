@@ -490,11 +490,17 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
             )
         }
 
+        private func coverAssetNames(for indexPaths: [IndexPath]) -> [String] {
+            indexPaths.compactMap { indexPath in
+                let item = item(for: indexPath.item)
+                return item.hasCover ? item.coverAssetName : nil
+            }
+        }
+
         private func prefetchImages(for indexPaths: [IndexPath], in collectionView: UICollectionView) {
             guard !items.isEmpty else { return }
-            let assetNames = Set(indexPaths.map { item(for: $0.item).coverAssetName })
-            MobileCollectionCoverImageCache.shared.prefetch(
-                assetNames: Array(assetNames),
+            CollectionCoverImageCache.shared.prefetch(
+                assetNames: coverAssetNames(for: indexPaths),
                 targetSize: coverImageTargetSize(in: collectionView),
                 displayScale: displayScale(in: collectionView)
             )
@@ -502,9 +508,8 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
 
         private func cancelPrefetchingImages(for indexPaths: [IndexPath], in collectionView: UICollectionView) {
             guard !items.isEmpty else { return }
-            let assetNames = Set(indexPaths.map { item(for: $0.item).coverAssetName })
-            MobileCollectionCoverImageCache.shared.cancelPrefetch(
-                assetNames: Array(assetNames),
+            CollectionCoverImageCache.shared.cancelPrefetch(
+                assetNames: coverAssetNames(for: indexPaths),
                 targetSize: coverImageTargetSize(in: collectionView),
                 displayScale: displayScale(in: collectionView)
             )
@@ -620,6 +625,9 @@ final class InfiniteCollectionsGridContainerView: UIView {
         collectionView.register(CollectionGridCell.self, forCellWithReuseIdentifier: CollectionGridCell.reuseIdentifier)
         addSubview(collectionView)
 
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: InfiniteCollectionsGridContainerView, _) in
+            view.retryVisibleCovers()
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(flushRememberedScrollPosition),
@@ -773,206 +781,6 @@ private extension Double {
     }
 }
 
-nonisolated private final class MobileCollectionCoverImageStorage: @unchecked Sendable {
-    private let cache = NSCache<NSString, UIImage>()
-
-    init() {
-        cache.countLimit = 320
-        cache.totalCostLimit = 64 * 1024 * 1024
-    }
-
-    func image(forKey key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
-    }
-
-    func insert(_ image: UIImage, forKey key: String) {
-        cache.setObject(image, forKey: key as NSString, cost: image.memoryCost)
-    }
-}
-
-private actor MobileCollectionCoverImageDecodeLane {
-    private let cache: PersistentCollectionCoverCache
-
-    init(cache: PersistentCollectionCoverCache) {
-        self.cache = cache
-    }
-
-    func image(
-        assetName: String,
-        key: String,
-        targetPixelSide: Int,
-        displayScale: CGFloat,
-        priority: PersistentCollectionCoverCache.Priority,
-        storage: MobileCollectionCoverImageStorage
-    ) async throws -> UIImage? {
-        if let image = storage.image(forKey: key) {
-            return image
-        }
-        guard !Task.isCancelled else { return nil }
-
-        let data = try await cache.dataForDisplay(for: assetName, priority: priority)
-        guard !Task.isCancelled else { return nil }
-        if let image = storage.image(forKey: key) {
-            return image
-        }
-
-        let image = autoreleasepool { () -> UIImage? in
-            guard let image = UIImage(data: data) else { return nil }
-
-            let scale = max(displayScale, 1)
-            let targetSide = CGFloat(targetPixelSide) / scale
-            let targetSize = CGSize(width: targetSide, height: targetSide)
-            let imageSize = image.size
-            guard imageSize.width > 0, imageSize.height > 0 else { return image }
-
-            let fillScale = max(
-                targetSize.width / imageSize.width,
-                targetSize.height / imageSize.height
-            )
-            let scaledSize = CGSize(
-                width: imageSize.width * fillScale,
-                height: imageSize.height * fillScale
-            )
-            let drawRect = CGRect(
-                x: (targetSize.width - scaledSize.width) / 2,
-                y: (targetSize.height - scaledSize.height) / 2,
-                width: scaledSize.width,
-                height: scaledSize.height
-            )
-
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = scale
-            format.opaque = false
-            return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
-                image.draw(in: drawRect)
-            }
-        }
-
-        guard !Task.isCancelled else { return nil }
-        if let image {
-            storage.insert(image, forKey: key)
-        }
-        return image
-    }
-}
-
-final class MobileCollectionCoverImageCache {
-    static let shared = MobileCollectionCoverImageCache()
-
-    private let storage = MobileCollectionCoverImageStorage()
-    private let cache: PersistentCollectionCoverCache
-    private let visibleDecodeLane: MobileCollectionCoverImageDecodeLane
-    private let prefetchDecodeLane: MobileCollectionCoverImageDecodeLane
-    private var prefetchTasks = [String: (id: UUID, task: Task<Void, Never>)]()
-
-    init(cache: PersistentCollectionCoverCache = .shared) {
-        self.cache = cache
-        visibleDecodeLane = MobileCollectionCoverImageDecodeLane(cache: cache)
-        prefetchDecodeLane = MobileCollectionCoverImageDecodeLane(cache: cache)
-    }
-
-    func loadImageWithRecovery(_ load: () async throws -> UIImage?) async -> UIImage? {
-        while !Task.isCancelled {
-            do { return try await load() }
-            catch { guard cache.shouldRetryAfterRecovery(error) else { return nil } }
-        }
-        return nil
-    }
-
-    func cachedImage(assetName: String, targetSize: CGSize, displayScale: CGFloat) -> UIImage? {
-        guard SuggestedItemsService.item(resourceName: assetName)?.hasCover != false else { return nil }
-        let targetPixelSide = targetPixelSide(for: targetSize, displayScale: displayScale)
-        return storage.image(
-            forKey: cacheKey(assetName: assetName, targetPixelSide: targetPixelSide)
-        )
-    }
-
-    func image(
-        assetName: String,
-        targetSize: CGSize,
-        displayScale: CGFloat
-    ) async -> UIImage? {
-        guard SuggestedItemsService.item(resourceName: assetName)?.hasCover != false else {
-            return nil
-        }
-        let targetPixelSide = targetPixelSide(for: targetSize, displayScale: displayScale)
-        let key = cacheKey(assetName: assetName, targetPixelSide: targetPixelSide)
-        if let image = storage.image(forKey: key) {
-            return image
-        }
-
-        return await loadImageWithRecovery {
-            try await visibleDecodeLane.image(
-                assetName: assetName,
-                key: key,
-                targetPixelSide: targetPixelSide,
-                displayScale: displayScale,
-                priority: .visible,
-                storage: storage
-            )
-        }
-    }
-
-    func prefetch(assetNames: [String], targetSize: CGSize, displayScale: CGFloat) {
-        assetNames.forEach { assetName in
-            guard SuggestedItemsService.item(resourceName: assetName)?.hasCover != false else { return }
-            let targetPixelSide = targetPixelSide(for: targetSize, displayScale: displayScale)
-            let key = cacheKey(assetName: assetName, targetPixelSide: targetPixelSide)
-            guard storage.image(forKey: key) == nil else { return }
-            guard prefetchTasks[key] == nil else { return }
-
-            let id = UUID()
-            let task = Task(priority: .utility) { [weak self] in
-                guard let self else { return }
-                _ = await loadImageWithRecovery {
-                    try await self.prefetchDecodeLane.image(
-                        assetName: assetName,
-                        key: key,
-                        targetPixelSide: targetPixelSide,
-                        displayScale: displayScale,
-                        priority: .prefetch,
-                        storage: self.storage
-                    )
-                }
-                guard !Task.isCancelled,
-                      prefetchTasks[key]?.id == id else {
-                    return
-                }
-                prefetchTasks.removeValue(forKey: key)
-            }
-            prefetchTasks[key] = (id, task)
-        }
-    }
-
-    func cancelPrefetch(assetNames: [String], targetSize: CGSize, displayScale: CGFloat) {
-        let targetPixelSide = targetPixelSide(for: targetSize, displayScale: displayScale)
-        let keys = assetNames.map { assetName in
-            cacheKey(assetName: assetName, targetPixelSide: targetPixelSide)
-        }
-        keys.forEach { key in
-            prefetchTasks.removeValue(forKey: key)?.task.cancel()
-        }
-    }
-
-    private func targetPixelSide(for targetSize: CGSize, displayScale: CGFloat) -> Int {
-        let pointSide = max(max(targetSize.width, targetSize.height), 1)
-        return max(Int(ceil(pointSide * displayScale)), 1)
-    }
-
-    private func cacheKey(assetName: String, targetPixelSide: Int) -> String {
-        "\(assetName)-\(targetPixelSide)"
-    }
-}
-
-private extension UIImage {
-    nonisolated var memoryCost: Int {
-        guard let cgImage else {
-            return Int(size.width * scale * size.height * scale * 4)
-        }
-        return cgImage.bytesPerRow * cgImage.height
-    }
-}
-
 private final class CollectionGridCell: UICollectionViewCell {
     static let reuseIdentifier = "CollectionGridCell"
 
@@ -980,8 +788,8 @@ private final class CollectionGridCell: UICollectionViewCell {
     private let titleLabel = GridTitleLabel()
     private let progressLabel = GridTitleLabel()
     private var showsCompletedBadge = false
-    private var representedCoverAssetName: String?
-    private var representedCoverSize = CGSize.zero
+    private var representedCover: CollectionCoverRequest?
+    private var displayedCover: CollectionCoverRequest?
     private var coverLoadTask: Task<Void, Never>?
     private var isDisplaying = false
     private var representedProgressPercent: Int?
@@ -1025,8 +833,8 @@ private final class CollectionGridCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         setDisplaying(false)
-        representedCoverAssetName = nil
-        representedCoverSize = .zero
+        representedCover = nil
+        displayedCover = nil
         representedProgressPercent = nil
         representedHasViewedToEnd = false
         cancelInitialCoverAppearance()
@@ -1059,59 +867,37 @@ private final class CollectionGridCell: UICollectionViewCell {
         displayScale: CGFloat,
         shouldAnimateInitialAppearance: Bool
     ) {
-        let coverAssetChanged = representedCoverAssetName != item.coverAssetName
-        if coverAssetChanged || representedCoverSize != coverSize || !item.hasCover {
+        let request = item.hasCover ? CollectionCoverRequest(
+            assetName: item.coverAssetName, targetSize: coverSize, displayScale: displayScale
+        ) : nil
+        if request != representedCover {
             cancelCoverLoad()
-        }
-        let shouldUpdateCover = item.hasCover && (coverAssetChanged
-            || representedCoverSize != coverSize
-            || imageView.image == nil)
-        representedCoverAssetName = item.coverAssetName
-        representedCoverSize = coverSize
-        imageView.backgroundColor = imageView.image == nil ? .secondarySystemFill : .clear
-        if !item.hasCover {
-            cancelInitialCoverAppearance()
-            imageView.image = nil
-            imageView.backgroundColor = .secondarySystemFill
-        }
-        let cachedCoverImage: UIImage?
-        if shouldUpdateCover {
-            cachedCoverImage = MobileCollectionCoverImageCache.shared.cachedImage(
-                assetName: item.coverAssetName,
-                targetSize: coverSize,
-                displayScale: displayScale
-            )
-        } else {
-            cachedCoverImage = nil
-        }
-
-        if shouldUpdateCover {
-            if shouldAnimateInitialAppearance {
-                prepareInitialCoverAppearance()
+            if displayedCover?.assetName != request?.assetName {
+                displayedCover = nil
+                imageView.image = nil
             }
-
-            if cachedCoverImage == nil {
+            representedCover = request
+        }
+        if let request, displayedCover != request {
+            if shouldAnimateInitialAppearance { prepareInitialCoverAppearance() }
+            if let cached = CollectionCoverImageCache.shared.cachedImage(for: request) {
+                cancelCoverLoad()
+                setCoverImage(cached, displayScale: displayScale, animated: consumeInitialCoverAppearance())
+            } else {
                 cancelInitialCoverAppearance()
-                if coverAssetChanged || imageView.image == nil {
-                    imageView.image = nil
-                    imageView.backgroundColor = .secondarySystemFill
-                }
                 if isDisplaying, coverLoadTask == nil {
                     coverLoadTask = Task(priority: .userInitiated) { [weak self] in
-                        let image = await MobileCollectionCoverImageCache.shared.image(
-                            assetName: item.coverAssetName,
-                            targetSize: coverSize,
-                            displayScale: displayScale
-                        )
-                        guard !Task.isCancelled, let self,
-                              self.representedCoverAssetName == item.coverAssetName,
-                              self.representedCoverSize == coverSize else { return }
+                        let image = await CollectionCoverImageCache.shared.image(for: request)
+                        guard !Task.isCancelled, let self, self.representedCover == request else { return }
                         self.coverLoadTask = nil
-                        self.setCoverImage(image, animated: self.consumeInitialCoverAppearance())
+                        self.setCoverImage(image, displayScale: displayScale, animated: self.consumeInitialCoverAppearance())
                     }
                 }
             }
+        } else if request == nil {
+            cancelInitialCoverAppearance()
         }
+        imageView.backgroundColor = imageView.image == nil ? .secondarySystemFill : .clear
         titleLabel.text = item.name
         if representedProgressPercent != progressPercent || representedHasViewedToEnd != hasViewedToEnd {
             representedProgressPercent = progressPercent
@@ -1131,10 +917,6 @@ private final class CollectionGridCell: UICollectionViewCell {
             }
         }
         accessibilityLabel = item.name
-        if let cachedCoverImage {
-            cancelCoverLoad()
-            setCoverImage(cachedCoverImage, animated: consumeInitialCoverAppearance())
-        }
         setNeedsLayout()
     }
 
@@ -1159,9 +941,12 @@ private final class CollectionGridCell: UICollectionViewCell {
         return true
     }
 
-    private func setCoverImage(_ image: UIImage?, animated: Bool) {
-        imageView.image = image
-        imageView.backgroundColor = image == nil ? .secondarySystemFill : .clear
+    private func setCoverImage(_ image: CGImage?, displayScale: CGFloat, animated: Bool) {
+        if let image {
+            displayedCover = representedCover
+            imageView.image = UIImage(cgImage: image, scale: displayScale, orientation: .up)
+            imageView.backgroundColor = .clear
+        }
 
         guard animated, image != nil else {
             cancelInitialCoverAppearance()

@@ -129,13 +129,6 @@ final class NativeMetalCardView: UIView {
     }
 }
 
-private struct NativeMetalCardMotionState {
-    var pointer = SIMD2<Float>(0.5, 0.5)
-    var background = SIMD2<Float>(0.5, 0.5)
-    var pointerFromCenter: Float = 0
-    var effectOpacity: Float = 0
-}
-
 private final class NativeMetalCardMotionTracker {
 
     static let shared = NativeMetalCardMotionTracker()
@@ -145,9 +138,9 @@ private final class NativeMetalCardMotionTracker {
 
     private let motionManager = CMMotionManager()
     private var neutralGravity: CMAcceleration?
-    private var state = NativeMetalCardMotionState()
-    private var observers = [UUID: () -> Void]()
-    private var applicationIsActive = UIApplication.shared.applicationState == .active
+    private(set) var state = NativeMetalCardInteractionState()
+    private var observers = [UUID: (Bool) -> Void]()
+    private(set) var applicationIsActive = UIApplication.shared.applicationState == .active
     private var applicationLifecycleObservers = [NSObjectProtocol]()
 
     private init() {
@@ -160,7 +153,7 @@ private final class NativeMetalCardMotionTracker {
         )
     }
 
-    func addObserver(_ observer: @escaping () -> Void) -> UUID {
+    func addObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
         let id = UUID()
         observers[id] = observer
         return id
@@ -196,10 +189,6 @@ private final class NativeMetalCardMotionTracker {
             }
             self.handleMotion(motion)
         }
-    }
-
-    func snapshot() -> NativeMetalCardMotionState {
-        state
     }
 
     func resetCalibration() {
@@ -302,13 +291,13 @@ private final class NativeMetalCardMotionTracker {
         state.pointerFromCenter = min(length(cardTilt), 1)
         state.effectOpacity = 0.99
         if notifyObservers {
-            self.notifyObservers()
+            self.notifyObservers(forceDraw: !smooth)
         }
     }
 
-    private func notifyObservers() {
+    private func notifyObservers(forceDraw: Bool) {
         guard applicationIsActive else { return }
-        Array(observers.values).forEach { $0() }
+        Array(observers.values).forEach { $0(forceDraw) }
     }
 
     private static func clamped(_ value: Float) -> Float {
@@ -342,7 +331,7 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
         self.rendererCore = rendererCore
         super.init()
         self.rendererCore.requestDraw = { [weak self] in
-            self?.metalView?.draw()
+            self?.requestDraw()
         }
     }
 
@@ -370,12 +359,12 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
     func start() {
         guard metalView?.window != nil else { return }
         if motionObserverID == nil {
-            motionObserverID = motionTracker.addObserver { [weak self] in
-                self?.metalView?.draw()
+            motionObserverID = motionTracker.addObserver { [weak self] forceDraw in
+                self?.requestDraw(force: forceDraw)
             }
         }
         motionTracker.start()
-        metalView?.draw()
+        requestDraw()
     }
 
     func stop(discardPendingContentReady: Bool = true) {
@@ -389,21 +378,26 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
         self.motionObserverID = nil
     }
 
+    private var canDraw: Bool {
+        motionObserverID != nil && motionTracker.applicationIsActive && metalView?.window != nil
+    }
+
+    private func requestDraw(force: Bool = true) {
+        guard canDraw else { return }
+        let awaitingPresentation = pendingContentReadyCallback != nil && rendererCore.textures != nil
+        guard force || awaitingPresentation || rendererCore.needsInteractionRedraw(motionTracker.state) else { return }
+        metalView?.draw()
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        view.draw()
+        requestDraw()
     }
 
     func draw(in view: MTKView) {
+        guard canDraw else { return }
         let cardRect = cardRect(in: view.bounds.size)
         let scaleX = view.bounds.width > 0 ? view.drawableSize.width / view.bounds.width : view.contentScaleFactor
         let scaleY = view.bounds.height > 0 ? view.drawableSize.height / view.bounds.height : view.contentScaleFactor
-        let motionState = motionTracker.snapshot()
-        let interactionState = NativeMetalCardInteractionState(
-            pointer: motionState.pointer,
-            background: motionState.background,
-            pointerFromCenter: motionState.pointerFromCenter,
-            effectOpacity: motionState.effectOpacity
-        )
         let onContentFramePresented: (@MainActor @Sendable () -> Void)?
         if pendingContentReadyCallback != nil,
            let presentationID = activeContentPresentationID {
@@ -425,7 +419,7 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
             in: view,
             cardRect: cardRect,
             cardScale: CGSize(width: scaleX, height: scaleY),
-            interactionState: interactionState,
+            interactionState: motionTracker.state,
             onContentFramePresented: onContentFramePresented
         )
     }

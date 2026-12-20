@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 
 #if os(macOS)
@@ -20,46 +19,64 @@ var collectionCoverActivationNotification: Notification.Name {
 struct CollectionCoverImage: View {
     let assetName: String
     var hasCover = true
+    var placeholder = Color.black
 
-    @State private var loadedImage: DecodedCollectionCover?
-    @State private var loadedAssetName: String?
-    @State private var loadingID: UUID?
-    @State private var isVisible = false
-    @State private var refreshID = 0
-
-    private var image: DecodedCollectionCover? {
-        guard hasCover else { return nil }
-        if loadedAssetName == assetName, let loadedImage {
-            return loadedImage
-        }
-        return CollectionCoverImageCache.shared.cachedImage(for: assetName)
-    }
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        Color.black
-            .overlay {
-                if let image {
-                    Image(decorative: image.image, scale: 1)
-                        .resizable()
-                        .scaledToFill()
-                }
-            }
+        Color.clear
             .aspectRatio(1, contentMode: .fit)
-            .clipped()
-            .task(id: RequestID(assetName: assetName, hasCover: hasCover, refreshID: refreshID)) {
-                guard hasCover else { return }
-                let requestedAssetName = assetName
-                let requestID = UUID()
-                loadingID = requestID
-                defer {
-                    if loadingID == requestID {
-                        loadingID = nil
+            .overlay {
+                GeometryReader { geometry in
+                    if hasCover, let request = CollectionCoverRequest(
+                        assetName: assetName, targetSize: geometry.size, displayScale: displayScale
+                    ) {
+                        Cover(request: request, placeholder: placeholder)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                    } else {
+                        placeholder
                     }
                 }
-                let decodedImage = await CollectionCoverImageCache.shared.image(for: requestedAssetName)
-                guard !Task.isCancelled else { return }
-                loadedAssetName = requestedAssetName
-                loadedImage = decodedImage
+            }
+            .clipped()
+    }
+
+    private struct Cover: View {
+        let request: CollectionCoverRequest
+        let placeholder: Color
+
+        @State private var loaded: (request: CollectionCoverRequest, image: CGImage)?
+        @State private var loadingID: UUID?
+        @State private var isVisible = false
+        @State private var refreshID = 0
+
+        private var image: CGImage? {
+            if let loaded, loaded.request == request { return loaded.image }
+            if let cached = CollectionCoverImageCache.shared.cachedImage(for: request) { return cached }
+            return loaded?.request.assetName == request.assetName ? loaded?.image : nil
+        }
+
+        var body: some View {
+            ZStack {
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    placeholder
+                }
+            }
+            .task(id: RequestID(request: request, refreshID: refreshID)) {
+                guard loaded?.request != request else { return }
+                if loaded?.request.assetName != request.assetName { loaded = nil }
+                let id = UUID()
+                loadingID = id
+                defer {
+                    if loadingID == id { loadingID = nil }
+                }
+                guard let image = await CollectionCoverImageCache.shared.image(for: request, replacing: loaded?.request),
+                      !Task.isCancelled, loadingID == id else { return }
+                loaded = (request, image)
             }
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
@@ -68,81 +85,22 @@ struct CollectionCoverImage: View {
                     .merge(with: NotificationCenter.default.publisher(for: .collectionCoverConnectionRecovered))
                     .receive(on: RunLoop.main)
             ) { _ in
-                guard isVisible, hasCover, image == nil else { return }
+                guard isVisible, loaded?.request != request else { return }
                 refreshID &+= 1
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .collectionCoverDidBecomeAvailable)
                     .receive(on: RunLoop.main)
             ) { notification in
-                guard isVisible, hasCover,
-                      notification.object as? String == assetName,
-                      loadingID == nil,
-                      image == nil else { return }
+                guard isVisible, notification.object as? String == request.assetName,
+                      loadingID == nil, loaded?.request != request else { return }
                 refreshID &+= 1
             }
+        }
     }
 
     private struct RequestID: Hashable {
-        let assetName: String
-        let hasCover: Bool
+        let request: CollectionCoverRequest
         let refreshID: Int
-    }
-}
-
-nonisolated private final class DecodedCollectionCover: Sendable {
-    let image: CGImage
-
-    init(image: CGImage) {
-        self.image = image
-    }
-}
-
-@MainActor
-private final class CollectionCoverImageCache {
-    static let shared = CollectionCoverImageCache()
-
-    private let images = NSCache<NSString, DecodedCollectionCover>()
-
-    private init() {
-        images.totalCostLimit = 64 * 1024 * 1024
-    }
-
-    func cachedImage(for assetName: String) -> DecodedCollectionCover? {
-        images.object(forKey: assetName as NSString)
-    }
-
-    func image(for assetName: String) async -> DecodedCollectionCover? {
-        guard !Task.isCancelled else { return nil }
-        if let image = cachedImage(for: assetName) { return image }
-        guard let data = try? await PersistentCollectionCoverCache.shared.data(
-            for: assetName,
-            priority: .visible
-        ), !Task.isCancelled else { return nil }
-        if let image = cachedImage(for: assetName) { return image }
-        let image = await Self.decode(data)
-        guard !Task.isCancelled else { return nil }
-        if let image {
-            images.setObject(
-                image,
-                forKey: assetName as NSString,
-                cost: image.image.bytesPerRow * image.image.height
-            )
-        }
-        return image
-    }
-
-    @concurrent
-    private static func decode(_ data: Data) async -> DecodedCollectionCover? {
-        autoreleasepool {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1_024,
-                  ] as CFDictionary) else { return nil }
-            return DecodedCollectionCover(image: image)
-        }
     }
 }

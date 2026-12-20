@@ -86,6 +86,7 @@ let package = Package(
                 "Services/PersistentArtworkDependencyCache.swift",
                 "Services/PersistentCollectionCoverCache.swift",
                 "Services/PersistentCollectionTokenCache.swift",
+                "Services/CollectionCoverImageCache.swift",
                 "Services/CollectionCoverRecovery.swift",
                 "Services/PersistentJavaScriptLibrary.swift",
                 "Services/PersistentWebContentLoadGate.swift"

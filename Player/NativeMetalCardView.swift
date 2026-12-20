@@ -261,17 +261,10 @@ final class NativeMetalCardView: NSView {
     }
 }
 
-private struct NativeMetalCardPointerState {
-    var pointer = SIMD2<Float>(0.5, 0.5)
-    var background = SIMD2<Float>(0.5, 0.5)
-    var pointerFromCenter: Float = 0
-    var effectOpacity: Float = 0.99
-}
-
 private final class NativeMetalCardPointerStateTracker {
     static let shared = NativeMetalCardPointerStateTracker()
 
-    private(set) var state = NativeMetalCardPointerState()
+    private(set) var state = NativeMetalCardInteractionState(effectOpacity: 0.99)
 
     private init() {}
 
@@ -288,11 +281,10 @@ private final class NativeMetalCardPointerStateTracker {
         state.pointer = clamped(pointer, lowerBound: 0.04, upperBound: 0.96)
         state.background = clamped(SIMD2<Float>(0.5, 0.5) + centered * 0.32, lowerBound: 0.25, upperBound: 0.75)
         state.pointerFromCenter = min(length(centered) * 2, 1)
-        state.effectOpacity = 0.99
     }
 
     func reset() {
-        state = NativeMetalCardPointerState()
+        state = NativeMetalCardInteractionState(effectOpacity: 0.99)
     }
 
     private func clamped(_ value: SIMD2<Float>, lowerBound: Float, upperBound: Float) -> SIMD2<Float> {
@@ -308,6 +300,7 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
     private weak var metalView: MTKView?
     private let rendererCore: NativeMetalCardRendererCore
     private let pointerTracker = NativeMetalCardPointerStateTracker.shared
+    private var isRunning = false
 
     init?(device: MTLDevice) {
         guard let rendererCore = NativeMetalCardRendererCore(device: device, logger: nativeMetalCardLogger) else {
@@ -318,7 +311,7 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
         self.rendererCore = rendererCore
         super.init()
         self.rendererCore.requestDraw = { [weak self] in
-            self?.metalView?.draw()
+            self?.requestDraw()
         }
     }
 
@@ -332,39 +325,42 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
 
     func start() {
         guard metalView?.window != nil else { return }
-        metalView?.draw()
+        isRunning = true
+        requestDraw()
     }
 
     func stop() {
         rendererCore.cancelPrefetchDownloads()
+        guard isRunning else { return }
+        isRunning = false
         pointerTracker.reset()
-        metalView?.draw()
     }
 
     func updatePointer(location: CGPoint, in size: CGSize) {
+        guard isRunning else { return }
         pointerTracker.update(location: location, in: size)
+        guard rendererCore.needsInteractionRedraw(pointerTracker.state) else { return }
+        requestDraw()
+    }
+
+    private func requestDraw() {
+        guard isRunning, metalView?.window != nil else { return }
         metalView?.draw()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        view.draw()
+        requestDraw()
     }
 
     func draw(in view: MTKView) {
+        guard isRunning, view.window != nil else { return }
         let cardRect = cardRect(in: view.bounds.size)
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
-        let pointerState = pointerTracker.state
-        let interactionState = NativeMetalCardInteractionState(
-            pointer: pointerState.pointer,
-            background: pointerState.background,
-            pointerFromCenter: pointerState.pointerFromCenter,
-            effectOpacity: pointerState.effectOpacity
-        )
         rendererCore.draw(
             in: view,
             cardRect: cardRect,
             cardScale: CGSize(width: scale, height: scale),
-            interactionState: interactionState
+            interactionState: pointerTracker.state
         )
     }
 

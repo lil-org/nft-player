@@ -81,10 +81,50 @@ nonisolated struct NativeMetalCardUniforms: Sendable {
 }
 
 nonisolated struct NativeMetalCardInteractionState: Sendable {
-    let pointer: SIMD2<Float>
-    let background: SIMD2<Float>
-    let pointerFromCenter: Float
-    let effectOpacity: Float
+    var pointer = SIMD2<Float>(0.5, 0.5)
+    var background = SIMD2<Float>(0.5, 0.5)
+    var pointerFromCenter: Float = 0
+    var effectOpacity: Float = 0
+
+    func needsRedraw(since previous: Self?) -> Bool {
+        guard let previous else { return true }
+        return effectOpacity != previous.effectOpacity
+            || distance_squared(pointer, previous.pointer) >= 0.001 * 0.001
+            || distance_squared(background, previous.background) >= 0.0005 * 0.0005
+            || abs(pointerFromCenter - previous.pointerFromCenter) >= 0.004
+    }
+}
+
+nonisolated struct NativeMetalCardFrameState {
+    typealias Submission = (id: UInt, isRetry: Bool)
+
+    private var submissionID: UInt = 0
+    private var retryRequested = false
+    private var lastInteraction: NativeMetalCardInteractionState?
+
+    func needsRedraw(_ interaction: NativeMetalCardInteractionState, rendersEffect: Bool) -> Bool {
+        guard rendersEffect else { return lastInteraction == nil }
+        return interaction.needsRedraw(since: lastInteraction)
+    }
+
+    mutating func invalidate() {
+        lastInteraction = nil
+        retryRequested = false
+    }
+
+    mutating func submit(_ interaction: NativeMetalCardInteractionState) -> Submission {
+        submissionID &+= 1
+        lastInteraction = interaction
+        defer { retryRequested = false }
+        return (submissionID, retryRequested)
+    }
+
+    mutating func shouldRetryAfterFailure(_ submission: Submission) -> Bool {
+        guard submission.id == submissionID, lastInteraction != nil else { return false }
+        lastInteraction = nil
+        retryRequested = !submission.isRetry
+        return retryRequested
+    }
 }
 
 @MainActor struct NativeMetalCardLoadedTextures {
@@ -97,9 +137,14 @@ nonisolated struct NativeMetalCardInteractionState: Sendable {
     let maskUsesAlpha: Bool
 }
 
-private nonisolated struct NativeMetalCardImageTexture {
+private nonisolated final class NativeMetalCardImageTexture {
     let texture: MTLTexture
     let hasAlpha: Bool
+
+    init(texture: MTLTexture, hasAlpha: Bool) {
+        self.texture = texture
+        self.hasAlpha = hasAlpha
+    }
 }
 
 private nonisolated struct NativeMetalCardTextureTransfer: @unchecked Sendable {
@@ -113,16 +158,6 @@ private nonisolated struct NativeMetalCardTextureBundleTransfer: @unchecked Send
     let grain: MTLTexture
     let glitter: MTLTexture
     let maskUsesAlpha: Bool
-}
-
-private nonisolated struct NativeMetalCardSharedTextureKey: Hashable, Sendable {
-    let path: String
-    let generateMipmaps: Bool
-
-    init(url: URL, generateMipmaps: Bool) {
-        self.path = url.standardizedFileURL.path
-        self.generateMipmaps = generateMipmaps
-    }
 }
 
 private nonisolated struct NativeMetalCardTextureLoadError: Error, Sendable {
@@ -162,22 +197,37 @@ nonisolated struct NativeMetalCardRendererAssetLoader: Sendable {
     )
 }
 
+private nonisolated final class NativeMetalCardTextureCache: @unchecked Sendable {
+    private let textures = NSCache<NSString, NativeMetalCardImageTexture>()
+
+    init() {
+        textures.countLimit = 16
+        textures.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    func texture(for key: NSString) -> NativeMetalCardImageTexture? {
+        textures.object(forKey: key)
+    }
+
+    func insert(_ image: NativeMetalCardImageTexture, for key: NSString) {
+        textures.setObject(image, forKey: key, cost: image.texture.allocatedSize)
+    }
+}
+
 private actor NativeMetalCardTextureWorker {
     private let textureLoader: MTKTextureLoader
     private let logger: Logger
-    private var sharedTextureCache = [NativeMetalCardSharedTextureKey: MTLTexture]()
+    private let cache: NativeMetalCardTextureCache
 
-    init(device: MTLDevice, logger: Logger) {
+    init(device: MTLDevice, logger: Logger, cache: NativeMetalCardTextureCache) {
         textureLoader = MTKTextureLoader(device: device)
         self.logger = logger
+        self.cache = cache
     }
 
     func loadFace(from assetURL: NativeMetalCardAssetURL) throws -> NativeMetalCardTextureTransfer {
-        try Task.checkCancellation()
-        return NativeMetalCardTextureTransfer(
-            texture: try loadTexture(from: assetURL) { url in
-                try makeTexture(from: url)
-            }
+        NativeMetalCardTextureTransfer(
+            texture: try loadTexture(from: assetURL, generateMipmaps: false).texture
         )
     }
 
@@ -185,90 +235,49 @@ private actor NativeMetalCardTextureWorker {
         from assetURLs: NativeMetalCardAssetURLs,
         face: NativeMetalCardTextureTransfer
     ) throws -> NativeMetalCardTextureBundleTransfer {
-        try Task.checkCancellation()
-        let maskTexture = try loadTexture(from: assetURLs.textureMask) { url in
-            try makeTextureWithAlphaInfo(from: url, generateMipmaps: true)
-        }
-        try Task.checkCancellation()
-        let foilTexture = try loadTexture(from: assetURLs.foil) { url in
-            try makeTexture(from: url, generateMipmaps: true)
-        }
-        try Task.checkCancellation()
-        let grainTexture = try loadTexture(from: assetURLs.grain) { url in
-            try makeSharedTexture(from: url, generateMipmaps: true)
-        }
-        try Task.checkCancellation()
-        let glitterTexture = try loadTexture(from: assetURLs.glitter) { url in
-            try makeSharedTexture(from: url, generateMipmaps: true)
-        }
-        try Task.checkCancellation()
+        let maskTexture = try loadTexture(from: assetURLs.textureMask)
+        let foilTexture = try loadTexture(from: assetURLs.foil)
+        let grainTexture = try loadTexture(from: assetURLs.grain)
+        let glitterTexture = try loadTexture(from: assetURLs.glitter)
 
         return NativeMetalCardTextureBundleTransfer(
             face: face.texture,
-            foil: foilTexture,
+            foil: foilTexture.texture,
             textureMask: maskTexture.texture,
-            grain: grainTexture,
-            glitter: glitterTexture,
+            grain: grainTexture.texture,
+            glitter: glitterTexture.texture,
             maskUsesAlpha: maskTexture.hasAlpha
         )
     }
 
-    private func makeTextureWithAlphaInfo(
-        from url: URL,
-        generateMipmaps: Bool = false
-    ) throws -> NativeMetalCardImageTexture {
-        let image = try Self.image(at: url)
-        let hasAlpha = Self.imageHasAlpha(image)
-        return try NativeMetalCardImageTexture(
-            texture: makeTexture(
-                from: image,
-                sourceName: url.lastPathComponent,
-                generateMipmaps: generateMipmaps
-            ),
-            hasAlpha: hasAlpha
-        )
-    }
-
-    private func makeTexture(
-        from url: URL,
-        generateMipmaps: Bool = false
-    ) throws -> MTLTexture {
-        try makeTexture(
-            from: Self.image(at: url),
-            sourceName: url.lastPathComponent,
-            generateMipmaps: generateMipmaps
-        )
-    }
-
-    private func loadTexture<T>(
+    private func loadTexture(
         from assetURL: NativeMetalCardAssetURL,
-        _ load: (URL) throws -> T
-    ) throws -> T {
+        generateMipmaps: Bool = true
+    ) throws -> NativeMetalCardImageTexture {
+        try Task.checkCancellation()
+        let url = assetURL.url
+        let key = "\(assetURL.generationID):\(generateMipmaps):\(url.standardizedFileURL.path)" as NSString
+        if let cached = cache.texture(for: key) {
+            return cached
+        }
+
+        let loaded: NativeMetalCardImageTexture
         do {
-            return try load(assetURL.url)
-        } catch {
-            throw NativeMetalCardTextureLoadError(
-                assetURL: assetURL,
-                underlyingError: error
+            let image = try Self.image(at: url)
+            loaded = try NativeMetalCardImageTexture(
+                texture: makeTexture(
+                    from: image,
+                    sourceName: url.lastPathComponent,
+                    generateMipmaps: generateMipmaps
+                ),
+                hasAlpha: Self.imageHasAlpha(image)
             )
+        } catch {
+            throw NativeMetalCardTextureLoadError(assetURL: assetURL, underlyingError: error)
         }
-    }
-
-    private func makeSharedTexture(
-        from url: URL,
-        generateMipmaps: Bool = false
-    ) throws -> MTLTexture {
-        let key = NativeMetalCardSharedTextureKey(
-            url: url,
-            generateMipmaps: generateMipmaps
-        )
-        if let texture = sharedTextureCache[key] {
-            return texture
-        }
-
-        let texture = try makeTexture(from: url, generateMipmaps: generateMipmaps)
-        sharedTextureCache[key] = texture
-        return texture
+        cache.insert(loaded, for: key)
+        try Task.checkCancellation()
+        return loaded
     }
 
     private static func image(at url: URL) throws -> CGImage {
@@ -352,43 +361,30 @@ private actor NativeMetalCardTextureWorker {
     }
 }
 
-@MainActor final class NativeMetalCardRendererCore {
+@MainActor private final class NativeMetalCardDeviceResources {
+    private static let resources = NSMapTable<AnyObject, NativeMetalCardDeviceResources>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
 
-    var requestDraw: (@MainActor () -> Void)?
-
-    private struct PendingContentLoad {
-        let loadKey: NativeMetalCardLoadKey
-        var faceTexture: NativeMetalCardTextureTransfer?
-        var effectAssetURLs: NativeMetalCardAssetURLs?
-        var effectAssetLoadFailed: Bool
+    static func shared(device: MTLDevice, logger: Logger) -> NativeMetalCardDeviceResources? {
+        if let existing = resources.object(forKey: device) {
+            return existing
+        }
+        guard let created = NativeMetalCardDeviceResources(device: device, logger: logger) else {
+            return nil
+        }
+        resources.setObject(created, forKey: device)
+        return created
     }
 
-    private var currentTokenID: Int?
-    private var currentRenderKind: NativeMetalCardRenderKind?
-    private var currentLoadKey: NativeMetalCardLoadKey?
-    private var currentContentReadyLoadKey: NativeMetalCardLoadKey?
-    private var currentContentReadyCallbacks = [@MainActor () -> Void]()
-    private var pendingContentLoad: PendingContentLoad?
-    private var faceAssetTask: Task<Void, Never>?
-    private var effectAssetTask: Task<Void, Never>?
-    private var textureLoadTask: Task<Void, Never>?
-    private var prefetchTask: Task<Void, Never>?
-    private var prefetchCancellationTasks = [NativeMetalCardRenderKind: Task<Void, Never>]()
-    private(set) var metadata: NativeMetalCardMetadata?
-    private(set) var textures: NativeMetalCardLoadedTextures?
+    let commandQueue: MTLCommandQueue
+    let pipelineState: MTLRenderPipelineState
+    let placeholderTexture: MTLTexture
+    let faceWorker: NativeMetalCardTextureWorker
+    let effectWorker: NativeMetalCardTextureWorker
 
-    private let commandQueue: MTLCommandQueue
-    private let pipelineState: MTLRenderPipelineState
-    private let placeholderTexture: MTLTexture
-    private let textureWorker: NativeMetalCardTextureWorker
-    private let assetLoader: NativeMetalCardRendererAssetLoader
-    private let logger: Logger
-
-    init?(
-        device: MTLDevice,
-        logger: Logger,
-        assetLoader: NativeMetalCardRendererAssetLoader = .live
-    ) {
+    private init?(device: MTLDevice, logger: Logger) {
         guard let commandQueue = device.makeCommandQueue() else {
             logger.error("Metal command queue creation failed")
             return nil
@@ -423,10 +419,73 @@ private actor NativeMetalCardTextureWorker {
         self.commandQueue = commandQueue
         self.pipelineState = pipelineState
         self.placeholderTexture = placeholderTexture
-        self.textureWorker = NativeMetalCardTextureWorker(
-            device: device,
-            logger: logger
+        let cache = NativeMetalCardTextureCache()
+        self.faceWorker = NativeMetalCardTextureWorker(device: device, logger: logger, cache: cache)
+        self.effectWorker = NativeMetalCardTextureWorker(device: device, logger: logger, cache: cache)
+    }
+
+    private static func makeSolidTexture(device: MTLDevice, red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm,
+            width: 1,
+            height: 1,
+            mipmapped: false
         )
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+
+        var pixel = (red, green, blue, alpha)
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, 1, 1),
+            mipmapLevel: 0,
+            withBytes: &pixel,
+            bytesPerRow: 4
+        )
+        return texture
+    }
+}
+
+@MainActor final class NativeMetalCardRendererCore {
+
+    var requestDraw: (@MainActor () -> Void)?
+
+    private struct PendingContentLoad {
+        let loadKey: NativeMetalCardLoadKey
+        var faceTexture: NativeMetalCardTextureTransfer?
+        var effectAssetURLs: NativeMetalCardAssetURLs?
+        var effectAssetLoadFailed: Bool
+    }
+
+    private var currentTokenID: Int?
+    private var currentRenderKind: NativeMetalCardRenderKind?
+    private var currentLoadKey: NativeMetalCardLoadKey?
+    private var currentContentReadyLoadKey: NativeMetalCardLoadKey?
+    private var currentContentReadyCallbacks = [@MainActor () -> Void]()
+    private var pendingContentLoad: PendingContentLoad?
+    private var faceAssetTask: Task<Void, Never>?
+    private var effectAssetTask: Task<Void, Never>?
+    private var textureLoadTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+    private var prefetchCancellationTasks = [NativeMetalCardRenderKind: Task<Void, Never>]()
+    private(set) var metadata: NativeMetalCardMetadata?
+    private(set) var textures: NativeMetalCardLoadedTextures? {
+        didSet { frameState.invalidate() }
+    }
+    private var frameState = NativeMetalCardFrameState()
+
+    private let resources: NativeMetalCardDeviceResources
+    private let assetLoader: NativeMetalCardRendererAssetLoader
+    private let logger: Logger
+
+    init?(
+        device: MTLDevice,
+        logger: Logger,
+        assetLoader: NativeMetalCardRendererAssetLoader = .live
+    ) {
+        guard let resources = NativeMetalCardDeviceResources.shared(device: device, logger: logger) else {
+            return nil
+        }
+        self.resources = resources
         self.assetLoader = assetLoader
         self.logger = logger
     }
@@ -535,6 +594,11 @@ private actor NativeMetalCardTextureWorker {
         currentContentReadyCallbacks.removeAll()
     }
 
+    func needsInteractionRedraw(_ interaction: NativeMetalCardInteractionState) -> Bool {
+        guard metadata != nil else { return false }
+        return frameState.needsRedraw(interaction, rendersEffect: textures?.rendersEffect == true)
+    }
+
     func draw(
         in view: MTKView,
         cardRect: CGRect,
@@ -542,28 +606,28 @@ private actor NativeMetalCardTextureWorker {
         interactionState: NativeMetalCardInteractionState,
         onContentFramePresented: (@MainActor @Sendable () -> Void)? = nil
     ) {
-        guard var vertices = NativeMetalCardVertexQuad.cardVertices(in: view.bounds.size, cardRect: cardRect) else {
-            return
-        }
-
-        guard let renderPassDescriptor = view.currentRenderPassDescriptor,
+        let submission = frameState.submit(interactionState)
+        guard var vertices = NativeMetalCardVertexQuad.cardVertices(in: view.bounds.size, cardRect: cardRect),
+              let renderPassDescriptor = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let commandBuffer = commandQueue.makeCommandBuffer() else {
+              let commandBuffer = resources.commandQueue.makeCommandBuffer() else {
+            retryFailedFrame(submission)
             return
         }
 
-        guard let textures,
-              let metadata else {
-            clearAndPresent(
-                renderPassDescriptor: renderPassDescriptor,
-                drawable: drawable,
-                commandBuffer: commandBuffer,
-                clearColor: view.clearColor
-            )
-            return
+        if textures == nil || metadata == nil {
+            renderPassDescriptor.colorAttachments[0].loadAction = .clear
+            renderPassDescriptor.colorAttachments[0].clearColor = view.clearColor
+            renderPassDescriptor.colorAttachments[0].storeAction = .store
         }
-
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            retryFailedFrame(submission)
+            return
+        }
+
+        guard let textures, let metadata else {
+            encoder.endEncoding()
+            present(commandBuffer, drawable: drawable, submission: submission, onContentFramePresented: nil)
             return
         }
 
@@ -581,7 +645,7 @@ private actor NativeMetalCardTextureWorker {
             glowKind: Int32(metadata.glowKind)
         )
 
-        encoder.setRenderPipelineState(pipelineState)
+        encoder.setRenderPipelineState(resources.pipelineState)
         encoder.setVertexBytes(
             &vertices,
             length: MemoryLayout<NativeMetalCardVertexQuad>.stride,
@@ -596,9 +660,19 @@ private actor NativeMetalCardTextureWorker {
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: NativeMetalCardVertexQuad.vertexCount)
         encoder.endEncoding()
 
-        if let onContentFramePresented {
-            commandBuffer.addCompletedHandler { completedCommandBuffer in
-                guard completedCommandBuffer.status == .completed else { return }
+        present(commandBuffer, drawable: drawable, submission: submission, onContentFramePresented: onContentFramePresented)
+    }
+
+    private func present(
+        _ commandBuffer: MTLCommandBuffer,
+        drawable: MTLDrawable,
+        submission: NativeMetalCardFrameState.Submission,
+        onContentFramePresented: (@MainActor @Sendable () -> Void)?
+    ) {
+        commandBuffer.addCompletedHandler { [weak self] buffer in
+            if buffer.status != .completed {
+                self?.retryFailedFrame(submission)
+            } else if let onContentFramePresented {
                 Task { @MainActor in
                     onContentFramePresented()
                 }
@@ -608,22 +682,11 @@ private actor NativeMetalCardTextureWorker {
         commandBuffer.commit()
     }
 
-    private func clearAndPresent(
-        renderPassDescriptor: MTLRenderPassDescriptor,
-        drawable: MTLDrawable,
-        commandBuffer: MTLCommandBuffer,
-        clearColor: MTLClearColor
-    ) {
-        renderPassDescriptor.colorAttachments[0].loadAction = .clear
-        renderPassDescriptor.colorAttachments[0].clearColor = clearColor
-        renderPassDescriptor.colorAttachments[0].storeAction = .store
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
-            return
+    private nonisolated func retryFailedFrame(_ submission: NativeMetalCardFrameState.Submission) {
+        Task { @MainActor [weak self] in
+            guard let self, self.frameState.shouldRetryAfterFailure(submission) else { return }
+            self.requestDraw?()
         }
-
-        encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
     }
 
     private func startFaceAssetLoad(
@@ -676,7 +739,7 @@ private actor NativeMetalCardTextureWorker {
     ) async {
         guard isCurrentLoad(loadKey), !Task.isCancelled else { return }
         do {
-            let faceTexture = try await textureWorker.loadFace(from: faceAssetURL)
+            let faceTexture = try await resources.faceWorker.loadFace(from: faceAssetURL)
             guard isCurrentLoad(loadKey), !Task.isCancelled,
                   var pendingContentLoad,
                   pendingContentLoad.loadKey == loadKey else {
@@ -688,10 +751,10 @@ private actor NativeMetalCardTextureWorker {
             if textures == nil {
                 textures = NativeMetalCardLoadedTextures(
                     face: faceTexture.texture,
-                    foil: placeholderTexture,
-                    textureMask: placeholderTexture,
-                    grain: placeholderTexture,
-                    glitter: placeholderTexture,
+                    foil: resources.placeholderTexture,
+                    textureMask: resources.placeholderTexture,
+                    grain: resources.placeholderTexture,
+                    glitter: resources.placeholderTexture,
                     rendersEffect: !metadata.requiresEffectAssets,
                     maskUsesAlpha: true
                 )
@@ -775,12 +838,12 @@ private actor NativeMetalCardTextureWorker {
             return
         }
 
-        let textureWorker = self.textureWorker
+        let effectWorker = resources.effectWorker
         let assetLoader = self.assetLoader
         let logger = self.logger
         textureLoadTask = Task { [weak self] in
             do {
-                let loadedTextures = try await textureWorker.loadTextures(
+                let loadedTextures = try await effectWorker.loadTextures(
                     from: assetURLs,
                     face: faceTexture
                 )
@@ -902,25 +965,5 @@ private actor NativeMetalCardTextureWorker {
         Task { @MainActor in
             callback()
         }
-    }
-
-    private static func makeSolidTexture(device: MTLDevice, red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) -> MTLTexture? {
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm,
-            width: 1,
-            height: 1,
-            mipmapped: false
-        )
-        descriptor.usage = .shaderRead
-        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-
-        var pixel = (red, green, blue, alpha)
-        texture.replace(
-            region: MTLRegionMake2D(0, 0, 1, 1),
-            mipmapLevel: 0,
-            withBytes: &pixel,
-            bytesPerRow: 4
-        )
-        return texture
     }
 }

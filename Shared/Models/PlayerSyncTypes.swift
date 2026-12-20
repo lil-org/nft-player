@@ -149,8 +149,19 @@ nonisolated enum PlayerSyncMergeResult: Equatable, Sendable {
     case ignored
     case localChanged
     case remoteWasStale
-    case remoteWasUntrusted
-    case remoteWasPartiallyUntrusted
+    case remoteWasUntrusted(localChanged: Bool)
+    case remoteWasPartiallyUntrusted(localChanged: Bool)
+
+    var didChangeLocalValue: Bool {
+        switch self {
+        case .localChanged:
+            true
+        case .remoteWasUntrusted(let changed), .remoteWasPartiallyUntrusted(let changed):
+            changed
+        case .ignored, .remoteWasStale:
+            false
+        }
+    }
 
     var shouldMirrorLocalValue: Bool {
         switch self {

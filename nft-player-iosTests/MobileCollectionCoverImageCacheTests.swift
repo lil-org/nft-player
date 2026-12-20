@@ -86,18 +86,21 @@ nonisolated final class MobileCollectionCoverImageCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testOneReconnectNeverRetriesTheSameFailedAttemptTwice() async {
+    private func request() throws -> CollectionCoverRequest {
+        try XCTUnwrap(CollectionCoverRequest(
+            assetName: "test-cover", targetSize: CGSize(width: 2, height: 2), displayScale: 1
+        ))
+    }
+
+    @MainActor
+    func testOneReconnectNeverRetriesTheSameFailedAttemptTwice() async throws {
         for statuses in [[503, 503], [503, 404], [404], [503, 200], [200]] {
             let (cache, responses) = fixture(statuses)
             let recovery = CollectionCoverRecovery(cache: cache)
             recovery.update(isAvailable: false)
             await responses.recoverOnFirstRequest(recovery)
-            let images = MobileCollectionCoverImageCache(cache: cache)
-            let image = await images.image(
-                assetName: "test-cover",
-                targetSize: CGSize(width: 2, height: 2),
-                displayScale: 1
-            )
+            let images = CollectionCoverImageCache(cache: cache)
+            let image = await images.image(for: try request())
             let count = await responses.count
             XCTAssertEqual(count, statuses.count, "\(statuses)")
             XCTAssertEqual(image != nil, statuses.last == 200, "\(statuses)")
@@ -105,15 +108,15 @@ nonisolated final class MobileCollectionCoverImageCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testRecoveryAfterDownloadFailureOnlyRetriesTransientFailures() async {
+    func testRecoveryAfterDownloadFailureOnlyRetriesTransientFailures() async throws {
+        let request = try request()
         for priority in [PersistentCollectionCoverCache.Priority.visible, .prefetch] {
             for statuses in [[503, 200], [503, 503], [404]] {
                 let (cache, responses) = fixture(statuses)
-                let images = MobileCollectionCoverImageCache(cache: cache)
+                let images = CollectionCoverImageCache(cache: cache)
                 let image = await images.loadImageWithRecovery {
                     do {
-                        let data = try await cache.dataForDisplay(for: "test-cover", priority: priority)
-                        return UIImage(data: data)
+                        return try await cache.imageForDisplay(for: request, priority: priority)
                     } catch {
                         if await responses.count == 1 { cache.requestRecovery() }
                         throw error
@@ -127,14 +130,14 @@ nonisolated final class MobileCollectionCoverImageCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelledPrefetchDoesNotRetryAfterRecovery() async {
+    func testCancelledPrefetchDoesNotRetryAfterRecovery() async throws {
+        let request = try request()
         let (cache, responses) = fixture([503, 200])
-        let images = MobileCollectionCoverImageCache(cache: cache)
+        let images = CollectionCoverImageCache(cache: cache)
         let task = Task {
             await images.loadImageWithRecovery {
                 do {
-                    let data = try await cache.dataForDisplay(for: "test-cover", priority: .prefetch)
-                    return UIImage(data: data)
+                    return try await cache.imageForDisplay(for: request, priority: .prefetch)
                 } catch {
                     cache.requestRecovery()
                     withUnsafeCurrentTask { $0?.cancel() }
