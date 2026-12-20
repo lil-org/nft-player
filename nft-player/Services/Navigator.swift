@@ -314,7 +314,7 @@ final class Navigator: NSObject, NSWindowDelegate {
         }
 
         let window = RightClickActivatingWindow(
-            contentRect: CGRect(origin: .zero, size: CGSize(width: 777, height: 593)),
+            contentRect: .zero,
             styleMask: [.closable, .fullSizeContentView, .titled, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -326,7 +326,6 @@ final class Navigator: NSObject, NSWindowDelegate {
         window.isOpaque = false
         window.hasShadow = true
         window.isRestorable = true
-        window.setFrameAutosaveName(Consts.mainWindowFrameAutosaveName)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.contentViewController = NSHostingController(
@@ -334,14 +333,26 @@ final class Navigator: NSObject, NSWindowDelegate {
         )
         window.contentMinSize = CGSize(width: 320, height: 240)
         window.toolbarStyle = .unified
+
+        window.setContentSize(CGSize(width: 777, height: 593))
+        window.center()
+        let defaultFrame = window.frame
+        let autosaveEnabled = window.setFrameAutosaveName(Consts.mainWindowFrameAutosaveName)
+
+        let defaults = UserDefaults.standard
+        let migrationKey = "didMigrateCollapsedMainWindowFrame"
+        if autosaveEnabled && !defaults.bool(forKey: migrationKey) {
+            window.layoutIfNeeded()
+            if window.frame.size == window.minSize {
+                window.setFrame(defaultFrame, display: false)
+            }
+            defaults.set(true, forKey: migrationKey)
+        }
+
         mainWindow = window
 
         if activating {
             orderMainWindowToFront()
-        }
-
-        if window.frame.origin == .zero || !window.isOnActiveSpace || !window.isVisible {
-            window.center()
         }
         return window
     }
