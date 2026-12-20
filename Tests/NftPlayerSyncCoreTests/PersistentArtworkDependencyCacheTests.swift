@@ -185,6 +185,58 @@ final class PersistentArtworkDependencyCacheTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+    func testJavaScriptMemoryBudgetEvictsLeastRecentlyUsedPinAndRevalidatesDisk() async throws {
+        let root = try directory()
+        let versions = ["v01", "v02", "v03"].map { Data($0.utf8) }
+        let pins = versions.map(descriptor)
+        let probe = DependencyTransportProbe(bytes: versions[0])
+        let cache = PersistentArtworkDependencyCache(rootURL: root, javaScriptByteLimit: 12) { try await probe.fetch($0) }
+        for index in [0, 1, 0, 2] {
+            await probe.replace(bytes: versions[index])
+            let value = try await cache.javaScript(for: pins[index])
+            XCTAssertEqual(Data(value.utf8), versions[index])
+        }
+        try FileManager.default.removeItem(at: file(in: root, for: pins[0]))
+        let retained = try await cache.javaScript(for: pins[0], allowsDownloads: false)
+        XCTAssertEqual(retained, "v01")
+        let evicted = file(in: root, for: pins[1])
+        try versions[2].write(to: evicted)
+        do {
+            _ = try await cache.javaScript(for: pins[1], allowsDownloads: false)
+            XCTFail("Evicted JavaScript must pass disk validation again")
+        } catch let error as PersistentArtworkDependencyCache.Failure {
+            XCTAssertEqual(error, .notCached)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: evicted.path))
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 3)
+    }
+
+    func testJavaScriptPreservesRawDataURLAndEscapesInlineSourceAfterPrewarm() async throws {
+        let source = "let text = '</script>🎨';"
+        let bytes = Data([0xef, 0xbb, 0xbf]) + Data(source.utf8)
+        let dependency = descriptor(bytes)
+        let cache = PersistentArtworkDependencyCache(rootURL: try directory()) { _ in (bytes, 200) }
+        let inline = try await cache.javaScript(for: dependency)
+        let escaped = try await cache.javaScript(for: dependency, format: .escapedInline)
+        let url = try await cache.javaScript(for: dependency, format: .dataURL)
+        XCTAssertEqual(inline, source)
+        XCTAssertEqual(escaped, "let text = '<\\/script>🎨';")
+        XCTAssertEqual(url, "data:text/javascript;base64," + bytes.base64EncodedString())
+    }
+
+    func testCanceledConsumerStopsEvenOnJavaScriptMemoryHit() async throws {
+        let dependency = descriptor(javascript)
+        let cache = PersistentArtworkDependencyCache(rootURL: try directory()) { [javascript] _ in (javascript, 200) }
+        _ = try await cache.javaScript(for: dependency)
+        let canceled = Task { try await cache.javaScript(for: dependency) }
+        canceled.cancel()
+        do {
+            _ = try await canceled.value
+            XCTFail("A canceled consumer must stop even for a memory hit")
+        } catch is CancellationError {}
+    }
+
     func testCorruptDiskIsDiscardedAndOfflineFailureCanRetry() async throws {
         let root = try directory()
         let dependency = descriptor(javascript)

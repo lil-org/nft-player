@@ -912,7 +912,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         settleProgress: CGFloat,
         presentationProgress: CGFloat
     ) {
-        guard collectionView != nil, viewportView != nil else { return }
+        guard let collectionView, viewportView != nil else { return }
         let settleProgress = PlayerBrowserGridCrossfade.sanitizedProgress(
             settleProgress
         )
@@ -935,9 +935,8 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
                     .contentFadeRearmSettleProgress
             ),
             panDeltaY: quantized(session.lastPanDeltaY, step: 0.5),
-            sourceGeometrySignature: sourceGeometrySignature(
-                session: session
-            )
+            displayScale: max(collectionView.traitCollection.displayScale, 1),
+            sourceGeometryRevision: session.sourceRepresentations.geometryRevision
         )
         let requiresRecovery = session.sourceCoverageRefreshIsDirty
             || session.destinationPlanRefreshIsDirty
@@ -1048,26 +1047,6 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         return rounded.isFinite
             && rounded > CGFloat(Int.min)
             && rounded < CGFloat(Int.max)
-    }
-
-    private func sourceGeometrySignature(session: GridRenderSession) -> Int {
-        let displayScale = max(
-            collectionView?.traitCollection.displayScale
-                ?? UIGraphicsImageRendererFormat.preferred().scale,
-            1
-        )
-        let step = 0.5 / displayScale
-        var signature = 0
-        for representation in session.sourceRepresentations.records.values {
-            var hasher = Hasher()
-            hasher.combine(representation.itemIndex)
-            hasher.combine(quantized(representation.cell.center.x, step: step))
-            hasher.combine(quantized(representation.cell.center.y, step: step))
-            hasher.combine(quantized(representation.cell.bounds.width, step: step))
-            hasher.combine(quantized(representation.cell.bounds.height, step: step))
-            signature ^= hasher.finalize()
-        }
-        return signature
     }
 
     func didConfigureCell(

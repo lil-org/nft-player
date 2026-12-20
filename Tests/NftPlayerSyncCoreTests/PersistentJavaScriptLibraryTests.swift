@@ -135,6 +135,32 @@ final class PersistentJavaScriptLibraryTests: XCTestCase {
         XCTAssertEqual(Data(resolved.utf8), bytes + bytes + Data(separator.utf8) + bytes)
     }
 
+    func testPrewarmedLibraryServesEveryFormatFromMemoryOnlyInItsOwnCache() async throws {
+        let dependency = try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "twemoji"))
+        let bytes = try fixture(dependency)
+        let root = try directory()
+        let cache = PersistentArtworkDependencyCache(rootURL: root) { _ in (bytes, 200) }
+        let source = try await cache.javaScript(for: dependency)
+        try FileManager.default.removeItem(at: root)
+        let references = PersistentJavaScriptLibrary.ReferenceFormat.allCases.map {
+            PersistentJavaScriptLibrary.reference(for: dependency, format: $0)
+        }.joined()
+        let escaped = source.replacingOccurrences(of: "</script", with: "<\\/script")
+        let expected = source + escaped + "data:text/javascript;base64," + bytes.base64EncodedString()
+        for token in ["one", "two"] {
+            let result = try await PersistentJavaScriptLibrary.resolve(token + references, cache: cache, allowsDownloads: false)
+            XCTAssertEqual(Data(result.utf8), Data((token + expected).utf8))
+        }
+        let reopened = PersistentArtworkDependencyCache(rootURL: root) { _ in throw URLError(.notConnectedToInternet) }
+        do {
+            _ = try await PersistentJavaScriptLibrary.resolve(references, cache: reopened, allowsDownloads: false)
+            XCTFail("A new cache must verify its own copy")
+        } catch let error as PersistentArtworkDependencyCache.Failure {
+            XCTAssertEqual(error, .notCached)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testOverlappingReferencesFailBeforeLoadingDependencies() async throws {
         let library = try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "twemoji"))
         let probe = LibraryTransportProbe(data: [:])

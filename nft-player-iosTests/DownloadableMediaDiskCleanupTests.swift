@@ -52,6 +52,27 @@ nonisolated final class DownloadableMediaDiskCleanupTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fallback), Data([4]))
     }
 
+    func testPruneWaitsForRecoveryWhileForegroundLookupsAndCancellationProceed() async throws {
+        let (layout, store) = makeFixture()
+        let collection = layout.collectionDirectory(collectionId: "offline")
+        try FileManager.default.createDirectory(at: collection, withIntermediateDirectories: true)
+        let media = collection.appendingPathComponent("media")
+        try Data([1]).write(to: media)
+        _ = await store.prepare()
+        await store.waitForTombstoneRecoveryForTesting()
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let recovery = Task { for await _ in gate {} }
+        let prune = await store.startPruneForTesting(waitingFor: recovery)
+        let snapshot = await store.availabilitySnapshot(forMediaURLs: [media])
+        XCTAssertEqual(snapshot.availableURLs, [media.standardizedFileURL])
+        store.cancelPrune()
+        release.finish()
+
+        let wasCurrent = await prune.value
+        XCTAssertFalse(wasCurrent)
+    }
+
     func testProtectingEitherFileKeepsThePairWithoutInvalidatingAvailability() async throws {
         let (layout, store) = makeFixture()
         let collection = layout.collectionDirectory(collectionId: "protected")

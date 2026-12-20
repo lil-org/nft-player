@@ -1104,28 +1104,28 @@ final class GridPlaneRenderer {
                 to: collectionView
             )
         }
-        let transitionVisualRepresentationIDs = Set(
-            session.sourceCoverage.readyDestinationByRepresentation.keys
-        ).union(
-            session.sourceRepresentations.cellFrameCorrections.keys
-        ).filter {
-            session.sourceRepresentationOwnsTransitionVisual($0)
-        }
-        let sourceOccupantRepresentationIDs = transitionVisualRepresentationIDs
-            .union(session.sourceRepresentations.marginCoverageRepresentationIDs)
-        for representationID in sourceOccupantRepresentationIDs {
+        func addSourceFrame(_ representationID: ObjectIdentifier) {
             guard let representation = session.sourceRepresentations.records[
                 representationID
             ], representation.cell.superview != nil,
             representation.cell.represents(
                 tokenIndex: representation.itemIndex
             ) else {
-                continue
+                return
             }
             frames[.source(representationID)] = representation.cell.convert(
                 representation.cell.bounds,
                 to: collectionView
             )
+        }
+        let sources = session.sourceRepresentations
+        for id in sources.marginCoverageRepresentationIDs {
+            addSourceFrame(id)
+        }
+        for id in sources.preparedRepresentationIDs
+        where !sources.marginCoverageRepresentationIDs.contains(id)
+            && session.sourceRepresentationOwnsTransitionVisual(id) {
+            addSourceFrame(id)
         }
         return frames
     }

@@ -70,13 +70,49 @@ actor PersistentArtworkDependencyCache {
         var waiters: [UUID: CheckedContinuation<Data?, Error>]
     }
 
+    private struct JavaScript {
+        let dependency: PersistentArtworkDependency
+        let data: Data
+        var replacements: [PersistentJavaScriptLibrary.ReferenceFormat: String] = [:]
+
+        var byteCount: Int {
+            replacements.values.reduce(data.count) { $0 + $1.utf8.count }
+        }
+
+        mutating func replacement(_ format: PersistentJavaScriptLibrary.ReferenceFormat) throws -> String {
+            if let value = replacements[format] { return value }
+            let value: String
+            switch format {
+            case .inline:
+                guard let source = String(data: data, encoding: .utf8) else { throw Failure.invalidUTF8 }
+                value = source
+            case .escapedInline:
+                let source = try replacement(.inline) as NSString
+                value = source.replacingOccurrences(
+                    of: "</script", with: "<\\/script", options: .literal, range: NSRange(location: 0, length: source.length)
+                )
+            case .dataURL:
+                value = "data:text/javascript;base64," + data.base64EncodedString()
+            }
+            replacements[format] = value
+            return value
+        }
+    }
+
     private let rootURL: URL?
     private let transport: Transport
+    private let javaScriptByteLimit: Int
+    private var javaScripts: [JavaScript] = []
+    private var javaScriptBytes = 0
     private var pending: [PersistentArtworkDependency: Pending] = [:]
     private var activeDownloads = 0
     private var downloadWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(rootURL: URL? = nil, transport: @escaping Transport = PersistentArtworkDependencyCache.download) {
+    init(
+        rootURL: URL? = nil,
+        javaScriptByteLimit: Int = 16 * 1024 * 1024,
+        transport: @escaping Transport = PersistentArtworkDependencyCache.download
+    ) {
 #if os(tvOS)
         let storageDirectory: FileManager.SearchPathDirectory = .cachesDirectory
 #else
@@ -84,7 +120,43 @@ actor PersistentArtworkDependencyCache {
 #endif
         self.rootURL = rootURL ?? FileManager.default.urls(for: storageDirectory, in: .userDomainMask).first?
             .appendingPathComponent("ArtworkDependencies", isDirectory: true)
+        self.javaScriptByteLimit = javaScriptByteLimit
         self.transport = transport
+    }
+
+    func javaScript(
+        for dependency: PersistentArtworkDependency,
+        format: PersistentJavaScriptLibrary.ReferenceFormat = .inline,
+        allowsDownloads: Bool = true
+    ) async throws -> String {
+        try Task.checkCancellation()
+        var script: JavaScript
+        if let cached = takeJavaScript(for: dependency) {
+            script = cached
+        } else {
+            guard let data = try await requestData(for: dependency, allowsDownloads: allowsDownloads) else {
+                throw Failure.notCached
+            }
+            script = takeJavaScript(for: dependency) ?? JavaScript(dependency: dependency, data: data)
+        }
+        let value = try script.replacement(format)
+        let size = script.byteCount
+        if size <= javaScriptByteLimit {
+            while javaScripts.count >= 32 || javaScriptBytes + size > javaScriptByteLimit {
+                javaScriptBytes -= javaScripts.removeFirst().byteCount
+            }
+            javaScripts.append(script)
+            javaScriptBytes += size
+        }
+        try Task.checkCancellation()
+        return value
+    }
+
+    private func takeJavaScript(for dependency: PersistentArtworkDependency) -> JavaScript? {
+        guard let index = javaScripts.lastIndex(where: { $0.dependency == dependency }) else { return nil }
+        let script = javaScripts.remove(at: index)
+        javaScriptBytes -= script.byteCount
+        return script
     }
 
     func data(for dependency: PersistentArtworkDependency) async throws -> Data {

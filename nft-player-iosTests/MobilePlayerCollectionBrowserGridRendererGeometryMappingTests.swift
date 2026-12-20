@@ -7,6 +7,102 @@ import XCTest
 
 @MainActor
 extension MobilePlayerCollectionBrowserGridRendererTests {
+    func testSourceGeometryRevisionTracksLayoutAndIgnoresPresentationTransforms() throws {
+        let fixture = try makeFixture(itemCount: 1, showsSourceCell: true)
+        let cell = try XCTUnwrap(
+            fixture.collectionView.visibleCells.first
+                as? MobilePlayerCollectionBrowserCell
+        )
+        let layout = try XCTUnwrap(
+            fixture.collectionView.collectionViewLayout as? UICollectionViewFlowLayout
+        )
+        let store = GridSourceRepresentationStore()
+        store.register(cell, itemIndex: 0)
+        let initial = store.geometryRevision
+        store.register(cell, itemIndex: 0)
+        cell.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+        cell.setNeedsLayout()
+        cell.layoutIfNeeded()
+        cell.transform = .identity
+        XCTAssertEqual(store.geometryRevision, initial)
+
+        layout.sectionInset.top = 16
+        layout.invalidateLayout()
+        fixture.collectionView.layoutIfNeeded()
+        XCTAssertEqual(cell.frame.minY, 16, accuracy: 0.01)
+        XCTAssertNotEqual(store.geometryRevision, initial)
+
+        let moved = store.geometryRevision
+        cell.bounds.size.width -= 2
+        XCTAssertNotEqual(store.geometryRevision, moved)
+        let resized = store.geometryRevision
+        cell.center.x += 2
+        XCTAssertNotEqual(store.geometryRevision, resized)
+        let recentered = store.geometryRevision
+        cell.frame.origin.y += 2
+        XCTAssertNotEqual(store.geometryRevision, recentered)
+    }
+
+    func testSourceGeometryRevisionFollowsMembershipAndReuse() {
+        let store = GridSourceRepresentationStore()
+        let cell = MobilePlayerCollectionBrowserCell(
+            frame: CGRect(x: 0, y: 0, width: 80, height: 80)
+        )
+        let empty = store.geometryRevision
+        store.register(cell, itemIndex: 0)
+        XCTAssertNotEqual(store.geometryRevision, empty)
+        let registered = store.geometryRevision
+        cell.prepareForReuse()
+        XCTAssertNotEqual(store.geometryRevision, registered)
+        let reused = store.geometryRevision
+        store.remove(ObjectIdentifier(cell))
+        XCTAssertNotEqual(store.geometryRevision, reused)
+        let removed = store.geometryRevision
+        cell.center.x += 10
+        XCTAssertEqual(store.geometryRevision, removed)
+
+        store.register(cell, itemIndex: 1)
+        let reregistered = store.geometryRevision
+        store.reset()
+        XCTAssertNotEqual(store.geometryRevision, reregistered)
+        let reset = store.geometryRevision
+        cell.center.y += 10
+        XCTAssertEqual(store.geometryRevision, reset)
+    }
+
+    func testChangingDisplayScaleInvalidatesAnOtherwiseIdenticalFrame() throws {
+        let fixture = try makeFixture()
+        defer { _ = fixture.renderer.finish(preservingCarryover: false) }
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        host.view.addSubview(fixture.containerView)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        begin(fixture)
+        XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
+        let session = try activeSession(fixture)
+        func render(at displayScale: CGFloat) throws -> GridRenderFrameRevision {
+            fixture.collectionView.traitOverrides.displayScale = displayScale
+            fixture.collectionView.updateTraitsIfNeeded()
+            XCTAssertTrue(fixture.renderer.renderSettle(
+                id: fixture.planeRequest.id,
+                scale: 0.8,
+                settleProgress: 0.4,
+                panDeltaY: 12
+            ))
+            return try XCTUnwrap(session.lastPlaneFrameRevision)
+        }
+        let initial = try render(at: 2)
+        let updated = try render(at: 3)
+        XCTAssertEqual(initial.sourceGeometryRevision, updated.sourceGeometryRevision)
+        XCTAssertNotEqual(initial, updated)
+        XCTAssertEqual(try render(at: 3), updated)
+    }
+
     func testVisualGeometryUsesEffectiveLayoutDirection() throws {
         let fixture = try makeFixture(itemCount: 6)
         fixture.collectionView.semanticContentAttribute = .forceRightToLeft

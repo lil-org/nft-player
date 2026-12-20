@@ -36,7 +36,8 @@ struct GridRenderFrameRevision: Equatable {
     let settleProgress: Int
     let presentationProgress: Int
     let panDeltaY: Int
-    let sourceGeometrySignature: Int
+    let displayScale: CGFloat
+    let sourceGeometryRevision: UInt
 }
 
 @MainActor
@@ -94,6 +95,7 @@ final class GridSourceRepresentationStore {
     }
 
     private(set) var records = [ObjectIdentifier: Record]()
+    private(set) var geometryRevision: UInt = 0
     private(set) var preparedRepresentationIDs = Set<ObjectIdentifier>()
     private(set) var lockedFallbackRepresentationIDs = Set<ObjectIdentifier>()
     private(set) var detailedSourceCellItems = [ObjectIdentifier: Int]()
@@ -116,15 +118,11 @@ final class GridSourceRepresentationStore {
     private(set) var deferredClassificationPaintRepresentationIDs =
         Set<ObjectIdentifier>()
     private(set) var marginCoverageRepresentationIDs = Set<ObjectIdentifier>()
+    private(set) var frameClassifiedRepresentationIDs = Set<ObjectIdentifier>()
+    private(set) var frameTrackedRepresentationIDs = Set<ObjectIdentifier>()
 
-    var frameClassifiedRepresentationIDs: Set<ObjectIdentifier> {
-        Set(cellFrameCorrections.keys).union(marginCoverageRepresentationIDs)
-    }
-
-    var frameTrackedRepresentationIDs: Set<ObjectIdentifier> {
-        frameClassifiedRepresentationIDs.union(
-            unpreparedMarginTrackingRepresentationIDs
-        )
+    func invalidateGeometry() {
+        geometryRevision &+= 1
     }
 
     func register(_ cell: MobilePlayerCollectionBrowserCell, itemIndex: Int) {
@@ -134,11 +132,15 @@ final class GridSourceRepresentationStore {
             return
         }
         records[id] = Record(cell: cell, itemIndex: itemIndex)
+        cell.trackGridGeometry(in: self)
+        invalidateGeometry()
     }
 
     @discardableResult
     func remove(_ id: ObjectIdentifier) -> Record? {
         guard let record = records.removeValue(forKey: id) else { return nil }
+        record.cell.stopTrackingGridGeometry(in: self)
+        invalidateGeometry()
         updateIndexes(for: id, previous: record, current: nil)
         return record
     }
@@ -366,6 +368,10 @@ final class GridSourceRepresentationStore {
 
     func reset() {
         precondition(transitionImageLoads.isEmpty)
+        for record in records.values {
+            record.cell.stopTrackingGridGeometry(in: self)
+        }
+        if !records.isEmpty { invalidateGeometry() }
         records.removeAll(keepingCapacity: true)
         preparedRepresentationIDs.removeAll(keepingCapacity: true)
         lockedFallbackRepresentationIDs.removeAll(keepingCapacity: true)
@@ -377,6 +383,8 @@ final class GridSourceRepresentationStore {
         unpreparedMarginTrackingRepresentationIDs.removeAll(keepingCapacity: true)
         deferredClassificationPaintRepresentationIDs.removeAll(keepingCapacity: true)
         marginCoverageRepresentationIDs.removeAll(keepingCapacity: true)
+        frameClassifiedRepresentationIDs.removeAll(keepingCapacity: true)
+        frameTrackedRepresentationIDs.removeAll(keepingCapacity: true)
     }
 
     @discardableResult
@@ -436,6 +444,16 @@ final class GridSourceRepresentationStore {
             isIncluded: current?.geometry == .marginHeld
         )
         updateMembership(
+            &frameClassifiedRepresentationIDs,
+            wasIncluded: previous.geometry != .none,
+            isIncluded: current.map { $0.geometry != .none } == true
+        )
+        updateMembership(
+            &frameTrackedRepresentationIDs,
+            wasIncluded: previous.isFrameTracked,
+            isIncluded: current?.isFrameTracked == true
+        )
+        updateMembership(
             &foregroundEligibleRepresentationIDs,
             wasIncluded: previous.foregroundEligibility != .none,
             isIncluded: current.map { $0.foregroundEligibility != .none } == true
@@ -490,13 +508,33 @@ final class GridRenderSession {
     var currentContentFadeTargetAlpha: CGFloat = 0
     var contentFadeAnimationMayBeActive = false
     var contentFadeAnimationGeneration: UInt = 0
-    var reassignments = [Int: Int]()
+    var reassignments = [Int: Int]() {
+        didSet { cachedSelectedDestinations = nil }
+    }
     /// Destination items already claimed by the degraded (non-uniform
     /// lattice) per-cell matching path; a second cell resolving to a
     /// claimed item stays a source fallback instead of duplicating art.
     var assignedDestinationItems = Set<Int>()
     var latticeItemShiftResolution = LatticeItemShiftResolution.unresolved
-    var selectedSourceItems = Set<Int>()
+    var selectedSourceItems = Set<Int>() {
+        didSet { cachedSelectedDestinations = nil }
+    }
+    private var cachedSelectedDestinations: Range<Int>?
+
+    var selectedDestinationRange: Range<Int> {
+        if let cachedSelectedDestinations { return cachedSelectedDestinations }
+        var first = Int.max
+        var last = -1
+        for item in selectedSourceItems {
+            guard let destination = reassignments[item] else { continue }
+            first = min(first, destination)
+            last = max(last, destination)
+        }
+        let range = first <= last ? first..<(last + 1) : 0..<0
+        cachedSelectedDestinations = range
+        return range
+    }
+
     var viewportSelectedSourceItems = Set<Int>()
     let sourceRepresentations = GridSourceRepresentationStore()
     var sourceCoverage =

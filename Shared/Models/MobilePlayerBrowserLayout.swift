@@ -666,11 +666,32 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
         )
     }
 
-    func anchorItemIndex(near focalPoint: CGPoint, in viewport: CGRect) -> Int? {
-        guard focalPoint.x.isFinite,
-              focalPoint.y.isFinite,
-              !viewport.isEmpty,
-              !viewport.isInfinite,
+    struct VisibleItems {
+        let bounds: ClosedRange<Int>
+        let columns: ClosedRange<Int>
+        let columnCount: Int
+
+        func contains(_ index: Int) -> Bool {
+            bounds.contains(index) && columns.contains(index % columnCount)
+        }
+    }
+
+    func visibleItems(in viewport: CGRect) -> VisibleItems? {
+        guard let rows = intersectingRows(in: viewport) else { return nil }
+        let firstRow = itemIndices(inRow: rows.lowerBound)
+        let lastRow = itemIndices(inRow: rows.upperBound)
+        func intersects(_ index: Int) -> Bool {
+            itemFrame(at: index)?.intersects(viewport) == true
+        }
+        guard let first = firstRow.first(where: intersects),
+              let right = firstRow.last(where: intersects) else { return nil }
+        let columns = (first - firstRow.lowerBound)...(right - firstRow.lowerBound)
+        let last = lastRow.lowerBound + min(columns.upperBound, lastRow.count - 1)
+        return VisibleItems(bounds: first...last, columns: columns, columnCount: columnCount)
+    }
+
+    private func intersectingRows(in viewport: CGRect) -> ClosedRange<Int>? {
+        guard !viewport.isInfinite,
               viewport.minX.isFinite,
               viewport.maxX.isFinite,
               viewport.minY.isFinite,
@@ -692,7 +713,16 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
               rowFrame(at: lastRow)?.intersects(viewport) != true {
             lastRow -= 1
         }
-        guard firstRow <= lastRow else { return nil }
+        return firstRow <= lastRow ? firstRow...lastRow : nil
+    }
+
+    func anchorItemIndex(near focalPoint: CGPoint, in viewport: CGRect) -> Int? {
+        guard focalPoint.x.isFinite,
+              focalPoint.y.isFinite,
+              !viewport.isEmpty,
+              let rows = intersectingRows(in: viewport) else { return nil }
+        let firstRow = rows.lowerBound
+        let lastRow = rows.upperBound
 
         let lowerRow: Int
         switch rowStorage {
@@ -996,6 +1026,17 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
 nonisolated struct MobilePlayerBrowserVisualLayoutGeometry: Sendable {
     let layout: MobilePlayerBrowserLayout
     let mirrorsHorizontally: Bool
+
+    func visibleItems(in viewport: CGRect) -> MobilePlayerBrowserLayout.VisibleItems? {
+        guard mirrorsHorizontally else { return layout.visibleItems(in: viewport) }
+        let rect = CGRect(
+            x: layout.contentSize.width - viewport.maxX,
+            y: viewport.minY,
+            width: viewport.width,
+            height: viewport.height
+        )
+        return layout.visibleItems(in: rect)
+    }
 
     func itemFrame(at itemIndex: Int) -> CGRect? {
         guard let frame = layout.itemFrame(at: itemIndex) else { return nil }

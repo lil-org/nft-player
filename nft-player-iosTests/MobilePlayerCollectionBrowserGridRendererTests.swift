@@ -7,6 +7,27 @@ import XCTest
 
 @MainActor
 extension MobilePlayerCollectionBrowserGridRendererTests {
+    func testTransitionThumbnailBoundsFollowSelectionAndReassignmentChanges() throws {
+        let fixture = try makeFixture(itemCount: 1_000, anchorItemIndex: 0)
+        defer { _ = fixture.renderer.finish(preservingCarryover: false) }
+        begin(fixture)
+        XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
+        let session = try activeSession(fixture)
+        session.selectedSourceItems = []
+        let initial = try XCTUnwrap(fixture.renderer.transitionThumbnailWindow?.tokenRange)
+        XCTAssertLessThan(initial.upperBound, 500)
+        session.reassignments = [0: 900, 1: 600]
+        XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial)
+        session.selectedSourceItems = [0, 1]
+        XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial.lowerBound...900)
+        session.reassignments[0] = 500
+        XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial.lowerBound...600)
+        session.selectedSourceItems.remove(1)
+        XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial.lowerBound...500)
+        session.reassignments.removeAll()
+        XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial)
+    }
+
     func testFiveAndNineColumnTransitionsUseDestinationDecodeVariant()
         throws {
         try assertTransitionDecodeVariants(

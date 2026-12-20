@@ -21,6 +21,48 @@ extension PlayerWebContentLoadCoordinatorTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testHTMLCommitActionFollowsOnlyTheCurrentNavigation() throws {
+        let view = WKWebView()
+        var visible = false
+        var navigations = [WKNavigation]()
+        let coordinator = PlayerWebContentLoadCoordinator(
+            hasVisibleSize: { visible }, stopLoading: {},
+            loadHTMLString: { html, baseURL in
+                guard let navigation = view.loadHTMLString(html, baseURL: baseURL) else { return nil }
+                navigations.append(navigation)
+                return navigation
+            },
+            loadFileURL: { _, _ in nil }
+        )
+
+        coordinator.loadHTMLString("first", baseURL: nil)
+        coordinator.whenCurrentHTMLCommits { XCTFail("Replaced document triggered a retry") }
+        XCTAssertTrue(navigations.isEmpty)
+        visible = true
+        coordinator.loadPendingContentIfNeeded(wasVisible: false, isVisible: true)
+        let first = try XCTUnwrap(navigations.first)
+        let second = try XCTUnwrap(coordinator.loadHTMLString("second", baseURL: nil))
+        var retries = 0
+        coordinator.whenCurrentHTMLCommits { retries += 1 }
+        coordinator.didCommit(first)
+        coordinator.didFinish(first)
+        XCTAssertEqual(retries, 0)
+        coordinator.didCommit(second)
+        XCTAssertEqual(retries, 1)
+        coordinator.whenCurrentHTMLCommits { retries += 1 }
+        XCTAssertEqual(retries, 2)
+        coordinator.didFinish(second)
+        XCTAssertEqual(retries, 2)
+        coordinator.whenCurrentHTMLCommits { retries += 1 }
+        XCTAssertEqual(retries, 3)
+
+        let third = try XCTUnwrap(coordinator.loadHTMLString("third", baseURL: nil))
+        coordinator.whenCurrentHTMLCommits { XCTFail("Unloaded document triggered a retry") }
+        coordinator.unloadContent()
+        coordinator.didCommit(third)
+        coordinator.didFinish(third)
+    }
+
     func testLocalPageWaitsForSizeAndLoadsInWebKit() async throws {
         let root = try directory()
         let view = AutoReloadingWebView.new

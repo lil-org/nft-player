@@ -42,6 +42,46 @@ extension PlayerWebDependencyLoaderTests {
         return PlayerWebDependencyLoader(coordinator: coordinator, gate: gate, updateStatus: onStatus)
     }
 
+    func testImageFallbackRestartsInterruptedNavigationAndPreservesMatchingPage() throws {
+        let view = WKWebView()
+        let html = "<html><body>fallback</body></html>"
+        var navigations: [WKNavigation] = []
+        let coordinator = PlayerWebContentLoadCoordinator(
+            hasVisibleSize: { true },
+            stopLoading: {},
+            loadHTMLString: { string, baseURL in
+                XCTAssertEqual(string, html)
+                XCTAssertNil(baseURL)
+                guard let navigation = view.loadHTMLString(string, baseURL: baseURL) else { return nil }
+                navigations.append(navigation)
+                return navigation
+            },
+            loadFileURL: { _, _ in XCTFail("Unexpected file load"); return nil }
+        )
+        let loader = PlayerWebDependencyLoader(coordinator: coordinator, updateStatus: { _ in })
+        let stopped = try XCTUnwrap(loader.loadHTMLString(html, baseURL: nil))
+        coordinator.prepareForStopLoading()
+        loader.ensureImageFallback(html) { XCTFail("Failed navigation triggered a retry") }
+        XCTAssertEqual(navigations.count, 2)
+        let failed = try XCTUnwrap(navigations.last)
+        loader.webView(view, didFailProvisionalNavigation: failed, withError: URLError(.cancelled))
+
+        var commits = 0
+        loader.ensureImageFallback(html) { commits += 1 }
+        loader.ensureImageFallback(html)
+        XCTAssertEqual(navigations.count, 3)
+        let replacement = try XCTUnwrap(navigations.last)
+        loader.webView(view, didCommit: stopped)
+        loader.webView(view, didFinish: failed)
+        XCTAssertEqual(commits, 0)
+        loader.webView(view, didCommit: replacement)
+        XCTAssertEqual(commits, 1)
+        loader.webView(view, didFinish: replacement)
+        loader.ensureImageFallback(html) { commits += 1 }
+        XCTAssertEqual(commits, 2)
+        XCTAssertEqual(navigations.count, 3)
+    }
+
     func testFailedLoadWaitsForExplicitRetryAndPreservesBaseURL() async {
         let dependency = Dependency()
         let baseURL = URL(fileURLWithPath: "/artwork/")

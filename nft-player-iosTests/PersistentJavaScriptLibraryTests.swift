@@ -127,6 +127,21 @@ extension PersistentJavaScriptLibraryTests {
         XCTAssertTrue(PersistentJavaScriptLibrary.requiredDependencies(in: resolved).isEmpty)
     }
 
+    func testPreparingCollectionKeepsSourceAndLibraryInMemoryForDifferentTokens() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: "archetype"))
+        let root = try directory()
+        let cache = JavaScriptLibraryFixtures.makeCache(rootURL: root)
+        try await ArtworkContentResolver.prepareCollection(collectionId: item.id, cache: cache)
+        try FileManager.default.removeItem(at: root)
+        for index in 0..<2 {
+            let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: index))
+            let html = try await ArtworkContentResolver.resolve(token.html, cache: cache, allowsDownloads: false)
+            XCTAssertFalse(ArtworkContentResolver.requiresPreparation(html))
+            XCTAssertTrue(html.contains(token.id))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testModuleAndToneOrderingAndUnusedPaperTemplate() async throws {
         let scripts = try scripts()
         let module = try XCTUnwrap(scripts.first { $0.kind == .three167 })

@@ -612,6 +612,11 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             file: file, line: line
         )
         XCTAssertEqual(
+            store.frameClassifiedRepresentationIDs,
+            ids { $0.geometry != .none },
+            file: file, line: line
+        )
+        XCTAssertEqual(
             store.frameTrackedRepresentationIDs,
             ids(where: \.isFrameTracked),
             file: file, line: line

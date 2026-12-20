@@ -137,20 +137,7 @@ nonisolated enum ArtworkContentResolver {
             guard let dependency = item.scriptDependency else {
                 throw PersistentArtworkDependencyCache.Failure.invalidDescriptor
             }
-            let data: Data
-            if allowsDownloads {
-                data = try await cache.data(for: dependency)
-            } else {
-                guard let cachedData = try await cache.cachedData(for: dependency) else {
-                    throw PersistentArtworkDependencyCache.Failure.notCached
-                }
-                data = cachedData
-            }
-            try Task.checkCancellation()
-            guard let value = String(data: data, encoding: .utf8) else {
-                throw PersistentArtworkDependencyCache.Failure.invalidUTF8
-            }
-            source = value
+            source = try await cache.javaScript(for: dependency, allowsDownloads: allowsDownloads)
         }
         guard let script = Script(item: item, value: source) else { throw Failure.unavailableCollection }
         return script
@@ -165,7 +152,7 @@ nonisolated enum ArtworkContentResolver {
         try Task.checkCancellation()
         try await withThrowingTaskGroup(of: Void.self) { group in
             for dependency in RawHtmlGenerator.requiredDependencies(for: script) {
-                group.addTask { _ = try await cache.data(for: dependency) }
+                group.addTask { _ = try await cache.javaScript(for: dependency) }
             }
             try await group.waitForAll()
         }

@@ -215,36 +215,16 @@ final class DownloadableMediaCache {
 #endif
 
 #if DEBUG && os(iOS)
-    convenience init(
-        layout: DownloadableMediaCacheLayout,
-        downloader: any DownloadableMediaDownloading,
-        imageDecoder: any DownloadableMediaImageDecoding,
-        notificationCenter: NotificationCenter = .default,
-        beforeCorruptFileRemovalForTesting:
-            (@Sendable () async -> Void)? = nil,
-        afterCorruptFileRecoveryForTesting:
-            (@Sendable () async -> Void)? = nil,
-        afterRetainedDecodeFailureForTesting:
-            (@Sendable () async -> Void)? = nil,
-        beforeDownloadFinalizationCommitForTesting:
-            (@Sendable () async -> Void)? = nil
+    func installRecoveryHooksForTesting(
+        beforeCorruptFileRemoval: (@Sendable () async -> Void)?,
+        afterCorruptFileRecovery: (@Sendable () async -> Void)?,
+        afterRetainedDecodeFailure: (@Sendable () async -> Void)?,
+        beforeDownloadFinalizationCommit: (@Sendable () async -> Void)?
     ) {
-        self.init(
-            layout: layout,
-            downloader: downloader,
-            imageDecoder: imageDecoder,
-            prefetchImageDecoder: imageDecoder,
-            notificationCenter: notificationCenter,
-            observesMemoryWarnings: false
-        )
-        files.beforeCorruptFileRemovalForTesting =
-            beforeCorruptFileRemovalForTesting
-        self.afterCorruptFileRecoveryForTesting =
-            afterCorruptFileRecoveryForTesting
-        self.afterRetainedDecodeFailureForTesting =
-            afterRetainedDecodeFailureForTesting
-        files.beforeDownloadFinalizationCommitForTesting =
-            beforeDownloadFinalizationCommitForTesting
+        files.beforeCorruptFileRemovalForTesting = beforeCorruptFileRemoval
+        afterCorruptFileRecoveryForTesting = afterCorruptFileRecovery
+        afterRetainedDecodeFailureForTesting = afterRetainedDecodeFailure
+        files.beforeDownloadFinalizationCommitForTesting = beforeDownloadFinalizationCommit
     }
 #endif
 

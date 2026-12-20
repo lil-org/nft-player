@@ -216,6 +216,10 @@ final class MacPlayerMediaContainerView: NSView {
         }
 
         if tokenChanged || !mode.canDemandLoad {
+            if isShowingStaticImageFallback {
+                hideWebView()
+                representedImageDescriptor = nil
+            }
             activeFileLoadId = nil
             activeFileLoadTask?.cancel()
             activeFileLoadTask = nil
@@ -267,6 +271,19 @@ final class MacPlayerMediaContainerView: NSView {
         case .staticImage:
             clearWebMediaContext()
             renderImage(descriptor, fallbackHTML: token.html, mode: mode)
+            if modeChanged, mode == .active, isShowingStaticImageFallback {
+                webView?.ensureImageFallback(token.html) { [weak self] in
+                    guard let self, self.renderMode == .active, self.isShowingStaticImageFallback,
+                          self.representedImageDescriptor == descriptor else { return }
+                    self.webView?.callAsyncJavaScript(
+                        DownloadableTokenHTML.retryFailedImageJavaScript,
+                        arguments: ["expectedURL": descriptor.url.absoluteString],
+                        in: nil,
+                        in: .page,
+                        completionHandler: nil
+                    )
+                }
+            }
         case .animatedImage:
             renderDownloadableWebMedia(
                 descriptor,
@@ -373,6 +390,10 @@ final class MacPlayerMediaContainerView: NSView {
         return convert(clamped, to: nil)
     }
 
+    private var isShowingStaticImageFallback: Bool {
+        representedImageDescriptor != nil && webViewMayContainContent
+    }
+
     private func renderImage(
         _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
         fallbackHTML: String,
@@ -432,10 +453,15 @@ final class MacPlayerMediaContainerView: NSView {
                 return
             }
 
-            guard mode == .active else { return }
             if self.displayedImageVariant == nil {
-                self.renderWebContent(fallbackHTML)
+                if self.isShowingStaticImageFallback {
+                    self.webView?.ensureImageFallback(fallbackHTML)
+                } else {
+                    self.renderWebContent(fallbackHTML)
+                    self.representedImageDescriptor = descriptor
+                }
             }
+            guard mode == .active else { return }
             let recovery = PlayerStaticImageRecovery()
             self.staticImageRecovery = recovery
             recovery.start(for: descriptor) { [weak self, weak recovery] image in

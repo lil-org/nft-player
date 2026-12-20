@@ -15,12 +15,13 @@ final class PlayerWebContentLoadCoordinator {
         enum Phase {
             case waitingForSize(preparedFile: URL?)
             case preparingFile
-            case navigating(WKNavigation)
+            case navigating(WKNavigation, committed: Bool = false)
             case loaded
         }
 
         let content: Content
         var phase = Phase.waitingForSize(preparedFile: nil)
+        var onHTMLCommit: (() -> Void)?
         var successHandlers = [() -> Void]()
         var failureHandlers = [() -> Void]()
 
@@ -34,8 +35,14 @@ final class PlayerWebContentLoadCoordinator {
         }
 
         func matches(_ navigation: WKNavigation?) -> Bool {
-            guard case let .navigating(active) = phase else { return false }
+            guard case let .navigating(active, _) = phase else { return false }
             return active === navigation
+        }
+
+        func deliverHTMLCommit() {
+            let action = onHTMLCommit
+            onHTMLCommit = nil
+            action?()
         }
     }
 
@@ -63,6 +70,22 @@ final class PlayerWebContentLoadCoordinator {
     @discardableResult
     func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
         load(.html(string, baseURL: baseURL))
+    }
+
+    func hasHTMLRequest(_ html: String, baseURL: URL?) -> Bool {
+        current?.content == .html(html, baseURL: baseURL)
+    }
+
+    func whenCurrentHTMLCommits(_ action: @escaping () -> Void) {
+        guard let current, case .html = current.content else { return }
+        switch current.phase {
+        case .navigating(_, committed: true), .loaded:
+            action()
+        case .waitingForSize, .navigating(_, committed: false):
+            current.onHTMLCommit = action
+        case .preparingFile:
+            break
+        }
     }
 
     func loadLocalHTMLString(
@@ -105,9 +128,17 @@ final class PlayerWebContentLoadCoordinator {
         }
     }
 
+    func didCommit(_ navigation: WKNavigation?) {
+        guard let request = current, case .html = request.content,
+              let navigation, request.matches(navigation) else { return }
+        request.phase = .navigating(navigation, committed: true)
+        request.deliverHTMLCommit()
+    }
+
     func didFinish(_ navigation: WKNavigation?) {
         guard let request = current, request.matches(navigation) else { return }
         request.phase = .loaded
+        request.deliverHTMLCommit()
         let handlers = request.successHandlers
         request.successHandlers = []
         request.failureHandlers = []
@@ -180,7 +211,8 @@ final class PlayerWebContentLoadCoordinator {
         case let .html(string, baseURL):
             localFile.reset()
             let navigation = performHTMLLoad(string, baseURL)
-            request.phase = navigation.map(Request.Phase.navigating) ?? .loaded
+            request.phase = navigation.map { .navigating($0) } ?? .loaded
+            if navigation == nil { request.deliverHTMLCommit() }
             return navigation
         case let .localHTML(string, directory, readAccess):
             if case let .waitingForSize(url?) = request.phase {

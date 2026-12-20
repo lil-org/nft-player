@@ -70,6 +70,13 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
         return coordinator.loadHTMLString(html, baseURL: baseURL)
     }
 
+    func ensureImageFallback(_ html: String, onCommit: (() -> Void)? = nil) {
+        if !coordinator.hasHTMLRequest(html, baseURL: nil) {
+            loadHTMLString(html, baseURL: nil)
+        }
+        if let onCommit { coordinator.whenCurrentHTMLCommits(onCommit) }
+    }
+
     @objc func retry() {
         guard let request else { return }
         self.request = nil
@@ -81,6 +88,10 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
         gate.reset()
         request = nil
         updateStatus(nil)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        coordinator.didCommit(navigation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

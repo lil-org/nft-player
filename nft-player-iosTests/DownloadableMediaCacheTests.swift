@@ -3158,7 +3158,11 @@ extension DownloadableMediaCacheTests {
 
     func testLocalImageReturnsNilWithoutRedownloadingCorruptFile() async throws {
         let cleaned = expectation(description: "Corrupt local file cleanup finished")
-        let fixture = try makeControlledCacheFixture(afterCorruptFileRecovery: { cleaned.fulfill() })
+        let prefetch = ControlledDownloadableMediaImageDecoder()
+        let fixture = try makeControlledCacheFixture(
+            prefetchDecoder: prefetch,
+            afterCorruptFileRecovery: { cleaned.fulfill() }
+        )
         let descriptor = makeDescriptor(name: "local-corrupt")
         let location = fixture.layout.location(for: descriptor)
         try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
@@ -3167,9 +3171,9 @@ extension DownloadableMediaCacheTests {
         let request = Task { await fixture.cache.image(for: descriptor, policy: .localOnly) }
         defer { request.cancel() }
         try await waitForControlledEvent("local decode") {
-            await fixture.decoder.waitForStartedDecodeCount(1)
+            await prefetch.waitForStartedDecodeCount(1)
         }
-        let completed = await fixture.decoder.completeNext(with: .init(image: nil))
+        let completed = await prefetch.completeNext(with: .init(image: nil))
         XCTAssertTrue(completed)
         let image = try await waitForControlledTaskValue(request, event: "corrupt local image")
         XCTAssertNil(image)
@@ -4635,36 +4639,21 @@ extension DownloadableMediaCacheTests {
         let downloader = ControlledDownloadableMediaDownloader()
         let decoder = ControlledDownloadableMediaImageDecoder()
         let notificationCenter = NotificationCenter()
-        let cache: DownloadableMediaCache
-        if beforeCorruptFileRemoval != nil
-            || afterCorruptFileRecovery != nil
-            || afterRetainedDecodeFailure != nil
-            || beforeDownloadFinalizationCommit != nil {
-            cache = DownloadableMediaCache(
-                layout: layout,
-                downloader: downloader,
-                imageDecoder: decoder,
-                notificationCenter: notificationCenter,
-                beforeCorruptFileRemovalForTesting:
-                    beforeCorruptFileRemoval,
-                afterCorruptFileRecoveryForTesting:
-                    afterCorruptFileRecovery,
-                afterRetainedDecodeFailureForTesting:
-                    afterRetainedDecodeFailure,
-                beforeDownloadFinalizationCommitForTesting:
-                    beforeDownloadFinalizationCommit
-            )
-        } else {
-            cache = DownloadableMediaCache(
-                layout: layout,
-                downloader: downloader,
-                imageDecoder: decoder,
-                prefetchImageDecoder: prefetchDecoder ?? decoder,
-                notificationCenter: notificationCenter,
-                observesMemoryWarnings: false,
-                network: network
-            )
-        }
+        let cache = DownloadableMediaCache(
+            layout: layout,
+            downloader: downloader,
+            imageDecoder: decoder,
+            prefetchImageDecoder: prefetchDecoder ?? decoder,
+            notificationCenter: notificationCenter,
+            observesMemoryWarnings: false,
+            network: network
+        )
+        cache.installRecoveryHooksForTesting(
+            beforeCorruptFileRemoval: beforeCorruptFileRemoval,
+            afterCorruptFileRecovery: afterCorruptFileRecovery,
+            afterRetainedDecodeFailure: afterRetainedDecodeFailure,
+            beforeDownloadFinalizationCommit: beforeDownloadFinalizationCommit
+        )
         addTeardownBlock { [cache, decoder, downloader, rootURL] in
             await MainActor.run {
                 cache.cancelAllDownloads()

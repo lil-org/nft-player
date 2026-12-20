@@ -6,6 +6,27 @@ import XCTest
 nonisolated final class ArtworkAssetHTMLTests: CollectionTokenFixtureTestCase {}
 
 @MainActor
+private final class FallbackImageHandler: NSObject, WKURLSchemeHandler {
+    private(set) var requests = 0
+    private(set) var pending: WKURLSchemeTask?
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        requests += 1
+        pending = urlSchemeTask
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        if pending === urlSchemeTask { pending = nil }
+    }
+
+    func fail() throws {
+        let task = try XCTUnwrap(pending)
+        pending = nil
+        task.didFailWithError(URLError(.networkConnectionLost))
+    }
+}
+
+@MainActor
 extension ArtworkAssetHTMLTests {
     private func token() -> CollectionTokens.Item {
         CollectionTokens.Item(id: "0", name: nil, hash: "0x" + String(repeating: "a", count: 64))
@@ -30,6 +51,77 @@ extension ArtworkAssetHTMLTests {
         }
         XCTFail("Artwork HTML did not reach the expected state")
         throw URLError(.timedOut)
+    }
+
+    private enum FallbackActivation {
+        case beforeParsing, whilePending, afterFailure
+    }
+
+    func testStaticFallbackRetriesOnlyTheMatchingFailedImage() async throws {
+        try await checkFallbackRetry(.beforeParsing)
+        try await checkFallbackRetry(.whilePending)
+        try await checkFallbackRetry(.afterFailure)
+    }
+
+    private func checkFallbackRetry(_ activation: FallbackActivation) async throws {
+        let handler = FallbackImageHandler()
+        let source = "fixture://artwork/1.gif"
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.setURLSchemeHandler(handler, forURLScheme: "fixture")
+        if activation == .beforeParsing {
+            let script = """
+            (function(expectedURL) {
+                \(DownloadableTokenHTML.retryFailedImageJavaScript)
+            })("\(source)");
+            """
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true
+            ))
+        }
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+        defer { view.stopLoading() }
+        let html = DownloadableTokenHTML.createImageHTML(imageURL: source)
+            .replacingOccurrences(of: "default-src ", with: "default-src fixture: ")
+        view.loadHTMLString(html, baseURL: nil)
+        try await waitUntil { handler.pending != nil }
+        func retry(_ url: String) async throws {
+            _ = try await view.callAsyncJavaScript(
+                DownloadableTokenHTML.retryFailedImageJavaScript,
+                arguments: ["expectedURL": url], contentWorld: .page
+            )
+        }
+        switch activation {
+        case .beforeParsing:
+            try handler.fail()
+        case .whilePending:
+            let firstRequest = handler.pending
+            try await retry(source)
+            XCTAssertTrue(handler.pending === firstRequest)
+            try handler.fail()
+        case .afterFailure:
+            try handler.fail()
+            try await waitUntil {
+                try await view.evaluateJavaScript("tokenImage.complete && !tokenImage.naturalWidth") as? Bool == true
+            }
+            try await retry("fixture://artwork/other.gif")
+            XCTAssertEqual(handler.requests, 1)
+            try await retry(source)
+        }
+        try await waitUntil { handler.requests == 2 }
+        let task = try XCTUnwrap(handler.pending)
+        let data = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        task.didReceive(URLResponse(url: try XCTUnwrap(task.request.url), mimeType: "image/gif",
+                                    expectedContentLength: data.count, textEncodingName: nil))
+        task.didReceive(data)
+        task.didFinish()
+        try await waitUntil {
+            try await view.evaluateJavaScript("tokenImage.naturalWidth === 1") as? Bool == true
+        }
+        try await retry(source)
+        let width = try await view.evaluateJavaScript("tokenImage.naturalWidth")
+        XCTAssertEqual(width as? Int, 1)
+        XCTAssertEqual(handler.requests, 2)
     }
 
     func testEveryHTMLTemplateStartsItsPolicyBeforeExecutableContent() throws {

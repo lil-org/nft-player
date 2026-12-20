@@ -10,6 +10,45 @@ final class MobilePlayerBrowserLayoutTests: XCTestCase {
         XCTAssertEqual(MobilePlayerBrowserLayout.defaultColumnCount, 3)
     }
 
+    func testVisibleBoundsAndColumnsMatchFrameIntersections() throws {
+        for columns in [1, 3, 5, 9, 18] {
+            for variable in [false, true] {
+                let ratios: [CGFloat] = (0..<103).map { variable && $0.isMultiple(of: 11) ? 1.8 : 0.7 }
+                let layout = try XCTUnwrap(MobilePlayerBrowserLayout(
+                    viewportSize: CGSize(width: 390, height: 844),
+                    topContentInset: 14,
+                    aspectProfile: .init(heightToWidthRatios: ratios, columnCount: columns)
+                ))
+                let first = try XCTUnwrap(layout.itemFrame(at: 0))
+                let last = try XCTUnwrap(layout.itemFrame(at: 102))
+                let rects = [
+                    first, last, first.union(last),
+                    CGRect(x: 51, y: 92, width: 167, height: 435),
+                    CGRect(x: -160, y: -230, width: 700, height: 940),
+                    CGRect(x: 300, y: last.minY - 85, width: 160, height: 160),
+                    CGRect(x: 395, y: 30, width: 100, height: 500),
+                    CGRect(x: first.maxX + 0.1, y: 0, width: 0.5, height: 1000),
+                    CGRect(x: 0, y: first.maxY + 0.1, width: 390, height: 0.5),
+                    CGRect(x: 0, y: last.maxY + 1, width: 390, height: 400)
+                ]
+                for mirrored in [false, true] {
+                    let geometry = MobilePlayerBrowserVisualLayoutGeometry(layout: layout, mirrorsHorizontally: mirrored)
+                    for rect in rects {
+                        var modelRect = rect
+                        if mirrored { modelRect.origin.x = layout.contentSize.width - rect.maxX }
+                        let expected = layout.candidateItemIndices(intersecting: modelRect).filter {
+                            layout.itemFrame(at: $0)?.intersects(modelRect) == true
+                        }
+                        let visible = geometry.visibleItems(in: rect)
+                        XCTAssertEqual(visible?.bounds.lowerBound, expected.first)
+                        XCTAssertEqual(visible?.bounds.upperBound, expected.last)
+                        XCTAssertEqual((0..<layout.itemCount).filter { visible?.contains($0) == true }, expected)
+                    }
+                }
+            }
+        }
+    }
+
     func testItemSpacingHasIntegralDevicePixelLength() throws {
         for (displayScale, expectedSpacing) in [
             (CGFloat(1), CGFloat(2)),

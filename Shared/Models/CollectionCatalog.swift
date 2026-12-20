@@ -1579,6 +1579,26 @@ nonisolated enum DownloadableTokenHTML {
         """)
     }
 
+    static let retryFailedImageJavaScript = """
+        function watchImage() {
+            const image = document.getElementById("\(imageElementId)");
+            if (!image || image.getAttribute("src") !== expectedURL) return;
+            function retry() {
+                if (image.getAttribute("src") !== expectedURL || !image.complete ||
+                    image.naturalWidth > 0 || image.naturalHeight > 0) return;
+                image.removeAttribute("src");
+                image.src = expectedURL;
+            }
+            if (image.complete) retry();
+            else image.addEventListener("error", retry, { once: true });
+        }
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", watchImage, { once: true });
+        } else {
+            watchImage();
+        }
+        """
+
     static func preloadImageJavaScript(imageURL: URL) -> String {
         """
         \(retainedPreloadFunctionJavaScript)

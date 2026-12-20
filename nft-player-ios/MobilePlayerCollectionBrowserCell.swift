@@ -118,6 +118,52 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
         imageLoader.usesForegroundImageLoading
     }
 
+    private weak var gridSourceStore: GridSourceRepresentationStore?
+    private var trackedCenter = CGPoint.zero
+    private var trackedBounds = CGRect.zero
+
+    func trackGridGeometry(in store: GridSourceRepresentationStore) {
+        gridSourceStore = store
+        trackedCenter = center
+        trackedBounds = bounds
+    }
+
+    func stopTrackingGridGeometry(in store: GridSourceRepresentationStore) {
+        if gridSourceStore === store { gridSourceStore = nil }
+    }
+
+    private func updateGridGeometryIfNeeded() {
+        guard let gridSourceStore else { return }
+        let center = center
+        let bounds = bounds
+        guard center != trackedCenter || bounds != trackedBounds else { return }
+        trackedCenter = center
+        trackedBounds = bounds
+        gridSourceStore.invalidateGeometry()
+    }
+
+    override var center: CGPoint {
+        didSet { updateGridGeometryIfNeeded() }
+    }
+
+    override var bounds: CGRect {
+        didSet { updateGridGeometryIfNeeded() }
+    }
+
+    override var frame: CGRect {
+        didSet { updateGridGeometryIfNeeded() }
+    }
+
+    override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
+        super.apply(layoutAttributes)
+        updateGridGeometryIfNeeded()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateGridGeometryIfNeeded()
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -320,6 +366,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
     }
 
     private func resetForReuse() {
+        gridSourceStore?.invalidateGeometry()
         imageLoader.reset()
         configurationSignature = nil
         clearTransitionContent()

@@ -67,7 +67,9 @@ The importer reads flat `.json` files and also accepts version 2 files, so mixed
 
 Artwork sources live at `https://cdn.lil.org/player/scripts/<internal_slug>.<extension>` and are not committed or included in app bundles. The catalog's `script` object contains renderer metadata plus `expectedByteCount` and `sha256` for web artwork. Extensions are `.html` for HTML, `.pde` for Processing, and `.js` otherwise. Native renderers have no source descriptor.
 
-Publish immutable source URLs before updating pins. Use an absolute HTTPS `script.sourceURL` override on `cdn.lil.org` for a new version so existing app releases retain access to their pinned bytes. The app downloads each requested source version once and caches it without expiry; missing or corrupt files are fetched again. tvOS may purge its system cache.
+Publish immutable source URLs before updating pins. Use an absolute HTTPS `script.sourceURL` override on `cdn.lil.org` for a new version so existing app releases retain access to their pinned bytes. The app caches each downloaded version on disk without expiry. tvOS may purge its system cache.
+
+Prewarming and rendering share verified artist scripts and libraries across tokens. Each dependency cache keeps up to 32 recently used versions in memory, with a 16 MiB budget for source bytes and formatted strings. A warm renderer can reuse its verified copy even if the disk file disappears. On a memory miss the player validates the file again and can download a missing or corrupt copy when downloads are allowed.
 
 Token manifests live at `https://cdn.lil.org/player/collections/<internal_slug>.json` and are not committed or included in app or widget bundles. CDN collection paths are immutable once shipped: installations retain their first valid copy indefinitely. Apps and widgets download collections on demand and share validated files through the `group.org.lil.nft-folder` App Group. Files persist in Application Support without expiry or scheduled refresh; only missing or corrupt files are downloaded again. Concurrent requests share downloads, including across app and widget processes. tvOS uses its purgeable system cache. First use requires a network connection; cached collections work offline.
 
@@ -85,7 +87,7 @@ On all four platforms, nearby static images use previews targeting 1,572,864 pix
 
 The iOS player and external display share one loading path. They show the widest decoded image available while requesting the original. If a preview is already visible, the standard thumbnail is read only from the local cache. Otherwise the player can download it. Sharper images replace the preview without resetting zoom.
 
-On tvOS and visionOS, file eviction checks the active collection. The cache looks for files left over from interrupted deletions once in the background at startup. Later evictions and disk prunes retry only the specific deletions that failed.
+On tvOS and visionOS, file eviction checks the active collection. The cache looks for files left over from interrupted deletions once in the background at startup. On iOS and macOS, disk pruning waits for that cleanup before measuring free space. Foreground lookups can continue during cleanup. Later evictions and disk prunes retry only the specific deletions that failed.
 
 Grids with three or more columns on iOS request images sized to the cell in display pixels, rounded up to a 32-pixel bucket. When a cell widens and the original file is no longer cached, a sharper thumbnail can replace the smaller image. The iOS and macOS browsers plan thumbnail requests off the main actor and cache up to 512 recent entries per browser, plus any visible entries still needed.
 

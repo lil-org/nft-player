@@ -180,41 +180,29 @@ nonisolated enum PersistentJavaScriptLibrary {
         where NSMaxRange(previous.range) > current.range.location {
             throw Failure.overlappingReferences
         }
-        let dependencies = dependencies(in: occurrences)
-        guard !dependencies.isEmpty else { return html }
-        let bytes = try await withThrowingTaskGroup(of: (PersistentArtworkDependency, Data).self) { group in
-            for dependency in dependencies {
-                group.addTask {
-                    if allowsDownloads { return (dependency, try await cache.data(for: dependency)) }
-                    guard let data = try await cache.cachedData(for: dependency) else {
-                        throw PersistentArtworkDependencyCache.Failure.notCached
+        guard let first = occurrences.first else { return html }
+        var replacements: [String: String] = [:]
+        if occurrences.count == 1 {
+            let reference = first.reference
+            replacements[reference.text] = try await cache.javaScript(
+                for: reference.dependency, format: reference.format, allowsDownloads: allowsDownloads
+            )
+        } else {
+            try await withThrowingTaskGroup(of: (String, String).self) { group in
+                var seen: Set<String> = []
+                for occurrence in occurrences where seen.insert(occurrence.reference.text).inserted {
+                    let reference = occurrence.reference
+                    group.addTask {
+                        let value = try await cache.javaScript(
+                            for: reference.dependency, format: reference.format, allowsDownloads: allowsDownloads
+                        )
+                        return (reference.text, value)
                     }
-                    return (dependency, data)
                 }
+                for try await (key, value) in group { replacements[key] = value }
             }
-            var result: [PersistentArtworkDependency: Data] = [:]
-            for try await (dependency, data) in group { result[dependency] = data }
-            return result
         }
         try Task.checkCancellation()
-        var replacements: [String: String] = [:]
-        for occurrence in occurrences where replacements[occurrence.reference.text] == nil {
-            let reference = occurrence.reference
-            guard let data = bytes[reference.dependency], let source = String(data: data, encoding: .utf8) else {
-                throw PersistentArtworkDependencyCache.Failure.invalidUTF8
-            }
-            switch reference.format {
-            case .inline:
-                replacements[reference.text] = source
-            case .escapedInline:
-                replacements[reference.text] = (source as NSString).replacingOccurrences(
-                    of: "</script", with: "<\\/script", options: .literal,
-                    range: NSRange(location: 0, length: (source as NSString).length)
-                )
-            case .dataURL:
-                replacements[reference.text] = "data:text/javascript;base64," + data.base64EncodedString()
-            }
-        }
         let capacity = occurrences.reduce(html.utf8.count) { size, occurrence in
             size - occurrence.reference.length + (replacements[occurrence.reference.text]?.utf8.count ?? 0)
         }

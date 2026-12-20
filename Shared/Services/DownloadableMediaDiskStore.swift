@@ -377,6 +377,17 @@ actor DownloadableMediaDiskStore {
     func waitForTombstoneRecoveryForTesting() async {
         await tombstoneRecovery?.value
     }
+
+    func startPruneForTesting(waitingFor recovery: Task<Void, Never>) -> Task<Bool, Never> {
+        tombstoneRecovery = recovery
+        return Task.immediate {
+            let context = await beginPrune(
+                protectedPaths: [],
+                cancellationEpoch: pruneCancellationEpoch()
+            )
+            return finishPrune(context).wasCurrent
+        }
+    }
 #endif
 
     func prepare() -> DownloadableMediaDiskPreparation {
@@ -944,7 +955,7 @@ actor DownloadableMediaDiskStore {
     fileprivate func beginPrune(
         protectedPaths requestedProtectedPaths: Set<String>,
         cancellationEpoch: UInt64
-    ) -> DownloadableMediaDiskPruneContext {
+    ) async -> DownloadableMediaDiskPruneContext {
         _ = prepareIfNeeded()
         cancelActivePrune(incrementsGeneration: false)
         let context = DownloadableMediaDiskPruneContext(
@@ -962,6 +973,12 @@ actor DownloadableMediaDiskStore {
             return context
         }
         activePrune = ActivePrune(context: context)
+        await tombstoneRecovery?.value
+        tombstoneRecovery = nil
+        guard !Task.isCancelled, isCurrent(context) else {
+            context.token.cancel()
+            return context
+        }
         retryTombstones(context.token)
         return context
     }

@@ -580,7 +580,15 @@ final class GridMaterializer: GridMaterializationWork {
             viewportView.bounds,
             from: viewportView
         )
-        var items = sourceItemIndices(session: session, intersecting: viewport)
+        let source = session.plane?.transitionLayout.fromLayout ?? session.sourceLayout
+        let visible = visualGeometry(for: source).visibleItems(in: viewport)
+        var first = visible?.bounds.lowerBound ?? Int.max
+        var last = visible?.bounds.upperBound ?? -1
+        func include(_ range: Range<Int>) {
+            guard !range.isEmpty else { return }
+            first = min(first, range.lowerBound)
+            last = max(last, range.upperBound - 1)
+        }
         let layout = session.plane?.transitionLayout.toLayout
             ?? session.sourceLayout
         if let plane = session.plane,
@@ -588,14 +596,10 @@ final class GridMaterializer: GridMaterializationWork {
                session: session,
                plane: plane
            )?.priority {
-            items.formUnion(layout.candidateItemIndices(
-                intersecting: destinationViewport
-            ))
-            items.formUnion(session.selectedSourceItems.compactMap {
-                session.reassignments[$0]
-            })
+            include(layout.candidateItemIndices(intersecting: destinationViewport))
+            include(session.selectedDestinationRange)
         }
-        guard let first = items.min(), let last = items.max() else { return nil }
+        guard first <= last else { return nil }
         let sourceMode = MobileCollectionBrowserGridMode(
             rawValue: layout.columnCount
         ) ?? MobileCollectionBrowserGridMode(rawValue: layout.columnCount / 2)
@@ -1414,29 +1418,19 @@ final class GridMaterializer: GridMaterializationWork {
                 plane: plane
             )
         }
-        let existingRepresentationIDs = Set(
-            sourceCellEntries.map { ObjectIdentifier($0.cell) }
-        )
-        sourceCellEntries.append(contentsOf: session
-            .sourceRepresentations.frameTrackedRepresentationIDs
-            .subtracting(existingRepresentationIDs)
-            .compactMap { representationID in
-                guard let representation = session.sourceRepresentations.records[
-                    representationID
-                ], representation.cell.superview != nil,
-                representation.cell.represents(
-                    tokenIndex: representation.itemIndex
-                ) else {
-                    return nil
-                }
-                return SourceCellEntry(
-                    indexPath: IndexPath(
-                        item: representation.itemIndex,
-                        section: 0
-                    ),
+        let tracked = session.sourceRepresentations.frameTrackedRepresentationIDs
+        if !tracked.isEmpty {
+            let existing = Set(sourceCellEntries.lazy.map { ObjectIdentifier($0.cell) })
+            for id in tracked where !existing.contains(id) {
+                guard let representation = session.sourceRepresentations.records[id],
+                      representation.cell.superview != nil,
+                      representation.cell.represents(tokenIndex: representation.itemIndex) else { continue }
+                sourceCellEntries.append(SourceCellEntry(
+                    indexPath: IndexPath(item: representation.itemIndex, section: 0),
                     cell: representation.cell
-                )
-            })
+                ))
+            }
+        }
         let representations = sourceCellEntries.map {
             PlayerBrowserGridSourceRepresentation(
                 id: ObjectIdentifier($0.cell),
@@ -2593,71 +2587,27 @@ final class GridMaterializer: GridMaterializationWork {
         session: Session,
         intersecting rect: CGRect
     ) -> [SourceCellEntry] {
-        let itemIndices = sourceItemIndices(
-            session: session,
-            intersecting: rect
-        )
-        for itemIndex in itemIndices {
-            for cell in sourceCells(session: session, at: itemIndex)
-            where cell.superview != nil
-                && cell.represents(tokenIndex: itemIndex) {
-                registerSourceRepresentation(
-                    session: session,
-                    cell: cell,
-                    itemIndex: itemIndex
-                )
-            }
-        }
-        return registeredSourceCells(
-            session: session,
-            itemIndices: itemIndices,
-            intersecting: rect
-        )
-    }
-
-    private func sourceItemIndices(
-        session: Session,
-        intersecting rect: CGRect
-    ) -> Set<Int> {
-        let layout = session.plane?.transitionLayout.fromLayout
-            ?? session.sourceLayout
-        let geometry = visualGeometry(for: layout)
-        let layoutRect = geometry.mirrorsHorizontally
-            ? CGRect(
-                x: layout.contentSize.width - rect.maxX,
-                y: rect.minY,
-                width: rect.width,
-                height: rect.height
-            )
-            : rect
-        return Set(layout.candidateItemIndices(intersecting: layoutRect).filter {
-            layout.itemFrame(at: $0)?.intersects(layoutRect) == true
-        })
+        registeredSourceCells(session: session, intersecting: rect, registeringVisibleCells: true)
     }
 
     private func registeredSourceCells(
         session: Session,
-        intersecting rect: CGRect
-    ) -> [SourceCellEntry] {
-        registeredSourceCells(
-            session: session,
-            itemIndices: sourceItemIndices(
-                session: session,
-                intersecting: rect
-            ),
-            intersecting: rect
-        )
-    }
-
-    private func registeredSourceCells(
-        session: Session,
-        itemIndices: Set<Int>,
-        intersecting rect: CGRect
+        intersecting rect: CGRect,
+        registeringVisibleCells: Bool = false
     ) -> [SourceCellEntry] {
         var entries = [SourceCellEntry]()
         let layout = session.plane?.transitionLayout.fromLayout
             ?? session.sourceLayout
         let geometry = visualGeometry(for: layout)
+        let visible = geometry.visibleItems(in: rect)
+        if registeringVisibleCells, let visible {
+            for itemIndex in visible.bounds where visible.contains(itemIndex) {
+                for cell in sourceCells(session: session, at: itemIndex)
+                where cell.superview != nil && cell.represents(tokenIndex: itemIndex) {
+                    registerSourceRepresentation(session: session, cell: cell, itemIndex: itemIndex)
+                }
+            }
+        }
         for representation in session.sourceRepresentations.records.values {
             guard representation.cell.superview != nil,
                   representation.cell.represents(
@@ -2672,7 +2622,7 @@ final class GridMaterializer: GridMaterializationWork {
                 )
             let isVisible = needsLiveIntersection
                 ? cell(representation.cell, intersects: rect)
-                : itemIndices.contains(representation.itemIndex)
+                : visible?.contains(representation.itemIndex) == true
             guard isVisible else { continue }
             entries.append(SourceCellEntry(
                 indexPath: IndexPath(
