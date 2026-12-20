@@ -853,9 +853,15 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(navigation.viewControllers.count, 2)
         XCTAssertNil(navigation.topViewController?.navigationItem.title)
         XCTAssertTrue(navigation.topViewController is UIHostingController<CollectionOpeningView>)
+        let moreButton = navigation.topViewController?.navigationItem.rightBarButtonItem
+        XCTAssertEqual(moreButton?.accessibilityLabel, Strings.more)
+        XCTAssertEqual(moreButton?.isHidden, false)
+        XCTAssertNotNil(moreButton?.image)
+        XCTAssertNotNil(moreButton?.menu)
         XCTAssertNil(fixture.coordinator.playerConfig)
         await fulfillment(of: [didShowOpening], timeout: 2)
         await assertWaiterCount(1, in: preparations)
+        XCTAssertTrue(navigation.topViewController?.navigationItem.rightBarButtonItem === moreButton)
 
         navigation.popToRootViewController(animated: false)
         let dismissalDeadline = ContinuousClock.now.advanced(by: .seconds(2))

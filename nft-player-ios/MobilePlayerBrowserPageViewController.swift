@@ -13,7 +13,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     private let externalDisplayTokenUpdater: @MainActor (GeneratedToken) -> Void
     private var playerPageBackgroundColor = MobilePlayerBackgroundColor.defaultColor
     private lazy var moreMenu = makeMoreMenu()
-    private lazy var moreBarButtonItem = makeMoreBarButtonItem()
+    private lazy var moreBarButtonItem = Self.makeMoreBarButtonItem(menu: moreMenu)
 
     var currentPagePosition: PlayerPagePosition? {
         contentViewController.currentPagePosition
@@ -213,11 +213,28 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         return UIMenu(title: token.collectionName, children: [deferredElement])
     }
 
-    private func makeMoreBarButtonItem() -> UIBarButtonItem {
+    static func makeOpeningMoreButton(for destination: CollectionOpeningDestination) -> UIBarButtonItem {
+        let collectionId = destination.collectionId
+        let openURL: (URL) -> Void = { UIApplication.shared.open($0) }
+        let links: [UIMenuElement]
+        switch destination.layout {
+        case .browser:
+            links = [UIDeferredMenuElement.uncached { completion in
+                completion(collectionLinkElements(forCollectionId: collectionId, openURL: openURL))
+            }]
+        case .artwork:
+            links = artistLinkMenus(forCollectionId: collectionId, openURL: openURL)
+        }
+        let menu = links.isEmpty ? nil : UIMenu(title: destination.title, children: links)
+        return makeMoreBarButtonItem(menu: menu)
+    }
+
+    private static func makeMoreBarButtonItem(menu: UIMenu?) -> UIBarButtonItem {
         let item = UIBarButtonItem(
             image: UIImage(systemName: "ellipsis"),
-            menu: moreMenu
+            menu: menu
         )
+        item.isEnabled = menu != nil
         item.preferredMenuElementOrder = .fixed
         item.accessibilityLabel = Strings.more
         return item
@@ -226,20 +243,29 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     private func moreMenuElements(forCollectionId collectionId: String) -> [UIMenuElement] {
         guard !chrome.isPlayerContentHiddenForCardTransition else { return [] }
 
-        var elements: [UIMenuElement] = [contentViewController.makeGridModeMenu()]
+        let links = Self.collectionLinkElements(forCollectionId: collectionId) { [weak self] url in
+            self?.openMoreMenuURL(url)
+        }
+        return [contentViewController.makeGridModeMenu()] + links
+    }
 
+    private static func collectionLinkElements(
+        forCollectionId collectionId: String,
+        openURL: @escaping (URL) -> Void
+    ) -> [UIMenuElement] {
+        var elements: [UIMenuElement] = []
         if let collectionURL = CollectionCatalog.collectionWebURL(
             specificCollectionId: collectionId
         ) {
             let blockExplorerAction = UIAction(
                 title: Strings.viewOnBlockExplorer
-            ) { [weak self] _ in
-                self?.openMoreMenuURL(collectionURL)
+            ) { _ in
+                openURL(collectionURL)
             }
             elements.append(blockExplorerAction)
         }
 
-        elements.append(contentsOf: artistLinkMenus(forCollectionId: collectionId))
+        elements.append(contentsOf: artistLinkMenus(forCollectionId: collectionId, openURL: openURL))
         return elements
     }
 
@@ -252,14 +278,17 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         tokenProvider(currentMenuPagePosition)
     }
 
-    private func artistLinkMenus(forCollectionId collectionId: String) -> [UIMenu] {
+    private static func artistLinkMenus(
+        forCollectionId collectionId: String,
+        openURL: @escaping (URL) -> Void
+    ) -> [UIMenu] {
         SuggestedItemsService.artists(forCollectionId: collectionId).compactMap { artist in
             let actions = artist.links.map { link in
                 UIAction(
                     title: link.title,
                     image: Self.artistLinkImage(for: link.kind)
-                ) { [weak self] _ in
-                    self?.openMoreMenuURL(link.destination)
+                ) { _ in
+                    openURL(link.destination)
                 }
             }
 

@@ -330,6 +330,8 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
             ))
             controller.safeAreaRegions = []
             controller.navigationItem.backButtonDisplayMode = .minimal
+            controller.navigationItem.rightBarButtonItem =
+                MobilePlayerBrowserPageViewController.makeOpeningMoreButton(for: destination)
             let backgroundColor = MobilePlayerBackgroundColor.color(
                 forCollectionId: destination.collectionId
             )

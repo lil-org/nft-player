@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import nft_player_ios
 
@@ -63,6 +64,33 @@ extension CollectionOpeningDestinationTests {
         XCTAssertEqual(frame.midY, viewportSize.height / 2, accuracy: 0.0001)
         XCTAssertEqual(frame.height, viewportSize.height, accuracy: 0.0001)
         XCTAssertEqual(frame.width / frame.height, 5.0 / 6.0, accuracy: 0.0001)
+    }
+
+    func testOpeningArtworkOffersOnlyArtistLinksUntilTheTokenIsReady() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "hyperhash"))
+        let destination = CollectionOpeningDestination(collectionId: item.id, opensToken: true)
+        let button = MobilePlayerBrowserPageViewController.makeOpeningMoreButton(for: destination)
+        let menu = try XCTUnwrap(button.menu)
+        let actions = menu.children.flatMap { ($0 as? UIMenu)?.children ?? [$0] }
+        let artistLinks = SuggestedItemsService.artists(forCollectionId: item.id).flatMap(\.links)
+
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertFalse(actions.isEmpty)
+        XCTAssertEqual(actions.map(\.title), artistLinks.map(\.title))
+    }
+
+    func testOpeningArtworkWithoutArtistLinksKeepsMoreVisibleButDisabled() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "ignition"))
+        let artwork = CollectionOpeningDestination(collectionId: item.id, opensToken: true)
+        let artworkButton = MobilePlayerBrowserPageViewController.makeOpeningMoreButton(for: artwork)
+        XCTAssertFalse(artworkButton.isHidden)
+        XCTAssertFalse(artworkButton.isEnabled)
+        XCTAssertNil(artworkButton.menu)
+
+        let browser = CollectionOpeningDestination(collectionId: item.id)
+        let browserButton = MobilePlayerBrowserPageViewController.makeOpeningMoreButton(for: browser)
+        XCTAssertTrue(browserButton.isEnabled)
+        XCTAssertNotNil(browserButton.menu)
     }
 
     func testLargeCollectionOnlyDrawsVisiblePlaceholdersAroundSavedPosition() throws {
