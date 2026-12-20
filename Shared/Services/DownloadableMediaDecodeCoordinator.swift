@@ -3,8 +3,8 @@ import os
 
 @MainActor
 protocol DownloadableMediaDecodeDelegate: AnyObject {
-    var imageDemandKeys: Set<String> { get }
     var foregroundKey: String? { get }
+    func hasImageDemand(forKey key: String) -> Bool
     func hasForegroundImageDemand(forKey key: String) -> Bool
     func requestedVariants(forKey key: String) -> Set<DownloadableMediaImageDecodeVariant>
     func didDecodeImage(
@@ -46,7 +46,7 @@ final class DownloadableMediaDecodeCoordinator {
     private let eviction: DownloadableMediaEviction
     private var windowVariants = [String: Set<Variant>]()
     private var active = [String: Decode]()
-    private var pendingKeys = [String]()
+    private var pending = DownloadableMediaDecodeQueue()
     private var runningForegroundKey: String?
     private var runningPrefetchKey: String?
     weak var delegate: (any DownloadableMediaDecodeDelegate)?
@@ -92,7 +92,7 @@ final class DownloadableMediaDecodeCoordinator {
         }
         windowVariants.removeAll()
         active.removeAll()
-        pendingKeys.removeAll()
+        pending = DownloadableMediaDecodeQueue()
     }
 
     func requestCachedImage(at location: DownloadableMediaDiskLocation, variant: Variant) {
@@ -105,14 +105,12 @@ final class DownloadableMediaDecodeCoordinator {
             variant: preferredVariant(forKey: location.key) ?? variant,
             origin: .cachedFile
         )
-        reorder()
         startNextIfNeeded()
     }
 
     func requestDownloadedImage(at location: DownloadableMediaDiskLocation) -> Bool {
         guard let variant = preferredVariant(forKey: location.key) else { return false }
         enqueue(location: location, variant: variant, origin: .freshDownload)
-        reorder()
         startNextIfNeeded()
         return true
     }
@@ -138,7 +136,8 @@ final class DownloadableMediaDecodeCoordinator {
                 )
             }
         }
-        reorder(preferredKeys: preferredKeys)
+        pending.prioritize(preferredKeys)
+        promoteForeground()
         startNextIfNeeded()
     }
 
@@ -177,7 +176,7 @@ final class DownloadableMediaDecodeCoordinator {
         if let existing = active[key] {
             guard origin == .freshDownload, existing.origin == .cachedFile else { return }
             existing.generation.invalidate()
-            pendingKeys.removeAll { $0 == key }
+            pending.remove(key)
         } else {
             eviction.retain(location.descriptor)
         }
@@ -185,13 +184,23 @@ final class DownloadableMediaDecodeCoordinator {
         diskStore.cancelPrune()
 #endif
         active[key] = Decode(location: location, variant: variant.normalized, origin: origin)
-        pendingKeys.append(key)
+        enqueueKey(key)
     }
 
-    func demandChanged(forKey key: String) {
+    func demandChanged(forKey key: String, addedForegroundDemand: Bool = false) {
+        if addedForegroundDemand { pending.foregroundDemandAdded(forKey: key) }
+        updatePendingDemand(forKey: key)
         reconcile(forKey: key)
-        reorder()
         startNextIfNeeded()
+    }
+
+    func updatePendingDemand(forKey key: String) {
+        if pending.contains(key) { enqueueKey(key) }
+    }
+
+    private func enqueueKey(_ key: String) {
+        pending.enqueue(key, hasDemand: delegate?.hasImageDemand(forKey: key) == true)
+        promoteForeground()
     }
 
     private func reconcile(forKey key: String) {
@@ -200,7 +209,7 @@ final class DownloadableMediaDecodeCoordinator {
         guard preferred != decode.variant, decode.generation.invalidateIfPending() else { return }
         guard let preferred else {
             active.removeValue(forKey: key)
-            pendingKeys.removeAll { $0 == key }
+            pending.remove(key)
             eviction.release(decode.location.descriptor)
             return
         }
@@ -209,43 +218,13 @@ final class DownloadableMediaDecodeCoordinator {
             variant: preferred,
             origin: decode.origin
         )
-        if !pendingKeys.contains(key) {
-            pendingKeys.append(key)
-        }
+        if !pending.contains(key) { enqueueKey(key) }
     }
 
-    func reorder(preferredKeys: [String] = []) {
-        guard pendingKeys.count > 1, let delegate else { return }
-        let foreground = delegate.foregroundKey.flatMap { key in
-            planner.activeWindow?.decodedKeys.contains(key) == true ? key : nil
-        }
-        pendingKeys = Self.orderedPendingImageDecodeKeys(
-            pendingKeys: pendingKeys,
-            imageDemandKeys: delegate.imageDemandKeys,
-            foregroundKey: foreground,
-            preferredKeys: preferredKeys
-        )
-    }
-
-    nonisolated static func orderedPendingImageDecodeKeys(
-        pendingKeys: [String],
-        imageDemandKeys: Set<String>,
-        foregroundKey: String?,
-        preferredKeys: [String]
-    ) -> [String] {
-        var remaining = Set(pendingKeys)
-        var ordered = [String]()
-        ordered.reserveCapacity(remaining.count)
-        func append(_ key: String) {
-            if remaining.remove(key) != nil { ordered.append(key) }
-        }
-        for key in pendingKeys where imageDemandKeys.contains(key) {
-            append(key)
-        }
-        if let foregroundKey { append(foregroundKey) }
-        preferredKeys.forEach(append)
-        pendingKeys.forEach(append)
-        return ordered
+    func promoteForeground() {
+        guard let key = delegate?.foregroundKey,
+              planner.activeWindow?.decodedKeys.contains(key) == true else { return }
+        pending.promote(key)
     }
 
     private func finish(_ decode: Decode, with entry: DownloadableMediaImageEntry) {
@@ -257,18 +236,15 @@ final class DownloadableMediaDecodeCoordinator {
         if let variant = preferredVariant(forKey: location.key) {
             enqueue(location: location, variant: variant, origin: .cachedFile)
         }
-        reorder()
     }
 
     private func startNextIfNeeded() {
-        guard runningForegroundKey == nil, !pendingKeys.isEmpty, let delegate else { return }
-        let foregroundIndex = pendingKeys.firstIndex { key in
-            key != runningPrefetchKey && (key == delegate.foregroundKey || delegate.hasForegroundImageDemand(forKey: key))
-        }
-        guard foregroundIndex != nil || runningPrefetchKey == nil else { return }
-        let key = pendingKeys.remove(at: foregroundIndex ?? 0)
-        guard let decode = active[key] else { return }
-        let isForeground = foregroundIndex != nil
+        guard runningForegroundKey == nil, let delegate,
+              let (key, isForeground) = pending.popNext(
+                foregroundKey: delegate.foregroundKey,
+                runningPrefetchKey: runningPrefetchKey,
+                hasForegroundDemand: delegate.hasForegroundImageDemand(forKey:)
+              ), let decode = active[key] else { return }
         let decoder = isForeground ? foregroundDecoder : prefetchDecoder
         if isForeground {
             runningForegroundKey = key
@@ -319,7 +295,7 @@ final class DownloadableMediaDecodeCoordinator {
 
     func hasActiveImageDecodeForTesting(for descriptor: Descriptor) -> Bool {
         let key = planner.key(for: descriptor)
-        return active[key] != nil || runningForegroundKey == key || runningPrefetchKey == key || pendingKeys.contains(key)
+        return active[key] != nil || runningForegroundKey == key || runningPrefetchKey == key || pending.contains(key)
     }
 
     func hasPendingWindowDecodeVariantForTesting(for descriptor: Descriptor, variant: Variant) -> Bool {

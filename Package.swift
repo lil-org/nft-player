@@ -36,6 +36,7 @@ let package = Package(
                 "Services/DownloadableMediaCacheSupport.swift",
                 "Services/DownloadableMediaAvailabilityCoordinator.swift",
                 "Services/DownloadableMediaDecodeCoordinator.swift",
+                "Services/DownloadableMediaDecodeQueue.swift",
                 "Services/DownloadableMediaDownloadCoordinator.swift",
                 "Services/DownloadableMediaWindowPlanner.swift",
                 "Services/DownloadableMediaDownloadScheduler.swift",

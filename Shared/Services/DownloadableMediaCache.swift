@@ -534,7 +534,7 @@ final class DownloadableMediaCache {
         Self.signposter.emitEvent("Image Request", id: .exclusive)
         if imageCompletions[key] == nil { eviction.retain(descriptor) }
         imageCompletions[key, default: [:]][callback.id] = callback
-        decodes.demandChanged(forKey: key)
+        decodes.demandChanged(forKey: key, addedForegroundDemand: policy == .foreground)
 #if os(tvOS) || os(visionOS)
         rescheduleFileEvictionIfNeeded(for: [descriptor])
 #endif
@@ -674,6 +674,7 @@ final class DownloadableMediaCache {
         }
         if imageCompletions[key] == nil, let descriptor = stored.values.first?.descriptor {
             eviction.release(descriptor)
+            decodes.updatePendingDemand(forKey: key)
         }
         return matching
     }
@@ -897,7 +898,7 @@ final class DownloadableMediaCache {
     ) {
         let key = cacheKey(for: descriptor)
         downloads.selectForeground(key)
-        decodes.reorder()
+        decodes.promoteForeground()
         let hasFile = knownFileAvailability ?? files.hasFile(forKey: key)
         let isReady: Bool
         if descriptor.isStaticImage,
@@ -1245,7 +1246,9 @@ extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
 }
 
 extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
-    var imageDemandKeys: Set<String> { Set(imageCompletions.keys) }
+    func hasImageDemand(forKey key: String) -> Bool {
+        imageCompletions[key] != nil
+    }
 
     func hasForegroundImageDemand(forKey key: String) -> Bool {
         imageCompletions[key]?.values.contains {
@@ -1339,20 +1342,6 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
 
 #if DEBUG && os(iOS)
 extension DownloadableMediaCache {
-    nonisolated static func orderedPendingImageDecodeKeysForTesting(
-        pendingKeys: [String],
-        imageDemandKeys: Set<String>,
-        foregroundKey: String?,
-        preferredKeys: [String]
-    ) -> [String] {
-        DownloadableMediaDecodeCoordinator.orderedPendingImageDecodeKeys(
-            pendingKeys: pendingKeys,
-            imageDemandKeys: imageDemandKeys,
-            foregroundKey: foregroundKey,
-            preferredKeys: preferredKeys
-        )
-    }
-
     func installDecodedImageForTesting(
         _ image: DownloadableMediaImage,
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,

@@ -263,50 +263,119 @@ extension DownloadableMediaCacheTests {
         XCTAssertTrue(queue.contains("first"))
     }
 
+    private func drain(_ queue: DownloadableMediaDecodeQueue) -> [String] {
+        var queue = queue
+        var result = [String]()
+        while let next = queue.popNext(
+            foregroundKey: nil, runningPrefetchKey: nil, hasForegroundDemand: { _ in false }
+        ) {
+            result.append(next.key)
+        }
+        return result
+    }
+
     func testPendingDecodePriorityBucketsPreserveOrderAndDeduplicate() {
-        XCTAssertEqual(
-            DownloadableMediaCache.orderedPendingImageDecodeKeysForTesting(
-                pendingKeys: [
-                    "tail",
-                    "foreground",
-                    "demand-b",
-                    "near",
-                    "demand-a",
-                    "demand-b",
-                ],
-                imageDemandKeys: ["demand-a", "demand-b"],
-                foregroundKey: "foreground",
-                preferredKeys: ["near", "foreground"]
-            ),
-            ["demand-b", "demand-a", "foreground", "near", "tail"]
-        )
+        var queue = DownloadableMediaDecodeQueue()
+        for key in ["tail", "foreground", "demand-b", "near", "demand-a", "demand-b"] {
+            queue.enqueue(key, hasDemand: key.hasPrefix("demand"))
+        }
+        queue.prioritize(["near", "foreground", "tail", "near"])
+        queue.promote("foreground")
+        XCTAssertEqual(drain(queue), ["demand-b", "demand-a", "foreground", "near", "tail"])
     }
 
     func testAddingAndRemovingImageDemandReordersPendingDecode() {
-        let pendingKeys = ["demanded", "foreground", "near", "tail"]
-        let withDemand = DownloadableMediaCache
-            .orderedPendingImageDecodeKeysForTesting(
-                pendingKeys: pendingKeys,
-                imageDemandKeys: ["demanded"],
-                foregroundKey: "foreground",
-                preferredKeys: ["near", "demanded"]
-            )
-        let withoutDemand = DownloadableMediaCache
-            .orderedPendingImageDecodeKeysForTesting(
-                pendingKeys: pendingKeys,
-                imageDemandKeys: [],
-                foregroundKey: "foreground",
-                preferredKeys: ["near", "demanded"]
-            )
+        var queue = DownloadableMediaDecodeQueue()
+        for key in ["demanded", "foreground", "near", "tail"] {
+            queue.enqueue(key, hasDemand: false)
+        }
+        queue.prioritize(["near", "demanded"])
+        queue.promote("foreground")
+        XCTAssertEqual(drain(queue), ["foreground", "near", "demanded", "tail"])
+        queue.enqueue("demanded", hasDemand: true)
+        XCTAssertEqual(drain(queue), ["demanded", "foreground", "near", "tail"])
+        queue.enqueue("demanded", hasDemand: false)
+        queue.promote("foreground")
+        XCTAssertEqual(drain(queue), ["foreground", "demanded", "near", "tail"])
+    }
 
-        XCTAssertEqual(
-            withDemand,
-            ["demanded", "foreground", "near", "tail"]
-        )
-        XCTAssertEqual(
-            withoutDemand,
-            ["foreground", "near", "demanded", "tail"]
-        )
+    func testDecodeQueueRechecksForegroundDemandAndSkipsRunningFile() {
+        var queue = DownloadableMediaDecodeQueue()
+        for key in ["first", "second", "third", "fourth"] {
+            queue.enqueue(key, hasDemand: true)
+        }
+        let next = queue.popNext(foregroundKey: "fourth", runningPrefetchKey: "second") {
+            $0 == "second" || $0 == "third"
+        }
+        XCTAssertEqual(next?.key, "third")
+        XCTAssertEqual(next?.isForeground, true)
+        XCTAssertNil(queue.popNext(foregroundKey: nil, runningPrefetchKey: "second") { $0 == "second" })
+        queue.foregroundDemandAdded(forKey: "first")
+        XCTAssertEqual(queue.popNext(foregroundKey: "second", runningPrefetchKey: nil) {
+            $0 == "first"
+        }?.key, "first")
+        XCTAssertEqual(queue.popNext(foregroundKey: "second", runningPrefetchKey: nil) {
+            $0 == "fourth"
+        }?.key, "second")
+        XCTAssertEqual(drain(queue), ["fourth"])
+    }
+
+    func testDecodeQueueChecksEachWaitingKeyOnceWhileDrainingStableDemand() {
+        var queue = DownloadableMediaDecodeQueue()
+        let keys = (0..<512).map(String.init)
+        for key in keys { queue.enqueue(key, hasDemand: true) }
+        var checks = 0
+        for key in keys {
+            let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: nil) { _ in
+                checks += 1
+                return false
+            }
+            XCTAssertEqual(next?.key, key)
+            XCTAssertEqual(next?.isForeground, false)
+        }
+        XCTAssertEqual(checks, keys.count)
+        XCTAssertEqual(drain(queue), [])
+    }
+
+    func testRepeatedBackgroundDemandDoesNotRescanPendingDecodes() {
+        var queue = DownloadableMediaDecodeQueue()
+        let keys = (0..<512).map(String.init)
+        for key in keys { queue.enqueue(key, hasDemand: false) }
+        var checks = 0
+        for _ in 0..<2 {
+            for key in keys {
+                queue.enqueue(key, hasDemand: true)
+                let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: "busy") { _ in
+                    checks += 1
+                    return false
+                }
+                XCTAssertNil(next)
+            }
+            XCTAssertEqual(checks, keys.count)
+        }
+        XCTAssertEqual(drain(queue), keys)
+        queue.foregroundDemandAdded(forKey: keys[0])
+        let promoted = queue.popNext(foregroundKey: nil, runningPrefetchKey: "busy") { $0 == keys[0] }
+        XCTAssertEqual(promoted?.key, keys[0])
+        XCTAssertEqual(promoted?.isForeground, true)
+    }
+
+    func testBlockedReplacementDoesNotRescanWaitingDemand() {
+        var queue = DownloadableMediaDecodeQueue()
+        queue.enqueue("replacement", hasDemand: true)
+        var checks = 0
+        for index in 0..<128 {
+            queue.enqueue(String(index), hasDemand: true)
+            let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: "replacement") { key in
+                checks += 1
+                return key == "replacement"
+            }
+            XCTAssertNil(next)
+        }
+        XCTAssertEqual(checks, 128)
+        let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: nil) { $0 == "replacement" }
+        XCTAssertEqual(next?.key, "replacement")
+        XCTAssertEqual(next?.isForeground, true)
     }
 
     func testAsyncImageReturnsSynchronousMemoryHit() async {
@@ -1427,6 +1496,57 @@ extension DownloadableMediaCacheTests {
         XCTAssertEqual(previewURLs, [items[1], items[3]].map { fixture.layout.location(for: $0).mediaURL })
     }
 
+    func testReplacingWindowDrainsOnlyRemainingDecodesInNewOrder() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let owner = UUID()
+        let items = (0..<7).map { makeDescriptor(name: "item-\($0)", collectionId: "replace", tokenIndex: $0) }
+        let urls = items.map { fixture.layout.location(for: $0).mediaURL }
+        try FileManager.default.createDirectory(at: urls[0].deletingLastPathComponent(), withIntermediateDirectories: true)
+        for url in urls { try Data([1]).write(to: url) }
+
+        func install(_ indices: [Int]) {
+            let descriptors = indices.map { items[$0] }
+            fixture.cache.prepareWindow(PlayerDownloadableMediaWindow(
+                currentDescriptor: descriptors[0], descriptors: descriptors,
+                decodedDescriptors: descriptors, adjacentDescriptor: nil
+            ), ownerId: owner)
+        }
+
+        install([0, 1, 2, 3, 4, 5])
+        try await waitForControlledEvent("initial foreground decode") {
+            await fixture.decoder.waitForStartedDecodeCount(1)
+        }
+        XCTAssertTrue(fixture.cache.hasActiveImageDecodeForTesting(for: items[2]))
+        XCTAssertTrue(fixture.cache.hasActiveImageDecodeForTesting(for: items[5]))
+
+        install([4, 3, 6, 1, 0])
+        try await waitForControlledEvent("replacement window ready") {
+            try await fixture.cache.waitForWindowWorkForTesting()
+        }
+        XCTAssertFalse(fixture.cache.hasActiveImageDecodeForTesting(for: items[2]))
+        XCTAssertFalse(fixture.cache.hasActiveImageDecodeForTesting(for: items[5]))
+
+        let order = [0, 4, 3, 6, 1]
+        for count in 1...order.count {
+            try await waitForControlledEvent("decode \(count)") {
+                await fixture.decoder.waitForStartedDecodeCount(count)
+            }
+            let completed = await fixture.decoder.completeNext(with: .init(image: makeImage(.cyan)))
+            XCTAssertTrue(completed)
+        }
+        try await waitForControlledEvent("replacement images cached") {
+            while await MainActor.run(body: { fixture.cache.cachedDecodedImage(for: items[1]) == nil }) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        let started = await fixture.decoder.startedDecodeFileURLs()
+        XCTAssertEqual(started, order.map { urls[$0] })
+        XCTAssertTrue(order.allSatisfy { fixture.cache.cachedDecodedImage(for: items[$0]) != nil })
+        XCTAssertNil(fixture.cache.cachedDecodedImage(for: items[2]))
+        XCTAssertNil(fixture.cache.cachedDecodedImage(for: items[5]))
+    }
+
     func testPromotingRunningPreviewWaitsForItsResultBeforeDecodingSameFile() async throws {
         let prefetch = ControlledDownloadableMediaImageDecoder()
         let fixture = try makeControlledCacheFixture(prefetchDecoder: prefetch)
@@ -1461,6 +1581,60 @@ extension DownloadableMediaCacheTests {
         let delivered = try await waitForControlledTaskValue(fullTask, event: "full image delivered")
         XCTAssertTrue(delivered?.image === full)
         XCTAssertTrue(fixture.cache.cachedDecodedImage(for: item, variant: .playbackPreview) === full)
+    }
+
+    func testPreviewCallbackCanCancelAndReplaceQueuedDecodeWithNewVariant() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let current = makeDescriptor(name: "current", collectionId: "preview-reset", tokenIndex: 0)
+        let next = makeDescriptor(name: "next", collectionId: "preview-reset", tokenIndex: 1)
+        let items = [current, next]
+        let urls = items.map { fixture.layout.location(for: $0).mediaURL }
+        try FileManager.default.createDirectory(at: urls[0].deletingLastPathComponent(), withIntermediateDirectories: true)
+        for url in urls { try Data([1]).write(to: url) }
+
+        fixture.cache.prepareWindow(PlayerDownloadableMediaWindow(
+            currentDescriptor: current, descriptors: items, decodedDescriptors: items,
+            adjacentDescriptor: next, decodeVariant: .playbackPreview
+        ), ownerId: UUID())
+        try await waitForControlledEvent("preview in progress") {
+            await fixture.decoder.waitForStartedDecodeCount(1)
+        }
+        let replacement = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 260)
+        let request = Task {
+            await fixture.cache.imageEntry(for: current) { _ in
+                fixture.cache.cancelAllDownloads()
+                fixture.cache.prepareWindow(PlayerDownloadableMediaWindow(
+                    currentDescriptor: next, descriptors: [next], decodedDescriptors: [next],
+                    adjacentDescriptor: nil, decodeVariant: replacement
+                ), ownerId: UUID())
+            }
+        }
+        defer { request.cancel() }
+        try await waitForControlledEvent("full image requested") {
+            try await fixture.cache.waitForImageDemandCountForTesting(for: current, expectedCount: 1)
+        }
+        let finishedPreview = await fixture.decoder.completeNext(with: .init(image: makeImage(.cyan)))
+        XCTAssertTrue(finishedPreview)
+        let cancelled = try await waitForControlledTaskValue(request, event: "original request cancelled")
+        XCTAssertNil(cancelled)
+        try await waitForControlledEvent("replacement decode") {
+            await fixture.decoder.waitForStartedDecodeCount(2)
+        }
+        let image = makeImage(.purple)
+        let finishedReplacement = await fixture.decoder.completeNext(with: .init(image: image))
+        XCTAssertTrue(finishedReplacement)
+        try await waitForControlledEvent("replacement image cached") {
+            while await MainActor.run(body: { fixture.cache.cachedDecodedImage(for: next, variant: replacement) == nil }) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        let started = await fixture.decoder.startedDecodeFileURLs()
+        let variants = await fixture.decoder.startedDecodeVariants()
+        XCTAssertEqual(started, urls)
+        XCTAssertEqual(variants, [.playbackPreview, replacement])
+        XCTAssertNil(fixture.cache.anyCachedDecodedImageEntry(for: current))
+        XCTAssertTrue(fixture.cache.cachedDecodedImage(for: next, variant: replacement) === image)
     }
 
     func testClearingCacheDiscardsBothRunningDecodes() async throws {
