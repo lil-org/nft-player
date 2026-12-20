@@ -61,14 +61,14 @@ private final class RenderingFixture {
         window.layoutIfNeeded()
     }
 
-    func load(script: Script, token: CollectionTokens.Item, size: CGSize, html suppliedHTML: String? = nil) {
+    func load(script: Script, token: CollectionTokens.Item, size: CGSize, html suppliedHTML: String) {
         errors = []
         webView.invalidateRequestedContent()
         webView.configureArtBlocksRendering(collectionId: script.id, tokenId: token.id) { [weak self] in
             self?.errors.append($0)
         }
         webView.frame.size = size
-        var html = suppliedHTML ?? RawHtmlGenerator.createHtml(script: script, token: token)
+        var html = suppliedHTML
         if let start = html.range(of: "<script>let tokenData = "),
            let end = html[start.upperBound...].range(of: "</script>") {
             html.insert(contentsOf: "window.__finalReviewOriginalToken={tokenId:tokenData.tokenId,hash:tokenData.hash||tokenData.hashes?.[0]};", at: end.lowerBound)
@@ -246,9 +246,11 @@ extension ArtBlocksRenderingTests {
         let fixture = try RenderingFixture(size: viewport)
         defer { fixture.close() }
         AutoReloadingWebView.resetStartupCalibrationsForTesting()
+        let document = RawHtmlGenerator.createDocument(script: resources.script, token: token)
         let started = Date()
-        fixture.load(script: resources.script, token: token, size: viewport)
-        _ = try await waitForAppearance(fixture, script: resources.script, token: token, after: 0, started: started)
+        fixture.load(script: resources.script, token: token, size: viewport, html: document.html)
+        _ = try await waitForAppearance(fixture, script: resources.script, token: token,
+            calibrated: document.startup != nil, after: 0, started: started)
         var snapshot = try await fixture.snapshot()
         while Date().timeIntervalSince(started) < 20 {
             if let quality = snapshot["quality"] as? [String: Any], let factor = quality["factor"] as? Double, factor <= 1.02 { break }
@@ -281,7 +283,7 @@ extension ArtBlocksRenderingTests {
             let resources = try resources(id)
             let token = try XCTUnwrap(resources.tokens.first)
             let size = try size(for: token)
-            let benchmarkHTML = RawHtmlGenerator.createHtml(script: resources.script, token: token)
+            let document = RawHtmlGenerator.createDocument(script: resources.script, token: token)
             for repeatIndex in 1...2 {
                 AutoReloadingWebView.resetStartupCalibrationsForTesting()
                 let fixture = try RenderingFixture(size: size)
@@ -289,9 +291,9 @@ extension ArtBlocksRenderingTests {
                 for phase in ["fresh", "reuse"] {
                     let previousDocuments = fixture.probe.documents.count
                     let started = Date()
-                    fixture.load(script: resources.script, token: token, size: size, html: benchmarkHTML)
+                    fixture.load(script: resources.script, token: token, size: size, html: document.html)
                     let first = try await waitForAppearance(fixture, script: resources.script, token: token,
-                        after: previousDocuments, started: started)
+                        calibrated: document.startup != nil, after: previousDocuments, started: started)
                     let result: [String: Any] = [
                         "name": name, "collectionId": id, "tokenId": token.id, "repeat": repeatIndex,
                         "phase": phase, "milliseconds": Date().timeIntervalSince(started) * 1000,
@@ -617,12 +619,13 @@ extension ArtBlocksRenderingTests {
             let token = resources.tokens[index]
             let size = try size(for: token)
             let previousDocuments = fixture.probe.documents.count
+            let document = RawHtmlGenerator.createDocument(script: resources.script, token: token)
             let started = Date()
-            fixture.load(script: resources.script, token: token, size: size)
-            XCTAssertTrue(fixture.loadedHTML.contains(resources.script.value), "\(name) artist source changed")
+            fixture.load(script: resources.script, token: token, size: size, html: document.html)
             let first = try await waitForAppearance(fixture, script: resources.script, token: token,
-                after: previousDocuments, started: started)
+                calibrated: profile != nil, after: previousDocuments, started: started)
             let appearanceMilliseconds = Date().timeIntervalSince(started) * 1000
+            XCTAssertTrue(fixture.loadedHTML.contains(resources.script.value), "\(name) artist source changed")
             var observations = [first]
             for _ in 0..<3 {
                 try await Task.sleep(for: .milliseconds(100))
@@ -692,21 +695,22 @@ extension ArtBlocksRenderingTests {
 
     private func waitForAppearance(
         _ fixture: RenderingFixture, script: Script, token: CollectionTokens.Item,
-        after previousDocuments: Int, started: Date
+        calibrated: Bool, after previousDocuments: Int, started: Date
     ) async throws -> [String: Any] {
         let heavy = ["Cushions", "Gift of Time", "Classical Revival", "Into the Light", "Inhabitants", "Bauhaus Synthesis", "Fermented Fruit"]
         let deadline = started.addingTimeInterval(heavy.contains(script.name) ? 60 : 20)
-        let calibrated = fixture.webView.usesStableArtworkPresentation
+        func isUncovered() -> Bool {
+            !fixture.webView.accessibilityElementsHidden && (!calibrated || fixture.webView.artworkIsPresented)
+        }
         while Date() < deadline {
             if !fixture.errors.isEmpty {
                 throw NSError(domain: "FinalReviewArtworkError", code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "\(script.name): \(fixture.errors.joined(separator: "; "))"])
             }
-            if fixture.probe.documents.count > previousDocuments,
-               !calibrated || fixture.webView.artworkIsPresented {
+            if fixture.probe.documents.count > previousDocuments, isUncovered() {
                 do {
                     let snapshot = try await fixture.snapshot()
-                    if snapshot["ready"] as? Bool == true,
+                    if isUncovered(), snapshot["ready"] as? Bool == true,
                        snapshot["tokenId"] as? String == token.id,
                        snapshot["hash"] as? String == token.hash {
                         return snapshot

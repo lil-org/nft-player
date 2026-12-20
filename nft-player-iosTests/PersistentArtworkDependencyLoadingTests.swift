@@ -135,6 +135,51 @@ extension ArtworkContentResolverTests {
         XCTAssertEqual(reopened, html)
     }
 
+    func testPreparedArtworkReplaysTheMatchingStartupProfileWithResolvedHTML() async throws {
+        let collection = try item("cushions")
+        let generated = try token(collection)
+        let script = try JavaScriptLibraryFixtures.script(collectionId: collection.id)
+        let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+        let gate = ArtworkContentResolver.makeDocumentLoadGate()
+        gate.cache = JavaScriptLibraryFixtures.makeCache(rootURL: root())
+        let ready = expectation(description: "Prepared artwork")
+        var prepared: ArtworkDocument?
+        gate.load(generated.html, context: generated.id, onStart: {}, onReady: {
+            prepared = $0
+            ready.fulfill()
+        }, onFailure: { XCTFail(String(describing: $0)) })
+        await fulfillment(of: [ready], timeout: 5)
+        let document = try XCTUnwrap(prepared)
+        XCTAssertFalse(ArtworkContentResolver.requiresPreparation(document.html))
+        XCTAssertTrue(document.html.contains("artblocks-review-startup"))
+        XCTAssertEqual(document.startupProfile(collectionId: collection.id, tokenId: generated.id), profile)
+        XCTAssertNil(document.startupProfile(collectionId: "other", tokenId: generated.id))
+        XCTAssertNil(document.startupProfile(collectionId: collection.id, tokenId: "other"))
+        XCTAssertNil(document.logicalRenderSize)
+
+        gate.cancel()
+        prepared = nil
+        gate.load(generated.html, context: generated.id, onStart: { XCTFail("Reprepared cached artwork") },
+                  onReady: { prepared = $0 }, onFailure: { XCTFail(String(describing: $0)) })
+        XCTAssertEqual(prepared?.html, document.html)
+        XCTAssertEqual(prepared?.startupProfile(collectionId: collection.id, tokenId: generated.id), profile)
+    }
+
+    func testInlineArtworkPreservesRenderSizeAndMarkerPlacement() async throws {
+        let html = #"<html><head><meta name="artblocks-review-render-size" content="640,480"></head></html>"#
+        let document = try await ArtworkContentResolver.resolveDocument(html, allowsDownloads: false)
+        XCTAssertEqual(document.logicalRenderSize, CGSize(width: 640, height: 480))
+        XCTAssertTrue(document.insertingInHead("marker").hasPrefix("<html><head>marker"))
+        for invalid in ["0,480", "640,16385", "nan,480"] {
+            let source = html.replacingOccurrences(of: "640,480", with: invalid)
+            let result = try await ArtworkContentResolver.resolveDocument(source, allowsDownloads: false)
+            XCTAssertNil(result.logicalRenderSize)
+        }
+        let fragment = try await ArtworkContentResolver.resolveDocument("<body>🌱</body>", allowsDownloads: false)
+        XCTAssertEqual(fragment.insertingInHead("marker"), "marker" + fragment.html)
+        XCTAssertNil(fragment.startup)
+    }
+
     func testConcurrentTokenResolutionsShareSourceDownloadAndKeepEachToken() async throws {
         let item = try item()
         let probe = ArtworkSourceTransport(held: true)

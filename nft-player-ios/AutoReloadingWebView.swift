@@ -57,8 +57,8 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     private var artworkTokenId: String?
     private var artworkErrorHandler: ((String) -> Void)?
     private var artworkHTML: String?
-    private var preparedArtworkHTML: String?
-    private let dependencyLoadGate = ArtworkContentResolver.makeLoadGate()
+    private var preparedArtwork: ArtworkDocument?
+    private let dependencyLoadGate = ArtworkContentResolver.makeDocumentLoadGate()
     private var dependencySourceHTML: (html: String, baseURL: URL?)?
     private var dependencyNavigation: WKNavigation?
     private var didReportDependencyError = false
@@ -70,7 +70,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         set { dependencyLoadGate.cache = newValue }
     }
     private var artworkBaseURL: URL?
-    private var artworkLogicalRenderSize: CGSize?
     private var artworkStartupProfile: ArtBlocksRenderingStartupProfiles.Profile?
     private var hasArtworkPresentationHandler = false
     private var artworkStartupTask: Task<Void, Never>?
@@ -168,14 +167,13 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         artworkTokenId = nil
         artworkErrorHandler = nil
         artworkHTML = nil
-        preparedArtworkHTML = nil
+        preparedArtwork = nil
         dependencyLoadGate.reset()
         dependencySourceHTML = nil
         dependencyNavigation = nil
         didReportDependencyError = false
         removeArtworkDependencyCover()
         artworkBaseURL = nil
-        artworkLogicalRenderSize = nil
         artworkStartupTask?.cancel()
         artworkStartupTask = nil
         cancelArtworkStartupFrame()
@@ -291,79 +289,64 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
             ? (baseURL ?? URL(string: "https://preview.artblocks.invalid/"))
             : baseURL
         let context = [artworkCollectionId ?? "", artworkTokenId ?? "", resolvedBaseURL?.absoluteString ?? ""].joined(separator: "|")
-        if dependencyLoadGate.load(string, context: context, onStart: { [weak self] in
-            guard let self else { return }
-            self.invalidateRequestedContent(preservingDependencyRequest: true)
-            self.dependencySourceHTML = (string, resolvedBaseURL)
-            self.didReportDependencyError = false
-            self.artworkHTML = self.artworkCollectionId == nil ? nil : string
-            self.preparedArtworkHTML = nil
-            self.artworkBaseURL = resolvedBaseURL
-            self.artworkLogicalRenderSize = nil
-            self.artworkStartupProfile = nil
-            self.artworkRenderedSize = nil
-            self.showArtworkDependencyCover()
-            if self.url != nil { self.performSuperBlankLoad() }
-        }, onReady: { [weak self] resolved in
-            guard let self else { return }
-            self.dependencySourceHTML = (string, resolvedBaseURL)
-            self.didReportDependencyError = false
-            self.loadPreparedHTML(resolved, originalHTML: string, baseURL: resolvedBaseURL)
-        }, onFailure: { [weak self] _ in
-            self?.reportDependencyError()
-        }) {
-            return nil
-        }
+        let handled = dependencyLoadGate.load(
+            string, context: context, forcePreparation: artworkCollectionId != nil,
+            onStart: { [weak self] in
+                guard let self else { return }
+                self.invalidateRequestedContent(preservingDependencyRequest: true)
+                self.dependencySourceHTML = (string, resolvedBaseURL)
+                self.didReportDependencyError = false
+                self.artworkHTML = self.artworkCollectionId == nil ? nil : string
+                self.preparedArtwork = nil
+                self.artworkBaseURL = resolvedBaseURL
+                self.artworkStartupProfile = nil
+                self.artworkRenderedSize = nil
+                self.showArtworkDependencyCover()
+                if self.url != nil { self.performSuperBlankLoad() }
+            },
+            onReady: { [weak self] document in
+                guard let self else { return }
+                self.dependencySourceHTML = (string, resolvedBaseURL)
+                self.didReportDependencyError = false
+                self.loadPreparedHTML(document, originalHTML: string, baseURL: resolvedBaseURL)
+            },
+            onFailure: { [weak self] _ in self?.reportDependencyError() }
+        )
+        guard !handled else { return nil }
         dependencySourceHTML = nil
         dependencyNavigation = nil
         didReportDependencyError = false
         removeArtworkDependencyCover()
-        return loadPreparedHTML(string, originalHTML: string, baseURL: resolvedBaseURL)
+        return contentLoadCoordinator.loadHTMLString(string, baseURL: resolvedBaseURL)
     }
 
-    @discardableResult private func loadPreparedHTML(
-        _ string: String,
+    private func loadPreparedHTML(
+        _ document: ArtworkDocument,
         originalHTML: String,
         baseURL resolvedBaseURL: URL?
-    ) -> WKNavigation? {
+    ) {
         if artworkStartupProfile != nil, artworkHTML == originalHTML, artworkBaseURL == resolvedBaseURL,
            artworkGeneration != nil, !didReportArtworkError, artworkPendingStartup == nil,
            artworkRenderedSize == bounds.size {
-            return nil
+            return
         }
         if artworkCollectionId != nil {
             artworkHTML = originalHTML
-            preparedArtworkHTML = string
+            preparedArtwork = document
             artworkBaseURL = resolvedBaseURL
-            artworkLogicalRenderSize = nil
-            artworkStartupProfile = nil
-            let prefix = "<meta name=\"artblocks-review-render-size\" content=\""
-            if let start = string.range(of: prefix), let end = string[start.upperBound...].firstIndex(of: "\"") {
-                let values = string[start.upperBound..<end].split(separator: ",").compactMap { Double($0) }
-                if values.count == 2, values.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 16384 }) {
-                    artworkLogicalRenderSize = CGSize(width: values[0], height: values[1])
-                }
-            }
-            let startupPrefix = "<meta name=\"artblocks-review-startup\" content=\""
-            if let start = string.range(of: startupPrefix), let end = string[start.upperBound...].firstIndex(of: "\""),
-               let data = Data(base64Encoded: String(string[start.upperBound..<end])),
-               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               fields["collectionId"] as? String == artworkCollectionId,
-               fields["tokenId"] as? String == artworkTokenId {
-                artworkStartupProfile = try? JSONDecoder().decode(ArtBlocksRenderingStartupProfiles.Profile.self, from: data)
-            }
+            artworkStartupProfile = document.startupProfile(collectionId: artworkCollectionId, tokenId: artworkTokenId)
             if artworkStartupProfile != nil {
                 if !hasArtworkPresentationHandler {
                     configuration.userContentController.add(artworkMessageHandler, name: "artBlocksPreviewPresentation")
                     hasArtworkPresentationHandler = true
                 }
-                artworkPendingStartup = (UUID(), string, resolvedBaseURL)
+                artworkPendingStartup = (UUID(), document.html, resolvedBaseURL)
                 showArtworkCover()
                 scheduleArtworkStartup()
-                return nil
+                return
             }
         }
-        return contentLoadCoordinator.loadHTMLString(string, baseURL: resolvedBaseURL)
+        contentLoadCoordinator.loadHTMLString(document.html, baseURL: resolvedBaseURL)
     }
 
     func loadLocalHTMLString(
@@ -446,7 +429,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        guard artworkCollectionId != nil else {
+        guard artworkCollectionId != nil, let preparedArtwork else {
             let navigation = super.loadHTMLString(string, baseURL: baseURL)
             dependencyNavigation = dependencySourceHTML == nil ? nil : navigation
             return navigation
@@ -481,12 +464,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
                 : ""
         }
         let marker = "<script>window.__artBlocksPreviewGeneration='\(generation)';</script>" + viewportStyle
-        let document: String
-        if let headRange = string.range(of: "<head>") {
-            document = string.replacingCharacters(in: headRange, with: "<head>\(marker)")
-        } else {
-            document = marker + string
-        }
+        let document = preparedArtwork.insertingInHead(marker)
         let navigation = super.loadHTMLString(document, baseURL: baseURL)
         artworkNavigation = navigation
         dependencyNavigation = dependencySourceHTML == nil ? nil : navigation
@@ -549,7 +527,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     private var preferredArtworkPageZoom: CGFloat {
-        guard let size = artworkLogicalRenderSize, hasVisibleSize else { return 1 }
+        guard let size = preparedArtwork?.logicalRenderSize, hasVisibleSize else { return 1 }
         return min(1, bounds.width / size.width, bounds.height / size.height)
     }
 
@@ -792,7 +770,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
             if self.artworkStartupProfile == nil { self.artworkResolutionReloadTask = nil }
             guard self.artworkGeneration == generation,
                   self.currentArtworkResolutionKey == key,
-                  let html = self.preparedArtworkHTML else { return }
+                  let html = self.preparedArtwork?.html else { return }
             if self.artworkStartupProfile != nil {
                 let snapshot = self.artworkCover?.isHidden == true ? try? await self.takeSnapshot(configuration: nil) : nil
                 guard !Task.isCancelled, self.artworkGeneration == generation, self.currentArtworkResolutionKey == key else { return }

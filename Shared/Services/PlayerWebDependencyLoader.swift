@@ -21,7 +21,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
     }
 
     private let coordinator: PlayerWebContentLoadCoordinator
-    private let gate: PersistentWebContentLoadGate
+    private let gate: PersistentWebContentLoadGate<String>
     private let updateStatus: (Status?) -> Void
     private var request: Request?
 
@@ -33,7 +33,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
 
     init(
         coordinator: PlayerWebContentLoadCoordinator,
-        gate: PersistentWebContentLoadGate = ArtworkContentResolver.makeLoadGate(),
+        gate: PersistentWebContentLoadGate<String> = ArtworkContentResolver.makeLoadGate(),
         updateStatus: @escaping (Status?) -> Void
     ) {
         self.coordinator = coordinator

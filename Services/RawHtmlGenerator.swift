@@ -3,6 +3,37 @@
 import CryptoKit
 import Foundation
 
+nonisolated struct ArtworkDocument: Sendable {
+    struct Startup: Sendable {
+        let collectionId: String
+        let tokenId: String
+        let profile: ArtBlocksRenderingStartupProfiles.Profile
+    }
+
+    let html: String
+    let startup: Startup?
+    let logicalRenderSize: CGSize?
+    private let headEnd: String.Index
+
+    init(html: String, startup: Startup? = nil, logicalRenderSize: CGSize? = nil) {
+        self.html = html
+        self.startup = startup
+        self.logicalRenderSize = logicalRenderSize
+        headEnd = html.range(of: "<head>", options: .literal)?.upperBound ?? html.startIndex
+    }
+
+    func startupProfile(collectionId: String?, tokenId: String?) -> ArtBlocksRenderingStartupProfiles.Profile? {
+        guard let startup, startup.collectionId == collectionId, startup.tokenId == tokenId else { return nil }
+        return startup.profile
+    }
+
+    func insertingInHead(_ marker: String) -> String {
+        var document = html
+        document.insert(contentsOf: marker, at: headEnd)
+        return document
+    }
+}
+
 nonisolated enum RawHtmlGenerator {
     
     private static func libScript(_ kind: Script.Kind) -> String {
@@ -44,7 +75,18 @@ nonisolated enum RawHtmlGenerator {
         forceLibScript: String? = nil,
         libraryScriptProvider: ((Script.Kind) -> String?)? = nil
     ) -> String {
-        guard !script.kind.isNativeRenderer, let hash = token.hash else { return "" }
+        createDocument(
+            script: script, token: token, forceLibScript: forceLibScript, libraryScriptProvider: libraryScriptProvider
+        ).html
+    }
+
+    static func createDocument(
+        script: Script,
+        token: CollectionTokens.Item,
+        forceLibScript: String? = nil,
+        libraryScriptProvider: ((Script.Kind) -> String?)? = nil
+    ) -> ArtworkDocument {
+        guard !script.kind.isNativeRenderer, let hash = token.hash else { return ArtworkDocument(html: "") }
 
         func librarySource(_ kind: Script.Kind) -> String {
             kind == .twemoji ? "" : libraryScriptProvider?(kind) ?? libScript(kind)
@@ -54,7 +96,10 @@ nonisolated enum RawHtmlGenerator {
         let data = scriptTag(tokenData(script: script, token: token, hash: hash))
         let tuning = script.nftPlayerDisplayTuning.map { "\n\(scriptTag($0))\n" } ?? ""
         let extraLibraries = additionalLibraries(for: script).map { scriptTag(librarySource($0)) }.joined(separator: "\n")
-        let prelude = startupScripts(script: script, tokenId: token.id) + extraLibraries
+        let startup = ArtBlocksRenderingStartupProfiles.startupProfile(script).map {
+            ArtworkDocument.Startup(collectionId: script.id, tokenId: token.id, profile: $0)
+        }
+        let prelude = startupScripts(script: script, tokenId: token.id, profile: startup?.profile) + extraLibraries
         let initialCanvas = script.requiresInitialCanvas == false ? "" : canvas
         var artist: String { artistScripts(script) + tuning }
 
@@ -103,7 +148,7 @@ nonisolated enum RawHtmlGenerator {
         case .ort1140, .seedrandom305, .p5svg, .ponchoDrifellaNative, .cardNft2Native:
             html = prelude.isEmpty ? "" : prelude + "\n"
         }
-        return ArtworkAssetPolicy.protectHTML(html)
+        return ArtworkDocument(html: ArtworkAssetPolicy.protectHTML(html), startup: startup)
     }
 
     private static func scriptTag(_ source: String, type: String? = nil) -> String {
@@ -128,9 +173,10 @@ nonisolated enum RawHtmlGenerator {
         return before + scriptTag(script.value, type: type) + after
     }
 
-    private static func startupScripts(script: Script, tokenId: String) -> String {
+    private static func startupScripts(
+        script: Script, tokenId: String, profile: ArtBlocksRenderingStartupProfiles.Profile?
+    ) -> String {
         guard script.usesArtBlocksRenderer else { return "" }
-        let profile = ArtBlocksRenderingStartupProfiles.startupProfile(script)
         let bootstrap = artworkErrorBootstrap(
             collectionId: script.id,
             tokenId: tokenId,

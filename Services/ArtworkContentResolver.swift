@@ -19,10 +19,18 @@ nonisolated enum ArtworkContentResolver {
     private static let versionedReferencePrefix = referencePrefix + "v1:"
 
     @MainActor
-    static func makeLoadGate() -> PersistentWebContentLoadGate {
+    static func makeLoadGate() -> PersistentWebContentLoadGate<String> {
         PersistentWebContentLoadGate(
             requiresPreparation: requiresPreparation,
             resolve: { try await resolve($0, cache: $1, allowsDownloads: $2) }
+        )
+    }
+
+    @MainActor
+    static func makeDocumentLoadGate() -> PersistentWebContentLoadGate<ArtworkDocument> {
+        PersistentWebContentLoadGate(
+            requiresPreparation: requiresPreparation,
+            resolve: { try await resolveDocument($0, cache: $1, allowsDownloads: $2) }
         )
     }
 
@@ -44,8 +52,17 @@ nonisolated enum ArtworkContentResolver {
         cache: PersistentArtworkDependencyCache = .shared,
         allowsDownloads: Bool = true
     ) async throws -> String {
+        try await resolveDocument(html, cache: cache, allowsDownloads: allowsDownloads).html
+    }
+
+    @concurrent
+    static func resolveDocument(
+        _ html: String,
+        cache: PersistentArtworkDependencyCache = .shared,
+        allowsDownloads: Bool = true
+    ) async throws -> ArtworkDocument {
         try Task.checkCancellation()
-        let document: String
+        let generated: ArtworkDocument?
         if html.hasPrefix(referencePrefix) {
             guard html.hasPrefix(versionedReferencePrefix),
                   let data = Data(base64Encoded: String(html.dropFirst(versionedReferencePrefix.count))),
@@ -67,13 +84,41 @@ nonisolated enum ArtworkContentResolver {
             }
             let script = try await script(collectionId: item.id, cache: cache, allowsDownloads: allowsDownloads)
             try Task.checkCancellation()
-            document = RawHtmlGenerator.createHtml(script: script, token: token)
-            guard !document.isEmpty else { throw Failure.emptyArtwork }
+            generated = RawHtmlGenerator.createDocument(script: script, token: token)
+            guard generated?.html.isEmpty == false else { throw Failure.emptyArtwork }
         } else {
-            document = html
+            generated = nil
         }
-        let resolved = try await PersistentJavaScriptLibrary.resolve(document, cache: cache, allowsDownloads: allowsDownloads)
-        return ArtworkAssetPolicy.protectHTML(resolved)
+        let resolved = try await PersistentJavaScriptLibrary.resolve(
+            generated?.html ?? html, cache: cache, allowsDownloads: allowsDownloads
+        )
+        try Task.checkCancellation()
+        let protected = ArtworkAssetPolicy.protectHTML(resolved)
+        if let generated {
+            return ArtworkDocument(html: protected, startup: generated.startup, logicalRenderSize: generated.logicalRenderSize)
+        }
+        return inlineDocument(protected)
+    }
+
+    private static func inlineDocument(_ html: String) -> ArtworkDocument {
+        func content(_ name: String) -> Substring? {
+            let prefix = "<meta name=\"\(name)\" content=\""
+            guard let start = html.range(of: prefix, options: .literal)?.upperBound,
+                  let end = html[start...].firstIndex(of: "\"") else { return nil }
+            return html[start..<end]
+        }
+
+        var size: CGSize?
+        if let dimensions = content("artblocks-review-render-size") {
+            let values = dimensions.split(separator: ",").compactMap { Double($0) }
+            if values.count == 2, values.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 16384 }) {
+                size = CGSize(width: values[0], height: values[1])
+            }
+        }
+        let startup = content("artblocks-review-startup")
+            .flatMap { Data(base64Encoded: String($0)) }
+            .flatMap { try? JSONDecoder().decode(ArtworkDocument.Startup.self, from: $0) }
+        return ArtworkDocument(html: html, startup: startup, logicalRenderSize: size)
     }
 
     @concurrent
@@ -124,5 +169,18 @@ nonisolated enum ArtworkContentResolver {
             }
             try await group.waitForAll()
         }
+    }
+}
+
+nonisolated extension ArtworkDocument.Startup: Decodable {
+    private enum CodingKeys: CodingKey { case collectionId, tokenId }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            collectionId: try fields.decode(String.self, forKey: .collectionId),
+            tokenId: try fields.decode(String.self, forKey: .tokenId),
+            profile: try ArtBlocksRenderingStartupProfiles.Profile(from: decoder)
+        )
     }
 }
