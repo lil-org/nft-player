@@ -1450,7 +1450,12 @@ nonisolated enum DownloadableTokenHTML {
         """)
     }
 
-    static func createVideoHTML(videoURL: String) -> String {
+    static func createVideoHTML(videoURL: String, startTime: TimeInterval = 0) -> String {
+        let resumePlayback = startTime.isFinite && startTime > 0 ? """
+        tokenVideo.addEventListener("loadedmetadata", () => {
+            if (\(startTime) < tokenVideo.duration) tokenVideo.currentTime = \(startTime);
+        }, { once: true });
+        """ : ""
 #if os(tvOS) && targetEnvironment(simulator)
         // WebCore crashes during the native loop seek on the tvOS 27.2 simulator.
         let loopAttribute = ""
@@ -1501,6 +1506,7 @@ nonisolated enum DownloadableTokenHTML {
         \(loopSetup)
         tokenVideo.playsInline = true;
         tokenVideo.autoplay = true;
+        \(resumePlayback)
         tokenVideo.src = videoURL;
 
         function playTokenVideo() {

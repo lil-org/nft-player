@@ -63,7 +63,7 @@ final class MacPlayerCardTransitionCanvas: NSView {
     }
 
     func begin(
-        image: NSImage,
+        image: NSImage?,
         usesNativeMetalCardCornerMask: Bool,
         cardFrame: CGRect? = nil,
         backdropAlpha: CGFloat
@@ -72,7 +72,9 @@ final class MacPlayerCardTransitionCanvas: NSView {
         backdropView.frame = bounds
         cardView.usesNativeMetalCardCornerMask = usesNativeMetalCardCornerMask
         cardView.image = image
-        if let cardFrame {
+        if image == nil {
+            setCardFrame(.zero)
+        } else if let cardFrame {
             setCardFrame(cardFrame)
         } else {
             fitCardToBounds()
@@ -87,8 +89,9 @@ final class MacPlayerCardTransitionCanvas: NSView {
         }
     }
 
-    var cardFrameInWindow: CGRect {
-        cardView.convert(cardView.bounds, to: nil)
+    var cardFrameInWindow: CGRect? {
+        guard cardView.image != nil else { return nil }
+        return cardView.convert(cardView.bounds, to: nil)
     }
 
     func fitCardToBounds() {

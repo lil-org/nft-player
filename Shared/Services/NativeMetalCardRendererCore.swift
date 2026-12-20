@@ -493,10 +493,16 @@ private actor NativeMetalCardTextureWorker {
     func display(
         tokenID: Int,
         renderKind: NativeMetalCardRenderKind,
+        prefetch: Bool = true,
         onContentReady: (@MainActor () -> Void)? = nil
     ) {
         let clampedTokenID = min(max(tokenID, 1), renderKind.tokenCount)
         let tokenMetadata = renderKind.metadata(for: clampedTokenID)
+        defer {
+            if prefetch, prefetchTask == nil {
+                startPrefetch(renderKind: renderKind, tokenID: clampedTokenID)
+            }
+        }
         let isSameToken = currentTokenID == clampedTokenID && currentRenderKind == renderKind
         if isSameToken,
            let textures {
@@ -522,8 +528,8 @@ private actor NativeMetalCardTextureWorker {
             : nil
         cancelCurrentContentLoadTasks()
         prefetchTask?.cancel()
+        prefetchTask = nil
         schedulePrefetchCancellation(for: previousRenderKind)
-        let pendingCancellationTask = prefetchCancellationTasks[renderKind]
         currentTokenID = clampedTokenID
         currentRenderKind = renderKind
         metadata = tokenMetadata
@@ -562,19 +568,25 @@ private actor NativeMetalCardTextureWorker {
                 loadKey: loadKey
             )
         }
+    }
+
+    private func startPrefetch(renderKind: NativeMetalCardRenderKind, tokenID: Int) {
+        let pendingCancellationTask = prefetchCancellationTasks[renderKind]
         let assetLoader = self.assetLoader
         prefetchTask = Task {
             guard !Task.isCancelled else { return }
             await pendingCancellationTask?.value
             guard !Task.isCancelled else { return }
-            await assetLoader.prefetch(renderKind, clampedTokenID, 2)
+            await assetLoader.prefetch(renderKind, tokenID, 2)
         }
     }
 
-    func cancelPrefetchDownloads() {
+    func cancelPrefetchDownloads(keepingSharedDownloads: Bool = false) {
         prefetchTask?.cancel()
         prefetchTask = nil
-        schedulePrefetchCancellation(for: currentRenderKind)
+        if !keepingSharedDownloads {
+            schedulePrefetchCancellation(for: currentRenderKind)
+        }
     }
 
     private func schedulePrefetchCancellation(

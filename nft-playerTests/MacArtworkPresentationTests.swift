@@ -419,7 +419,9 @@ func makeArtworkTestWindow(content: NSView) -> NSWindow {
     )
     window.isReleasedWhenClosed = false
     window.contentView = content
-    window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    window.level = .floating
+    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    window.ignoresMouseEvents = true
     window.makeKeyAndOrderFront(nil)
     window.orderFrontRegardless()
     return window

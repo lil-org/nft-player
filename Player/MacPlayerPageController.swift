@@ -37,6 +37,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     private static let pageIdentifier = NSPageController.ObjectIdentifier("MacPlayerPage")
 
     private let playerModel: PlayerModel
+    private let mediaCache: DownloadableMediaCache
     private weak var playerMenuDelegate: PlayerMenuDelegate?
     var isPagingInteractionAllowed: (() -> Bool)?
     var onNavigationStateChange: (() -> Void)?
@@ -76,8 +77,13 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     private weak var liveTransitionSourceViewController: MacPlayerPageViewController?
     private var liveTransitionSourcePageObject: MacPlayerPageObject?
 
-    init(playerModel: PlayerModel, playerMenuDelegate: PlayerMenuDelegate?) {
+    init(
+        playerModel: PlayerModel,
+        playerMenuDelegate: PlayerMenuDelegate?,
+        mediaCache: DownloadableMediaCache = .shared
+    ) {
         self.playerModel = playerModel
+        self.mediaCache = mediaCache
         self.playerMenuDelegate = playerMenuDelegate
         super.init(nibName: nil, bundle: nil)
     }
@@ -352,7 +358,10 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         _ pageController: NSPageController,
         viewControllerForIdentifier identifier: NSPageController.ObjectIdentifier
     ) -> NSViewController {
-        let viewController = MacPlayerPageViewController(playerMenuDelegate: playerMenuDelegate)
+        let viewController = MacPlayerPageViewController(
+            playerMenuDelegate: playerMenuDelegate,
+            mediaCache: mediaCache
+        )
         pageViewControllers.add(viewController)
         return viewController
     }
@@ -389,7 +398,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
             token,
             mode: renderMode(for: pageObject),
             dataSource: tokenPagingDataSource,
-            position: pageObject.pagePosition,
+            page: pageObject,
             direction: prefetchDirection(for: pageObject)
         )
     }
@@ -415,15 +424,25 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
 
     func pageControllerDidEndLiveTransition(_ pageController: NSPageController) {
         let sourcePageObject = liveTransitionSourcePageObject
+        // AppKit may select a different controller from the one that drew the incoming page.
+        let prepared = currentPageObject.flatMap { target in
+            pageViewControllers.allObjects.first { ($0.representedObject as? MacPlayerPageObject) === target }
+        }
         completeTransition()
         if let transitionSourceIndex, selectedIndex != transitionSourceIndex {
             lastActivePrefetchDirection = selectedIndex < transitionSourceIndex ? .backward : .forward
         }
         let didChangePage = currentPageObject != sourcePageObject
+        if didChangePage, let prepared {
+            currentPageViewController?.adoptPreparedMedia(from: prepared)
+        }
         isLiveTransitioning = false
         liveTransitionSourceViewController = nil
         liveTransitionSourcePageObject = nil
         renderCurrentPageViewController(mode: .active)
+        for page in pageViewControllers.allObjects where page !== selectedViewController {
+            page.suspendContent(keepingCardDownloads: true)
+        }
         if didChangePage {
             resetZoomInPageViewControllers()
         }
@@ -579,7 +598,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
             token,
             mode: mode,
             dataSource: tokenPagingDataSource,
-            position: pageObject.pagePosition,
+            page: pageObject,
             direction: prefetchDirection(for: pageObject)
         )
     }
@@ -1116,6 +1135,7 @@ nonisolated private final class MacPlayerPageObject: NSObject {
 
 private final class MacPlayerPageViewController: NSViewController {
 
+    private let mediaCache: DownloadableMediaCache
     private weak var playerMenuDelegate: PlayerMenuDelegate?
     private var mediaView: MacPlayerMediaContainerView?
 
@@ -1123,8 +1143,9 @@ private final class MacPlayerPageViewController: NSViewController {
         mediaView
     }
 
-    init(playerMenuDelegate: PlayerMenuDelegate?) {
+    init(playerMenuDelegate: PlayerMenuDelegate?, mediaCache: DownloadableMediaCache) {
         self.playerMenuDelegate = playerMenuDelegate
+        self.mediaCache = mediaCache
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -1152,9 +1173,11 @@ private final class MacPlayerPageViewController: NSViewController {
         _ token: GeneratedToken,
         mode: MacPlayerMediaRenderMode,
         dataSource: PlayerTokenPagingDataSource?,
-        position: PlayerPagePosition,
+        page: MacPlayerPageObject,
         direction: PlayerMediaPrefetchDirection
     ) {
+        representedObject = page
+        let position = page.pagePosition
         let window = mode.managesDownloadWindow
             ? dataSource?.downloadableMediaWindow(pagePosition: position, direction: direction)
             : nil
@@ -1176,11 +1199,22 @@ private final class MacPlayerPageViewController: NSViewController {
     }
 
     func cleanup() {
+        representedObject = nil
         mediaView?.cleanup()
     }
 
-    func suspendContent() {
-        mediaView?.suspendContent()
+    func suspendContent(keepingCardDownloads: Bool = false) {
+        representedObject = nil
+        mediaView?.suspendContent(keepingCardDownloads: keepingCardDownloads)
+    }
+
+    func adoptPreparedMedia(from prepared: MacPlayerPageViewController) {
+        guard prepared !== self, prepared.mediaView != nil else { return }
+        mediaView?.removeFromSuperview()
+        prepared.mediaView?.removeFromSuperview()
+        swap(&mediaView, &prepared.mediaView)
+        attachMediaView()
+        prepared.attachMediaView()
     }
 
     func resetZoomForReuse() {
@@ -1201,7 +1235,14 @@ private final class MacPlayerPageViewController: NSViewController {
             return mediaView
         }
 
-        let mediaView = MacPlayerMediaContainerView(playerMenuDelegate: playerMenuDelegate)
+        let mediaView = MacPlayerMediaContainerView(playerMenuDelegate: playerMenuDelegate, mediaCache: mediaCache)
+        self.mediaView = mediaView
+        attachMediaView()
+        return mediaView
+    }
+
+    private func attachMediaView() {
+        guard let mediaView else { return }
         mediaView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(mediaView)
         NSLayoutConstraint.activate([
@@ -1210,8 +1251,6 @@ private final class MacPlayerPageViewController: NSViewController {
             mediaView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             mediaView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        self.mediaView = mediaView
-        return mediaView
     }
 }
 

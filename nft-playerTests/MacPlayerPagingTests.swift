@@ -1,0 +1,191 @@
+import AppKit
+import WebKit
+import XCTest
+@testable import NFT_Player
+
+nonisolated final class MacPlayerPagingTests: XCTestCase {}
+
+@MainActor
+extension MacPlayerPagingTests {
+#if DEBUG
+    private func withPager(
+        fileExtension: String,
+        run: @MainActor (MacPlayerPageController, PlayerModel, DownloadableMediaCache) async throws -> Void
+    ) async throws {
+        let id = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer")).id
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
+        let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".\#(fileExtension)"}}"#
+        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let artwork: Data
+        if fileExtension == "mp4" {
+            artwork = try await MacHTMLDownloadRetryTests.makeSquareVideo()
+        } else {
+            let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+            artwork = fileExtension == "gif"
+                ? gif
+                : try XCTUnwrap(NSBitmapImageRep(data: gif)?.representation(using: .png, properties: [:]))
+        }
+        let cache = DownloadableMediaCache(
+            layout: .init(
+                cacheRoot: root.appendingPathComponent("cache"),
+                stagingRoot: root.appendingPathComponent("staging")
+            ),
+            downloader: ArtworkFixtureDownloader(failures: [], artwork: artwork),
+            notificationCenter: NotificationCenter()
+        )
+        let model = PlayerModel(collectionId: id, initialProgress: nil)
+        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 2)))
+        let pager = MacPlayerPageController(playerModel: model, playerMenuDelegate: nil, mediaCache: cache)
+        let window = makeArtworkTestWindow(content: pager.view)
+        defer {
+            pager.cleanup()
+            window.close()
+            cache.cancelAllDownloads()
+            try? FileManager.default.removeItem(at: root)
+        }
+        pager.view.layoutSubtreeIfNeeded()
+        pager.activateContent()
+        try await run(pager, model, cache)
+    }
+
+    func testAnimatedPagingKeepsThePrefetchedNeighborDecoded() async throws {
+        try await withPager(fileExtension: "png") { pager, model, cache in
+            let neighbor = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
+                specificCollectionId: model.currentToken.fullCollectionId, tokenIndex: 4
+            ))
+            try await waitUntil { cache.sharpestCachedDecodedImageEntry(for: neighbor) != nil }
+            let preview = try XCTUnwrap(cache.sharpestCachedDecodedImageEntry(for: neighbor)?.image)
+            XCTAssertTrue(pager.navigateForwardFromChrome(animation: .animated))
+            try await waitUntil { !pager.isTransitionInFlight }
+            XCTAssertEqual(model.currentToken.tokenIndex, 3)
+            XCTAssertTrue(cache.sharpestCachedDecodedImageEntry(for: neighbor)?.image === preview)
+        }
+    }
+
+    func testAnimatedPagingRestoresCachedVideoGeometryOnRevisit() async throws {
+        try await withPager(fileExtension: "mp4") { pager, model, cache in
+            let bounds = pager.view.bounds
+            let side = min(bounds.width, bounds.height)
+            XCTAssertNotEqual(bounds.width, bounds.height)
+            let square = pager.view.convert(CGRect(
+                x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side
+            ), to: nil)
+            for index in [2, 3, 2, 3] {
+                if index != pager.selectedIndex {
+                    let started = index > pager.selectedIndex
+                        ? pager.navigateForwardFromChrome(animation: .animated)
+                        : pager.navigateBackFromChrome(animation: .animated)
+                    XCTAssertTrue(started)
+                    try await waitUntil { !pager.isTransitionInFlight }
+                }
+                XCTAssertEqual(model.currentToken.tokenIndex, index)
+                let selected = try XCTUnwrap(pager.selectedViewController)
+                let descriptor = try XCTUnwrap(model.currentToken.downloadableMediaDescriptor)
+                try await waitUntil {
+                    guard let web = visibleWeb(in: selected.view), !web.isLoading,
+                          let url = cache.knownLocalFileURL(for: descriptor),
+                          descendants(selected.view, of: MacPlayerCardTransitionCanvas.self).isEmpty else { return false }
+                    let src = try? await web.evaluateJavaScript(
+                        "tokenVideo.readyState >= 2 && tokenVideo.getAttribute('src')"
+                    )
+                    return src as? String == url.absoluteString
+                }
+                try await waitUntil { pager.currentMediaFrameInWindow() == square }
+                XCTAssertEqual(pager.currentMediaFrameInWindow(), square, "Video at index \(index)")
+            }
+            pager.deactivateContent()
+            pager.activateContent()
+            try await waitUntil { pager.currentMediaFrameInWindow() == square }
+        }
+    }
+
+    func testAnimatedPagingKeepsTheIncomingGIFViewAfterTheSlide() async throws {
+        try await withPager(fileExtension: "gif") { pager, model, cache in
+            for index in [3, 4, 5, 6, 5, 4, 3, 2] {
+                let source = try XCTUnwrap(pager.selectedViewController)
+                try await waitUntil { visibleWeb(in: source.view) != nil }
+                let outgoing = try XCTUnwrap(visibleWeb(in: source.view))
+                let started = index > pager.selectedIndex
+                    ? pager.navigateForwardFromChrome(animation: .animated)
+                    : pager.navigateBackFromChrome(animation: .animated)
+                XCTAssertTrue(started)
+                var staged: MacPlayerMediaContainerView?
+                var stagedWeb: PlayerWebView?
+                try await waitUntil {
+                    guard pager.isTransitionInFlight else { return true }
+                    staged = staged ?? descendants(pager.view, of: MacPlayerMediaContainerView.self)
+                        .first { !$0.isDescendant(of: source.view) }
+                    if let staged, stagedWeb == nil { stagedWeb = visibleWeb(in: staged) }
+                    return false
+                }
+                let selected = try XCTUnwrap(pager.selectedViewController)
+                XCTAssertEqual(model.currentToken.tokenIndex, index)
+                let destination = try XCTUnwrap(staged)
+                XCTAssertTrue(destination.isDescendant(of: selected.view))
+                XCTAssertTrue(outgoing.isHidden)
+                let descriptor = try XCTUnwrap(model.currentToken.downloadableMediaDescriptor)
+                try await waitUntil {
+                    guard let web = visibleWeb(in: destination), !web.isLoading,
+                          let url = cache.knownLocalFileURL(for: descriptor),
+                          descendants(destination, of: MacPlayerCardTransitionCanvas.self).isEmpty else { return false }
+                    let src = try? await web.evaluateJavaScript(
+                        "tokenImage.complete && tokenImage.naturalWidth === 1 && tokenImage.getAttribute('src')"
+                    )
+                    return src as? String == url.absoluteString
+                }
+                if let stagedWeb { XCTAssertTrue(stagedWeb === visibleWeb(in: destination)) }
+            }
+        }
+    }
+
+    private func visibleWeb(in view: NSView) -> PlayerWebView? {
+        descendants(view, of: PlayerWebView.self).first { !$0.isHidden }
+    }
+#endif
+
+    func testReusedWebPageStaysCoveredUntilTheNextArtworkDraws() async throws {
+        let media = MacPlayerMediaContainerView(playerMenuDelegate: nil)
+        let window = makeArtworkTestWindow(content: media)
+        defer {
+            media.cleanup()
+            window.close()
+        }
+        for id in ["first", "second"] {
+            let html = "<title>\(id)</title><canvas></canvas>"
+            let token = GeneratedToken(
+                fullCollectionId: "", collectionName: "", address: "", id: id,
+                content: .web(.html(html)), displayName: id, displayTokenId: id, url: nil
+            )
+            media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+            media.layoutSubtreeIfNeeded()
+            let web = try XCTUnwrap(descendants(media, of: PlayerWebView.self).first)
+            let cover = try XCTUnwrap(descendants(media, of: MacPlayerCardTransitionCanvas.self).first)
+            XCTAssertFalse(cover.isHidden)
+            media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+            try await waitUntil { web.title == id && !web.isLoading }
+            XCTAssertNotNil(cover.superview)
+            XCTAssertFalse(cover.isHidden)
+            _ = try await web.evaluateJavaScript("document.querySelector('canvas').getContext('2d').fillRect(0,0,50,50); true")
+            try await waitUntil { cover.superview == nil }
+            media.suspendContent()
+        }
+    }
+
+    private func waitUntil(
+        file: StaticString = #filePath, line: UInt = #line, _ ready: @MainActor () async -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline {
+            if await ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for the page", file: file, line: line)
+    }
+
+    private func descendants<T: NSView>(_ view: NSView, of type: T.Type) -> [T] {
+        view.subviews.compactMap { $0 as? T } + view.subviews.flatMap { descendants($0, of: type) }
+    }
+}

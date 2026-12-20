@@ -59,6 +59,8 @@ final class PlayerWebView: WebViewWithMenu {
     )
     private var artworkErrorView: NSView?
     private var retryArtwork: (() -> Void)?
+    private(set) var presentedMediaSize: CGSize?
+    private var videoFailureObservation: UUID?
     var onArtworkPresentation: ((ArtworkPresentation) -> Void)? {
         didSet {
             if artworkErrorView != nil { onArtworkPresentation?(.failed) }
@@ -464,6 +466,64 @@ final class PlayerWebView: WebViewWithMenu {
     private func cancelPresentation() {
         presentation?.pause()
         presentation = nil
+        presentedMediaSize = nil
+        videoFailureObservation = nil
+    }
+
+    func observeVideoFailure(_ onFailure: @escaping @MainActor (TimeInterval) -> Void) {
+        guard videoFailureObservation == nil else { return }
+        let id = UUID()
+        videoFailureObservation = id
+        callAsyncJavaScript(
+            """
+            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+            if (!(video instanceof HTMLVideoElement)) return 0;
+            if (video.error) return video.currentTime;
+            return await new Promise(resolve => {
+                const listeners = new AbortController();
+                const options = { signal: listeners.signal };
+                let timer, position;
+                function finish(failed) {
+                    clearTimeout(timer);
+                    listeners.abort();
+                    resolve(failed ? video.currentTime : null);
+                }
+                function isBuffering() {
+                    return !document.hidden && !video.paused && !video.ended && video.playbackRate !== 0
+                        && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+                }
+                function checkProgress() {
+                    const buffering = isBuffering();
+                    if (buffering && timer != null && video.currentTime === position) return;
+                    clearTimeout(timer);
+                    timer = null;
+                    if (!buffering) return;
+                    position = video.currentTime;
+                    timer = setTimeout(() => {
+                        timer = null;
+                        if (isBuffering() && video.currentTime === position) finish(true);
+                        else checkProgress();
+                    }, 2000);
+                }
+                video.addEventListener("error", () => finish(true), options);
+                window.addEventListener("pagehide", () => finish(false), options);
+                document.addEventListener("visibilitychange", checkProgress, options);
+                for (const name of ["waiting", "stalled", "timeupdate", "playing", "pause", "ratechange", "canplay"]) {
+                    video.addEventListener(name, checkProgress, options);
+                }
+                checkProgress();
+            });
+            """,
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            guard let self, self.videoFailureObservation == id else { return }
+            self.videoFailureObservation = nil
+            guard case .success(let value) = result, let position = value as? Double else { return }
+            self.presentedMediaSize = nil
+            onFailure(position)
+        }
     }
 
     private func beginPresentation() {
@@ -518,41 +578,45 @@ final class PlayerWebView: WebViewWithMenu {
             const image = document.getElementById("\(DownloadableTokenHTML.imageElementId)");
             if (image instanceof HTMLImageElement) {
                 try { await image.decode(); } catch {}
-                if (!image.naturalWidth) return false;
+                if (!image.naturalWidth) return null;
             }
             const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
             if (video instanceof HTMLVideoElement) {
-                if (video.error) return false;
+                if (video.error) return null;
                 if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
                     await new Promise(resolve => {
                         video.addEventListener("loadeddata", resolve, { once: true });
                         video.addEventListener("error", resolve, { once: true });
                     });
                 }
-                if (video.error || !video.videoWidth) return false;
+                if (video.error || !video.videoWidth) return null;
             }
             const frame = document.querySelector("iframe#\(DownloadableTokenHTML.htmlDocumentElementId)");
             if (frame) {
-                if (!frame.srcdoc) return false;
+                if (!frame.srcdoc) return null;
                 if (!frame.dataset.artworkPresented) {
                     await new Promise(resolve => frame.addEventListener("artworkPresented", resolve, { once: true }));
                 }
             } else if (!image && !video) {
-                if (!window.__nftPlayerArtworkPresented) return false;
+                if (!window.__nftPlayerArtworkPresented) return null;
                 await window.__nftPlayerArtworkPresented;
             } else {
                 await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             }
-            return true;
+            return {
+                width: image?.naturalWidth ?? video?.videoWidth ?? 0,
+                height: image?.naturalHeight ?? video?.videoHeight ?? 0
+            };
             """,
             arguments: [:],
             in: nil,
             in: .page
         ) { [weak self, weak presentation] result in
             guard let self, let presentation, self.presentation === presentation else { return }
-            guard case .success(let value) = result, let ready = value as? Bool else { return }
+            guard case .success(let value) = result else { return }
             self.cancelPresentation()
-            guard ready else {
+            guard let size = value as? [String: Double],
+                  let width = size["width"], let height = size["height"] else {
                 if let expectedURL = presentation.imageRetryURL {
                     self.retryImageInPlace(expectedURL: expectedURL)
                 } else if self.artworkErrorView == nil {
@@ -561,6 +625,9 @@ final class PlayerWebView: WebViewWithMenu {
                 return
             }
             self.updateDependencyStatus(nil)
+            if width > 0, height > 0 {
+                self.presentedMediaSize = CGSize(width: width, height: height)
+            }
             self.onArtworkPresentation?(.ready)
         }
     }

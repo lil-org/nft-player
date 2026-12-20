@@ -87,14 +87,14 @@ final class NativeMetalCardView: NSView {
         updatePointer(with: event)
     }
 
-    func display(tokenId: String, renderKind: NativeMetalCardRenderKind) {
+    func display(tokenId: String, renderKind: NativeMetalCardRenderKind, prefetch: Bool = true) {
         guard let tokenID = Int(tokenId) else {
             hideUnavailableContent()
             return
         }
 
         isDisplayed = true
-        renderer?.display(tokenID: tokenID, renderKind: renderKind)
+        renderer?.display(tokenID: tokenID, renderKind: renderKind, prefetch: prefetch)
         revealOrRefreshRenderer()
         updatePointerTrackingTimer()
     }
@@ -104,14 +104,11 @@ final class NativeMetalCardView: NSView {
         renderer?.whenContentPresented(action)
     }
 
-    func stop() {
+    func stop(keepingSharedDownloads: Bool = false) {
+        guard isDisplayed else { return }
         isDisplayed = false
-        updateRendererRunningState()
+        renderer?.stop(keepingSharedDownloads: keepingSharedDownloads)
         updatePointerTrackingTimer()
-    }
-
-    static func resetMotionCalibration() {
-        NativeMetalCardPointerStateTracker.shared.reset()
     }
 
     private func configureMetalView(assetLoader: NativeMetalCardRendererAssetLoader) {
@@ -205,20 +202,15 @@ final class NativeMetalCardView: NSView {
     }
 
     private func hideUnavailableContent() {
-        isDisplayed = false
-        if !isHidden {
-            isHidden = true
-        } else {
-            updateRendererRunningState()
-            updatePointerTrackingTimer()
-        }
+        stop()
+        isHidden = true
     }
 
     private func updateRendererRunningState() {
         if shouldRunRenderer {
             renderer?.start()
         } else {
-            renderer?.stop(discardPendingPresentation: !isDisplayed)
+            renderer?.pause()
         }
     }
 
@@ -267,11 +259,7 @@ final class NativeMetalCardView: NSView {
 }
 
 private final class NativeMetalCardPointerStateTracker {
-    static let shared = NativeMetalCardPointerStateTracker()
-
     private(set) var state = NativeMetalCardInteractionState(effectOpacity: 0.99)
-
-    private init() {}
 
     func update(location: CGPoint, in size: CGSize) {
         guard size.width > 0, size.height > 0 else {
@@ -304,7 +292,7 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
 
     private weak var metalView: MTKView?
     private let rendererCore: NativeMetalCardRendererCore
-    private let pointerTracker = NativeMetalCardPointerStateTracker.shared
+    private let pointerTracker = NativeMetalCardPointerStateTracker()
     private var isRunning = false
     private var pendingPresentation: (id: UUID, callback: @MainActor @Sendable () -> Void)?
 
@@ -329,9 +317,9 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
         self.metalView = metalView
     }
 
-    func display(tokenID: Int, renderKind: NativeMetalCardRenderKind) {
+    func display(tokenID: Int, renderKind: NativeMetalCardRenderKind, prefetch: Bool) {
         pendingPresentation = nil
-        rendererCore.display(tokenID: tokenID, renderKind: renderKind)
+        rendererCore.display(tokenID: tokenID, renderKind: renderKind, prefetch: prefetch)
     }
 
     func whenContentPresented(_ action: @escaping @MainActor @Sendable () -> Void) {
@@ -350,13 +338,14 @@ private final class NativeMetalCardRenderer: NSObject, MTKViewDelegate {
         requestDraw()
     }
 
-    func stop(discardPendingPresentation: Bool) {
-        if discardPendingPresentation {
-            pendingPresentation = nil
-        }
-        rendererCore.cancelPrefetchDownloads()
-        guard isRunning else { return }
+    func pause() {
         isRunning = false
+    }
+
+    func stop(keepingSharedDownloads: Bool) {
+        pause()
+        pendingPresentation = nil
+        rendererCore.cancelPrefetchDownloads(keepingSharedDownloads: keepingSharedDownloads)
         pointerTracker.reset()
     }
 
