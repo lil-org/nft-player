@@ -851,7 +851,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
 
         XCTAssertEqual(navigation.viewControllers.count, 2)
-        XCTAssertEqual(navigation.topViewController?.title, destination.title)
+        XCTAssertNil(navigation.topViewController?.navigationItem.title)
         XCTAssertTrue(navigation.topViewController is UIHostingController<CollectionOpeningView>)
         XCTAssertNil(fixture.coordinator.playerConfig)
         await fulfillment(of: [didShowOpening], timeout: 2)

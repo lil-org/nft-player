@@ -328,7 +328,6 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
                 destination: destination,
                 preparation: preparation
             ))
-            controller.title = destination.title
             controller.safeAreaRegions = []
             controller.navigationItem.backButtonDisplayMode = .minimal
             let backgroundColor = MobilePlayerBackgroundColor.color(
