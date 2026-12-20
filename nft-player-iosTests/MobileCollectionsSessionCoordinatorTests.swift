@@ -809,6 +809,91 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertTrue(fixture.recorder.widgetRequests.isEmpty)
     }
 
+    private func makeNavigationCoordinator() -> MobileCollectionsNavigationView<Color>.Coordinator {
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in NavigationViewingTracker() },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {},
+            installDownloadableMediaWindow: { _, _ in }
+        ))
+        return .init(startPlaybackSession: registry.startSession(config:))
+    }
+
+    func testOpeningGridMatchesFirstBrowserPlaceholders() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let destination = CollectionOpeningDestination(collectionId: item.id)
+        let root = UIHostingController(rootView: Color.black)
+        let navigation = PlayerNavigationController(rootViewController: root)
+        let coordinator = makeNavigationCoordinator()
+        coordinator.attach(navigationController: navigation, rootViewController: root)
+        let didShowOpening = expectation(description: "Opening grid appeared")
+        let observer = CoordinatorNavigationObserver(forwardingTo: coordinator, didShowOpening: didShowOpening)
+        navigation.delegate = observer
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = navigation
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer {
+            withExtendedLifetime(observer) {
+                coordinator.invalidate()
+                window.isHidden = true
+            }
+        }
+        let didShowBrowser = expectation(description: "Collection browser appeared")
+        let preparation = CollectionPreparationState()
+        func present(_ config: MobilePlayerConfig?) {
+            coordinator.update(
+                playerConfig: config,
+                openingDestination: destination,
+                collectionPreparation: preparation,
+                onDismissOpeningDestination: { _ in },
+                presentationTransition: config == nil ? .animated : .instant,
+                onWillDismissPlayer: { nil },
+                onDidPresentPlayer: { _ in didShowBrowser.fulfill() },
+                onDismissPlayer: { _ in }
+            )
+            window.layoutIfNeeded()
+        }
+
+        present(nil)
+        await fulfillment(of: [didShowOpening], timeout: 2)
+        let opening = try XCTUnwrap(navigation.topViewController as? UIHostingController<CollectionOpeningView>)
+        let frames = opening.rootView.destination.placeholderFrames(
+            viewportSize: opening.view.bounds.size,
+            displayScale: opening.traitCollection.displayScale,
+            topContentInset: opening.rootView.topContentInset,
+            bottomContentInset: opening.rootView.bottomContentInset
+        )
+        XCTAssertFalse(frames.isEmpty)
+
+        present(MobilePlayerConfig(id: UUID(), initialItemId: item.id, initialTokenIndex: 0))
+        let browser = try XCTUnwrap(
+            navigation.topViewController?.children.first as? VerticalCollectionBrowserViewController
+        )
+        let grid = try XCTUnwrap(browser.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        let tolerance = 1 / grid.traitCollection.displayScale
+        for (index, expected) in frames.enumerated() {
+            let cell = try XCTUnwrap(
+                grid.cellForItem(at: IndexPath(item: index, section: 0)) as? MobilePlayerCollectionBrowserCell
+            )
+            XCTAssertNil(cell.descriptor)
+            let placeholder = try XCTUnwrap(
+                cell.contentView.subviews.compactMap { $0 as? PlayerMediaPlaceholderView }.first
+            )
+            let shape = try XCTUnwrap(placeholder.layer.sublayers?.first)
+            let frame = placeholder.convert(shape.frame, to: window)
+            let expectedX = grid.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                ? grid.bounds.width - expected.maxX : expected.minX
+            XCTAssertEqual(frame.minX, expectedX, accuracy: tolerance)
+            XCTAssertEqual(frame.minY, expected.minY, accuracy: tolerance)
+            XCTAssertEqual(frame.width, expected.width, accuracy: tolerance)
+            XCTAssertEqual(frame.height, expected.height, accuracy: tolerance)
+        }
+        await fulfillment(of: [didShowBrowser], timeout: 2)
+    }
+
     func testNavigationPushesLoadingDestinationAndBackCancelsPreparation() async throws {
         let item = try firstCollectionItem()
         let preparations = CoordinatorValueQueue<Void>()
@@ -819,7 +904,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let destination = try XCTUnwrap(fixture.coordinator.openingDestination)
         let root = UIHostingController(rootView: Color.black)
         let navigation = PlayerNavigationController(rootViewController: root)
-        let navigationCoordinator = MobileCollectionsNavigationView<Color>.Coordinator()
+        let navigationCoordinator = makeNavigationCoordinator()
         navigationCoordinator.attach(navigationController: navigation, rootViewController: root)
         let didShowOpening = expectation(description: "Loading destination finished appearing")
         let navigationObserver = CoordinatorNavigationObserver(
@@ -885,7 +970,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let firstTask = fixture.coordinator.requestCollectionOpen(collectionId: items[0].id, transition: .instant)
         let root = UIHostingController(rootView: Color.black)
         let navigation = PlayerNavigationController(rootViewController: root)
-        let navigationCoordinator = MobileCollectionsNavigationView<Color>.Coordinator()
+        let navigationCoordinator = makeNavigationCoordinator()
         navigationCoordinator.attach(navigationController: navigation, rootViewController: root)
         navigation.delegate = navigationCoordinator
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1016,7 +1101,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             let task = fixture.coordinator.requestCollectionOpen(collectionId: item.id, transition: .instant)
             let root = UIHostingController(rootView: Color.black)
             let navigation = PlayerNavigationController(rootViewController: root)
-            let navigationCoordinator = MobileCollectionsNavigationView<Color>.Coordinator()
+            let navigationCoordinator = makeNavigationCoordinator()
             navigationCoordinator.attach(navigationController: navigation, rootViewController: root)
             navigation.delegate = navigationCoordinator
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1315,6 +1400,12 @@ extension MobileCollectionsSessionCoordinatorTests {
             line: line
         )
     }
+}
+
+private actor NavigationViewingTracker: MobilePlaybackViewingSessionTracking {
+    func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
+    func beginRestart(update: PlayerContinueViewingUpdate?) async {}
+    func markViewed(_ progress: MobileViewingProgress) async {}
 }
 
 @MainActor

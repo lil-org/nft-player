@@ -14,7 +14,7 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
     let onDismissPlayer: (MobilePlayerConfig) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(startPlaybackSession: MobilePlaybackController.shared.startSession(config:))
     }
 
     func makeUIViewController(context: Context) -> PlayerNavigationController {
@@ -140,6 +140,7 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
             let viewController: UIHostingController<CollectionOpeningView>
         }
 
+        private let startPlaybackSession: @MainActor (MobilePlayerConfig) -> MobilePlaybackSession
         weak var rootViewController: UIHostingController<RootView>?
         private weak var navigationController: PlayerNavigationController?
         private var activeSession: PlayerPresentationSession?
@@ -157,6 +158,11 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
         private var isReconcileScheduled = false
         private var reconcileTask: Task<Void, Never>?
         private var isAwaitingNavigationTransition = false
+
+        init(startPlaybackSession: @escaping @MainActor (MobilePlayerConfig) -> MobilePlaybackSession) {
+            self.startPlaybackSession = startPlaybackSession
+            super.init()
+        }
 
         @inline(never)
         deinit {}
@@ -381,9 +387,7 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
             config: MobilePlayerConfig,
             navigationController: PlayerNavigationController
         ) -> PlayerPresentationSession {
-            let playbackSession = MobilePlaybackController.shared.startSession(
-                config: config
-            )
+            let playbackSession = startPlaybackSession(config)
             let collectionBrowserAvailable = PlayerCollectionBrowserSupport.isAvailable(
                 for: config
             )
@@ -622,9 +626,9 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
 }
 
 private final class MobileCollectionOpeningHostingController: UIHostingController<CollectionOpeningView> {
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let insets = view.window?.safeAreaInsets ?? .zero
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        let insets = view.safeAreaInsets
         guard rootView.topContentInset != insets.top
             || rootView.bottomContentInset != insets.bottom else { return }
         var content = rootView

@@ -387,9 +387,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             toMode: destinationMode,
             layoutAspectState: MobilePlayerCollectionBrowserLayoutAspectState(
                 aspectProfile: destinationProfile,
-                fallbackSpec: PlayerMediaPlaceholderSpec(
-                    aspectSize: CGSize(width: 1, height: 1)
-                )
+                placeholders: .sampled(PlayerMediaPlaceholderSpec(aspectRatio: nil))
             ),
             anchorTokenIndex: anchorItem,
             transitionLayout: transition,

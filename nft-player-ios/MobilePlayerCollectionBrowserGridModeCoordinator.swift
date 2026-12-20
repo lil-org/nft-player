@@ -23,7 +23,7 @@ private struct GridModeGeometryCacheIdentity: Equatable {
 }
 
 private struct CachedGridModeGeometry {
-    let aspectProfile: MobilePlayerBrowserAspectProfile
+    let layoutAspectState: MobilePlayerCollectionBrowserLayoutAspectState
     let layout: MobilePlayerBrowserLayout
 }
 
@@ -64,15 +64,6 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             Int?,
             AspectRatioProfile?
         ) -> MobilePlayerCollectionBrowserLayoutAspectState
-        let makeLayoutFallbackSpec: @MainActor (
-            PlayerCollectionBrowseSnapshot,
-            Int?
-        ) -> PlayerMediaPlaceholderSpec
-        let makeLayoutAspectProfile: @MainActor (
-            PlayerCollectionBrowseSnapshot,
-            Int,
-            AspectRatioProfile
-        ) -> MobilePlayerBrowserAspectProfile
         let makeBrowserLayout: @MainActor (
             MobilePlayerBrowserAspectProfile
         ) -> MobilePlayerBrowserLayout?
@@ -505,7 +496,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
 
         let identity = ensureGeometryCache(snapshot: context.snapshot)
         geometryCache?.geometries[currentMode] = CachedGridModeGeometry(
-            aspectProfile: state.layoutAspectState.aspectProfile,
+            layoutAspectState: state.layoutAspectState,
             layout: browserLayout
         )
 
@@ -570,16 +561,8 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             cachedGeometry = nil
         }
         effects.setBrowseSnapshot(snapshot)
-        if let snapshot, let cachedGeometry {
-            effects.setLayoutAspectState(
-                MobilePlayerCollectionBrowserLayoutAspectState(
-                    aspectProfile: cachedGeometry.aspectProfile,
-                    fallbackSpec: layoutOperations.makeLayoutFallbackSpec(
-                        snapshot,
-                        focusedTokenIndex
-                    )
-                )
-            )
+        if let cachedGeometry {
+            effects.setLayoutAspectState(cachedGeometry.layoutAspectState)
         } else {
             effects.updateLayoutAspectProfile(
                 snapshot,
@@ -764,16 +747,17 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             return geometry
         }
 
-        let aspectProfile = layoutOperations.makeLayoutAspectProfile(
+        let aspectState = layoutOperations.makeLayoutAspectState(
             snapshot,
             mode.columnCount,
+            nil,
             aspectRatioProfile
         )
-        guard let layout = layoutOperations.makeBrowserLayout(aspectProfile) else {
+        guard let layout = layoutOperations.makeBrowserLayout(aspectState.aspectProfile) else {
             return nil
         }
         let geometry = CachedGridModeGeometry(
-            aspectProfile: aspectProfile,
+            layoutAspectState: aspectState,
             layout: layout
         )
         geometryCache?.geometries[mode] = geometry
@@ -808,13 +792,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             ) else {
                 return nil
             }
-            aspectState = MobilePlayerCollectionBrowserLayoutAspectState(
-                aspectProfile: geometry.aspectProfile,
-                fallbackSpec: layoutOperations.makeLayoutFallbackSpec(
-                    browseSnapshot,
-                    anchorTokenIndex
-                )
-            )
+            aspectState = geometry.layoutAspectState
             layout = geometry.layout
         } else {
             aspectState = layoutOperations.makeLayoutAspectState(

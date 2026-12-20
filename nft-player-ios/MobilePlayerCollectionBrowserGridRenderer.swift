@@ -4,8 +4,29 @@ import QuartzCore
 import UIKit
 
 struct MobilePlayerCollectionBrowserLayoutAspectState: Equatable {
+    enum Placeholders: Equatable {
+        case catalog(AspectRatioProfile, usesNativeMetalCardCornerMask: Bool)
+        case sampled(PlayerMediaPlaceholderSpec)
+    }
+
     let aspectProfile: MobilePlayerBrowserAspectProfile
-    let fallbackSpec: PlayerMediaPlaceholderSpec
+    let placeholders: Placeholders
+
+    func placeholderSpec(at tokenIndex: Int) -> PlayerMediaPlaceholderSpec {
+        switch placeholders {
+        case let .sampled(spec):
+            return spec
+        case let .catalog(profile, usesMask):
+            let ratio: AspectRatio
+            switch profile {
+            case let .uniform(uniformRatio):
+                ratio = uniformRatio
+            case let .variable(ratios):
+                ratio = ratios[tokenIndex]
+            }
+            return PlayerMediaPlaceholderSpec(aspectRatio: ratio, usesNativeMetalCardCornerMask: usesMask)
+        }
+    }
 }
 
 enum MobilePlayerCollectionBrowserGridImageDecodeVariant {

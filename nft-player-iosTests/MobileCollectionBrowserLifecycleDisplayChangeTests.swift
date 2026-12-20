@@ -8,6 +8,31 @@ import XCTest
 @MainActor
 extension MobileCollectionBrowserGridModePresentationTests {
 
+    func testMixedAspectPlaceholdersKeepTokenRatiosBeforeImageSourcesArrive() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "maps_for_grief"))
+        let fixture = try makeDeterministicFixture(collectionId: item.id)
+        defer { tearDownFixture(fixture) }
+
+        let grid = try XCTUnwrap(fixture.controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        for mode in [MobileCollectionBrowserGridMode.threeColumns, .fiveColumns, .threeColumns] {
+            if fixture.controller.gridMode != mode {
+                selectGridMode(mode, fixture: fixture)
+            }
+            var ratios = Set<AspectRatio>()
+            for indexPath in grid.indexPathsForVisibleItems {
+                let cell = try XCTUnwrap(grid.cellForItem(at: indexPath) as? MobilePlayerCollectionBrowserCell)
+                let ratio = try XCTUnwrap(CollectionCatalog.collectionBrowseThumbnailDescriptor(
+                    specificCollectionId: item.id,
+                    tokenIndex: indexPath.item
+                )?.aspectRatio)
+                ratios.insert(ratio)
+                XCTAssertNil(cell.descriptor)
+                XCTAssertEqual(cell.displayedImageSize, ratio.size)
+            }
+            XCTAssertGreaterThan(ratios.count, 1)
+        }
+    }
+
     func testCollectionBrowserLayoutReusesAttributesInDenseGridModes() throws {
         for columnCount in [5, 9] {
             let browserLayout = try XCTUnwrap(MobilePlayerBrowserLayout(

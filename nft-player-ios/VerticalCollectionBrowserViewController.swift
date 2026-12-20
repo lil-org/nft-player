@@ -226,9 +226,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             itemCount: 0,
             uniformImageSize: CGSize(width: 1, height: 1)
         ),
-        fallbackSpec: PlayerMediaPlaceholderSpec(
-            aspectSize: CGSize(width: 1, height: 1)
-        )
+        placeholders: .sampled(PlayerMediaPlaceholderSpec(aspectRatio: nil))
     )
     private var layoutWindowSafeAreaInsets = UIEdgeInsets.zero
     private var hasCapturedLayoutWindowSafeAreaInsets = false
@@ -444,22 +442,6 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                         snapshot: snapshot,
                         columnCount: columnCount,
                         focusedTokenIndex: focusedTokenIndex,
-                        aspectRatioProfile: aspectRatioProfile
-                    )
-                },
-                makeLayoutFallbackSpec: {
-                    [unowned self] snapshot, focusedTokenIndex in
-                    makeLayoutFallbackSpec(
-                        snapshot: snapshot,
-                        focusedTokenIndex: focusedTokenIndex
-                    )
-                },
-                makeLayoutAspectProfile: {
-                    [unowned self] snapshot, columnCount,
-                    aspectRatioProfile in
-                    makeLayoutAspectProfile(
-                        snapshot: snapshot,
-                        columnCount: columnCount,
                         aspectRatioProfile: aspectRatioProfile
                     )
                 },
@@ -1572,9 +1554,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                     uniformImageSize: defaultSize,
                     columnCount: columnCount
                 ),
-                fallbackSpec: PlayerMediaPlaceholderSpec(
-                    aspectSize: defaultSize
-                )
+                placeholders: .sampled(PlayerMediaPlaceholderSpec(aspectRatio: nil))
             )
             return
         }
@@ -1596,39 +1576,39 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         focusedTokenIndex: Int?,
         aspectRatioProfile: AspectRatioProfile?
     ) -> MobilePlayerCollectionBrowserLayoutAspectState {
-        let defaultSize = CGSize(width: 1, height: 1)
+        if let aspectRatioProfile {
+            return MobilePlayerCollectionBrowserLayoutAspectState(
+                aspectProfile: makeLayoutAspectProfile(
+                    snapshot: snapshot,
+                    columnCount: columnCount,
+                    aspectRatioProfile: aspectRatioProfile
+                ),
+                placeholders: .catalog(
+                    aspectRatioProfile,
+                    usesNativeMetalCardCornerMask: NativeMetalCardRenderKind(collectionId: snapshot.collectionId) != nil
+                )
+            )
+        }
         let sampleState = makeLayoutAspectSamples(
             snapshot: snapshot,
             focusedTokenIndex: focusedTokenIndex
         )
-
-        let aspectProfile: MobilePlayerBrowserAspectProfile
-        if let aspectRatioProfile {
-            aspectProfile = makeLayoutAspectProfile(
-                snapshot: snapshot,
-                columnCount: columnCount,
-                aspectRatioProfile: aspectRatioProfile
-            )
-        } else {
-            let layoutFallbackSize = sampleState.samples
-                .map(\.size)
-                .max {
-                    $0.height / $0.width < $1.height / $1.width
-                }
-                ?? defaultSize
-            aspectProfile = MobilePlayerBrowserAspectProfile(
+        let layoutFallbackSize = sampleState.samples
+            .map(\.size)
+            .max {
+                $0.height / $0.width < $1.height / $1.width
+            }
+            ?? CGSize(width: 1, height: 1)
+        return MobilePlayerCollectionBrowserLayoutAspectState(
+            aspectProfile: MobilePlayerBrowserAspectProfile(
                 itemCount: snapshot.itemCount,
                 uniformImageSize: layoutFallbackSize,
                 columnCount: columnCount
-            )
-        }
-
-        return MobilePlayerCollectionBrowserLayoutAspectState(
-            aspectProfile: aspectProfile,
-            fallbackSpec: makeLayoutFallbackSpec(
+            ),
+            placeholders: .sampled(makeLayoutFallbackSpec(
                 focus: sampleState.focus,
                 samples: sampleState.samples
-            )
+            ))
         )
     }
 
@@ -1669,20 +1649,6 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             )
         }
         return (focus, samples)
-    }
-
-    private func makeLayoutFallbackSpec(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        focusedTokenIndex: Int?
-    ) -> PlayerMediaPlaceholderSpec {
-        let sampleState = makeLayoutAspectSamples(
-            snapshot: snapshot,
-            focusedTokenIndex: focusedTokenIndex
-        )
-        return makeLayoutFallbackSpec(
-            focus: sampleState.focus,
-            samples: sampleState.samples
-        )
     }
 
     private func makeLayoutFallbackSpec(
@@ -2537,6 +2503,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         if !gridModeCoordinator.reconcilePublishedImageSources() {
             reconcileVisiblePublishedImageSources()
         }
+        guard case .sampled = layoutAspectState.placeholders else { return }
         needsLayoutAspectRefreshFromImageSources = true
         applyPendingLayoutAspectRefreshIfPossible()
     }
@@ -2678,7 +2645,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                     itemCount: browseSnapshot?.itemCount ?? 0,
                     imageSources: imageSources,
                     requiredImageQuality: resolvedRequiredImageQuality,
-                    missingDescriptorFallbackSpec: layoutAspectState.fallbackSpec,
+                    missingDescriptorFallbackSpec: layoutAspectState.placeholderSpec(at: indexPath.item),
                     imageLoadPolicy: resolvedImageLoadPolicy,
                     fadesFirstImage: gridModeCoordinator.fadesFirstImage,
                     allowsLocalLargeImageUpgrade: allowsLocalLargeImageUpgrade

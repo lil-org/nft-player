@@ -334,9 +334,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             browseSnapshot: snapshot,
             layoutAspectState: .init(
                 aspectProfile: currentAspectProfile,
-                fallbackSpec: PlayerMediaPlaceholderSpec(
-                    aspectRatio: nil
-                )
+                placeholders: .catalog(thumbnailProfile, usesNativeMetalCardCornerMask: false)
             )
         )
         let scrollCoordinator =
@@ -419,20 +417,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
                     )
                     return .init(
                         aspectProfile: aspectProfile,
-                        fallbackSpec: PlayerMediaPlaceholderSpec(
-                            aspectRatio: nil
-                        )
-                    )
-                },
-                makeLayoutFallbackSpec: { _, _ in
-                    PlayerMediaPlaceholderSpec(aspectRatio: nil)
-                },
-                makeLayoutAspectProfile: {
-                    updatedSnapshot, columnCount, profile in
-                    self.makeGridModeAspectProfile(
-                        snapshot: updatedSnapshot,
-                        columnCount: columnCount,
-                        profile: profile
+                        placeholders: .catalog(profile ?? thumbnailProfile, usesNativeMetalCardCornerMask: false)
                     )
                 },
                 makeBrowserLayout: { profile in
@@ -488,9 +473,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
                             columnCount: columnCount,
                             profile: thumbnailProfile
                         ),
-                        fallbackSpec: PlayerMediaPlaceholderSpec(
-                            aspectRatio: nil
-                        )
+                        placeholders: .catalog(thumbnailProfile, usesNativeMetalCardCornerMask: false)
                     )
                 },
                 configureCollectionLayout: {
