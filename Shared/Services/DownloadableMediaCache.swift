@@ -24,6 +24,7 @@ nonisolated enum DownloadableMediaCacheFileAvailabilityChange: Equatable, Sendab
 final class DownloadableMediaCache {
 
     typealias PrefetchDirection = PlayerMediaPrefetchDirection
+    typealias PreviewHandler = @MainActor (DownloadableMediaImageEntry) -> Void
 
     nonisolated enum WindowOwnership: Hashable, Sendable {
         nonisolated enum CooperativeGroup: Hashable, Sendable {
@@ -107,6 +108,7 @@ final class DownloadableMediaCache {
         let descriptor: CollectionCatalogDownloadableMediaDescriptor
         let variant: DownloadableMediaImageDecodeVariant
         let policy: DownloadableMediaImagePolicy
+        let onPreview: PreviewHandler?
         let result: DownloadableMediaAsyncRequest<DownloadableMediaImageEntry?>
     }
     private typealias ImageLoadRequests = [UUID: ImageLoadRequest]
@@ -145,7 +147,6 @@ final class DownloadableMediaCache {
             downloader: DownloadableMediaDownloader(
                 maximumConcurrentDownloads: DownloadableMediaDownloadScheduler.maximumConcurrentDownloads
             ),
-            imageDecoder: DownloadableMediaImageDecoder(),
             network: .shared
         )
     }
@@ -153,7 +154,8 @@ final class DownloadableMediaCache {
     init(
         layout: DownloadableMediaCacheLayout,
         downloader: any DownloadableMediaDownloading,
-        imageDecoder: any DownloadableMediaImageDecoding,
+        imageDecoder: any DownloadableMediaImageDecoding = DownloadableMediaImageDecoder(),
+        prefetchImageDecoder: any DownloadableMediaImageDecoding = DownloadableMediaImageDecoder(),
         notificationCenter: NotificationCenter = .default,
         observesMemoryWarnings: Bool = true,
         network: PlayerMediaNetwork? = nil
@@ -175,7 +177,8 @@ final class DownloadableMediaCache {
             eviction: eviction, files: files, network: network
         )
         decodes = DownloadableMediaDecodeCoordinator(
-            decoder: imageDecoder, memoryCache: memoryCache, planner: planner,
+            foregroundDecoder: imageDecoder, prefetchDecoder: prefetchImageDecoder,
+            memoryCache: memoryCache, planner: planner,
             diskStore: diskStore, eviction: eviction
         )
         downloads.delegate = self
@@ -230,6 +233,7 @@ final class DownloadableMediaCache {
             layout: layout,
             downloader: downloader,
             imageDecoder: imageDecoder,
+            prefetchImageDecoder: imageDecoder,
             notificationCenter: notificationCenter,
             observesMemoryWarnings: false
         )
@@ -454,7 +458,8 @@ final class DownloadableMediaCache {
     func imageEntry(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         policy: DownloadableMediaImagePolicy = .foreground,
-        variant: DownloadableMediaImageDecodeVariant = .full
+        variant: DownloadableMediaImageDecodeVariant = .full,
+        onPreview: PreviewHandler? = nil
     ) async -> DownloadableMediaImageEntry? {
         if let entry = cachedDecodedImageEntry(
             for: descriptor,
@@ -463,12 +468,17 @@ final class DownloadableMediaCache {
             return entry
         }
 
+        if variant == .full, let onPreview, !Task.isCancelled,
+           let preview = cachedDecodedImageEntry(for: descriptor, variant: .playbackPreview) {
+            onPreview(preview)
+        }
         let request = DownloadableMediaAsyncRequest<DownloadableMediaImageEntry?>()
         return await withTaskCancellationHandler {
             let cancellation = beginImageRequest(
                 for: descriptor,
                 policy: policy,
                 variant: variant,
+                onPreview: onPreview,
                 result: request
             )
             request.installCancellation(cancellation ?? {})
@@ -521,6 +531,7 @@ final class DownloadableMediaCache {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         policy: DownloadableMediaImagePolicy,
         variant: DownloadableMediaImageDecodeVariant,
+        onPreview: PreviewHandler?,
         result: DownloadableMediaAsyncRequest<DownloadableMediaImageEntry?>
     ) -> (@MainActor @Sendable () -> Void)? {
         protectFromEviction(descriptor)
@@ -534,6 +545,7 @@ final class DownloadableMediaCache {
             descriptor: descriptor,
             variant: variant.normalized,
             policy: policy,
+            onPreview: onPreview,
             result: result
         )
 #if DEBUG && os(iOS)
@@ -818,14 +830,12 @@ final class DownloadableMediaCache {
         return cachedEntry(lookup, for: descriptor)
     }
 
-#if os(iOS)
     func sharpestCachedDecodedImageEntry(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> DownloadableMediaImageEntry? {
         let lookup = memoryCache.sharpestLookup(forKey: cacheKey(for: descriptor))
         return cachedEntry(lookup, for: descriptor)
     }
-#endif
 
     private func cachedEntry(
         _ lookup: DownloadableMediaMemoryCache.Lookup?,
@@ -1257,6 +1267,12 @@ extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
 extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
     var imageDemandKeys: Set<String> { Set(imageCompletions.keys) }
 
+    func hasForegroundImageDemand(forKey key: String) -> Bool {
+        imageCompletions[key]?.values.contains {
+            $0.policy == .foreground && !$0.result.isCancelled
+        } == true
+    }
+
     func requestedVariants(forKey key: String) -> Set<DownloadableMediaImageDecodeVariant> {
         guard let callbacks = imageCompletions[key] else { return [] }
         return Set(callbacks.values.compactMap { $0.result.isCancelled ? nil : $0.variant })
@@ -1272,6 +1288,11 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
             descriptor, key: key, hasDemandCallbacks: callbacks.values.contains { !$0.result.isCancelled }
         )
         let cached = shouldCache && cache(entry.image, for: descriptor, variant: entry.variant)
+        if entry.variant == .playbackPreview, let pending = imageCompletions[key] {
+            for callback in pending.values where callback.variant == .full && !callback.result.isCancelled {
+                callback.onPreview?(entry)
+            }
+        }
         let required = strongestForegroundDecodeRequirement(forKey: key)
         if required.map(entry.variant.satisfies) ?? true {
             downloads.finishForegroundWork(forKey: key)

@@ -8,6 +8,7 @@ nonisolated final class PlayerMediaLoaderTests: XCTestCase {}
 @MainActor
 extension PlayerMediaLoaderTests {
     private typealias Descriptor = PlayerMediaLoader.Descriptor
+    private typealias ImageEntry = DownloadableMediaImageEntry
 
     private func descriptor(_ media: GeneratedTokenMedia) -> Descriptor {
         Descriptor(collectionId: "sample", tokenId: media.url.lastPathComponent, tokenIndex: 0, media: media)
@@ -15,16 +16,20 @@ extension PlayerMediaLoaderTests {
 
     @MainActor
     private final class Source {
-        var cachedImage: UIImage?
+        var cachedImage: ImageEntry?
+        var latePreview: ImageEntry?
         var files = [Descriptor: URL]()
-        var image: (Descriptor) async -> UIImage? = { _ in nil }
+        var image: (Descriptor, DownloadableMediaImageDecodeVariant) async -> ImageEntry? = { _, _ in nil }
         var file: (Descriptor) async -> URL? = { _ in nil }
         var render: (Descriptor, URL) async -> DownloadableTokenHTMLDocument? = { _, _ in nil }
 
         func makeLoader() -> PlayerMediaLoader {
             PlayerMediaLoader(dependencies: .init(
                 cachedImage: { _ in self.cachedImage },
-                image: { await self.image($0) },
+                image: { descriptor, variant, onPreview in
+                    if let preview = self.latePreview { onPreview?(preview) }
+                    return await self.image(descriptor, variant)
+                },
                 knownFile: { self.files[$0] },
                 file: { await self.file($0) },
                 renderDocument: { await self.render($0, $1) }
@@ -42,13 +47,125 @@ extension PlayerMediaLoaderTests {
         return changed
     }
 
+    func testSelectedPageShowsCachedPreviewDuringOneUpgradeAndNeverDowngrades() async {
+        let item = descriptor(.staticImage(url: URL(fileURLWithPath: "/art.png"), fileExtension: "png"))
+        let preview = ImageEntry(image: UIImage(), variant: .playbackPreview)
+        let full = ImageEntry(image: UIImage(), variant: .full)
+        let source = Source()
+        source.cachedImage = preview
+        var requests = [DownloadableMediaImageDecodeVariant]()
+        source.image = { _, variant in
+            requests.append(variant)
+            return full
+        }
+        let loader = source.makeLoader()
+        loader.load(item, ownsWindow: false)
+        source.cachedImage = nil
+        loader.load(item)
+        loader.load(item)
+        guard case let .image(first) = loader.content(for: item) else { return XCTFail("Expected preview") }
+        XCTAssertTrue(first.image === preview.image)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        source.cachedImage = preview
+        loader.load(item, ownsWindow: false)
+        loader.load(item)
+        guard case let .image(last) = loader.content(for: item) else { return XCTFail("Expected full image") }
+        XCTAssertTrue(last.image === full.image)
+        XCTAssertEqual(requests, [.full])
+    }
+
+    func testFailedUpgradeKeepsLatePreviewAndAcceptsLaterFullImage() async {
+        let item = descriptor(.staticImage(url: URL(fileURLWithPath: "/art.png"), fileExtension: "png"))
+        let preview = ImageEntry(image: UIImage(), variant: .playbackPreview)
+        let source = Source()
+        source.latePreview = preview
+        let attempted = expectation(description: "Upgrade failed")
+        source.image = { _, variant in
+            XCTAssertEqual(variant, .full)
+            attempted.fulfill()
+            return nil
+        }
+        let loader = source.makeLoader()
+        loader.load(item)
+        await fulfillment(of: [attempted], timeout: 2)
+        guard case let .image(retained) = loader.content(for: item) else { return XCTFail("Lost preview") }
+        XCTAssertTrue(retained.image === preview.image)
+
+        let full = ImageEntry(image: UIImage(), variant: .full)
+        source.cachedImage = full
+        loader.load(item)
+        guard case let .image(recovered) = loader.content(for: item) else { return XCTFail("Expected full image") }
+        XCTAssertTrue(recovered.image === full.image)
+    }
+
+    func testPromotionCancelsAdjacentPreviewAndRejectsLateResult() async throws {
+        let item = descriptor(.staticImage(url: URL(fileURLWithPath: "/art.png"), fileExtension: "png"))
+        let started = expectation(description: "Preview started")
+        let completed = expectation(description: "Cancelled preview returned")
+        var pending: CheckedContinuation<ImageEntry?, Never>?
+        let source = Source()
+        let full = ImageEntry(image: UIImage(), variant: .full)
+        var requests = [DownloadableMediaImageDecodeVariant]()
+        source.image = { _, variant in
+            requests.append(variant)
+            guard variant == .playbackPreview else { return full }
+            let result: ImageEntry? = await withCheckedContinuation {
+                pending = $0
+                started.fulfill()
+            }
+            XCTAssertTrue(Task.isCancelled)
+            completed.fulfill()
+            return result
+        }
+        let loader = source.makeLoader()
+        loader.load(item, ownsWindow: false)
+        await fulfillment(of: [started], timeout: 2)
+        loader.load(item)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        try XCTUnwrap(pending).resume(returning: ImageEntry(image: UIImage(), variant: .playbackPreview))
+        await fulfillment(of: [completed], timeout: 2)
+        guard case let .image(entry) = loader.content(for: item) else { return XCTFail("Expected full image") }
+        XCTAssertTrue(entry.image === full.image)
+        XCTAssertEqual(requests, [.playbackPreview, .full])
+    }
+
+    func testLeavingSelectedPageCancelsUpgradeAndKeepsPreview() async throws {
+        let item = descriptor(.staticImage(url: URL(fileURLWithPath: "/art.png"), fileExtension: "png"))
+        let source = Source()
+        let preview = ImageEntry(image: UIImage(), variant: .playbackPreview)
+        source.cachedImage = preview
+        let started = expectation(description: "Upgrade started")
+        let completed = expectation(description: "Cancelled upgrade returned")
+        var pending: CheckedContinuation<ImageEntry?, Never>?
+        source.image = { _, variant in
+            XCTAssertEqual(variant, .full)
+            defer {
+                XCTAssertTrue(Task.isCancelled)
+                completed.fulfill()
+            }
+            return await withCheckedContinuation {
+                pending = $0
+                started.fulfill()
+            }
+        }
+        let loader = source.makeLoader()
+        loader.load(item)
+        await fulfillment(of: [started], timeout: 2)
+        source.cachedImage = nil
+        loader.load(item, ownsWindow: false)
+        try XCTUnwrap(pending).resume(returning: ImageEntry(image: UIImage(), variant: .full))
+        await fulfillment(of: [completed], timeout: 2)
+        guard case let .image(entry) = loader.content(for: item) else { return XCTFail("Lost preview") }
+        XCTAssertTrue(entry.image === preview.image)
+    }
+
     func testResetRejectsLateImageEvenWhenSameDescriptorIsReused() async throws {
         let item = descriptor(.staticImage(url: URL(fileURLWithPath: "/art.png"), fileExtension: "png"))
         let started = expectation(description: "Image request started")
         let completed = expectation(description: "Cancelled request returned")
-        var pending: CheckedContinuation<UIImage?, Never>?
+        var pending: CheckedContinuation<ImageEntry?, Never>?
         let source = Source()
-        source.image = { _ in
+        source.image = { _, _ in
             defer { completed.fulfill() }
             return await withCheckedContinuation {
                 pending = $0
@@ -60,12 +177,12 @@ extension PlayerMediaLoaderTests {
         await fulfillment(of: [started], timeout: 2)
         loader.reset()
         let replacement = UIImage()
-        source.cachedImage = replacement
+        source.cachedImage = ImageEntry(image: replacement, variant: .full)
         loader.load(item)
-        try XCTUnwrap(pending).resume(returning: UIImage())
+        try XCTUnwrap(pending).resume(returning: ImageEntry(image: UIImage(), variant: .full))
         await fulfillment(of: [completed], timeout: 2)
         guard case let .image(image) = loader.content(for: item) else { return XCTFail("Expected image") }
-        XCTAssertTrue(image === replacement)
+        XCTAssertTrue(image.image === replacement)
     }
 
     func testCacheArrivalSupersedesFileRequestAndLateFailure() async throws {
@@ -206,11 +323,11 @@ extension PlayerMediaLoaderTests {
         await fulfillment(of: [nextChange(loader, for: image)], timeout: 2)
         guard case .fallback = loader.content(for: image) else { return XCTFail("Expected image fallback") }
         let recovered = UIImage()
-        source.image = { _ in recovered }
+        source.image = { _, _ in ImageEntry(image: recovered, variant: .full) }
         loader.load(image)
         await fulfillment(of: [nextChange(loader, for: image)], timeout: 2)
         guard case let .image(loaded) = loader.content(for: image) else { return XCTFail("Expected image") }
-        XCTAssertTrue(loaded === recovered)
+        XCTAssertTrue(loaded.image === recovered)
 
         source.file = { $0.url }
         loader.load(video)

@@ -84,8 +84,8 @@ final class MacPlayerMediaContainerView: NSView {
     private var currentTokenContext: PlayerTokenContext?
     private var currentDownloadableMediaWindow: PlayerDownloadableMediaWindow?
     private var renderMode: MacPlayerMediaRenderMode?
-    private var representedImageKey: AnyHashable?
-    private var activeImageLoadId: UUID?
+    private var representedImageDescriptor: CollectionCatalogDownloadableMediaDescriptor?
+    private var displayedImageVariant: DownloadableMediaImageDecodeVariant?
     private var activeImageLoadTask: Task<Void, Never>?
     private var staticImageRecovery: PlayerStaticImageRecovery?
     private var activeFileLoadId: UUID?
@@ -211,14 +211,11 @@ final class MacPlayerMediaContainerView: NSView {
         currentDownloadableMediaWindow = downloadableMediaWindow
 
         if tokenChanged || modeChanged {
+            cancelImageLoad()
             resetZoom(animated: false)
         }
 
         if tokenChanged || !mode.canDemandLoad {
-            representedImageKey = nil
-            activeImageLoadId = nil
-            activeImageLoadTask?.cancel()
-            activeImageLoadTask = nil
             activeFileLoadId = nil
             activeFileLoadTask?.cancel()
             activeFileLoadTask = nil
@@ -304,9 +301,7 @@ final class MacPlayerMediaContainerView: NSView {
 
     private func tearDownRenderedContent() {
         staticImageRecovery = nil
-        activeImageLoadTask?.cancel()
-        activeImageLoadTask = nil
-        activeImageLoadId = nil
+        hideImageView()
         activeFileLoadTask?.cancel()
         activeFileLoadTask = nil
         activeFileLoadId = nil
@@ -318,8 +313,6 @@ final class MacPlayerMediaContainerView: NSView {
         NativeMetalCardView.resetMotionCalibration()
         unloadWebContentIfNeeded()
         webView?.isHidden = true
-        imageView?.image = nil
-        representedImageKey = nil
         clearZoomContentLayout()
         currentToken = nil
         renderMode = nil
@@ -385,17 +378,20 @@ final class MacPlayerMediaContainerView: NSView {
         fallbackHTML: String,
         mode: MacPlayerMediaRenderMode
     ) {
-        let imageKey = AnyHashable(descriptor)
-        if let cachedImage = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
-            displayLoadedImage(cachedImage, key: descriptor)
-            return
+        if representedImageDescriptor != descriptor {
+            hideImageView()
         }
 
-        hideWebView()
-        hideNativeMetalCardView()
-        let imageView = ensureImageView()
-        if representedImageKey != imageKey || imageView.image == nil {
-            imageView.image = nil
+        let cache = DownloadableMediaCache.shared
+        if displayedImageVariant != .full,
+           let cached = cache.sharpestCachedDecodedImageEntry(for: descriptor),
+           displayedImageVariant == nil || cached.variant == .full {
+            displayLoadedImage(cached, for: descriptor)
+        } else if representedImageDescriptor == nil {
+            hideWebView()
+            hideNativeMetalCardView()
+            representedImageDescriptor = descriptor
+            ensureImageView().isHidden = false
             let provisionalSize = PlayerCollectionBrowserSupport.fallbackImageSize(for: descriptor)
             if provisionalSize.width > 0,
                provisionalSize.height > 0,
@@ -404,57 +400,70 @@ final class MacPlayerMediaContainerView: NSView {
                 setZoomContentLayout(.staticImage(provisionalSize))
             }
         }
-        imageView.isHidden = false
 
-        representedImageKey = imageKey
-        guard mode.canDemandLoad else { return }
-
-        if representedImageKey == imageKey, activeImageLoadId != nil {
+        let variant: DownloadableMediaImageDecodeVariant = mode == .active ? .full : .playbackPreview
+        guard mode.canDemandLoad, displayedImageVariant?.satisfies(variant) != true else {
+            cancelImageLoad()
             return
         }
-
-        let imageLoadId = UUID()
-        activeImageLoadId = imageLoadId
+        guard activeImageLoadTask == nil else { return }
 
         activeImageLoadTask = Task { @MainActor [weak self] in
-            let image = await DownloadableMediaCache.shared.image(for: descriptor)
+            guard !Task.isCancelled else { return }
+            let entry = await cache.imageEntry(
+                for: descriptor,
+                policy: mode == .active ? .foreground : .preservingPrefetch,
+                variant: variant
+            ) { [weak self] preview in
+                guard let self, self.representedImageDescriptor == descriptor,
+                      self.renderMode == .active, self.displayedImageVariant == nil else { return }
+                self.displayLoadedImage(preview, for: descriptor)
+            }
             guard !Task.isCancelled,
                   let self,
-                  self.representedImageKey == imageKey,
-                  self.activeImageLoadId == imageLoadId else {
+                  self.representedImageDescriptor == descriptor,
+                  self.renderMode == mode else {
                 return
             }
 
             self.activeImageLoadTask = nil
-            self.activeImageLoadId = nil
-            guard let image else {
-                self.renderWebContent(fallbackHTML)
-                guard self.renderMode?.managesDownloadWindow == true else { return }
-                let recovery = PlayerStaticImageRecovery()
-                self.staticImageRecovery = recovery
-                recovery.start(for: descriptor) { [weak self, weak recovery] image in
-                    guard let self, let recovery, self.staticImageRecovery === recovery else { return }
-                    self.displayLoadedImage(image, key: descriptor)
-                    self.staticImageRecovery = nil
-                }
+            if let entry {
+                self.displayLoadedImage(entry, for: descriptor)
                 return
             }
 
-            self.displayLoadedImage(image, key: descriptor)
+            guard mode == .active else { return }
+            if self.displayedImageVariant == nil {
+                self.renderWebContent(fallbackHTML)
+            }
+            let recovery = PlayerStaticImageRecovery()
+            self.staticImageRecovery = recovery
+            recovery.start(for: descriptor) { [weak self, weak recovery] image in
+                guard let self, let recovery, self.staticImageRecovery === recovery else { return }
+                self.displayLoadedImage(.init(image: image, variant: .full), for: descriptor)
+                self.staticImageRecovery = nil
+            }
         }
     }
 
-    private func displayLoadedImage<Key: Hashable>(_ image: NSImage, key: Key) {
+    private func cancelImageLoad() {
         activeImageLoadTask?.cancel()
         activeImageLoadTask = nil
-        activeImageLoadId = nil
+    }
+
+    private func displayLoadedImage(
+        _ entry: DownloadableMediaImageEntry,
+        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+    ) {
+        let preservingZoom = representedImageDescriptor == descriptor
         hideWebView()
         hideNativeMetalCardView()
-        representedImageKey = AnyHashable(key)
+        representedImageDescriptor = descriptor
+        displayedImageVariant = entry.variant
         let imageView = ensureImageView()
-        imageView.image = image
+        imageView.image = entry.image
         imageView.isHidden = false
-        setZoomContentLayout(.staticImage(Self.zoomImageSize(for: image) ?? image.size))
+        setZoomContentLayout(.staticImage(imageView.imageSize ?? entry.image.size), preservingZoom: preservingZoom)
     }
 
     private func renderDownloadableWebMedia(
@@ -948,10 +957,6 @@ final class MacPlayerMediaContainerView: NSView {
         onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
     ) {
-        activeImageLoadTask?.cancel()
-        activeImageLoadTask = nil
-        activeImageLoadId = nil
-        representedImageKey = nil
         hideImageView()
         hideNativeMetalCardView()
         let webView = ensureWebView()
@@ -974,10 +979,6 @@ final class MacPlayerMediaContainerView: NSView {
     }
 
     private func renderNativeMetalCard(_ token: GeneratedToken, renderKind: NativeMetalCardRenderKind) {
-        activeImageLoadTask?.cancel()
-        activeImageLoadTask = nil
-        activeImageLoadId = nil
-        representedImageKey = nil
         hideImageView()
         hideWebView()
         let cardView = ensureNativeMetalCardView()
@@ -1107,6 +1108,9 @@ final class MacPlayerMediaContainerView: NSView {
     }
 
     private func hideImageView() {
+        cancelImageLoad()
+        representedImageDescriptor = nil
+        displayedImageVariant = nil
         imageView?.isHidden = true
         imageView?.image = nil
     }
@@ -1154,10 +1158,6 @@ final class MacPlayerMediaContainerView: NSView {
     }
 
     private func clearVisibleContentForPendingDownload() {
-        activeImageLoadTask?.cancel()
-        activeImageLoadTask = nil
-        activeImageLoadId = nil
-        representedImageKey = nil
         hideImageView()
         hideNativeMetalCardView()
         hideWebView()
@@ -1239,14 +1239,6 @@ final class MacPlayerMediaContainerView: NSView {
             return .forward
         }
         return .backward
-    }
-
-    private static func zoomImageSize(for image: NSImage) -> CGSize? {
-        guard image.isValid,
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return nil
-        }
-        return CGSize(width: cgImage.width, height: cgImage.height)
     }
 
     private func loadVideoSizeIfNeeded(
@@ -1386,7 +1378,8 @@ final class MacPlayerMediaContainerView: NSView {
 
     private func setZoomContentLayout(
         _ layout: ZoomContentLayout,
-        allowedContent: ZoomAllowedContent = .fullContent
+        allowedContent: ZoomAllowedContent = .fullContent,
+        preservingZoom: Bool = false
     ) {
         guard zoomContentLayout != layout || zoomAllowedContent != allowedContent else {
             clampZoomDocumentOffsetIfNeeded()
@@ -1395,7 +1388,7 @@ final class MacPlayerMediaContainerView: NSView {
 
         zoomContentLayout = layout
         zoomAllowedContent = allowedContent
-        if staticImageRecovery != nil || isShowingWebDownloadFallback {
+        if preservingZoom || staticImageRecovery != nil || isShowingWebDownloadFallback {
             clampZoomDocumentOffsetIfNeeded()
         } else {
             resetZoom(animated: false)
@@ -1825,7 +1818,7 @@ private extension NSEvent {
 private final class AspectFitImageView: NSView {
 
     private let imageLayer = CALayer()
-    private var imageSize: CGSize?
+    private(set) var imageSize: CGSize?
 
     var image: NSImage? {
         didSet {

@@ -346,6 +346,8 @@ actor DownloadableMediaDiskStore {
     nonisolated let fileStateRevision =
         DownloadableMediaFileStateRevision()
     private let processTombstoneDirectoryName = UUID().uuidString
+    private var tombstoneRecovery: Task<Void, Never>?
+    private var pendingTombstones = Set<URL>()
     private var preparation: DownloadableMediaDiskPreparation?
     private var windowFiles = [URL: TimeInterval]()
 #if DEBUG && os(iOS)
@@ -366,6 +368,16 @@ actor DownloadableMediaDiskStore {
     init(layout: DownloadableMediaCacheLayout) {
         self.layout = layout
     }
+
+    deinit {
+        tombstoneRecovery?.cancel()
+    }
+
+#if DEBUG && os(iOS)
+    func waitForTombstoneRecoveryForTesting() async {
+        await tombstoneRecovery?.value
+    }
+#endif
 
     func prepare() -> DownloadableMediaDiskPreparation {
         prepareIfNeeded()
@@ -609,12 +621,26 @@ actor DownloadableMediaDiskStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    func cleanupRemovalTombstones() {
-        let preparation = prepareIfNeeded()
-        if let tombstoneDirectoryURL = preparation.fileRemovalTombstoneDirectoryURL {
-            removeContents(of: tombstoneDirectoryURL)
+    private func recordTombstone(_ url: URL) {
+        pendingTombstones.insert(url)
+    }
+
+    private func removeTombstone(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+        } catch {
+            recordTombstone(url)
+            return
         }
-        removeFallbackTombstones(at: layout.cacheRoot)
+        pendingTombstones.remove(url)
+    }
+
+    private func retryTombstones(_ token: DownloadableMediaFileRemovalToken) {
+        for url in pendingTombstones {
+            guard !Task.isCancelled, token.isActive else { return }
+            removeTombstone(url)
+        }
     }
 
     nonisolated func applyProtectedPathDelta(
@@ -656,91 +682,56 @@ actor DownloadableMediaDiskStore {
         protectedFileNames: Set<String>,
         token requestedToken: DownloadableMediaFileRemovalToken? = nil
     ) -> DownloadableMediaDiskEvictionResult {
-        _ = prepareIfNeeded()
-        cleanupRemovalTombstones()
-        beginForegroundMutation()
         let directoryURL = layout.collectionDirectory(collectionId: collectionId)
-        let token = requestedToken ?? makeRemovalTokenAfterPreparation()
-        let fileManager = FileManager.default
-        guard let contents = try? fileManager.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return DownloadableMediaDiskEvictionResult(
+        var cancelled: Bool { Task.isCancelled || requestedToken?.isActive == false }
+        func skipped() -> DownloadableMediaDiskEvictionResult {
+            DownloadableMediaDiskEvictionResult(
                 collectionDirectoryURL: directoryURL,
                 didRemoveItem: false,
                 removedMediaURLs: [],
-                wasCancelled: !token.isActive,
+                wasCancelled: cancelled,
                 mutationGeneration: fileStateRevision.snapshot()
             )
         }
 
-        let urlsByName = Dictionary(uniqueKeysWithValues: contents.map {
-            ($0.lastPathComponent, $0)
-        })
+        guard !cancelled else { return skipped() }
+        _ = prepareIfNeeded()
+        let token = requestedToken ?? makeRemovalTokenAfterPreparation()
+        retryTombstones(token)
+        guard !cancelled else { return skipped() }
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ), !cancelled else { return skipped() }
         let metadataSuffix = DownloadableMediaCacheLayout.downloadedMediaMetadataFileSuffix
-        let mediaURLs = contents
-            .filter { !$0.lastPathComponent.hasSuffix(metadataSuffix) }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        var didRemoveItem = false
-        var removedMediaURLs = Set<URL>()
-        var wasCancelled = false
-
-        for mediaURL in mediaURLs {
-            let mediaFileName = mediaURL.lastPathComponent
-            let metadataFileName = mediaFileName + metadataSuffix
-            guard !protectedFileNames.contains(mediaFileName),
-                  !protectedFileNames.contains(metadataFileName) else {
-                continue
-            }
-            let mediaRemoval = removeMediaPair(
-                mediaURL: mediaURL,
-                metadataURL: urlsByName[metadataFileName],
-                token: token
-            )
-            let removal = mediaRemoval.result
-            if mediaRemoval.unavailablePathClaim != nil {
-                removedMediaURLs.insert(mediaURL.standardizedFileURL)
-            }
-            switch removal.primary {
-            case .removed, .stagedForCleanup:
-                didRemoveItem = true
-            case .notRemoved:
-                continue
-            case .cancelled:
-                wasCancelled = true
-            }
-            if wasCancelled {
-                break
+        var candidates = [String: (media: URL?, metadata: URL?)]()
+        for url in contents {
+            let name = url.lastPathComponent
+            guard !protectedFileNames.contains(name) else { continue }
+            if name.hasSuffix(metadataSuffix) {
+                let mediaName = String(name.dropLast(metadataSuffix.count))
+                guard !protectedFileNames.contains(mediaName) else { continue }
+                candidates[mediaName, default: (nil, nil)].metadata = url
+            } else if !protectedFileNames.contains(name + metadataSuffix) {
+                candidates[name, default: (nil, nil)].media = url
             }
         }
-
-        if !wasCancelled {
-            let mediaFileNames = Set(mediaURLs.map(\.lastPathComponent))
-            let orphanMetadataURLs = contents
-                .filter { $0.lastPathComponent.hasSuffix(metadataSuffix) }
-                .filter { metadataURL in
-                    let mediaFileName = String(
-                        metadataURL.lastPathComponent.dropLast(metadataSuffix.count)
-                    )
-                    return !mediaFileNames.contains(mediaFileName)
-                        && !protectedFileNames.contains(mediaFileName)
-                        && !protectedFileNames.contains(metadataURL.lastPathComponent)
+        guard !candidates.isEmpty, !cancelled else { return skipped() }
+        beginForegroundMutation()
+        var didRemoveItem = false
+        var removedMediaURLs = Set<URL>()
+        for pair in candidates.values {
+            if cancelled { break }
+            if let mediaURL = pair.media {
+                let removal = removeMediaPair(mediaURL: mediaURL, metadataURL: pair.metadata, token: token)
+                if removal.unavailablePathClaim != nil {
+                    removedMediaURLs.insert(mediaURL.standardizedFileURL)
                 }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            for metadataURL in orphanMetadataURLs {
-                switch token.removeIfActive(at: metadataURL) {
-                case .removed, .stagedForCleanup:
-                    didRemoveItem = true
-                case .notRemoved:
-                    continue
-                case .cancelled:
-                    wasCancelled = true
-                }
-                if wasCancelled {
-                    break
-                }
+                if removal.result.primary.removedFromCache { didRemoveItem = true }
+            } else if let metadataURL = pair.metadata {
+                let removal = token.removeIfActive(at: metadataURL, onCleanupFailure: recordTombstone)
+                if removal.removedFromCache { didRemoveItem = true }
             }
         }
 
@@ -748,7 +739,7 @@ actor DownloadableMediaDiskStore {
             collectionDirectoryURL: directoryURL,
             didRemoveItem: didRemoveItem,
             removedMediaURLs: removedMediaURLs,
-            wasCancelled: wasCancelled,
+            wasCancelled: cancelled,
             mutationGeneration: fileStateRevision.snapshot()
         )
     }
@@ -790,7 +781,7 @@ actor DownloadableMediaDiskStore {
             at: trashDirectoryURL,
             keeping: tombstoneDirectoryURL
         )
-        removeFallbackTombstones(at: layout.cacheRoot)
+        startTombstoneRecovery()
 
 #if os(macOS)
         try? fileManager.removeItem(
@@ -849,7 +840,8 @@ actor DownloadableMediaDiskStore {
         let claim = availabilityGate.markUnavailable(mediaPath)
         let result = token.removePairIfActive(
             primaryURL: mediaURL,
-            sidecarURL: metadataURL
+            sidecarURL: metadataURL,
+            onCleanupFailure: recordTombstone
         )
         if result.primary.removedFromCache
             || !FileManager.default.fileExists(atPath: mediaURL.path) {
@@ -865,18 +857,6 @@ actor DownloadableMediaDiskStore {
         )
     }
 
-    private func removeContents(of directoryURL: URL) {
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil
-        ) else {
-            return
-        }
-        for url in contents {
-            try? FileManager.default.removeItem(at: url)
-        }
-    }
-
     private func removeStaleTrash(at directoryURL: URL, keeping keptURL: URL?) {
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
@@ -890,28 +870,24 @@ actor DownloadableMediaDiskStore {
         }
     }
 
-    private func removeFallbackTombstones(at rootURL: URL) {
-        let fileManager = FileManager.default
-        guard let directories = try? fileManager.contentsOfDirectory(
-            at: rootURL,
-            includingPropertiesForKeys: [.isDirectoryKey]
-        ) else {
-            return
-        }
-        for directoryURL in directories {
-            guard (try? directoryURL.resourceValues(
-                forKeys: [.isDirectoryKey]
-            ).isDirectory) == true,
-                  let contents = try? fileManager.contentsOfDirectory(
-                      at: directoryURL,
-                      includingPropertiesForKeys: nil
-                  ) else {
-                continue
-            }
-            for url in contents where url.lastPathComponent.hasPrefix(
-                DownloadableMediaCacheLayout.fileRemovalTombstonePrefix
-            ) {
-                try? fileManager.removeItem(at: url)
+    private func startTombstoneRecovery() {
+        tombstoneRecovery = Task.detached(priority: .utility) { [weak self, root = layout.cacheRoot] in
+            let manager = FileManager.default
+            guard let directories = try? manager.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+            ) else { return }
+            for directory in directories {
+                guard !Task.isCancelled else { return }
+                guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                      let contents = try? manager.contentsOfDirectory(
+                          at: directory, includingPropertiesForKeys: nil
+                      ) else { continue }
+                for url in contents where url.lastPathComponent.hasPrefix(
+                    DownloadableMediaCacheLayout.fileRemovalTombstonePrefix
+                ) {
+                    guard !Task.isCancelled else { return }
+                    await self?.removeTombstone(url)
+                }
             }
         }
     }
@@ -986,6 +962,7 @@ actor DownloadableMediaDiskStore {
             return context
         }
         activePrune = ActivePrune(context: context)
+        retryTombstones(context.token)
         return context
     }
 
@@ -1047,7 +1024,8 @@ actor DownloadableMediaDiskStore {
             } else {
                 removal = context.token.removePairIfActive(
                     primaryURL: candidate.primaryFile.url,
-                    sidecarURL: nil
+                    sidecarURL: nil,
+                    onCleanupFailure: recordTombstone
                 )
             }
             switch removal.primary {
@@ -1412,8 +1390,10 @@ actor DownloadableMediaDiskPruner {
             protectedPaths: additionalProtectedPaths,
             cancellationEpoch: cancellationEpoch
         )
-        await store.cleanupRemovalTombstones()
-        let snapshot = diskCacheSnapshot()
+        guard let snapshot = diskCacheSnapshot(token: context.token) else {
+            _ = await store.finishPrune(context)
+            return skippedResult(wasCurrent: false)
+        }
         let mediaCacheBytes = snapshot.entries.reduce(Int64(0)) {
             addingWithoutOverflow($0, $1.size)
         }
@@ -1614,7 +1594,10 @@ actor DownloadableMediaDiskPruner {
         return currentResult()
     }
 
-    private func diskCacheSnapshot() -> DownloadableMediaDiskCacheSnapshot {
+    private func diskCacheSnapshot(
+        token: DownloadableMediaFileRemovalToken
+    ) -> DownloadableMediaDiskCacheSnapshot? {
+        guard !Task.isCancelled, token.isActive else { return nil }
         let fileManager = FileManager.default
         guard let collectionDirectories = try? fileManager.contentsOfDirectory(
             at: layout.cacheRoot,
@@ -1634,6 +1617,7 @@ actor DownloadableMediaDiskPruner {
         for directoryURL in collectionDirectories
         where directoryURL.lastPathComponent
             != DownloadableMediaCacheLayout.webViewHTMLDirectoryName {
+            guard !Task.isCancelled, token.isActive else { return nil }
             guard (try? directoryURL.resourceValues(
                 forKeys: [.isDirectoryKey]
             ).isDirectory) == true,
@@ -1728,10 +1712,10 @@ actor DownloadableMediaDiskPruner {
 #endif
     }
 
-    private func skippedResult() -> DownloadableMediaDiskPruneResult {
+    private func skippedResult(wasCurrent: Bool = true) -> DownloadableMediaDiskPruneResult {
         DownloadableMediaDiskPruneResult(
             didRun: false,
-            wasCurrent: true,
+            wasCurrent: wasCurrent,
             didRemoveItem: false,
             removedMediaURLs: [],
             cacheBytesAfterPrune: estimatedCacheBytes ?? 0,

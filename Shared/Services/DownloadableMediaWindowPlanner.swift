@@ -207,11 +207,9 @@ final class DownloadableMediaWindowPlanner {
 
 extension PlayerDownloadableMediaWindow {
     func decodeVariant(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> DownloadableMediaImageDecodeVariant {
-#if os(iOS)
         if playback != nil {
             return descriptor == currentDescriptor ? .full : .playbackPreview
         }
-#endif
         return decodeVariant
     }
 

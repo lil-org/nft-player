@@ -21,13 +21,16 @@ struct TvPlayerMediaView: View {
                 renderCurrentContent()
             }
             .task(id: renderKey) {
-                for await _ in NotificationCenter.default.notifications(
+                for await notification in NotificationCenter.default.notifications(
                     named: .downloadableMediaCacheFileAvailabilityDidChange
                 ) {
                     guard !Task.isCancelled else { return }
-                    if let descriptor = downloadableMediaDescriptor {
-                        load(descriptor)
+                    guard let descriptor = downloadableMediaDescriptor else { continue }
+                    if descriptor.isStaticImage,
+                       !DownloadableMediaCache.shared.fileAvailabilityChange(notification, affects: descriptor) {
+                        continue
                     }
+                    load(descriptor)
                 }
             }
             .onDisappear {
@@ -40,8 +43,8 @@ struct TvPlayerMediaView: View {
     private var content: some View {
         if let descriptor = downloadableMediaDescriptor {
             switch loader.content(for: descriptor) {
-            case let .image(staticImage):
-                Image(uiImage: staticImage)
+            case let .image(entry):
+                Image(uiImage: entry.image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

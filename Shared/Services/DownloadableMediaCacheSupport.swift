@@ -608,10 +608,19 @@ nonisolated final class DownloadableMediaFileRemovalToken:
         lock.withLock { isCancelled = true }
     }
 
-    func removeIfActive(at url: URL) -> RemovalResult {
+    func removeIfActive(
+        at url: URL,
+        onCleanupFailure: (URL) -> Void = { _ in }
+    ) -> RemovalResult {
         switch claimRemoval(at: url) {
         case let .claimed(tombstoneURL):
-            return removeClaimedItem(at: tombstoneURL)
+            do {
+                try removeItem(tombstoneURL)
+                return .removed
+            } catch {
+                onCleanupFailure(tombstoneURL)
+                return .stagedForCleanup
+            }
         case .notRemoved:
             return .notRemoved
         case .cancelled:
@@ -621,15 +630,16 @@ nonisolated final class DownloadableMediaFileRemovalToken:
 
     func removePairIfActive(
         primaryURL: URL,
-        sidecarURL: URL?
+        sidecarURL: URL?,
+        onCleanupFailure: (URL) -> Void = { _ in }
     ) -> PairRemovalResult {
-        let primaryResult = removeIfActive(at: primaryURL)
+        let primaryResult = removeIfActive(at: primaryURL, onCleanupFailure: onCleanupFailure)
         guard primaryResult.removedFromCache, let sidecarURL else {
             return PairRemovalResult(primary: primaryResult, sidecar: nil)
         }
         return PairRemovalResult(
             primary: primaryResult,
-            sidecar: removeIfActive(at: sidecarURL)
+            sidecar: removeIfActive(at: sidecarURL, onCleanupFailure: onCleanupFailure)
         )
     }
 
@@ -650,15 +660,6 @@ nonisolated final class DownloadableMediaFileRemovalToken:
             } catch {
                 return .notRemoved
             }
-        }
-    }
-
-    private func removeClaimedItem(at tombstoneURL: URL) -> RemovalResult {
-        do {
-            try removeItem(tombstoneURL)
-            return .removed
-        } catch {
-            return .stagedForCleanup
         }
     }
 }

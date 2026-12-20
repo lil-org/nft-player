@@ -6,16 +6,25 @@ final class PlayerMediaLoader {
     typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
 
     struct Dependencies {
-        let cachedImage: @MainActor (Descriptor) -> UIImage?
-        let image: @MainActor (Descriptor) async -> UIImage?
+        let cachedImage: @MainActor (Descriptor) -> DownloadableMediaImageEntry?
+        let image: @MainActor (
+            Descriptor, DownloadableMediaImageDecodeVariant, DownloadableMediaCache.PreviewHandler?
+        ) async -> DownloadableMediaImageEntry?
         let knownFile: @MainActor (Descriptor) -> URL?
         let file: @MainActor (Descriptor) async -> URL?
         let renderDocument: @MainActor (Descriptor, URL) async -> DownloadableTokenHTMLDocument?
 
         static var live: Self {
             Self(
-                cachedImage: { DownloadableMediaCache.shared.cachedDecodedImage(for: $0) },
-                image: { await DownloadableMediaCache.shared.image(for: $0) },
+                cachedImage: { DownloadableMediaCache.shared.sharpestCachedDecodedImageEntry(for: $0) },
+                image: { descriptor, variant, onPreview in
+                    await DownloadableMediaCache.shared.imageEntry(
+                        for: descriptor,
+                        policy: variant == .full ? .foreground : .preservingPrefetch,
+                        variant: variant,
+                        onPreview: onPreview
+                    )
+                },
                 knownFile: { DownloadableMediaCache.shared.knownLocalFileURL(for: $0) },
                 file: { descriptor in
                     let cache = DownloadableMediaCache.shared
@@ -42,7 +51,7 @@ final class PlayerMediaLoader {
 
     enum Content {
         case loading
-        case image(UIImage)
+        case image(DownloadableMediaImageEntry)
         case web(WebPage)
         case fallback
     }
@@ -51,6 +60,7 @@ final class PlayerMediaLoader {
     private var descriptor: Descriptor?
     private var content = Content.loading
     @ObservationIgnored private var adjacentImage: Descriptor?
+    @ObservationIgnored private var loadingVariant: DownloadableMediaImageDecodeVariant?
     @ObservationIgnored private var renderingFile: URL?
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -66,37 +76,23 @@ final class PlayerMediaLoader {
         self.descriptor == descriptor ? content : .loading
     }
 
-    func load(_ descriptor: Descriptor, adjacentImage: Descriptor? = nil) {
+    func load(_ descriptor: Descriptor, adjacentImage: Descriptor? = nil, ownsWindow: Bool = true) {
         if self.descriptor != descriptor {
             reset()
             self.descriptor = descriptor
         }
+        if descriptor.isStaticImage {
+            loadImage(descriptor, variant: ownsWindow ? .full : .playbackPreview)
+            return
+        }
         let adjacentChanged = self.adjacentImage != adjacentImage
         self.adjacentImage = adjacentImage
-        switch content {
-        case .image:
-            return
-        case .web:
+        if case .web = content {
             if adjacentChanged { refreshAdjacentImage() }
             return
-        case .loading, .fallback:
-            break
         }
 
-        if descriptor.isStaticImage {
-            if let image = dependencies.cachedImage(descriptor) {
-                cancelLoad()
-                content = .image(image)
-            } else if task == nil {
-                task = Task { [weak self, dependencies] in
-                    guard !Task.isCancelled else { return }
-                    let image = await dependencies.image(descriptor)
-                    guard !Task.isCancelled, let self else { return }
-                    task = nil
-                    content = image.map(Content.image) ?? .fallback
-                }
-            }
-        } else if let fileURL = dependencies.knownFile(descriptor) {
+        if let fileURL = dependencies.knownFile(descriptor) {
             useFile(fileURL, for: descriptor)
         } else {
             if renderingFile != nil { cancelLoad() }
@@ -113,6 +109,44 @@ final class PlayerMediaLoader {
                 useFile(fileURL, for: descriptor)
             }
         }
+    }
+
+    private func loadImage(_ descriptor: Descriptor, variant: DownloadableMediaImageDecodeVariant) {
+        if let loadingVariant, loadingVariant != variant { cancelLoad() }
+        guard displayedVariant?.satisfies(variant) != true else { return }
+
+        if let cached = dependencies.cachedImage(descriptor) {
+            if cached.variant.satisfies(variant) {
+                cancelLoad()
+                content = .image(cached)
+                return
+            }
+            if displayedVariant == nil { content = .image(cached) }
+        }
+        guard task == nil else { return }
+        if variant == .playbackPreview, case .fallback = content { content = .loading }
+        loadingVariant = variant
+        task = Task { [weak self, dependencies] in
+            guard !Task.isCancelled else { return }
+            let image = await dependencies.image(descriptor, variant) { [weak self] preview in
+                guard let self, self.descriptor == descriptor, self.loadingVariant == .full,
+                      self.displayedVariant == nil else { return }
+                self.content = .image(preview)
+            }
+            guard !Task.isCancelled, let self else { return }
+            task = nil
+            loadingVariant = nil
+            if let image {
+                content = .image(image)
+            } else if displayedVariant == nil, variant == .full {
+                content = .fallback
+            }
+        }
+    }
+
+    private var displayedVariant: DownloadableMediaImageDecodeVariant? {
+        guard case let .image(entry) = content else { return nil }
+        return entry.variant
     }
 
     func refreshAdjacentImage() {
@@ -139,6 +173,7 @@ final class PlayerMediaLoader {
     private func cancelLoad() {
         task?.cancel()
         task = nil
+        loadingVariant = nil
         renderingFile = nil
     }
 

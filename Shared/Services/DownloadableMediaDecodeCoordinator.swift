@@ -5,6 +5,7 @@ import os
 protocol DownloadableMediaDecodeDelegate: AnyObject {
     var imageDemandKeys: Set<String> { get }
     var foregroundKey: String? { get }
+    func hasForegroundImageDemand(forKey key: String) -> Bool
     func requestedVariants(forKey key: String) -> Set<DownloadableMediaImageDecodeVariant>
     func didDecodeImage(
         _ entry: DownloadableMediaImageEntry,
@@ -37,7 +38,8 @@ final class DownloadableMediaDecodeCoordinator {
     }
 
     private static let signposter = OSSignposter(subsystem: "org.lil.nft-player", category: "media-cache")
-    private let decoder: any DownloadableMediaImageDecoding
+    private let foregroundDecoder: any DownloadableMediaImageDecoding
+    private let prefetchDecoder: any DownloadableMediaImageDecoding
     private let memoryCache: DownloadableMediaMemoryCache
     private let planner: DownloadableMediaWindowPlanner
     private let diskStore: DownloadableMediaDiskStore
@@ -45,17 +47,20 @@ final class DownloadableMediaDecodeCoordinator {
     private var windowVariants = [String: Set<Variant>]()
     private var active = [String: Decode]()
     private var pendingKeys = [String]()
-    private var runningKey: String?
+    private var runningForegroundKey: String?
+    private var runningPrefetchKey: String?
     weak var delegate: (any DownloadableMediaDecodeDelegate)?
 
     init(
-        decoder: any DownloadableMediaImageDecoding,
+        foregroundDecoder: any DownloadableMediaImageDecoding,
+        prefetchDecoder: any DownloadableMediaImageDecoding,
         memoryCache: DownloadableMediaMemoryCache,
         planner: DownloadableMediaWindowPlanner,
         diskStore: DownloadableMediaDiskStore,
         eviction: DownloadableMediaEviction
     ) {
-        self.decoder = decoder
+        self.foregroundDecoder = foregroundDecoder
+        self.prefetchDecoder = prefetchDecoder
         self.memoryCache = memoryCache
         self.planner = planner
         self.diskStore = diskStore
@@ -186,6 +191,7 @@ final class DownloadableMediaDecodeCoordinator {
     func demandChanged(forKey key: String) {
         reconcile(forKey: key)
         reorder()
+        startNextIfNeeded()
     }
 
     private func reconcile(forKey key: String) {
@@ -255,45 +261,56 @@ final class DownloadableMediaDecodeCoordinator {
     }
 
     private func startNextIfNeeded() {
-        guard runningKey == nil else { return }
-        while !pendingKeys.isEmpty {
-            let key = pendingKeys.removeFirst()
-            guard let decode = active[key] else { continue }
-            runningKey = key
+        guard runningForegroundKey == nil, !pendingKeys.isEmpty, let delegate else { return }
+        let foregroundIndex = pendingKeys.firstIndex { key in
+            key != runningPrefetchKey && (key == delegate.foregroundKey || delegate.hasForegroundImageDemand(forKey: key))
+        }
+        guard foregroundIndex != nil || runningPrefetchKey == nil else { return }
+        let key = pendingKeys.remove(at: foregroundIndex ?? 0)
+        guard let decode = active[key] else { return }
+        let isForeground = foregroundIndex != nil
+        let decoder = isForeground ? foregroundDecoder : prefetchDecoder
+        if isForeground {
+            runningForegroundKey = key
+        } else {
+            runningPrefetchKey = key
+        }
 #if DEBUG && os(iOS)
-            imageDecodeCountForTesting += 1
+        imageDecodeCountForTesting += 1
 #endif
-            let interval = Self.signposter.beginInterval("Decode", id: .exclusive)
-            Task(priority: .utility) { @MainActor [weak self] in
-                guard let self else { return }
-                let transfer: DownloadableMediaDecodedImageTransfer?
-                let fallback: Variant
-                if let variantDecoder = decoder as? any DownloadableMediaVariantImageDecoding {
-                    fallback = decode.variant
-                    transfer = await variantDecoder.decode(
-                        at: decode.location.mediaURL,
-                        variant: decode.variant,
-                        generation: decode.generation
-                    )
-                } else {
-                    fallback = .full
-                    transfer = await decoder.decode(at: decode.location.mediaURL, generation: decode.generation)
-                }
-                Self.signposter.endInterval("Decode", interval)
-                runningKey = nil
-                if let transfer, active[key]?.generation === decode.generation {
-                    active.removeValue(forKey: key)
-                    eviction.release(decode.location.descriptor)
-                    if let image = transfer.image {
-                        let entry = DownloadableMediaImageEntry(image: image, variant: transfer.variant ?? fallback)
-                        finish(decode, with: entry)
-                    } else {
-                        await delegate?.didFailToDecode(decode.location.descriptor, key: key, origin: decode.origin)
-                    }
-                }
-                startNextIfNeeded()
+        let interval = Self.signposter.beginInterval("Decode", id: Self.signposter.makeSignpostID())
+        Task(priority: isForeground ? .userInitiated : .utility) { @MainActor [weak self] in
+            guard let self else { return }
+            let transfer: DownloadableMediaDecodedImageTransfer?
+            let fallback: Variant
+            if let variantDecoder = decoder as? any DownloadableMediaVariantImageDecoding {
+                fallback = decode.variant
+                transfer = await variantDecoder.decode(
+                    at: decode.location.mediaURL,
+                    variant: decode.variant,
+                    generation: decode.generation
+                )
+            } else {
+                fallback = .full
+                transfer = await decoder.decode(at: decode.location.mediaURL, generation: decode.generation)
             }
-            return
+            Self.signposter.endInterval("Decode", interval)
+            if isForeground {
+                runningForegroundKey = nil
+            } else {
+                runningPrefetchKey = nil
+            }
+            if let transfer, active[key]?.generation === decode.generation {
+                active.removeValue(forKey: key)
+                eviction.release(decode.location.descriptor)
+                if let image = transfer.image {
+                    let entry = DownloadableMediaImageEntry(image: image, variant: transfer.variant ?? fallback)
+                    finish(decode, with: entry)
+                } else {
+                    await self.delegate?.didFailToDecode(decode.location.descriptor, key: key, origin: decode.origin)
+                }
+            }
+            startNextIfNeeded()
         }
     }
 
@@ -302,7 +319,7 @@ final class DownloadableMediaDecodeCoordinator {
 
     func hasActiveImageDecodeForTesting(for descriptor: Descriptor) -> Bool {
         let key = planner.key(for: descriptor)
-        return active[key] != nil || runningKey == key || pendingKeys.contains(key)
+        return active[key] != nil || runningForegroundKey == key || runningPrefetchKey == key || pendingKeys.contains(key)
     }
 
     func hasPendingWindowDecodeVariantForTesting(for descriptor: Descriptor, variant: Variant) -> Bool {

@@ -6,6 +6,40 @@ nonisolated final class DownloadableMediaMemoryCacheTests: XCTestCase {}
 
 @MainActor
 extension DownloadableMediaMemoryCacheTests {
+    func testPlaybackOnlyDecodesTheSelectionAtFullSize() throws {
+        let builder = PlayerMediaWindowBuilder { id, index in
+            CollectionCatalogDownloadableMediaDescriptor(
+                collectionId: id, tokenId: String(index), tokenIndex: index,
+                media: .staticImage(url: URL(string: "https://cdn.lil.org/player/images/\(index).webp")!, fileExtension: "webp")
+            )
+        }
+        let planner = DownloadableMediaWindowPlanner(layout: .live)
+        let owner = UUID()
+        for index in [20, 21, 20] {
+            let window = try XCTUnwrap(builder.makeWindow(
+                context: PlayerTokenContext(collectionId: "images", tokenIndex: index, tokenCount: 100),
+                direction: .forward, capacity: .standard
+            ))
+            planner.install(window, ownerId: owner, ownership: .exclusive)
+            let work = try XCTUnwrap(planner.work)
+            XCTAssertEqual(work.foregroundDecodeVariant, .full)
+            XCTAssertEqual(work.decodedRequests.filter { $0.variant == .full }.map(\.descriptor.tokenIndex), [index])
+            XCTAssertEqual(work.decodedRequests.filter { $0.variant == .playbackPreview }.count, 4)
+        }
+    }
+
+    func testPlaybackPreviewIsProvisionalAndRetiredOnUpgrade() {
+        let cache = DownloadableMediaMemoryCache()
+        let preview = UIImage()
+        let original = UIImage()
+        cache.insert(preview, forKey: "a", collectionId: "images", variant: .playbackPreview)
+        XCTAssertNil(cache.image(forKey: "a"))
+        XCTAssertTrue(cache.sharpestLookup(forKey: "a")?.entry.image === preview)
+        cache.insert(original, forKey: "a", collectionId: "images")
+        XCTAssertTrue(cache.sharpestLookup(forKey: "a")?.entry.image === original)
+        XCTAssertTrue(cache.image(forKey: "a", variant: .playbackPreview) === original)
+    }
+
     func testVideoPrefetchLimitsDoNotEvictCachedNeighbors() throws {
         let builder = PlayerMediaWindowBuilder { id, index in
             CollectionCatalogDownloadableMediaDescriptor(

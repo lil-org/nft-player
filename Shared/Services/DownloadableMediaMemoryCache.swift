@@ -162,7 +162,6 @@ final class DownloadableMediaMemoryCache {
         return nil
     }
 
-#if os(iOS)
     func sharpestLookup(forKey mediaKey: String) -> Lookup? {
         guard let variants = mediaByKey[mediaKey]?.variants else { return nil }
         var best: Lookup?
@@ -171,7 +170,11 @@ final class DownloadableMediaMemoryCache {
             guard let hit = exactLookup(DownloadableMediaMemoryKey(mediaKey, variant: variant)) else { continue }
             if variant == .full { return hit }
             let image = hit.entry.image
+#if os(macOS)
+            let width = CGFloat(image.representations.map(\.pixelsWide).max() ?? 0)
+#else
             let width = image.size.width * image.scale
+#endif
             if best == nil || width > bestWidth {
                 best = hit
                 bestWidth = width
@@ -179,7 +182,6 @@ final class DownloadableMediaMemoryCache {
         }
         return best
     }
-#endif
 
     private func exactLookup(_ key: DownloadableMediaMemoryKey) -> Lookup? {
 #if DEBUG && os(iOS)
@@ -258,13 +260,13 @@ final class DownloadableMediaMemoryCache {
         }
         if wasAdmitted {
             record(key, collectionId: collectionId)
-#if os(iOS)
             if key.variant == .full, mediaByKey[mediaKey]?.variants.contains(.playbackPreview) == true {
                 let previewKey = DownloadableMediaMemoryKey(mediaKey, variant: .playbackPreview).storageKey
+#if os(iOS)
                 thumbnailCache.removeObject(forKey: previewKey)
+#endif
                 cache.removeObject(forKey: previewKey)
             }
-#endif
         }
         reconcileEvictions()
         return wasAdmitted

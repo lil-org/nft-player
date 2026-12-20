@@ -1379,6 +1379,128 @@ extension DownloadableMediaCacheTests {
         ))
     }
 
+    func testForegroundDecodeCanFinishWhileAnotherPreviewIsRunning() async throws {
+        let prefetch = ControlledDownloadableMediaImageDecoder()
+        let fixture = try makeControlledCacheFixture(prefetchDecoder: prefetch)
+        let items = (0..<4).map { makeDescriptor(name: "item-\($0)", collectionId: "overlap", tokenIndex: $0) }
+        let builder = PlayerMediaWindowBuilder { _, index in items[index] }
+        let window = try XCTUnwrap(builder.makeWindow(
+            context: PlayerTokenContext(collectionId: "overlap", tokenIndex: 0, tokenCount: items.count),
+            direction: .forward, capacity: .standard
+        ))
+        for item in items {
+            let location = fixture.layout.location(for: item)
+            try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+            try Data([1]).write(to: location.mediaURL)
+        }
+        fixture.cache.installDecodedImageForTesting(makeImage(.blue), for: items[0])
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        try await waitForControlledEvent("blocked neighbor preview") {
+            await prefetch.waitForStartedDecodeCount(1)
+        }
+
+        let selected = items[2]
+        let task = Task { await fixture.cache.image(for: selected) }
+        defer { task.cancel() }
+        try await waitForControlledEvent("foreground overtakes the running preview") {
+            await fixture.decoder.waitForStartedDecodeCount(1)
+        }
+        let foregroundURLs = await fixture.decoder.startedDecodeFileURLs()
+        let variants = await fixture.decoder.startedDecodeVariants()
+        XCTAssertEqual(foregroundURLs, [fixture.layout.location(for: selected).mediaURL])
+        XCTAssertEqual(variants, [.full])
+        let full = makeImage(.purple)
+        let completed = await fixture.decoder.completeNext(with: .init(image: full))
+        XCTAssertTrue(completed)
+        let delivered = try await waitForControlledTaskValue(task, event: "foreground image")
+        XCTAssertTrue(delivered === full)
+        let previews = await prefetch.startedDecodeVariants()
+        XCTAssertEqual(previews, [.playbackPreview])
+        XCTAssertTrue(fixture.cache.hasActiveImageDecodeForTesting(for: items[1]))
+
+        let finishedPreview = await prefetch.completeNext(with: .init(image: makeImage(.green)))
+        XCTAssertTrue(finishedPreview)
+        try await waitForControlledEvent("remaining preview") {
+            await prefetch.waitForStartedDecodeCount(2)
+        }
+        let previewURLs = await prefetch.startedDecodeFileURLs()
+        XCTAssertEqual(previewURLs, [items[1], items[3]].map { fixture.layout.location(for: $0).mediaURL })
+    }
+
+    func testPromotingRunningPreviewWaitsForItsResultBeforeDecodingSameFile() async throws {
+        let prefetch = ControlledDownloadableMediaImageDecoder()
+        let fixture = try makeControlledCacheFixture(prefetchDecoder: prefetch)
+        let item = makeDescriptor(name: "upgrade-in-place")
+        let location = fixture.layout.location(for: item)
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        try Data([1]).write(to: location.mediaURL)
+        let previewTask = Task {
+            await fixture.cache.imageEntry(for: item, policy: .preservingPrefetch, variant: .playbackPreview)
+        }
+        defer { previewTask.cancel() }
+        try await waitForControlledEvent("preview starts") { await prefetch.waitForStartedDecodeCount(1) }
+        var latePreview: DownloadableMediaImageEntry?
+        let fullTask = Task { await fixture.cache.imageEntry(for: item) { latePreview = $0 } }
+        defer { fullTask.cancel() }
+        try await waitForControlledEvent("full image requested") {
+            try await fixture.cache.waitForImageDemandCountForTesting(for: item, expectedCount: 2)
+        }
+        XCTAssertEqual(fixture.cache.instrumentationCountsForTesting().imageDecodes, 1)
+        let preview = makeImage(.cyan)
+        let completed = await prefetch.completeNext(with: .init(image: preview))
+        XCTAssertTrue(completed)
+        let provisional = try await waitForControlledTaskValue(previewTask, event: "preview delivered")
+        XCTAssertTrue(provisional?.image === preview)
+        XCTAssertEqual(provisional?.variant, .playbackPreview)
+        XCTAssertTrue(latePreview?.image === preview)
+        try await waitForControlledEvent("foreground upgrade") { await fixture.decoder.waitForStartedDecodeCount(1) }
+        XCTAssertNil(fixture.cache.cachedDecodedImage(for: item))
+        let full = makeImage(.blue)
+        let upgraded = await fixture.decoder.completeNext(with: .init(image: full))
+        XCTAssertTrue(upgraded)
+        let delivered = try await waitForControlledTaskValue(fullTask, event: "full image delivered")
+        XCTAssertTrue(delivered?.image === full)
+        XCTAssertTrue(fixture.cache.cachedDecodedImage(for: item, variant: .playbackPreview) === full)
+    }
+
+    func testClearingCacheDiscardsBothRunningDecodes() async throws {
+        let prefetch = ControlledDownloadableMediaImageDecoder()
+        let fixture = try makeControlledCacheFixture(prefetchDecoder: prefetch)
+        let neighbor = makeDescriptor(name: "cancel-preview")
+        let selected = makeDescriptor(name: "cancel-selected")
+        for item in [neighbor, selected] {
+            let location = fixture.layout.location(for: item)
+            try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+            try Data([1]).write(to: location.mediaURL)
+        }
+        let preview = Task {
+            await fixture.cache.image(for: neighbor, policy: .preservingPrefetch, variant: .playbackPreview)
+        }
+        try await waitForControlledEvent("preview starts") { await prefetch.waitForStartedDecodeCount(1) }
+        let full = Task { await fixture.cache.image(for: selected) }
+        try await waitForControlledEvent("foreground starts") { await fixture.decoder.waitForStartedDecodeCount(1) }
+        fixture.cache.cancelAllDownloads()
+        let first = try await waitForControlledTaskValue(preview, event: "preview cancelled")
+        let second = try await waitForControlledTaskValue(full, event: "foreground cancelled")
+        XCTAssertNil(first)
+        XCTAssertNil(second)
+        let stale = DownloadableMediaDecodedImageTransfer(image: makeImage(.orange))
+        _ = await prefetch.completeNext(with: stale)
+        _ = await fixture.decoder.completeNext(with: stale)
+        try await waitForControlledEvent("both stale results dropped") {
+            while await MainActor.run(body: {
+                fixture.cache.hasActiveImageDecodeForTesting(for: neighbor)
+                    || fixture.cache.hasActiveImageDecodeForTesting(for: selected)
+            }) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        XCTAssertNil(fixture.cache.anyCachedDecodedImageEntry(for: neighbor))
+        XCTAssertNil(fixture.cache.anyCachedDecodedImageEntry(for: selected))
+        XCTAssertTrue(fixture.cache.protectedDiskPathsForTesting().isEmpty)
+    }
+
     func testFollowUpDemandDecodeRunsBeforeQueuedPrefetch() async throws {
         let fixture = try makeControlledCacheFixture()
         let collectionID = "follow-up-priority"
@@ -4482,6 +4604,7 @@ extension DownloadableMediaCacheTests {
 
     private func makeControlledCacheFixture(
         network: PlayerMediaNetwork? = nil,
+        prefetchDecoder: ControlledDownloadableMediaImageDecoder? = nil,
         beforeCorruptFileRemoval:
             (@Sendable () async -> Void)? = nil,
         afterCorruptFileRecovery:
@@ -4536,6 +4659,7 @@ extension DownloadableMediaCacheTests {
                 layout: layout,
                 downloader: downloader,
                 imageDecoder: decoder,
+                prefetchImageDecoder: prefetchDecoder ?? decoder,
                 notificationCenter: notificationCenter,
                 observesMemoryWarnings: false,
                 network: network
@@ -4547,11 +4671,13 @@ extension DownloadableMediaCacheTests {
             }
             await downloader.cancelAll()
             await decoder.cancelAll()
+            await prefetchDecoder?.cancelAll()
             await MainActor.run {
                 cache.cancelAllDownloads()
             }
             await downloader.cancelAll()
             await decoder.cancelAll()
+            await prefetchDecoder?.cancelAll()
             try? FileManager.default.removeItem(at: rootURL)
         }
         return (

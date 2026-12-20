@@ -407,7 +407,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
         ), descriptor.isStaticImage else {
             return nil
         }
-        return DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor)
+        return DownloadableMediaCache.shared.sharpestCachedDecodedImageEntry(for: descriptor)?.image
     }
 
     func containerBoundsDidChange() {
