@@ -44,7 +44,15 @@ asc workflow run release_tvos
 asc workflow run release_visionos
 ```
 
-A release validates local files, prepares the store version, updates metadata and settings, uploads screenshots, builds and uploads the app, then submits it for review. macOS uses a direct-upload export followed by `asc review submit --platform MAC_OS`.
+A release validates local files, prepares the store version, updates metadata and settings, syncs screenshots, builds and uploads the app, then submits it for review. macOS uses a direct-upload export followed by `asc review submit --platform MAC_OS`.
+
+If version creation returns an HTTP 5xx error or exceeds its deadline, the helper checks App Store Connect once. It continues only when exactly one version matches the app, platform, and version number in `PREPARE_FOR_SUBMISSION`. Otherwise it returns the original error without repeating the create request.
+
+Keep screenshots under `app_store/screenshots/<platform>/<locale>/<display-type>/`. The helper includes nested PNGs and JPEGs and sorts them by filename. Give each file a unique name within its locale and display type. Use RGB PNGs without an alpha channel or JPEGs for new uploads.
+
+Before uploading screenshots for a platform, the helper reads each locale once. A failed lookup or malformed response stops the upload. It skips each set whose files are all `COMPLETE` and match the local filenames, order, and checksums.
+
+Preview changes with `DRY_RUN=1 scripts/asc-store.sh screenshots ios`. A live run replaces only the changed sets. If several sets changed, the helper previews each one before applying any of them. It passes `--confirm` for live replacements when supported, so App Store Connect can remove screenshots absent from the local set.
 
 To upload only metadata or screenshots:
 
@@ -54,6 +62,8 @@ asc workflow run screenshots
 ```
 
 The helper defaults `ASC_TIMEOUT` to `600s`. Override it explicitly when needed. If a submission request times out after App Store Connect accepts it, the helper checks the remote version state and continues when submission has already succeeded.
+
+If `asc publish appstore` stops after uploading a build, check the version in App Store Connect before retrying. When asc reports a journal under `.asc/publish/journals/`, keep the exported IPA, resolve any submission errors, and run the `fix` command from the failed step in the repository root. It verifies completed steps and resumes with the same build.
 
 Release settings are applied through asc commands. If the installed asc lacks `versions update --uses-idfa`, `usesIdfa: false` is skipped with a notice; `true` fails with an upgrade instruction. asc 1.9.1 does not expose this flag. The helper does not directly patch App Store Connect to apply it.
 

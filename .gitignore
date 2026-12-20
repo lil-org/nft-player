@@ -30,6 +30,7 @@ nft-player.xcodeproj/project.xcworkspace/xcshareddata/IDEWorkspaceChecks.plist
 
 # Release artifacts
 .asc/artifacts/
+.asc/publish/journals/
 .asc/reports/
 .asc/runs/
 .asc/tmp/

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-async function fixture(t) {
+async function fixture(t, ascCases = "") {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "nft-release-test-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const log = path.join(directory, "calls.log");
@@ -18,6 +19,7 @@ printf '%s\\n' "$*" >> "$ASC_TEST_LOG"
 case "$*" in
   version) printf '%s\\n' "$ASC_TEST_VERSION" ;;
   'metadata validate --dir '*) ;;
+  ${ascCases}
   *) exit 99 ;;
 esac
 `, { mode: 0o755 });
@@ -40,6 +42,51 @@ esac
     },
   };
 }
+
+test("version creation recovers from an ambiguous failure only for the exact draft", async t => {
+  const { run, log } = await fixture(t, `
+  'versions list '*)
+    if grep -q '^versions create ' "$ASC_TEST_LOG"; then
+      echo "$AFTER_CREATE"
+      exit "$LOOKUP_STATUS"
+    fi
+    echo '{"data":[]}' ;;
+  'versions create '*) echo "Error: versions create: $CREATE_ERROR" >&2; exit 60 ;;
+  'apps info list '*) echo '{"data":[{"id":"info"}]}' ;;
+  'metadata push '*) ;;
+`);
+  const { version } = JSON.parse(await fs.readFile(path.join(repositoryRoot, "app_store/release/macos/settings.json")));
+  const draft = { id: "draft", attributes: { platform: "MAC_OS", versionString: version, appVersionState: "PREPARE_FOR_SUBMISSION" } };
+  const serverError = "App Store Connect internal server error (status 500)";
+  async function check(data, expectedStatus, error = serverError, lookupStatus = 0) {
+    await fs.writeFile(log, "");
+    const result = run("7.21.3", "metadata", {
+      ASC_APP_ID: "123", DRY_RUN: "0", CREATE_ERROR: error,
+      AFTER_CREATE: JSON.stringify({ data }), LOOKUP_STATUS: String(lookupStatus),
+    });
+    const calls = await fs.readFile(log, "utf8");
+    assert.equal(result.status, expectedStatus, result.stderr);
+    assert.equal(calls.match(/^versions create /gm)?.length, 1);
+    assert.equal(calls.includes("metadata push "), expectedStatus === 0);
+    if (expectedStatus === 0) {
+      assert.match(result.stderr, /confirmed macos .* draft/);
+    } else {
+      assert.ok(result.stderr.includes(error), result.stderr);
+    }
+    return calls;
+  }
+
+  await check([draft], 0);
+  await check([draft], 0, "context deadline exceeded");
+  await check([], 60);
+  await check([draft, draft], 60);
+  await check([draft], 60, serverError, 1);
+  for (const mismatch of [{ platform: "IOS" }, { versionString: "0.0.1" }, { appVersionState: "IN_REVIEW" }]) {
+    await check([{ ...draft, attributes: { ...draft.attributes, ...mismatch } }], 60);
+  }
+  const rejected = await check([draft], 60, "invalid request (status 400)");
+  assert.doesNotMatch(rejected, /versions create .*\nversions list /);
+});
 
 test("release validation accepts the supported asc baseline and newer versions", async (t) => {
   const { run, log } = await fixture(t);
@@ -365,4 +412,130 @@ test("release settings reject distinct app bundle IDs", async t => {
   const result = run("PRODUCT_BUNDLE_IDENTIFIER");
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /PRODUCT_BUNDLE_IDENTIFIER has inconsistent values/);
+});
+
+test("screenshots replace only changed sets after checking every locale", async t => {
+  const { log } = await fixture(t, `
+  'versions list '*) echo '{"data":[{"id":"draft","attributes":{"versionString":"2.1.3","platform":"IOS","appVersionState":"PREPARE_FOR_SUBMISSION"}}]}' ;;
+  'screenshots list '*)
+    case "$*" in
+      *'--locale en-GB'*) echo "$BRITISH" ;;
+      *'--locale fr-FR'*) echo "$FRENCH"; exit "$LIST_STATUS" ;;
+      *) exit 98 ;;
+    esac ;;
+  'screenshots upload --help') echo "$UPLOAD_HELP" ;;
+  'screenshots upload '*)
+    if [[ "$*" == *'--locale fr-FR'* && "$*" == *'--dry-run'* ]]; then
+      exit "$FRENCH_PREVIEW_STATUS"
+    fi
+    if [[ "$NESTED" == 1 ]]; then
+      while [[ $# -gt 0 && "$1" != --path ]]; do shift; done
+      cd "$2" && [[ "$(echo *.png)" == "01.png 02.png 03.png" ]] || exit 97
+    fi ;;
+`);
+  const directory = path.dirname(log);
+  const release = path.join(directory, "app_store/release/ios");
+  await fs.mkdir(release, { recursive: true });
+  await fs.writeFile(path.join(release, "settings.json"), JSON.stringify(releaseSettings));
+
+  const root = "app_store/screenshots/ios";
+  const phone = "APP_IPHONE_67";
+  const tablet = "APP_IPAD_PRO_3GEN_129";
+  const sets = [];
+  for (const screenshotDisplayType of [phone, tablet]) {
+    const folder = path.join(directory, root, "en-GB", screenshotDisplayType);
+    await fs.mkdir(folder, { recursive: true });
+    const screenshots = [];
+    for (const fileName of ["01.png", "02.png"]) {
+      await fs.writeFile(path.join(folder, fileName), fileName);
+      const sourceFileChecksum = createHash("md5").update(fileName).digest("hex");
+      screenshots.push({ attributes: { fileName, sourceFileChecksum, assetDeliveryState: { state: "COMPLETE" } } });
+    }
+    sets.push({ set: { attributes: { screenshotDisplayType } }, screenshots });
+  }
+  await fs.cp(path.join(directory, root, "en-GB"), path.join(directory, root, "fr-FR"), { recursive: true });
+  const french = JSON.stringify({ locale: "fr-FR", sets });
+
+  async function runScreenshots({ live = false, status = 0, ...overrides } = {}) {
+    await fs.writeFile(log, "");
+    const result = spawnSync("bash", [path.join(repositoryRoot, "scripts/asc-store.sh"), "screenshots", "ios"], {
+      cwd: directory, encoding: "utf8",
+      env: {
+        PATH: `${directory}${path.delimiter}${process.env.PATH}`, ASC_APP_ID: "123", DRY_RUN: live ? "0" : "1",
+        ASC_TEST_LOG: log, ASC_TEST_VERSION: "7.21.3", VERSION: releaseSettings.version, BUILD_NUMBER: "42",
+        BRITISH: JSON.stringify({ locale: "en-GB", sets }), FRENCH: french, LIST_STATUS: "0",
+        UPLOAD_HELP: "--confirm Confirm deletions", FRENCH_PREVIEW_STATUS: "0", ...overrides,
+      },
+    });
+    assert.equal(result.status, status, result.stderr);
+    const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
+    return { calls, stderr: result.stderr };
+  }
+
+  async function checkUploads(device, options = {}) {
+    const { calls } = await runScreenshots(options);
+    const lists = calls.filter(call => call.startsWith("screenshots list "));
+    assert.deepEqual(lists.map(call => call.match(/--locale (\S+)/)[1]).sort(), ["en-GB", "fr-FR"]);
+    for (const call of lists) {
+      for (const flag of ["--app 123", `--version ${releaseSettings.version}`, "--platform IOS", "--output json"]) {
+        assert.ok(call.includes(flag), call);
+      }
+    }
+    const uploads = calls.filter(call => call.startsWith("screenshots upload ") && !call.includes("--help"));
+    assert.equal(uploads.length, device ? 1 : 0, uploads.join("\n"));
+    if (!device) return;
+    const [call] = uploads;
+    assert.ok(call.includes(`--device-type ${device}`));
+    assert.match(call, /--locale en-GB\b/);
+    if (options.NESTED) {
+      const staged = call.match(/--path (.+?) --replace/)[1];
+      await assert.rejects(fs.stat(staged), { code: "ENOENT" });
+    } else {
+      assert.ok(call.includes(`--path ${root}/en-GB/${device}`));
+    }
+    assert.match(call, /--replace\b/);
+    assert.equal(call.includes("--dry-run"), !options.live);
+    assert.equal(call.includes("--confirm"), Boolean(options.live && !options.UPLOAD_HELP));
+  }
+
+  await checkUploads();
+  await checkUploads(phone, { BRITISH: JSON.stringify({ locale: "en-GB", sets: [sets[1]] }) });
+  sets[0].screenshots.reverse();
+  await checkUploads(phone);
+  sets[0].screenshots.reverse();
+  const asset = sets[1].screenshots[0].attributes;
+  asset.assetDeliveryState.state = "FAILED";
+  await checkUploads(tablet);
+  asset.assetDeliveryState.state = "COMPLETE";
+  const checksum = asset.sourceFileChecksum;
+  asset.sourceFileChecksum = "0".repeat(32);
+  await checkUploads(tablet, { live: true });
+  await checkUploads(tablet, { live: true, ASC_TEST_VERSION: "1.9.1", UPLOAD_HELP: "--replace" });
+  await checkUploads(null, { live: true, status: 60, LIST_STATUS: "60" });
+  for (const invalid of ["{", "{}", french.replace("fr-FR", "de-DE"), french.replace(checksum, "invalid")]) {
+    await checkUploads(null, { live: true, status: 1, FRENCH: invalid });
+  }
+  const frenchChange = JSON.stringify({ locale: "fr-FR", sets });
+  for (const status of [42, 0]) {
+    const { calls } = await runScreenshots({
+      live: true, status, FRENCH: frenchChange, FRENCH_PREVIEW_STATUS: String(status),
+    });
+    const uploads = calls.filter(call => call.startsWith("screenshots upload --app"));
+    assert.deepEqual(uploads.map(call => call.match(/--locale (\S+)/)[1]), status
+      ? ["en-GB", "fr-FR"] : ["en-GB", "fr-FR", "en-GB", "fr-FR"]);
+    for (const [index, call] of uploads.entries()) {
+      assert.equal(call.includes("--dry-run"), index < 2);
+      assert.equal(call.includes("--confirm"), index >= 2);
+    }
+  }
+  asset.sourceFileChecksum = checksum;
+
+  const nested = path.join(directory, root, "en-GB", phone, "nested");
+  await fs.mkdir(nested);
+  await fs.writeFile(path.join(nested, "03.png"), "03.png");
+  await checkUploads(phone, { NESTED: "1" });
+  await fs.writeFile(path.join(nested, "01.png"), "duplicate");
+  const duplicate = await runScreenshots({ live: true, status: 1 });
+  assert.match(duplicate.stderr, /Duplicate screenshot filename 01\.png/);
+  assert.deepEqual(duplicate.calls, ["version"]);
 });

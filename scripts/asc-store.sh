@@ -149,15 +149,6 @@ scheme_for() {
   esac
 }
 
-screenshot_types_for() {
-  case "$1" in
-    ios) printf '%s\n' APP_IPHONE_67 APP_IPAD_PRO_3GEN_129 ;;
-    macos) printf '%s\n' APP_DESKTOP ;;
-    tvos) printf '%s\n' APP_APPLE_TV ;;
-    visionos) printf '%s\n' APP_APPLE_VISION_PRO ;;
-  esac
-}
-
 metadata_dir() {
   echo "app_store/metadata/$1"
 }
@@ -241,67 +232,7 @@ validate_metadata() {
 }
 
 validate_screenshots() {
-  local platform="$1"
-  local root="app_store/screenshots/$platform"
-  local status=0
-  local saw_directory=0
-  local expected_type
-  local dir
-
-  if [[ ! -d "$root" ]]; then
-    return 0
-  fi
-
-  while IFS= read -r -d '' dir; do
-    local display_type
-    local screenshot_count
-
-    saw_directory=1
-    display_type="$(basename "$dir")"
-    if ! screenshot_type_is_expected "$platform" "$display_type"; then
-      echo "Unexpected screenshot display type for $platform: $display_type at $dir" >&2
-      status=1
-      continue
-    fi
-
-    screenshot_count="$(screenshot_file_count "$dir")"
-    if [[ "$screenshot_count" == "0" ]]; then
-      echo "No PNG or JPEG screenshots found in $dir" >&2
-      status=1
-    fi
-  done < <(find "$root" -mindepth 2 -maxdepth 2 -type d -print0 | sort -z)
-
-  if [[ "$saw_directory" == "0" ]]; then
-    echo "No screenshot display-type directories found under $root" >&2
-    return 1
-  fi
-
-  while IFS= read -r expected_type; do
-    if [[ -z "$(find "$root" -mindepth 2 -maxdepth 2 -type d -name "$expected_type" -print -quit)" ]]; then
-      echo "Missing screenshot directory for $platform display type $expected_type under $root/<locale>/$expected_type" >&2
-      status=1
-    fi
-  done < <(screenshot_types_for "$platform")
-
-  return "$status"
-}
-
-screenshot_type_is_expected() {
-  local platform="$1"
-  local display_type="$2"
-  local expected_type
-
-  while IFS= read -r expected_type; do
-    if [[ "$display_type" == "$expected_type" ]]; then
-      return 0
-    fi
-  done < <(screenshot_types_for "$platform")
-
-  return 1
-}
-
-screenshot_file_count() {
-  find "$1" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) | wc -l | tr -d ' '
+  node "$(dirname "${BASH_SOURCE[0]}")/asc-screenshots.mjs" validate "$1"
 }
 
 push_metadata() {
@@ -335,26 +266,15 @@ push_metadata() {
 
 upload_screenshots() {
   local platform="$1"
-  local root="app_store/screenshots/$platform"
+  local mode=upload
 
-  [[ -d "$root" ]] || return 0
-
-  while IFS= read -r display_type; do
-    local args=(screenshots upload)
-    ensure_app_id
-    args+=(--app "$RESOLVED_ASC_APP_ID")
-    args+=(
-      --version "$VERSION"
-      --platform "$(asc_platform "$platform")"
-      --path "$root"
-      --device-type "$display_type"
-      --replace
-    )
-    if is_dry_run; then
-      args+=(--dry-run)
-    fi
-    asc "${args[@]}"
-  done < <(screenshot_types_for "$platform")
+  [[ -d "app_store/screenshots/$platform" ]] || return 0
+  ensure_app_id
+  if is_dry_run; then
+    mode=preview
+  fi
+  node "$(dirname "${BASH_SOURCE[0]}")/asc-screenshots.mjs" \
+    "$mode" "$platform" "$RESOLVED_ASC_APP_ID" "$VERSION" "$(asc_platform "$platform")"
 }
 
 app_store_version_is_submitted_state() {
@@ -643,47 +563,29 @@ json_field() {
   ' "$@"
 }
 
-version_field_from_list_json() {
-  local field="$1"
-  local version="$2"
-  local platform="$3"
-
+version_id_from_list_json() {
   node -e '
-let input = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", chunk => input += chunk);
-process.stdin.on("end", () => {
-  const field = process.argv[1];
-  const version = process.argv[2];
-  const platform = process.argv[3];
-  const parsed = JSON.parse(input);
-  const versions = Array.isArray(parsed.data) ? parsed.data : [];
-  if (versions.length === 0) {
-    process.exit(2);
-  }
-  if (versions.length !== 1 || !versions[0].id) {
-    console.error(`Expected one App Store version for ${version} ${platform}, found ${versions.length}.`);
-    process.exit(1);
-  }
+const [version, platform, expectedState] = process.argv.slice(1);
+const versions = JSON.parse(require("node:fs").readFileSync(0, "utf8")).data;
+if (!Array.isArray(versions)) {
+  console.error(`Invalid App Store version list for ${version} ${platform}.`);
+  process.exit(1);
+}
+if (versions.length === 0) process.exit(2);
+if (versions.length !== 1 || typeof versions[0]?.id !== "string" || !versions[0].id.trim()) {
+  console.error(`Expected one App Store version for ${version} ${platform}, found ${versions.length}.`);
+  process.exit(1);
+}
 
-  const attributes = versions[0].attributes || {};
-  let value = "";
-  if (field === "id") {
-    value = versions[0].id;
-  } else if (field === "state") {
-    value = attributes.appVersionState || attributes.appStoreState || attributes.state || "";
-  } else {
-    console.error(`Unsupported version field: ${field}`);
-    process.exit(1);
-  }
-
-  if (typeof value !== "string" || !value.trim()) {
-    console.error(`Missing ${field} for App Store version ${version} ${platform}.`);
-    process.exit(1);
-  }
-  process.stdout.write(value.trim());
-});
-  ' "$field" "$version" "$platform"
+const { id, attributes = {} } = versions[0];
+const state = attributes.appVersionState || attributes.appStoreState || attributes.state;
+if (attributes.versionString !== version || attributes.platform !== platform ||
+    (expectedState && state !== expectedState)) {
+  console.error(`Could not confirm App Store version ${version} ${platform} ${expectedState}.`);
+  process.exit(1);
+}
+process.stdout.write(id.trim());
+  ' "$@"
 }
 
 version_list_json() {
@@ -719,8 +621,11 @@ process.stdin.on("data", chunk => input += chunk);
 process.stdin.on("end", () => {
   const targetVersion = process.argv[1];
   const platform = process.argv[2];
-  const parsed = JSON.parse(input);
-  const versions = Array.isArray(parsed.data) ? parsed.data : [];
+  const versions = JSON.parse(input).data;
+  if (!Array.isArray(versions)) {
+    console.error(`Invalid editable App Store version list for ${platform}.`);
+    process.exit(1);
+  }
   const editableStates = new Set(["PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED"]);
   const candidates = versions.filter(item => {
     const attributes = item && item.attributes ? item.attributes : {};
@@ -763,15 +668,15 @@ find_version_id() {
   local platform="$1"
   local versions_json
 
-  versions_json="$(version_list_json "$platform")"
-  printf '%s' "$versions_json" | version_field_from_list_json id "$VERSION" "$(asc_platform "$platform")"
+  versions_json="$(version_list_json "$platform")" || return 1
+  printf '%s' "$versions_json" | version_id_from_list_json "$VERSION" "$(asc_platform "$platform")" "${2:-}"
 }
 
 find_editable_version_for_reuse() {
   local platform="$1"
   local versions_json
 
-  versions_json="$(editable_version_list_json "$platform")"
+  versions_json="$(editable_version_list_json "$platform")" || return 1
   printf '%s' "$versions_json" | editable_version_from_list_json "$VERSION" "$(asc_platform "$platform")"
 }
 
@@ -1306,6 +1211,7 @@ ensure_app_store_version() {
   local file
   local version_id
   local status
+  local output
   local args=()
   local arg
 
@@ -1317,6 +1223,7 @@ ensure_app_store_version() {
     return 0
   fi
 
+  ensure_app_id
   if version_id="$(find_version_id "$platform")"; then
     printf 'Using existing %s App Store version %s\n' "$platform" "$version_id"
     return 0
@@ -1336,7 +1243,6 @@ ensure_app_store_version() {
     return "$status"
   fi
 
-  ensure_app_id
   args=(
     versions create
     --app "$RESOLVED_ASC_APP_ID"
@@ -1346,7 +1252,21 @@ ensure_app_store_version() {
   while IFS= read -r -d '' arg; do
     args+=("$arg")
   done < <(release_version_create_args "$file")
-  asc "${args[@]}"
+  if output="$(asc "${args[@]}" 2>&1)"; then
+    [[ -z "$output" ]] || printf '%s\n' "$output"
+    return 0
+  else
+    status=$?
+  fi
+
+  if [[ "$output" =~ status[[:space:]]5[0-9][0-9] || "$output" == *"context deadline exceeded"* ]] &&
+    version_id="$(find_version_id "$platform" PREPARE_FOR_SUBMISSION)"; then
+    printf 'Version creation reported an error, but App Store Connect confirmed %s %s draft %s. Continuing.\n' \
+      "$platform" "$VERSION" "$version_id" >&2
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  return "$status"
 }
 
 apply_release_settings() {
