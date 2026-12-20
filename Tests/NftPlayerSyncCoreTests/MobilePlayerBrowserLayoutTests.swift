@@ -10,6 +10,55 @@ final class MobilePlayerBrowserLayoutTests: XCTestCase {
         XCTAssertEqual(MobilePlayerBrowserLayout.defaultColumnCount, 3)
     }
 
+    func testDesktopFirstRowClearsToolbarWithoutReservingAHeader() throws {
+        let size = CGSize(width: 320, height: 280)
+        for imageSize in [CGSize(width: 325, height: 138), CGSize(width: 650, height: 163)] {
+            let profile = MobilePlayerBrowserAspectProfile(
+                itemCount: 30, uniformImageSize: imageSize, columnCount: 2
+            )
+            let layout = try XCTUnwrap(MobilePlayerBrowserLayout.viewportTransition(
+                previousViewportSize: .zero,
+                viewportSize: size,
+                needsGeometryRefresh: false,
+                displayScale: 2,
+                minimumFirstRowCenterY: MobilePlayerBrowserLayout.desktopMinimumFirstRowCenterY,
+                aspectProfile: profile,
+                forcedTokenIndex: nil,
+                focusedTokenIndex: nil
+            ).layout)
+            let first = try XCTUnwrap(layout.itemFrame(at: 0))
+            XCTAssertGreaterThan(first.midY, 40)
+            XCTAssertLessThan(first.minY, 4)
+            XCTAssertEqual(first.width, size.width)
+            XCTAssertEqual(first.height, first.width * imageSize.height / imageSize.width, accuracy: 0.001)
+
+            let original = try XCTUnwrap(MobilePlayerBrowserLayout(viewportSize: size, aspectProfile: profile))
+            XCTAssertEqual(original.columnCount, 4)
+        }
+    }
+
+    func testDesktopLayoutRetainsDenseRowsWhenSpaceAllows() throws {
+        let profile = MobilePlayerBrowserAspectProfile(
+            heightToWidthRatios: [0.6, 0.5, 0.55, 0.6, 1, 2],
+            columnCount: 2
+        )
+        for (width, columns) in [(320, 2), (777, 4)] {
+            let layout = try XCTUnwrap(MobilePlayerBrowserLayout(
+                viewportSize: CGSize(width: width, height: 280),
+                displayScale: 2,
+                minimumFirstRowCenterY: MobilePlayerBrowserLayout.desktopMinimumFirstRowCenterY,
+                aspectProfile: profile
+            ))
+            let first = try XCTUnwrap(layout.itemFrame(at: 0))
+            let last = try XCTUnwrap(layout.itemFrame(at: 5))
+            XCTAssertEqual(layout.columnCount, columns)
+            XCTAssertEqual(first.minY, 0)
+            XCTAssertGreaterThan(first.midY, 40)
+            XCTAssertEqual(last.height, 2 * first.width)
+            XCTAssertEqual(last.maxY, layout.contentSize.height, accuracy: 0.001)
+        }
+    }
+
     func testVisibleBoundsAndColumnsMatchFrameIntersections() throws {
         for columns in [1, 3, 5, 9, 18] {
             for variable in [false, true] {

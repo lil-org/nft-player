@@ -388,12 +388,32 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
     }
 
     private struct HorizontalMetrics: Sendable {
-        let itemWidth: CGFloat
-        let columnCount: Int
+        let viewportWidth: CGFloat
+        var columnCount: Int
         let interItemSpacing: CGFloat
+
+        var itemWidth: CGFloat {
+            let spacing = interItemSpacing * CGFloat(columnCount - 1)
+            return (viewportWidth - spacing) / CGFloat(columnCount)
+        }
+
+        mutating func fitFirstRow(
+            of profile: MobilePlayerBrowserAspectProfile,
+            minimumCenterY: CGFloat
+        ) -> CGFloat {
+            let step = profile.usesUniformAspectRatio ? 1 : profile.columnCount
+            while let ratio = profile.heightToWidthRatio(atRow: 0, effectiveColumnCount: columnCount) {
+                let halfHeight = itemWidth * ratio / 2
+                if halfHeight >= minimumCenterY { return 0 }
+                if columnCount == step { return minimumCenterY - halfHeight }
+                columnCount -= step
+            }
+            return 0
+        }
     }
 
     static let defaultColumnCount = 3
+    static let desktopMinimumFirstRowCenterY: CGFloat = 44
     /// Photos' grid seam, measured at 5 device pixels on 3x at every zoom
     /// level and held constant through transitions.
     static let itemSpacing: CGFloat = 5.0 / 3.0
@@ -453,6 +473,7 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
         displayScale: CGFloat = 3,
         topContentInset: CGFloat = 0,
         bottomContentInset: CGFloat = 0,
+        minimumFirstRowCenterY: CGFloat = 0,
         aspectProfile: MobilePlayerBrowserAspectProfile,
         forcedTokenIndex: Int?,
         interactionAnchorTokenIndex: Int? = nil,
@@ -478,6 +499,7 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
                     displayScale: displayScale,
                     topContentInset: topContentInset,
                     bottomContentInset: bottomContentInset,
+                    minimumFirstRowCenterY: minimumFirstRowCenterY,
                     aspectProfile: aspectProfile
                 )
                 : nil
@@ -541,9 +563,10 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
         displayScale: CGFloat = 3,
         topContentInset: CGFloat = 0,
         bottomContentInset: CGFloat = 0,
+        minimumFirstRowCenterY: CGFloat = 0,
         aspectProfile: MobilePlayerBrowserAspectProfile
     ) {
-        guard let horizontalMetrics = Self.horizontalMetrics(
+        guard var horizontalMetrics = Self.horizontalMetrics(
             viewportSize: viewportSize,
             columnCount: aspectProfile.columnCount,
             displayScale: displayScale
@@ -551,10 +574,16 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
             return nil
         }
 
+        var sanitizedTopInset = topContentInset.isFinite ? max(topContentInset, 0) : 0
+        if minimumFirstRowCenterY.isFinite, minimumFirstRowCenterY > sanitizedTopInset {
+            sanitizedTopInset += horizontalMetrics.fitFirstRow(
+                of: aspectProfile,
+                minimumCenterY: minimumFirstRowCenterY - sanitizedTopInset
+            )
+        }
         let effectiveColumnCount = horizontalMetrics.columnCount
         let interItemSpacing = horizontalMetrics.interItemSpacing
         let itemWidth = horizontalMetrics.itemWidth
-        let sanitizedTopInset = topContentInset.isFinite ? max(topContentInset, 0) : 0
         let sanitizedBottomInset = bottomContentInset.isFinite ? max(bottomContentInset, 0) : 0
         let itemCount = aspectProfile.itemCount
         let rowCount = itemCount > 0
@@ -999,11 +1028,8 @@ nonisolated struct MobilePlayerBrowserLayout: Equatable, Sendable {
             return nil
         }
 
-        let horizontalSpacing =
-            interItemSpacing * CGFloat(effectiveColumnCount - 1)
         return HorizontalMetrics(
-            itemWidth: (viewportSize.width - horizontalSpacing)
-                / CGFloat(effectiveColumnCount),
+            viewportWidth: viewportSize.width,
             columnCount: effectiveColumnCount,
             interItemSpacing: interItemSpacing
         )

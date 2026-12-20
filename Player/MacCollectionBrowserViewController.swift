@@ -28,6 +28,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         imageSourcesCache: .thumbnailsOnly()
     )
     private var publicationState: PlayerCollectionScrollPublicationState?
+    private var retainedFocusTokenIndex: Int?
     private var focusedTokenIndex: Int? {
         didSet {
             guard focusedTokenIndex != oldValue, isViewLoaded else { return }
@@ -134,9 +135,9 @@ final class MacCollectionBrowserViewController: NSViewController,
         )
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.automaticallyAdjustsContentInsets = false
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.horizontalScrollElasticity = .none
@@ -151,12 +152,15 @@ final class MacCollectionBrowserViewController: NSViewController,
         ])
 
         scrollView.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(scrollViewBoundsDidChange),
-            name: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView,
-        )
+        scrollView.contentView.postsFrameChangedNotifications = true
+        for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(scrollViewGeometryDidChange),
+                name: name,
+                object: scrollView.contentView
+            )
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowBackingPropertiesDidChange(_:)),
@@ -181,10 +185,6 @@ final class MacCollectionBrowserViewController: NSViewController,
         pendingInitialTokenIndex = restorationIndex
         updateLayoutAspectProfile(sampledAround: restorationIndex)
         collectionView.reloadData()
-    }
-
-    @objc private func scrollViewBoundsDidChange() {
-        handleScroll()
     }
 
     @objc private func windowBackingPropertiesDidChange(_ notification: Notification) {
@@ -278,9 +278,12 @@ final class MacCollectionBrowserViewController: NSViewController,
             return
         }
 
+        let viewport = scrollView.contentView.bounds.divided(
+            atDistance: obscuredTop, from: .minYEdge
+        ).remainder
         let isFullyVisible = PlayerCollectionScrollPolicy.isItemFullyVisible(
             frame: itemFrame,
-            viewport: scrollView.contentView.bounds,
+            viewport: viewport,
             epsilon: Self.boundaryEpsilon
         )
         if !isFullyVisible {
@@ -294,12 +297,12 @@ final class MacCollectionBrowserViewController: NSViewController,
                     scrollView.contentView.animator().setBoundsOrigin(origin)
                 }
             } else {
-                scrollView.contentView.setBoundsOrigin(origin)
+                scrollView.contentView.scroll(to: origin)
             }
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
-        focusedTokenIndex = tokenIndex
+        retainFocus(at: tokenIndex)
         publishFocus(force: true)
         prepareThumbnailWindow(force: false)
     }
@@ -357,6 +360,7 @@ final class MacCollectionBrowserViewController: NSViewController,
             viewportSize: viewportSize,
             needsGeometryRefresh: displayScaleChanged,
             displayScale: displayScale,
+            minimumFirstRowCenterY: MobilePlayerBrowserLayout.desktopMinimumFirstRowCenterY,
             aspectProfile: layoutAspectProfile,
             forcedTokenIndex: pendingInitialTokenIndex,
             focusedTokenIndex: focusedTokenIndex
@@ -412,25 +416,28 @@ final class MacCollectionBrowserViewController: NSViewController,
         let wasApplyingPosition = isApplyingPosition
         isApplyingPosition = true
         let targetY = contentOffsetY(centeringItemFrame: itemFrame, in: layout)
-        scrollView.contentView.setBoundsOrigin(CGPoint(x: 0, y: targetY))
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         lastScrollOffsetY = scrollView.contentView.bounds.minY
         isApplyingPosition = wasApplyingPosition
-        focusedTokenIndex = tokenIndex
+        retainFocus(at: tokenIndex)
         publicationState?.finishInitialPositioning()
     }
 
     // MARK: - Focal geometry
 
-    /// The scroll offset that puts `itemFrame` under the focal point. Uses the shared
-    /// focal model so it inverts `focalPoint(at:)` exactly — centring naively would
-    /// make a first- or last-row token immediately re-resolve to a different index.
+    private var obscuredTop: CGFloat {
+        view.window == nil ? parent?.view.safeAreaInsets.top ?? 0 : view.safeAreaInsets.top
+    }
+
     private func contentOffsetY(
         centeringItemFrame itemFrame: CGRect,
         in layout: MobilePlayerBrowserLayout
     ) -> CGFloat {
         if let focalGeometry {
-            return focalGeometry.contentOffsetY(anchoringFocalY: itemFrame.midY)
+            let offset = focalGeometry.contentOffsetY(revealing: itemFrame, obscuredTop: obscuredTop)
+            let scale = currentLayoutDisplayScale
+            return (offset * scale).rounded() / scale
         }
         let viewportHeight = scrollView.contentView.bounds.height
         let maximumY = max(layout.contentSize.height - viewportHeight, 0)
@@ -528,17 +535,23 @@ final class MacCollectionBrowserViewController: NSViewController,
 
     // MARK: - Scrolling
 
-    private func handleScroll() {
+    @objc private func scrollViewGeometryDidChange() {
         guard isViewLoaded else { return }
-        let offsetY = scrollView.contentView.bounds.minY
+        let viewport = scrollView.contentView.bounds
+        guard viewport.size == lastViewportSize else {
+            view.needsLayout = true
+            return
+        }
+        let offsetY = viewport.minY
         let previousOffsetY = lastScrollOffsetY
+        guard offsetY != previousOffsetY else { return }
         lastScrollOffsetY = offsetY
         guard allowsUserInteraction, !isApplyingPosition else { return }
 
         if let previousOffsetY,
            let layout = browserLayout.browserLayout {
             let maximumOffsetY = max(
-                layout.contentSize.height - scrollView.contentView.bounds.height,
+                layout.contentSize.height - viewport.height,
                 0
             )
             let offsetDelta = PlayerCollectionScrollPolicy.boundedContentOffsetDelta(
@@ -548,7 +561,7 @@ final class MacCollectionBrowserViewController: NSViewController,
             )
             if abs(offsetDelta) > Self.boundaryEpsilon {
                 lastPrefetchDirection = offsetDelta > 0 ? .forward : .backward
-                if !view.inLiveResize, scrollView.contentView.bounds.size == lastViewportSize {
+                if !view.inLiveResize {
                     session.playerModel.acknowledgeIntentionalViewingPosition()
                 }
             }
@@ -558,6 +571,11 @@ final class MacCollectionBrowserViewController: NSViewController,
         publishFocus(force: false)
         prepareThumbnailWindow(force: false)
         scheduleSettle()
+    }
+
+    private func retainFocus(at tokenIndex: Int) {
+        retainedFocusTokenIndex = tokenIndex
+        focusedTokenIndex = tokenIndex
     }
 
     private func updateFocusedTokenIndex() {
@@ -574,11 +592,14 @@ final class MacCollectionBrowserViewController: NSViewController,
             itemCount: layout.itemCount
         )
         focusedTokenIndex = PlayerCollectionScrollPolicy.resolvedAnchorIndex(
-            retainedIndex: nil,
+            retainedIndex: retainedFocusTokenIndex,
             candidateIndex: candidateIndex,
             itemCount: layout.itemCount,
             configuredColumnCount: layout.columnCount
         )
+        if focusedTokenIndex != retainedFocusTokenIndex {
+            retainedFocusTokenIndex = nil
+        }
         if let focusedTokenIndex {
             publicationState?.observeCandidate(focusedTokenIndex)
         }
@@ -853,7 +874,7 @@ final class MacCollectionBrowserViewController: NSViewController,
               (0..<snapshot.itemCount).contains(tokenIndex) else {
             return
         }
-        focusedTokenIndex = tokenIndex
+        retainFocus(at: tokenIndex)
         publishFocus(force: true)
         guard let snapshot = makeItemSnapshot(tokenIndex: tokenIndex) else { return }
         onSelection?(snapshot)
@@ -965,7 +986,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         }
 
         // Keep the window title and the menu's target on the same item.
-        focusedTokenIndex = tokenIndex
+        retainFocus(at: tokenIndex)
         publishFocus(force: true)
 
         let menu = NSMenu(title: token.displayName)

@@ -122,6 +122,7 @@ final class MacPlayerMediaContainerView: NSView {
         zoomScrollView.constrainVisibleRect = { [weak self] proposedRect in
             self?.constrainedZoomVisibleRect(proposedRect) ?? proposedRect
         }
+        zoomScrollView.automaticallyAdjustsContentInsets = false
         zoomScrollView.drawsBackground = false
         zoomScrollView.hasHorizontalScroller = false
         zoomScrollView.hasVerticalScroller = false

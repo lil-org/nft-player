@@ -319,8 +319,8 @@ final class Navigator: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.titleVisibility = .visible
-        window.titlebarAppearsTransparent = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
         window.backgroundColor = .windowBackgroundColor
         window.isOpaque = false
@@ -332,18 +332,25 @@ final class Navigator: NSObject, NSWindowDelegate {
             rootView: MacRootView(model: MacNavigationModel.shared)
         )
         window.contentMinSize = CGSize(width: 320, height: 240)
-        window.toolbarStyle = .unified
 
+        let defaults = UserDefaults.standard
+        let migrationKey = "didMigrateCollapsedMainWindowFrame"
+        var legacyMinimumSize: CGSize?
+        if !defaults.bool(forKey: migrationKey) {
+            window.toolbarStyle = .unified
+            window.layoutIfNeeded()
+            legacyMinimumSize = window.minSize
+        }
+
+        window.toolbarStyle = .unifiedCompact
         window.setContentSize(CGSize(width: 777, height: 593))
         window.center()
         let defaultFrame = window.frame
         let autosaveEnabled = window.setFrameAutosaveName(Consts.mainWindowFrameAutosaveName)
 
-        let defaults = UserDefaults.standard
-        let migrationKey = "didMigrateCollapsedMainWindowFrame"
-        if autosaveEnabled && !defaults.bool(forKey: migrationKey) {
+        if autosaveEnabled, let legacyMinimumSize {
             window.layoutIfNeeded()
-            if window.frame.size == window.minSize {
+            if window.frame.size == legacyMinimumSize || window.frame.size == window.minSize {
                 window.setFrame(defaultFrame, display: false)
             }
             defaults.set(true, forKey: migrationKey)

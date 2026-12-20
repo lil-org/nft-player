@@ -160,6 +160,67 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         XCTAssertEqual(geometry.contentOffsetY(anchoringFocalY: 4_239), 3_539)
     }
 
+    func testRevealingItemKeepsItBelowTheToolbarWhenItFits() throws {
+        let geometry = try makeToolbarGeometry()
+        let frame = CGRect(x: 0, y: 236.5, width: 132, height: 235)
+        let offset = geometry.contentOffsetY(revealing: frame, obscuredTop: 40)
+        XCTAssertGreaterThanOrEqual(frame.minY - offset, 40)
+        XCTAssertLessThanOrEqual(frame.maxY - offset, geometry.viewportHeight)
+        XCTAssertEqual(
+            geometry.contentOffsetY(revealing: frame, obscuredTop: 0),
+            geometry.contentOffsetY(anchoringFocalY: frame.midY)
+        )
+
+        let first = CGRect(x: 0, y: 0, width: 132, height: 235)
+        XCTAssertEqual(geometry.contentOffsetY(revealing: first, obscuredTop: 40), 0)
+        let last = CGRect(x: 0, y: 2_045, width: 132, height: 235)
+        XCTAssertEqual(geometry.contentOffsetY(revealing: last, obscuredTop: 40), 2_000)
+        let oversized = CGRect(x: 0, y: 500, width: 132, height: 300)
+        XCTAssertEqual(
+            geometry.contentOffsetY(revealing: oversized, obscuredTop: 40),
+            geometry.contentOffsetY(anchoringFocalY: oversized.midY)
+        )
+    }
+
+    func testRevealingMixedHeightRowKeepsFocusAfterSmallForwardScroll() throws {
+        let first = CGRect(x: 0, y: 0, width: 106, height: 93)
+        let second = CGRect(x: 0, y: 94.5, width: 106, height: 229)
+        let geometry = try XCTUnwrap(PlayerCollectionScrollFocalGeometry(
+            minimumOffsetY: 0,
+            maximumOffsetY: 2_000,
+            viewportHeight: 360,
+            viewportCenterX: 160,
+            firstItemCenter: CGPoint(x: first.midX, y: first.midY),
+            lastItemCenter: CGPoint(x: 267, y: 2_246),
+            lastRowFocalEntryY: 2_131
+        ))
+        let offset = geometry.contentOffsetY(revealing: second, obscuredTop: 40)
+        XCTAssertEqual(offset, second.minY - 40)
+        let items = [
+            PlayerCollectionVisibleItem(index: 0, frame: first),
+            PlayerCollectionVisibleItem(index: 3, frame: second)
+        ]
+        XCTAssertEqual(PlayerCollectionScrollPolicy.anchorIndex(
+            visibleItems: items,
+            focalPoint: geometry.focalPoint(at: offset + 1),
+            itemCount: 331
+        ), 3)
+    }
+
+    func testFocusedRowMovesContinuouslyAcrossToolbarFitThresholds() throws {
+        let geometry = try makeToolbarGeometry()
+        var previousTop: CGFloat?
+        for height in 199...281 {
+            let frame = CGRect(x: 0, y: 500, width: 132, height: CGFloat(height))
+            let offset = geometry.contentOffsetY(revealing: frame, obscuredTop: 40)
+            let top = frame.minY - offset
+            if let previousTop {
+                XCTAssertLessThanOrEqual(abs(top - previousTop), 1, "height \(height)")
+            }
+            previousTop = top
+        }
+    }
+
     func testFocalGeometryKeepsTinyEdgeMovementInTheEdgeRow() throws {
         let geometry = try makeTallFocalGeometry()
         let topItems = makeGridItems(indices: 0..<12)
@@ -1036,6 +1097,18 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         state.retryPublication(of: completion)
         XCTAssertEqual(state.finalFlush(hasViewedToEnd: false), completion)
         XCTAssertNil(state.finalFlush(hasViewedToEnd: false))
+    }
+
+    private func makeToolbarGeometry() throws -> PlayerCollectionScrollFocalGeometry {
+        try XCTUnwrap(PlayerCollectionScrollFocalGeometry(
+            minimumOffsetY: 0,
+            maximumOffsetY: 2_000,
+            viewportHeight: 280,
+            viewportCenterX: 400,
+            firstItemCenter: CGPoint(x: 66, y: 117.5),
+            lastItemCenter: CGPoint(x: 734, y: 2_162.5),
+            lastRowFocalEntryY: 2_044
+        ))
     }
 
     private func makeTallFocalGeometry(

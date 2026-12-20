@@ -57,7 +57,8 @@ nonisolated struct CollectionOpeningDestination: Identifiable, Equatable, Sendab
         viewportSize: CGSize,
         displayScale: CGFloat,
         topContentInset: CGFloat = 0,
-        bottomContentInset: CGFloat = 0
+        bottomContentInset: CGFloat = 0,
+        obscuredTop: CGFloat = 0
     ) -> [CGRect] {
         guard itemCount > 0,
               let uniformAspectRatio,
@@ -78,11 +79,17 @@ nonisolated struct CollectionOpeningDestination: Identifiable, Equatable, Sendab
             )]
         case let .browser(columnCount):
 #if os(iOS) || os(macOS)
+#if os(macOS)
+            let minimumFirstRowCenterY = MobilePlayerBrowserLayout.desktopMinimumFirstRowCenterY
+#else
+            let minimumFirstRowCenterY: CGFloat = 0
+#endif
             guard let browserLayout = MobilePlayerBrowserLayout(
                 viewportSize: viewportSize,
                 displayScale: displayScale,
                 topContentInset: topContentInset,
                 bottomContentInset: bottomContentInset,
+                minimumFirstRowCenterY: minimumFirstRowCenterY,
                 aspectProfile: MobilePlayerBrowserAspectProfile(
                     itemCount: itemCount,
                     uniformImageSize: uniformAspectRatio.size,
@@ -105,7 +112,7 @@ nonisolated struct CollectionOpeningDestination: Identifiable, Equatable, Sendab
                 lastItemCenter: CGPoint(x: lastFrame.midX, y: lastFrame.midY),
                 lastRowFocalEntryY: lastRowFocalEntryY
             )
-            let offset = focalGeometry?.contentOffsetY(anchoringFocalY: anchor.midY)
+            let offset = focalGeometry?.contentOffsetY(revealing: anchor, obscuredTop: obscuredTop)
                 ?? min(max(anchor.midY - viewportSize.height / 2, 0), maximumOffset)
             let viewport = CGRect(origin: CGPoint(x: 0, y: offset), size: viewportSize)
             return browserLayout.candidateItemIndices(intersecting: viewport).compactMap { index in

@@ -126,6 +126,17 @@ nonisolated struct PlayerCollectionScrollFocalGeometry: Equatable, Sendable {
         )
     }
 
+    func contentOffsetY(revealing frame: CGRect, obscuredTop: CGFloat) -> CGFloat {
+        let offset = contentOffsetY(anchoringFocalY: frame.midY)
+        guard obscuredTop > 0 else { return offset }
+        let topAligned = frame.minY - obscuredTop
+        let bottomAligned = frame.maxY - viewportHeight
+        let lower = min(topAligned, bottomAligned)
+        let upper = max(topAligned, bottomAligned)
+        let nearest = min(max(offset, lower), upper)
+        return min(max(nearest, minimumOffsetY), maximumOffsetY)
+    }
+
     func contentOffsetY(anchoringFocalY focalY: CGFloat) -> CGFloat {
         let targetFocalY = min(
             max(focalY.isFinite ? focalY : firstItemCenter.y, firstItemCenter.y),

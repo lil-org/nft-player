@@ -5,6 +5,7 @@ struct CollectionOpeningView: View {
     let preparation: CollectionPreparationState
     var topContentInset: CGFloat = 0
     var bottomContentInset: CGFloat = 0
+    var obscuredTop: CGFloat = 0
 
     @Environment(\.displayScale) private var displayScale
 
@@ -29,7 +30,8 @@ struct CollectionOpeningView: View {
                         viewportSize: size,
                         displayScale: displayScale,
                         topContentInset: topContentInset,
-                        bottomContentInset: bottomContentInset
+                        bottomContentInset: bottomContentInset,
+                        obscuredTop: obscuredTop
                     ) {
                         context.fill(Path(frame), with: .color(placeholderColor))
                     }

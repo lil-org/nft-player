@@ -37,6 +37,7 @@ final class MacNavigationContainerViewController: NSViewController {
 
     private let model: MacNavigationModel
     private let cardTransitionCanvas = MacPlayerCardTransitionCanvas()
+    private let windowButtonGlass = WindowButtonGlass()
 
     private var currentRoute: MacRoute?
     private var currentChild: NSViewController?
@@ -87,6 +88,7 @@ final class MacNavigationContainerViewController: NSViewController {
         cardTransitionCanvas.frame = view.bounds
         cardTransitionCanvas.autoresizingMask = [.width, .height]
         view.addSubview(cardTransitionCanvas)
+        view.addSubview(windowButtonGlass)
         model.commands = self
         apply(route: model.route, transition: .none)
     }
@@ -459,7 +461,7 @@ final class MacNavigationContainerViewController: NSViewController {
         cardTransitionCanvas.removeFromSuperview()
         cardTransitionCanvas.frame = view.bounds
         cardTransitionCanvas.autoresizingMask = [.width, .height]
-        view.addSubview(cardTransitionCanvas)
+        view.addSubview(cardTransitionCanvas, positioned: .below, relativeTo: windowButtonGlass)
     }
 
     /// Puts an off-stack screen back in the hierarchy underneath the current one so
@@ -502,6 +504,35 @@ final class MacNavigationContainerViewController: NSViewController {
         view.window?.backgroundColor = backgroundColor
     }
 
+}
+
+private final class WindowButtonGlass: NSGlassEffectView {
+    private var layoutObservation: NSKeyValueObservation?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        layoutObservation = window?.observe(\.contentLayoutRect, options: [.initial]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateFrame() }
+        }
+    }
+
+    private func updateFrame() {
+        guard let window, let superview, !window.styleMask.contains(.fullScreen),
+              let close = window.standardWindowButton(.closeButton),
+              let zoom = window.standardWindowButton(.zoomButton),
+              !close.isHiddenOrHasHiddenAncestor, !zoom.isHiddenOrHasHiddenAncestor else {
+            isHidden = true
+            return
+        }
+
+        let buttons = superview.convert(close.bounds, from: close)
+            .union(superview.convert(zoom.bounds, from: zoom))
+        frame = buttons.insetBy(dx: -5, dy: -5)
+        cornerRadius = bounds.height / 2
+        isHidden = false
+    }
 }
 
 // MARK: - Toolbar commands
@@ -587,6 +618,7 @@ extension MacNavigationContainerViewController: MacNavigationCommands {
 private struct MacCollectionOpeningScreen: View {
     let model: MacNavigationModel
     let destination: CollectionOpeningDestination
+    @State private var scrollerStyle = NSScroller.preferredScrollerStyle
 
     var body: some View {
         let destination = model.openingDestination.flatMap {
@@ -596,10 +628,26 @@ private struct MacCollectionOpeningScreen: View {
             forCollectionId: destination.collectionId
         )
         let isLightBackground = (backgroundColor.usingColorSpace(.sRGB)?.brightnessComponent ?? 0) > 0.5
-        CollectionOpeningView(destination: destination, preparation: model.collectionPreparation)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: backgroundColor))
-            .environment(\.colorScheme, isLightBackground ? .light : .dark)
+        GeometryReader { geometry in
+            CollectionOpeningView(
+                destination: destination,
+                preparation: model.collectionPreparation,
+                obscuredTop: geometry.safeAreaInsets.top
+            )
+            .padding(.trailing, scrollerInset(for: destination))
+            .ignoresSafeArea(.container, edges: .top)
+        }
+        .background(Color(nsColor: backgroundColor))
+        .environment(\.colorScheme, isLightBackground ? .light : .dark)
+        .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+            scrollerStyle = NSScroller.preferredScrollerStyle
+        }
+    }
+
+    private func scrollerInset(for destination: CollectionOpeningDestination) -> CGFloat {
+        guard case .browser = destination.layout, scrollerStyle == .legacy,
+              model.collectionPreparation.errorMessage == nil else { return 0 }
+        return NSScroller.scrollerWidth(for: .regular, scrollerStyle: scrollerStyle)
     }
 }
 

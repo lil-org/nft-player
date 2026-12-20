@@ -25,6 +25,7 @@ struct MacRootView: View {
     var body: some View {
         MacNavigationContainerView(model: model)
             .frame(minWidth: 320, minHeight: 240)
+            .ignoresSafeArea(.container, edges: .top)
             .toolbar {
                 toolbarContent
             }
@@ -160,6 +161,7 @@ struct MacCollectionsScreen: View {
 
     var body: some View {
         MacCollectionsView()
+            .ignoresSafeArea(.container, edges: .top)
             .background(Color(nsColor: .controlBackgroundColor))
     }
 
