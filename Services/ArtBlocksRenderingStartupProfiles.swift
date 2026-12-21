@@ -59,6 +59,21 @@ nonisolated enum ArtBlocksRenderingStartupProfiles {
         return profile
     }
 
+#if os(macOS)
+    static func hasFixedDirectCanvas(collectionId: String) -> Bool {
+        guard let item = SuggestedItemsService.item(id: collectionId), let script = item.script,
+              script.renderingProfile == .artBlocks, script.kind == .p5js100 else { return false }
+        switch (collectionId, item.name) {
+        case ("0x47a91457a3a1f700097199fd63c039c4784384ab275", "CityZen"):
+            return script.sha256 == "068ac92b3af4503397de4ad0ddc313d4fc55f379919da89958bf4b9c107e2094"
+        case ("0x47a91457a3a1f700097199fd63c039c4784384ab299", "Whispers of Motion: Fiat Pass"):
+            return script.sha256 == "eef63c00738117523b60fcba7d98e76f4611147f7be2a38c661e51c17ae9169d"
+        default:
+            return false
+        }
+    }
+#endif
+
     static func beforeArtist(_ script: Script) -> String {
         guard let entry = validatedEntry(script), entry.name == "Cushions" else { return "" }
         return """

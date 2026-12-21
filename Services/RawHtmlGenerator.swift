@@ -315,14 +315,7 @@ nonisolated enum RawHtmlGenerator {
     }
     """
 
-    static let artworkPresentationScript = """
-    (function () {
-      if (window.__nftPlayerArtworkPresented) return;
-      \(webGLDrawValidation)
-      let present;
-      window.__nftPlayerArtworkPresented = new Promise(resolve => { present = resolve; });
-      let frame, previous, stopped = false;
-      const watchers = new WeakMap(), restores = new Set();
+    private static let methodObserver = """
       function observe(target, name, after, slot = "value") {
         const descriptor = Object.getOwnPropertyDescriptor(target, name);
         const original = slot === "set" ? descriptor?.set : target[name];
@@ -343,6 +336,30 @@ nonisolated enum RawHtmlGenerator {
         restores.add(restore);
         return restore;
       }
+    """
+
+#if os(macOS)
+    private static let htmlArtworkChecks = """
+        if (window.__artBlocksPreviewGeneration) {
+          const circles = document.getElementById("sktch");
+          if (circles?.querySelector("[id^=pupil]") && visible(circles)) return true;
+          const grid = document.getElementById("gridContainer");
+          if (grid?.querySelector("[id^=square_]") && visible(grid)) return true;
+        }
+    """ + "\n"
+#else
+    private static let htmlArtworkChecks = ""
+#endif
+
+    static let artworkPresentationScript = """
+    (function () {
+      if (window.__nftPlayerArtworkPresented) return;
+      \(webGLDrawValidation)
+      let present;
+      window.__nftPlayerArtworkPresented = new Promise(resolve => { present = resolve; });
+      let frame, previous, stopped = false;
+      const watchers = new WeakMap(), restores = new Set();
+    \(methodObserver)
       function resetCanvas(canvas) {
         const watcher = watchers.get(canvas);
         if (!watcher?.drawn) return;
@@ -510,7 +527,7 @@ nonisolated enum RawHtmlGenerator {
       function hasHTMLArtwork(text) {
         const container = document.querySelector(".wincontainer");
         if (container?.childElementCount && visible(container)) return true;
-        return text === "artwork" && !document.querySelector("canvas,svg,video,img,iframe");
+    \(htmlArtworkChecks)    return text === "artwork" && !document.querySelector("canvas,svg,video,img,iframe");
       }
       function inspect() {
         frame = null;
@@ -706,9 +723,61 @@ nonisolated enum RawHtmlGenerator {
         ], options: [.sortedKeys])
         let identity = String(decoding: identityData, as: UTF8.self)
             .replacingOccurrences(of: "<", with: "\\u003c")
+#if os(macOS)
+        let resolutionListener = """
+          window.addEventListener("artBlocksPreviewInspectResolution", inspectResolution);
+          window.__artBlocksPreviewHasDrawing = canvas => renderedCanvases.has(canvas);
+        """ + "\n          "
+        let drawingObserver = """
+            const restores = new Set();
+            let stopped = false;
+          \(methodObserver)
+            function didDraw(_, args, name) {
+              if (!is2D && !drawsToDefaultFramebuffer(context, name, args)) return;
+              renderedCanvases.add(canvas);
+              stopped = true;
+              restores.forEach(restore => restore());
+            }
+            for (const name of methods) observe(context, name, didDraw);
+            if (!is2D) {
+              observe(context, "blitFramebuffer", didDraw);
+              let instancing;
+              observe(context, "getExtension", function (extension, args) {
+                if (!extension || instancing || String(args[0]).toLowerCase() !== "angle_instanced_arrays") return;
+                instancing = extension;
+                observe(instancing, "drawArraysInstancedANGLE", didDraw);
+                observe(instancing, "drawElementsInstancedANGLE", didDraw);
+              });
+            }
+        """
+#else
         let resolutionListener = frameDrivenPresentation
             ? "window.addEventListener(\"artBlocksPreviewInspectResolution\", inspectResolution);\n          "
             : ""
+        let drawingObserver = """
+            const originals = new Map();
+            methods.forEach(function (name) {
+              const original = context[name];
+              if (typeof original !== "function") return;
+              const descriptor = Object.getOwnPropertyDescriptor(context, name);
+              try {
+                Object.defineProperty(context, name, { configurable: true, writable: true, value: function () {
+                  if (!is2D && !drawsToDefaultFramebuffer(context, name, arguments)) {
+                    return original.apply(this, arguments);
+                  }
+                  renderedCanvases.add(canvas);
+                  originals.forEach(function (entry, method) {
+                    if (entry.descriptor) Object.defineProperty(context, method, entry.descriptor);
+                    else delete context[method];
+                  });
+                  originals.clear();
+                  return original.apply(this, arguments);
+                } });
+                originals.set(name, { descriptor: descriptor });
+              } catch (_) {}
+            });
+        """
+#endif
         return """
         <script>
         (function () {
@@ -917,27 +986,7 @@ nonisolated enum RawHtmlGenerator {
             const methods = is2D
               ? ["fill", "stroke", "fillRect", "strokeRect", "drawImage", "putImageData", "fillText", "strokeText"]
               : ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"];
-            const originals = new Map();
-            methods.forEach(function (name) {
-              const original = context[name];
-              if (typeof original !== "function") return;
-              const descriptor = Object.getOwnPropertyDescriptor(context, name);
-              try {
-                Object.defineProperty(context, name, { configurable: true, writable: true, value: function () {
-                  if (!is2D && !drawsToDefaultFramebuffer(context, name, arguments)) {
-                    return original.apply(this, arguments);
-                  }
-                  renderedCanvases.add(canvas);
-                  originals.forEach(function (entry, method) {
-                    if (entry.descriptor) Object.defineProperty(context, method, entry.descriptor);
-                    else delete context[method];
-                  });
-                  originals.clear();
-                  return original.apply(this, arguments);
-                } });
-                originals.set(name, { descriptor: descriptor });
-              } catch (_) {}
-            });
+        \(drawingObserver)
           }
           HTMLCanvasElement.prototype.getContext = function () {
             const context = canvasGetContext.apply(this, arguments);

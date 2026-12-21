@@ -2,7 +2,22 @@ import XCTest
 @testable import NftPlayerSyncCore
 
 final class CollectionPlatformAvailabilityTests: XCTestCase {
-    func testIOSOnlyRequiresBothFlagsOutsideIOS() {
+    func testArtBlocksPlaybackIsAvailableOnIOSAndMacOS() {
+        for platform in CollectionPlatformAvailability.Platform.allCases {
+            XCTAssertEqual(
+                CollectionPlatformAvailability.isAvailable(
+                    iosOnly: true,
+                    generativeOnly: true,
+                    usesArtBlocksRenderer: true,
+                    on: platform
+                ),
+                platform == .iOS || platform == .macOS,
+                "Art Blocks on \(platform)"
+            )
+        }
+    }
+
+    func testIOSOnlyRequiresBothFlagsWithoutArtBlocksRenderer() {
         let cases: [(Bool?, Bool?, Bool)] = [
             (nil, nil, true),
             (nil, false, true),

@@ -67,6 +67,7 @@ final class PlayerWebView: WebViewWithMenu {
         }
     }
     private var presentation: Presentation?
+    private var artBlocks: MacArtBlocksPlayback?
     private var occlusionObservation: NSObjectProtocol?
 #if DEBUG
     var presentationTimeoutForTesting: Duration? {
@@ -182,6 +183,14 @@ final class PlayerWebView: WebViewWithMenu {
 
     private func applyPlayerDefaults() {
         navigationDelegate = dependencyLoader
+        dependencyLoader.onDocumentChange = { [weak self] prepared in
+            guard let self else { return }
+            self.artBlocks?.stop()
+            self.artBlocks = prepared.flatMap {
+                MacArtBlocksPlayback(webView: self, source: $0.source, document: $0.document)
+            }
+            self.navigationDelegate = self.artBlocks == nil ? self.dependencyLoader : self
+        }
         contentLoadCoordinator.onContentLoaded = { [weak self] in self?.waitForArtworkPresentation() }
         allowsBackForwardNavigationGestures = false
         wantsLayer = true
@@ -205,8 +214,19 @@ final class PlayerWebView: WebViewWithMenu {
             }
         }
         updatePresentationTimeout()
+        artBlocks?.viewportChanged()
         updateLockedCursorTrackingArea()
         invalidateCursorRects()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        artBlocks?.viewportChanged()
+    }
+
+    override func viewWillStartLiveResize() {
+        artBlocks?.viewportWillChange()
+        super.viewWillStartLiveResize()
     }
 
     override func viewDidHide() {
@@ -322,15 +342,28 @@ final class PlayerWebView: WebViewWithMenu {
     }
 
     override var bounds: NSRect {
+        willSet {
+            if newValue.size != bounds.size { artBlocks?.viewportWillChange() }
+        }
         didSet {
             loadPendingContentIfNeeded(oldRect: oldValue)
         }
     }
 
     override var frame: NSRect {
+        willSet {
+            if newValue.size != frame.size { artBlocks?.viewportWillChange() }
+        }
         didSet {
             loadPendingContentIfNeeded(oldRect: oldValue)
         }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldBounds = bounds
+        if newSize != frame.size { artBlocks?.viewportWillChange() }
+        super.setFrameSize(newSize)
+        loadPendingContentIfNeeded(oldRect: oldBounds)
     }
 
     @discardableResult override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
@@ -463,6 +496,12 @@ final class PlayerWebView: WebViewWithMenu {
         ])
     }
 
+    func artBlocksFailed(retry: @escaping () -> Void) {
+        guard artworkErrorView == nil else { return }
+        cancelPresentation()
+        showArtworkError("The artwork could not be displayed.", retry: retry)
+    }
+
     private func cancelPresentation() {
         presentation?.pause()
         presentation = nil
@@ -561,6 +600,10 @@ final class PlayerWebView: WebViewWithMenu {
             guard !Task.isCancelled, let self, let presentation, self.presentation === presentation else { return }
             presentation.pause()
             guard self.canPresentArtwork else { return }
+            if let artBlocks = self.artBlocks {
+                artBlocks.fail()
+                return
+            }
             self.showArtworkError("The artwork could not finish loading.", retry: presentation.retry)
         }
     }
@@ -628,12 +671,22 @@ final class PlayerWebView: WebViewWithMenu {
             if width > 0, height > 0 {
                 self.presentedMediaSize = CGSize(width: width, height: height)
             }
-            self.onArtworkPresentation?(.ready)
+            if let artBlocks = self.artBlocks {
+                artBlocks.whenStable { [weak self] in self?.onArtworkPresentation?(.ready) }
+            } else {
+                self.onArtworkPresentation?(.ready)
+            }
         }
     }
 
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        if !string.isEmpty { beginPresentation() }
+        if !string.isEmpty {
+            beginPresentation()
+            if let artBlocks, let presentation {
+                let html = artBlocks.start(in: self, reload: presentation.retry)
+                return super.loadHTMLString(html, baseURL: baseURL ?? URL(string: "https://preview.artblocks.invalid/"))
+            }
+        }
         return super.loadHTMLString(string, baseURL: baseURL)
     }
 
@@ -652,6 +705,7 @@ final class PlayerWebView: WebViewWithMenu {
     }
 
     private func loadPendingContentIfNeeded(oldRect: NSRect) {
+        if oldRect.size != bounds.size { artBlocks?.viewportChanged() }
         contentLoadCoordinator.loadPendingContentIfNeeded(
             wasVisible: hasVisibleSize(oldRect),
             isVisible: hasVisibleSize
@@ -690,5 +744,27 @@ final class PlayerWebView: WebViewWithMenu {
 
     private func setLockedCursor() {
         NSCursor.arrow.set()
+    }
+}
+
+extension PlayerWebView: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        contentLoadCoordinator.didCommit(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        contentLoadCoordinator.didFinish(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if contentLoadCoordinator.didFail(navigation, error: error) { artBlocks?.fail() }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        self.webView(webView, didFail: navigation, withError: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        artBlocks?.fail()
     }
 }

@@ -53,6 +53,33 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
     }
 
     static func afterArtist(_ script: Script) -> String {
+#if os(macOS)
+        if script.usesArtBlocksRenderer, script.kind == .p5js100,
+           script.id == "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270118",
+           script.metadata.sha256 == "e738daaca0ef42279ba138d5892eab080ccbad7eaf2fc6dc421f14efe54147df" {
+            // LeWitt can queue over 100,000 draws in setup and lose the WebGL context on a virtual GPU.
+            return """
+            (function () {
+              const originalSetup = setup;
+              setup = function () {
+                const gl = WebGLRenderingContext.prototype;
+                const methods = ["drawArrays", "drawElements"];
+                const originals = methods.map(name => gl[name]);
+                let queued = 0;
+                methods.forEach((name, i) => {
+                  gl[name] = function () {
+                    const result = originals[i].apply(this, arguments);
+                    if (++queued % 1024 === 0) this.finish();
+                    return result;
+                  };
+                });
+                try { return originalSetup.apply(this, arguments); }
+                finally { methods.forEach((name, i) => { gl[name] = originals[i]; }); }
+              };
+            }());
+            """
+        }
+#endif
         if let profile = snapshotProfile(script), profile != "murano" {
             let replacement: String
             switch profile {

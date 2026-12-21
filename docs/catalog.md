@@ -4,6 +4,8 @@
 
 Collection metadata lives in `Suggested Items/items.json`, keyed by required, unique `internal_slug` values. Artist metadata lives in `Suggested Items/artists.json`. Both files are included directly in app resources. `Suggested Items/widget-eligible-collections.json` selects records for the generated `Suggested Items/widget-items.json` widget resource.
 
+Collections marked with both `iosOnly` and `generativeOnly` are available on iOS and iPadOS. The macOS app also accepts these collections when `script.renderingProfile` is `artBlocks`. The Mac widget, tvOS, and visionOS retain the restriction.
+
 Downloadable media URLs concatenate the collection's `urlPrefix` and each token's `urlSuffix`; an empty or absent prefix allows full URLs in suffixes. Missing suffixes and URLs outside the asset policy are unsupported downloadable media. Media resolution uses the URL path extension first, then the first `ext` query parameter when the path has no extension, such as `1?ext=html`. Extension values are trimmed and lowercased; empty or unsupported values remain unclassified. Generative artwork and CDN previews use their separate rendering conventions.
 
 The collection's `aspectRatio` supplies the default for browser layout and fitted playback. Ratios are positive-integer `[width, height]` pairs. Tokens inherit the default when their ratio column is absent or their entry is `null`. A token ratio can also exist without a collection default. If neither exists, the player uses its sizing fallback. `hasMid` defaults to `true` when absent or null; `false` uses original static images for the large browse tier.

@@ -37,6 +37,25 @@ extension MacArtworkPresentationTests {
         try await fixture.draw(in: web)
     }
 
+    func testArtBlocksThumbnailHandsOffToFittedArtwork() async throws {
+        let fixture = ArtworkFixture()
+        defer { fixture.close() }
+        let web = try fixture.render("empty", html: "")
+        web.artworkDependencyCache = JavaScriptLibraryFixtures.cache
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "afterimage"))
+        _ = try artBlocksArtwork(in: item, index: 0)
+        let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 0))
+        fixture.media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        fixture.media.layoutSubtreeIfNeeded()
+        fixture.assertWaiting()
+        try await waitFor { fixture.preview == nil }
+        XCTAssertNil(fixture.retry)
+        XCTAssertEqual(web.bounds.size, CGSize(width: 300, height: 300))
+        XCTAssertEqual(fixture.media.displayedMediaFrameInWindow, CGRect(x: 50, y: 0, width: 300, height: 300))
+        let identifier = try await web.evaluateJavaScript("tokenData.tokenId")
+        XCTAssertEqual(identifier as? String, token.id)
+    }
+
     func testEmptyCanvasDrawsWaitForVisiblePixels() async throws {
         let fixture = ArtworkFixture()
         defer { fixture.close() }
@@ -429,7 +448,7 @@ func makeArtworkTestWindow(content: NSView) -> NSWindow {
 
 @MainActor
 private final class ArtworkFixture {
-    private let media = MacPlayerMediaContainerView(playerMenuDelegate: nil)
+    let media = MacPlayerMediaContainerView(playerMenuDelegate: nil)
     private let window: NSWindow
 
     init() {

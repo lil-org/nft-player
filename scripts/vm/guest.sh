@@ -118,6 +118,16 @@ case "$suite" in
         native ios test
         ;;
     macos|ios|visionos) fixtures; native "$suite" test "$@" ;;
+    artblocks)
+        fixtures
+        export TEST_RUNNER_MAC_ART_BLOCKS_ALL=1
+        batches=6
+        for ((batch=1; batch<=batches; batch++)); do
+            export TEST_RUNNER_MAC_ART_BLOCKS_BATCH="$batch/$batches"
+            echo "Running Art Blocks batch $batch/$batches in a fresh test process"
+            native macos test nft-playerTests/MacArtBlocksRenderingTests
+        done
+        ;;
     tools) tooling ;;
     swift) package_tests "$@" ;;
     build) native "${1:-macos}" build ;;

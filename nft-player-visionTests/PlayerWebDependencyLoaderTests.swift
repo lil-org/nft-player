@@ -33,10 +33,10 @@ extension PlayerWebDependencyLoaderTests {
                 return nil
             }
         )
-        let gate = PersistentWebContentLoadGate<ArtworkSource, String>(
+        let gate = PersistentWebContentLoadGate<ArtworkSource, ArtworkDocument>(
             requiresPreparation: { $0 == .html("artwork") },
             resolve: { _, _, allowsDownloads in
-                try await dependency.resolve(allowsDownloads: allowsDownloads)
+                ArtworkDocument(html: try await dependency.resolve(allowsDownloads: allowsDownloads))
             }
         )
         return PlayerWebDependencyLoader(coordinator: coordinator, gate: gate, updateStatus: onStatus)

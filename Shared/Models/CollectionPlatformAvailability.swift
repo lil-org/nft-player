@@ -21,9 +21,11 @@ nonisolated enum CollectionPlatformAvailability {
     static func isAvailable(
         iosOnly: Bool?,
         generativeOnly: Bool?,
+        usesArtBlocksRenderer: Bool = false,
         on platform: Platform = .current
     ) -> Bool {
-        platform == .iOS || iosOnly != true || generativeOnly != true
+        guard iosOnly == true, generativeOnly == true else { return true }
+        return platform == .iOS || (platform == .macOS && usesArtBlocksRenderer)
     }
 
     static func isRendererAvailable(

@@ -21,10 +21,11 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
     }
 
     private let coordinator: PlayerWebContentLoadCoordinator
-    private let gate: PersistentWebContentLoadGate<ArtworkSource, String>
+    private let gate: PersistentWebContentLoadGate<ArtworkSource, ArtworkDocument>
     private let updateStatus: (Status?) -> Void
     private var request: Request?
 
+    var onDocumentChange: (((source: ArtworkSource, document: ArtworkDocument)?) -> Void)?
     var allowsDownloads = true
     var cache: PersistentArtworkDependencyCache {
         get { gate.cache }
@@ -33,7 +34,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
 
     init(
         coordinator: PlayerWebContentLoadCoordinator,
-        gate: PersistentWebContentLoadGate<ArtworkSource, String> = ArtworkContentResolver.makeLoadGate(),
+        gate: PersistentWebContentLoadGate<ArtworkSource, ArtworkDocument> = ArtworkContentResolver.makeDocumentLoadGate(),
         updateStatus: @escaping (Status?) -> Void
     ) {
         self.coordinator = coordinator
@@ -51,6 +52,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
         let request = Request(source: source, baseURL: baseURL, allowsDownloads: allowsDownloads)
         guard self.request != request else { return nil }
         self.request = request
+        onDocumentChange?(nil)
 
         let handled = gate.load(
             source,
@@ -60,9 +62,10 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
                 coordinator.unloadContent()
                 updateStatus(request.allowsDownloads ? .loading : .preview)
             },
-            onReady: { [weak self] preparedHTML in
+            onReady: { [weak self] document in
                 self?.updateStatus(nil)
-                self?.coordinator.loadHTMLString(preparedHTML, baseURL: baseURL)
+                self?.onDocumentChange?((source, document))
+                self?.coordinator.loadHTMLString(document.html, baseURL: baseURL)
             },
             onFailure: { [weak self] _ in
                 if !request.allowsDownloads { self?.request = nil }
@@ -92,6 +95,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
     func reset() {
         gate.reset()
         request = nil
+        onDocumentChange?(nil)
         updateStatus(nil)
     }
 

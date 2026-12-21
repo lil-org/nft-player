@@ -157,7 +157,8 @@ nonisolated enum SuggestedItemsService {
         guard let item = item(id: id) else { return true }
         return CollectionPlatformAvailability.isAvailable(
             iosOnly: item.iosOnly,
-            generativeOnly: item.generativeOnly
+            generativeOnly: item.generativeOnly,
+            usesArtBlocksRenderer: item.script?.renderingProfile == .artBlocks
         )
     }
 

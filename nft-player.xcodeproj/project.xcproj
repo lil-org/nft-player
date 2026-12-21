@@ -305,13 +305,24 @@
         },
       ],
     },
-    { "kind": "folder", "path": "nft-player-iosTests", "opaque-folders": [ "Fixtures/Hypertype", "Fixtures/JavaScriptLibraries" ], "target-membership": [ "nft-player-iosTests" ] },
+    {
+      "kind": "folder",
+      "path": "nft-player-iosTests",
+      "opaque-folders": [ "Fixtures/Hypertype", "Fixtures/JavaScriptLibraries" ],
+      "target-membership": [ "nft-player-iosTests" ],
+      "membership-exceptions": [
+        {
+          "target": "nft-playerTests",
+          "inclusions": [ "Fixtures/Hypertype", "Fixtures/JavaScriptLibraries", "JavaScriptLibraryFixtures.swift" ],
+        },
+      ],
+    },
     {
       "kind": "group",
       "name": "Generated Test Fixtures",
       "children": [
-        { "path": "<PROJECT>/build/test-collection-manifests/CollectionManifests", "target-membership": [ "nft-player-iosTests/resources" ] },
-        { "path": "<PROJECT>/build/test-artwork-sources/ArtworkScripts", "target-membership": [ "nft-player-iosTests/resources" ] },
+        { "path": "<PROJECT>/build/test-collection-manifests/CollectionManifests", "target-membership": [ "nft-player-iosTests/resources", "nft-playerTests/resources" ] },
+        { "path": "<PROJECT>/build/test-artwork-sources/ArtworkScripts", "target-membership": [ "nft-player-iosTests/resources", "nft-playerTests/resources" ] },
       ],
     }, {
       "kind": "folder",
@@ -462,6 +473,7 @@
       "build-phases": [
         "compile-sources",
         "frameworks",
+        "resources",
       ],
       "build-settings": {
         "BUNDLE_LOADER": "$(TEST_HOST)",

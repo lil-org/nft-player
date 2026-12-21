@@ -22,7 +22,7 @@ scripts/test.sh setup
 scripts/test.sh status
 ```
 
-The VM lives under `~/Library/Application Support/NFT Player Test VM`. It uses 4 CPUs, 8 GiB of memory and a Retina display. The visionOS suite uses 6 CPUs and 12 GiB. The iOS suite and full suite use 6 CPUs and 16 GiB. Its sparse disks share unchanged blocks with the template and grow as the guest writes data. The existing guest account and installed Xcode and simulator runtimes come from the template. Subsequent runs use only NFT Player's own VM and lock. One job runs at a time. If setup or guest verification fails, the command stops.
+The VM lives under `~/Library/Application Support/NFT Player Test VM`. It uses 4 CPUs, 8 GiB of memory and a Retina display. The visionOS suite uses 6 CPUs and 12 GiB. The iOS suite, full suite and exhaustive Art Blocks sweep use 6 CPUs and 16 GiB. Its sparse disks share unchanged blocks with the template and grow as the guest writes data. The existing guest account and installed Xcode and simulator runtimes come from the template. Subsequent runs use only NFT Player's own VM and lock. One job runs at a time. If setup or guest verification fails, the command stops.
 
 ### Running tests
 
@@ -34,13 +34,14 @@ scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
 scripts/test.sh macos
 scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests
 scripts/test.sh visionos
+scripts/test.sh artblocks
 scripts/test.sh build macos
 scripts/test.sh exec xcrun simctl list devices available
 ```
 
 With no arguments, the runner executes tooling, Swift package, macOS, visionOS and iOS tests. Pass Xcode test identifiers after the platform to focus on a target, class or method. Test runs fail if no cases run or if any requested Xcode identifier or Swift package filter matches no cases.
 
-The `build` command makes a Release build for the requested platform. Builds use local signing inside the VM. Distribution signing and the project's normal signing settings stay separate.
+The normal Mac suite renders six representative projects. `artblocks` checks all 292 projects at five token positions including a revisit. It starts a fresh test process for each of six batches so WebKit can release resources between batches. The `build` command makes a Release build for the requested platform. Builds use local signing inside the VM. Distribution signing and the project's normal signing settings stay separate.
 
 Each job copies tracked files and nonignored edits, including new source files. Native test jobs and `exec` stage cached host fixtures separately. The guest validates them against the catalog and uses them only to fill missing or corrupt cache entries. The `tools`, `all` and `exec` jobs also copy the App Store screenshots for validation. The runner skips Git history, signing inputs and release artifacts. The guest has its own working copy and build caches. Test results are logged under `build/vm-results/`, and the VM shuts down at the end of the job.
 

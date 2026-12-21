@@ -1,6 +1,10 @@
 import CryptoKit
 import Foundation
+#if os(macOS)
+@testable import NFT_Player
+#else
 @testable import nft_player_ios
+#endif
 
 nonisolated private final class JavaScriptLibraryFixtureBundleAnchor: NSObject {}
 

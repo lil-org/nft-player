@@ -18,7 +18,7 @@ final class VMHost: NSObject, VZVirtualMachineDelegate {
         guard CommandLine.arguments.count == 2 else { exit(2) }
         let memory: UInt64
         switch CommandLine.arguments[1] {
-        case "ios", "all": memory = 16
+        case "ios", "all", "artblocks": memory = 16
         case "visionos": memory = 12
         case "macos", "tools", "swift", "setup", "exec", "build": memory = 8
         default: exit(2)
