@@ -1,3 +1,4 @@
+import UIKit
 import WebKit
 import XCTest
 @testable import nft_player_vision
@@ -6,6 +7,38 @@ nonisolated final class PlayerWebDependencyLoaderTests: XCTestCase {}
 
 @MainActor
 extension PlayerWebDependencyLoaderTests {
+    func testPlayerShowsOnlyFailureControlsDuringDependencyResolution() async throws {
+        let webView = VisionPlayerWebView.make()
+        defer { webView.unloadContent() }
+
+        func descendants(_ view: UIView) -> [UIView] {
+            view.subviews.flatMap { [$0] + descendants($0) }
+        }
+
+        func assertSilentLoading() {
+            XCTAssertFalse(webView.isUserInteractionEnabled)
+            XCTAssertFalse(descendants(webView).contains {
+                $0 is UIActivityIndicatorView || ($0 as? UILabel)?.text == "Loading artwork…"
+                    || ($0 as? UIButton)?.currentTitle == Strings.retry
+            })
+        }
+
+        webView.load(.artwork(.generative(
+            collectionId: "missing", tokenId: "0", tokenIndex: 0, sha256: ""
+        )))
+        assertSilentLoading()
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !webView.isUserInteractionEnabled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let retry = try XCTUnwrap(descendants(webView).compactMap { $0 as? UIButton }.first {
+            $0.currentTitle == Strings.retry
+        })
+        retry.sendActions(for: .touchUpInside)
+        assertSilentLoading()
+    }
+
     private actor Dependency {
         private(set) var downloadPolicies: [Bool] = []
 

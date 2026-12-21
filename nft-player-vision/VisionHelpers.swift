@@ -15,7 +15,7 @@ enum VisionOrnamentMetrics {
         controlButtonSize + controlGroupPadding * 2
     }
 
-    static var trailingControlReservedWidth: CGFloat {
+    static var sideControlReservedWidth: CGFloat {
         controlButtonSize + horizontalPadding + spacing
     }
 }

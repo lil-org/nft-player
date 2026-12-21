@@ -239,16 +239,10 @@ final class VisionPlayerWebView: WKWebView {
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 14
-        if status == .failed {
-            let retry = UIButton(type: .system)
-            retry.setTitle("Retry", for: .normal)
-            retry.addTarget(dependencyLoader, action: #selector(PlayerWebDependencyLoader.retry), for: .touchUpInside)
-            stack.addArrangedSubview(retry)
-        } else {
-            let progress = UIActivityIndicatorView(style: .medium)
-            progress.startAnimating()
-            stack.addArrangedSubview(progress)
-        }
+        let retry = UIButton(type: .system)
+        retry.setTitle(Strings.retry, for: .normal)
+        retry.addTarget(dependencyLoader, action: #selector(PlayerWebDependencyLoader.retry), for: .touchUpInside)
+        stack.addArrangedSubview(retry)
         overlay.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([

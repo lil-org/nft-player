@@ -24,7 +24,6 @@ struct TvCollectionsView: View {
     @State private var gridScrollMemoryTracker: CollectionsGridScrollMemoryTracker
     @State private var hasRestoredInitialGridScrollPosition: Bool
     @State private var playerModel: PlayerModel?
-    @State private var openingDestination: CollectionOpeningDestination?
     @State private var isNavigatingToPlayer = false
     @State private var showPreferencesAlert = false
     @State private var progressRefresh = PlayerViewingProgressRefresh()
@@ -145,17 +144,13 @@ struct TvCollectionsView: View {
             if let playerModel {
                 TvPlayerView(playerModel: playerModel)
                     .id(ObjectIdentifier(playerModel))
-            } else if let openingDestination {
-                CollectionOpeningView(
-                    destination: openingDestination,
-                    preparation: collectionPreparation
-                )
-                .environment(\.colorScheme, .dark)
+            } else {
+                CollectionOpeningErrorView(preparation: collectionPreparation)
+                    .environment(\.colorScheme, .dark)
             }
         }
         .ignoresSafeArea()
-        .navigationTitle(openingDestination?.title ?? "")
-        .navigationBarHidden(playerModel != nil)
+        .navigationBarHidden(true)
     }
 
     private var playerPresentationBinding: Binding<Bool> {
@@ -313,14 +308,8 @@ struct TvCollectionsView: View {
             guard let item = randomCollectionItemPreferringUnfinishedCollections(
                 progressSnapshot: snapshot
             ) else { return }
-            let savedProgress = snapshot.progress(collectionId: item.id)
-            let progress = savedProgress?.isComplete == false ? savedProgress : nil
 
             playerModel = nil
-            openingDestination = CollectionOpeningDestination(
-                collectionId: item.id,
-                initialTokenIndex: progress?.tokenIndex
-            )
             isNavigatingToPlayer = true
             await openPlayer(
                 collectionId: item.id,
@@ -343,10 +332,10 @@ struct TvCollectionsView: View {
     }
 
     private func beginOpening(collectionId: String, progress: PlayerViewingProgress?) {
-        let request = beginPlayerPresentation(
-            collectionId: collectionId,
-            initialTokenIndex: progress?.tokenIndex
-        )
+        collectionPreparation.cancel()
+        let request = playerPresentationGate.begin()
+        playerModel = nil
+        isNavigatingToPlayer = true
         Task {
             await openPlayer(
                 collectionId: collectionId,
@@ -400,30 +389,13 @@ struct TvCollectionsView: View {
         collectionPreparation.cancel()
         playerPresentationGate.cancel()
         if playerModel == nil {
-            openingDestination = nil
             isNavigatingToPlayer = false
         }
-    }
-
-    private func beginPlayerPresentation(
-        collectionId: String,
-        initialTokenIndex: Int? = nil
-    ) -> PlayerPresentationRequestGate.Request {
-        collectionPreparation.cancel()
-        let request = playerPresentationGate.begin()
-        playerModel = nil
-        openingDestination = CollectionOpeningDestination(
-            collectionId: collectionId,
-            initialTokenIndex: initialTokenIndex
-        )
-        isNavigatingToPlayer = true
-        return request
     }
 
     private func dismissPlayerDestination() {
         cancelPendingPlayerPresentation()
         playerModel = nil
-        openingDestination = nil
         isNavigatingToPlayer = false
     }
 

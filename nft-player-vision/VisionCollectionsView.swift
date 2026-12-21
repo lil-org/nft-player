@@ -12,7 +12,7 @@ private let visionCollectionsGridRowSpacing: CGFloat = 0
 private let visionCollectionsTopOrnamentWidth: CGFloat = (
     visionCollectionsMinimumWindowWidth
     - VisionOrnamentMetrics.horizontalPadding * 2
-    - VisionOrnamentMetrics.trailingControlReservedWidth
+    - VisionOrnamentMetrics.sideControlReservedWidth
 )
 
 private enum VisionImmersiveSpaceState {
@@ -35,8 +35,8 @@ struct VisionCollectionsView: View {
     @State private var gridPassCount: Int
     @State private var gridScrollMemoryTracker: CollectionsGridScrollMemoryTracker
     @State private var hasRestoredInitialGridScrollPosition: Bool
-    @State private var playerConfig: VisionPlayerConfig?
-    @State private var openingDestination: CollectionOpeningDestination?
+    @State private var playerModelOwner: VisionPlayerModelOwner?
+    @State private var playerRequest: PlayerPresentationRequestGate.Request?
     @State private var immersiveSpaceState = VisionImmersiveSpaceState.closed
     @State private var immersiveModeRequestID = 0
     @State private var shouldEnableImmersiveModeWhenReady = false
@@ -94,9 +94,9 @@ struct VisionCollectionsView: View {
                 )
                 .allowsHitTesting(
                     hasRestoredInitialGridScrollPosition && progressRefresh.hasLoaded
-                        && openingDestination == nil
+                        && playerRequest == nil
                 )
-                .accessibilityHidden(openingDestination != nil)
+                .accessibilityHidden(playerRequest != nil)
                 .collectionsGridScrollMemoryRestoration(
                     using: scrollProxy,
                     tracker: gridScrollMemoryTracker,
@@ -104,16 +104,14 @@ struct VisionCollectionsView: View {
                 )
             }
 
-            if let openingDestination {
+            if let playerRequest {
                 VisionCollectionDestinationView(
-                    destination: openingDestination,
                     preparation: collectionPreparation,
-                    playerConfig: playerConfig,
-                    onDismiss: { dismissPlayerDestination(openingDestination) }
+                    playerModel: playerModelOwner?.model,
+                    onDismiss: { dismissPlayerDestination(playerRequest) }
                 )
                 .ignoresSafeArea()
                 .zIndex(1)
-                .id(openingDestination.id)
                 .transition(.opacity)
             }
         }
@@ -122,7 +120,7 @@ struct VisionCollectionsView: View {
             minHeight: visionCollectionsMinimumWindowHeight
         )
         .ornament(
-            visibility: openingDestination == nil ? .visible : .hidden,
+            visibility: playerRequest == nil ? .visible : .hidden,
             attachmentAnchor: .scene(.top),
             contentAlignment: .bottom
         ) {
@@ -130,13 +128,13 @@ struct VisionCollectionsView: View {
                 continueViewingProgress: widgetLaunchPresentationState.isPreparingWidgetPlayerPresentation
                     ? nil
                     : continueViewingProgress,
-                onContinueViewing: { progress in resumeViewing(progress) },
+                onContinueViewing: { openCollection(collectionId: $0.collectionId) },
                 onShowRandomPlayer: showRandomPlayer
             )
             .padding(.leading, VisionOrnamentMetrics.horizontalPadding)
             .padding(
                 .trailing,
-                VisionOrnamentMetrics.horizontalPadding + VisionOrnamentMetrics.trailingControlReservedWidth
+                VisionOrnamentMetrics.horizontalPadding + VisionOrnamentMetrics.sideControlReservedWidth
             )
             .padding(.bottom, VisionOrnamentMetrics.bottomPadding)
         }
@@ -163,7 +161,7 @@ struct VisionCollectionsView: View {
             NotificationCenter.default.publisher(for: .playerViewingProgressDidChange)
                 .receive(on: RunLoop.main)
         ) { _ in
-            guard openingDestination == nil else { return }
+            guard playerRequest == nil else { return }
             progressRefresh.request()
         }
         .task(id: progressRefresh.requestID) { [id = progressRefresh.requestID] in
@@ -283,8 +281,8 @@ struct VisionCollectionsView: View {
     }
 
     private func showRandomPlayer() {
-        collectionPreparation.cancel()
-        let request = playerPresentationGate.begin()
+        guard !collectionItems.isEmpty else { return }
+        let request = beginPlayerPresentation()
         Task {
             await PlayerPersistenceUpdates.flush()
             guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
@@ -297,11 +295,6 @@ struct VisionCollectionsView: View {
             let initialTokenId = progress?.isComplete == false ? progress?.tokenId : nil
             let initialTokenIndex = progress?.isComplete == false ? progress?.tokenIndex : nil
 
-            playerConfig = nil
-            openingDestination = CollectionOpeningDestination(
-                collectionId: item.id,
-                initialTokenIndex: initialTokenIndex
-            )
             await openPlayer(
                 initialItemId: item.id,
                 initialTokenId: initialTokenId,
@@ -312,11 +305,11 @@ struct VisionCollectionsView: View {
         }
     }
 
-    private func dismissPlayerDestination(_ destination: CollectionOpeningDestination) {
-        guard openingDestination?.id == destination.id else { return }
+    private func dismissPlayerDestination(_ request: PlayerPresentationRequestGate.Request) {
+        guard playerRequest == request else { return }
         cancelPendingPlayerPresentation()
-        playerConfig = nil
-        openingDestination = nil
+        playerModelOwner = nil
+        playerRequest = nil
         progressRefresh.request()
     }
 
@@ -436,7 +429,7 @@ struct VisionCollectionsView: View {
     private func openCollection(collectionId: String) {
         guard isVisibleCollection(collectionId) else { return }
 
-        let request = beginPlayerPresentation(collectionId: collectionId)
+        let request = beginPlayerPresentation()
         Task {
             await openCollection(
                 collectionId: collectionId,
@@ -468,20 +461,6 @@ struct VisionCollectionsView: View {
         )
     }
 
-    private func resumeViewing(_ progress: PlayerViewingProgress) {
-        guard isVisibleCollection(progress.collectionId) else { return }
-        let request = beginPlayerPresentation(
-            collectionId: progress.collectionId,
-            initialTokenIndex: progress.tokenIndex
-        )
-        Task {
-            await openCollection(
-                collectionId: progress.collectionId,
-                request: request
-            )
-        }
-    }
-
     private func resumeViewing(
         _ progress: PlayerViewingProgress,
         request: PlayerPresentationRequestGate.Request
@@ -509,10 +488,7 @@ struct VisionCollectionsView: View {
             return
         }
 
-        let request = beginPlayerPresentation(
-            collectionId: collectionId,
-            opensToken: tokenId != nil
-        )
+        let request = beginPlayerPresentation()
         let handoffRequest = widgetLaunchPresentationState.beginWidgetPlayerHandoff(for: url)
         Task {
             defer {
@@ -628,7 +604,7 @@ struct VisionCollectionsView: View {
         playerPresentationGate.commit(
             request,
             present: {
-                playerConfig = config
+                playerModelOwner = VisionPlayerModelOwner(config: config)
             },
             persist: {
                 await PlayerViewingProgressStore.shared.applyContinueViewingUpdate(
@@ -642,24 +618,16 @@ struct VisionCollectionsView: View {
     private func cancelPendingPlayerPresentation() {
         collectionPreparation.cancel()
         playerPresentationGate.cancel()
-        if playerConfig == nil {
-            openingDestination = nil
+        if playerModelOwner == nil {
+            playerRequest = nil
         }
     }
 
-    private func beginPlayerPresentation(
-        collectionId: String,
-        opensToken: Bool = false,
-        initialTokenIndex: Int? = nil
-    ) -> PlayerPresentationRequestGate.Request {
+    private func beginPlayerPresentation() -> PlayerPresentationRequestGate.Request {
         collectionPreparation.cancel()
         let request = playerPresentationGate.begin()
-        playerConfig = nil
-        openingDestination = CollectionOpeningDestination(
-            collectionId: collectionId,
-            opensToken: opensToken,
-            initialTokenIndex: initialTokenIndex
-        )
+        playerModelOwner = nil
+        playerRequest = request
         return request
     }
 
@@ -685,51 +653,38 @@ struct VisionCollectionsView: View {
 
 }
 
-private struct VisionCollectionDestinationView: View {
-    let destination: CollectionOpeningDestination
+struct VisionCollectionDestinationView: View {
     let preparation: CollectionPreparationState
-    let playerConfig: VisionPlayerConfig?
+    let playerModel: VisionPlayerModel?
     let onDismiss: () -> Void
+
+    func dismiss() {
+        playerModel?.cancelPendingCollectionRestart()
+        onDismiss()
+    }
 
     var body: some View {
         ZStack {
             Color.black
-            if let playerConfig {
-                VisionPlayerView(config: playerConfig, onDismiss: onDismiss)
-                    .id(playerConfig.id)
+            if let playerModel {
+                VisionPlayerView(playerModel: playerModel, onDismiss: dismiss)
+                    .id(playerModel.id)
             } else {
-                CollectionOpeningView(destination: destination, preparation: preparation)
+                CollectionOpeningErrorView(preparation: preparation)
                     .environment(\.colorScheme, .dark)
             }
         }
         .ornament(
-            visibility: playerConfig == nil ? .visible : .hidden,
-            attachmentAnchor: .scene(.top),
-            contentAlignment: .bottom
+            visibility: .visible,
+            attachmentAnchor: .scene(.topLeading),
+            contentAlignment: .bottomLeading
         ) {
-            HStack(spacing: VisionOrnamentMetrics.spacing) {
-                HStack(spacing: VisionOrnamentMetrics.controlGroupSpacing) {
-                    VisionOrnamentIconButton(
-                        image: Images.back,
-                        accessibilityLabel: Strings.back,
-                        action: onDismiss
-                    )
-                }
-                .visionOrnamentControlGroupStyle()
-
-                Text(destination.title)
-                    .font(.headline.weight(.semibold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 16)
-                    .frame(height: VisionOrnamentMetrics.controlGroupHeight)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-            .padding(.leading, VisionOrnamentMetrics.horizontalPadding)
-            .padding(
-                .trailing,
-                VisionOrnamentMetrics.horizontalPadding
-                    + VisionOrnamentMetrics.trailingControlReservedWidth
+            VisionOrnamentIconButton(
+                image: Images.back,
+                accessibilityLabel: Strings.back,
+                action: dismiss
             )
+            .padding(.leading, VisionOrnamentMetrics.horizontalPadding)
             .padding(.bottom, VisionOrnamentMetrics.bottomPadding)
         }
     }

@@ -7,8 +7,7 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
 
         var message: String? {
             switch self {
-            case .preview: nil
-            case .loading: "Loading artwork…"
+            case .preview, .loading: nil
             case .failed: "The artwork could not load its required files."
             }
         }

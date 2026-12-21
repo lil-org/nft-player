@@ -1,5 +1,26 @@
 import SwiftUI
 
+struct CollectionOpeningErrorView: View {
+    let preparation: CollectionPreparationState
+
+    var body: some View {
+        if let errorMessage = preparation.errorMessage {
+            VStack(spacing: 16) {
+                Text(Strings.collectionLoadFailed)
+                    .font(.headline)
+                Text(errorMessage)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(Strings.retry, action: preparation.retry)
+                    .accessibilityIdentifier("CollectionOpeningRetry")
+            }
+            .padding(24)
+            .frame(maxWidth: 480)
+            .accessibilityIdentifier("CollectionOpeningError")
+        }
+    }
+}
+
 struct CollectionOpeningView: View {
     let destination: CollectionOpeningDestination
     let preparation: CollectionPreparationState
@@ -11,19 +32,8 @@ struct CollectionOpeningView: View {
 
     var body: some View {
         ZStack {
-            if let errorMessage = preparation.errorMessage {
-                VStack(spacing: 16) {
-                    Text(Strings.collectionLoadFailed)
-                        .font(.headline)
-                    Text(errorMessage)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button(Strings.retry, action: preparation.retry)
-                        .accessibilityIdentifier("CollectionOpeningRetry")
-                }
-                .padding(24)
-                .frame(maxWidth: 480)
-                .accessibilityIdentifier("CollectionOpeningError")
+            if preparation.errorMessage != nil {
+                CollectionOpeningErrorView(preparation: preparation)
             } else {
                 Canvas { context, size in
                     for frame in destination.placeholderFrames(

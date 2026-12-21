@@ -19,18 +19,9 @@ struct VisionPlayerConfig: Hashable, Identifiable {
 
 struct VisionPlayerView: View {
     
-    private let onDismiss: () -> Void
-    @State private var playerModelOwner: VisionPlayerModelOwner
+    let playerModel: VisionPlayerModel
+    let onDismiss: () -> Void
     @State private var navigationBridge = VisionPlayerNavigationBridge()
-
-    private var playerModel: VisionPlayerModel {
-        playerModelOwner.model
-    }
-    
-    init(config: VisionPlayerConfig, onDismiss: @escaping () -> Void) {
-        self.onDismiss = onDismiss
-        _playerModelOwner = State(initialValue: VisionPlayerModelOwner(config: config))
-    }
     
     var body: some View {
         VisionPlayerPagerView(
@@ -45,10 +36,9 @@ struct VisionPlayerView: View {
             contentAlignment: .bottom
         ) {
             playerOrnament
-                .padding(.leading, VisionOrnamentMetrics.horizontalPadding)
                 .padding(
-                    .trailing,
-                    VisionOrnamentMetrics.horizontalPadding + VisionOrnamentMetrics.trailingControlReservedWidth
+                    .horizontal,
+                    VisionOrnamentMetrics.horizontalPadding + VisionOrnamentMetrics.sideControlReservedWidth
                 )
                 .padding(.bottom, VisionOrnamentMetrics.bottomPadding)
         }
@@ -74,7 +64,7 @@ struct VisionPlayerView: View {
             playerOrnamentContent {
                 compactPlayerTitlePill
             }
-            playerControlsGroup
+            playerActionControlsGroup
         }
     }
 
@@ -82,26 +72,10 @@ struct VisionPlayerView: View {
         @ViewBuilder title: () -> Title
     ) -> some View {
         HStack(spacing: VisionOrnamentMetrics.spacing) {
-            dismissControlsGroup
             title()
             playerActionControlsGroup
         }
         .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var playerControlsGroup: some View {
-        HStack(spacing: VisionOrnamentMetrics.spacing) {
-            dismissControlsGroup
-            playerActionControlsGroup
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var dismissControlsGroup: some View {
-        HStack(spacing: VisionOrnamentMetrics.controlGroupSpacing) {
-            dismissButton
-        }
-        .visionOrnamentControlGroupStyle()
     }
 
     private var playerActionControlsGroup: some View {
@@ -112,14 +86,6 @@ struct VisionPlayerView: View {
             moreMenu
         }
         .visionOrnamentControlGroupStyle()
-    }
-
-    private var dismissButton: some View {
-        VisionOrnamentIconButton(
-            image: Images.back,
-            accessibilityLabel: Strings.back,
-            action: dismiss
-        )
     }
 
     private var playerTitlePill: some View {
@@ -202,7 +168,7 @@ struct VisionPlayerView: View {
             VisionOrnamentIconButton(
                 image: Images.finish,
                 accessibilityLabel: Strings.finish,
-                action: dismiss
+                action: onDismiss
             )
         }
     }
@@ -249,11 +215,6 @@ struct VisionPlayerView: View {
         playerModel.restartCollection()
     }
 
-    private func dismiss() {
-        playerModel.cancelPendingCollectionRestart()
-        onDismiss()
-    }
-
     private func toggleCurrentTokenBookmark() {
         playerModel.toggleCurrentTokenBookmark()
     }
@@ -261,7 +222,7 @@ struct VisionPlayerView: View {
 }
 
 @MainActor
-private final class VisionPlayerModelOwner {
+final class VisionPlayerModelOwner {
 
     private let config: VisionPlayerConfig
 
@@ -402,11 +363,12 @@ final class VisionPlayerModel {
         updateBookmarkTarget()
     }
 
-    func restartCollection() {
+    @discardableResult
+    func restartCollection() -> Task<Void, Never>? {
         guard let context = dataSource.collectionTokenContext(
             pagePosition: currentPagePosition
         ) else {
-            return
+            return nil
         }
 
         let startingPagePosition = currentPagePosition
@@ -414,7 +376,7 @@ final class VisionPlayerModel {
         let requestGeneration = advanceRestartRequestGeneration()
         let viewingSessionTracker = self.viewingSessionTracker
         dataSource.acknowledgeIntentionalViewingPosition()
-        Task { [weak self] in
+        return Task { [weak self] in
             let update = await viewingSessionTracker.prepareRestartUpdate(
                 collectionId: context.collectionId
             )

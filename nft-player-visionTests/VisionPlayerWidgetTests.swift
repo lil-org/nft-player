@@ -70,6 +70,30 @@ extension VisionPlayerWidgetTests {
         XCTAssertEqual(model.currentToken.id, "0")
     }
 
+    func testDismissingBeforeRestartCompletesPreservesSavedPosition() async throws {
+        let (model, store) = try makePlayer()
+        let lastPage = PlayerPagePosition.initial.advanced(by: 1)
+        model.display(pagePosition: lastPage, direction: .forward)
+        XCTAssertTrue(model.showsCompletionControls)
+        await PlayerPersistenceUpdates.flush()
+
+        var dismissed = false
+        let destination = VisionCollectionDestinationView(
+            preparation: CollectionPreparationState(),
+            playerModel: model,
+            onDismiss: { dismissed = true }
+        )
+        let restart = try XCTUnwrap(model.restartCollection())
+        destination.dismiss()
+        XCTAssertTrue(dismissed)
+        await restart.value
+        await PlayerPersistenceUpdates.flush()
+
+        XCTAssertEqual(model.currentPagePosition, lastPage)
+        let saved = await store.progress(collectionId: model.currentToken.fullCollectionId)
+        XCTAssertEqual(saved?.tokenId, "4")
+    }
+
     func testImageFallbackAndPrefetchUseWidgetPageOrderInBothDirections() throws {
         let (model, _) = try makePlayer()
         let widget = model.pageMedia(for: .initial, direction: .forward, ownsWindow: true)

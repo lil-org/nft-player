@@ -5,7 +5,9 @@ import UIKit
 
 private let maxLayoutRetryCount = 60
 private let layoutRetryDelay: Duration = .milliseconds(50)
-private let fallbackSamplingDelay: Duration = .milliseconds(230)
+private let fallbackSampleDelays: [Duration] = [
+    .milliseconds(230), .milliseconds(70), .milliseconds(100), .milliseconds(150)
+]
 private let unloadedHTML = """
 <!doctype html>
 <html>
@@ -17,11 +19,7 @@ private let unloadedHTML = """
 </html>
 """
 
-private var shouldSkipTvFallbackCheck = false
-private var shouldAlwaysFallback = false
-private var shouldSampleTvFallback: Bool {
-    !shouldAlwaysFallback && !shouldSkipTvFallbackCheck
-}
+private var needsImageFallback: Bool?
 
 enum TvWebContent<Value: Equatable>: Equatable {
     case web(Value)
@@ -40,7 +38,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     <!DOCTYPE html>
     <html>
     <head>
-        <style>body { background-color: #111; }</style>
+        <style>html, body { margin: 0; background: #888; }</style>
     </head>
     <body></body>
     </html>
@@ -95,7 +93,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         guard let container = makeWebViewContainer() else { return }
         configureWebViewContainer(container)
         container.webView.isHidden = true
-        container.target.perform(container.loadSelector, with: sampleHTML, with: nil)
+        container.target.perform(container.loadSelector, with: unloadedHTML, with: nil)
         prewarmedContainer = container
     }
 
@@ -190,15 +188,9 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
         Self.configureWebViewContainer(container)
         container.webView.isHidden = false
-        if shouldSampleTvFallback {
-            container.target.perform(container.loadSelector, with: Self.sampleHTML, with: nil)
-        }
 
         let coordinator = context.coordinator
         coordinator.attachWebView(container.webView)
-        coordinator.loadSample = { [weak target = container.target] in
-            target?.perform(container.loadSelector, with: Self.sampleHTML, with: nil)
-        }
         coordinator.unloadContent = { [weak webView = container.webView, weak target = container.target] in
             if webView?.responds(to: Self.stopLoadingSelector) == true {
                 webView?.perform(Self.stopLoadingSelector)
@@ -267,7 +259,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         case let .localHTML(string, directoryURL):
             ready(LoadRequest(webContent: .localHTML(string: string, directoryURL: directoryURL), fallbackURL: request.fallbackURL))
         case let .web(source):
-            if shouldAlwaysFallback, request.fallbackURL != nil {
+            if needsImageFallback == true, request.fallbackURL != nil {
                 ready(LoadRequest(webContent: .web(unloadedHTML), fallbackURL: request.fallbackURL))
                 return
             }
@@ -301,7 +293,8 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
         guard view.bounds.width >= 1 && view.bounds.height >= 1 else {
             guard attempt < maxLayoutRetryCount else {
-                loadContentWithoutSampling(request, coordinator: coordinator, loadGeneration: loadGeneration)
+                coordinator.finishWithoutSampling(loadGeneration: loadGeneration)
+                coordinator.loadPreparedContent(request)
                 return
             }
 
@@ -320,16 +313,40 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             return
         }
 
-        if shouldSampleTvFallback {
-            coordinator.prepareForSamplingIfNeeded()
-            Task { @MainActor [weak view, weak coordinator] in
-                try? await Task.sleep(for: fallbackSamplingDelay)
-                guard !Task.isCancelled else { return }
-                guard let view, let coordinator, coordinator.isCurrentGeneration(loadGeneration) else { return }
-                loadContentInto(request, view: view, coordinator: coordinator)
+        guard needsImageFallback == nil, request.fallbackURL != nil,
+              let probe = Self.makeWebViewContainer() else {
+            coordinator.loadPreparedContent(request)
+            return
+        }
+
+        coordinator.clearFallbackView()
+        Self.configureWebViewContainer(probe)
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+        host.isUserInteractionEnabled = false
+        host.accessibilityElementsHidden = true
+        host.clipsToBounds = true
+        probe.webView.frame = host.bounds
+        host.addSubview(probe.webView)
+        let cover = UIView(frame: host.bounds)
+        cover.backgroundColor = .black
+        host.addSubview(cover)
+        coordinator.probeHost = host
+        view.addSubview(host)
+        probe.target.perform(probe.loadSelector, with: Self.sampleHTML, with: nil)
+
+        Task { @MainActor [weak coordinator, weak host, weak sample = probe.webView] in
+            for (index, delay) in fallbackSampleDelays.enumerated() {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let coordinator, coordinator.isCurrentGeneration(loadGeneration),
+                      let host, coordinator.probeHost === host, let sample else { return }
+                if needsImageFallback == nil, host.window != nil {
+                    needsImageFallback = Self.sampleIsBlack(sample)
+                }
+                guard needsImageFallback != nil || index == fallbackSampleDelays.count - 1 else { continue }
+                coordinator.probeHost = nil
+                coordinator.loadPreparedContent(request)
+                return
             }
-        } else {
-            loadContentInto(request, view: view, coordinator: coordinator)
         }
     }
 
@@ -340,49 +357,21 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
     }
     
-    private func loadContentInto(_ request: LoadRequest<String>, view: UIView, coordinator: Coordinator) {
-        let fallbackURL: URL?
-        if shouldSkipTvFallbackCheck {
-            fallbackURL = nil
-        } else if shouldSampleTvFallback, !randomPixelIsBlackOrTransparent(in: view) {
-            shouldSkipTvFallbackCheck = true
-            fallbackURL = nil
-        } else {
-            shouldAlwaysFallback = true
-            fallbackURL = request.fallbackURL
+    private static func sampleIsBlack(_ sample: UIView) -> Bool? {
+        if sample.responds(to: NSSelectorFromString("isLoading")),
+           sample.value(forKey: "isLoading") as? Bool == true {
+            return nil
         }
-
-        coordinator.loadContent?(request.webContent, fallbackURL)
-    }
-
-    private func loadContentWithoutSampling(_ request: LoadRequest<String>, coordinator: Coordinator, loadGeneration: Int) {
-        coordinator.finishWithoutSampling(loadGeneration: loadGeneration)
-        let fallbackURL = shouldSkipTvFallbackCheck ? nil : request.fallbackURL
-        coordinator.loadContent?(request.webContent, fallbackURL)
-    }
-    
-    private func randomPixelIsBlackOrTransparent(in view: UIView) -> Bool {
-        let randomX = Int.random(in: 0..<Int(view.bounds.width))
-        let randomY = Int.random(in: 0..<Int(view.bounds.height))
-        let point = CGPoint(x: randomX, y: randomY)
-        
-        let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
-        let image = renderer.image { ctx in
-            view.layer.render(in: ctx.cgContext)
-        }
-        
-        guard let cgImage = image.cgImage, let pixelData = cgImage.dataProvider?.data else { return false }
-        guard let data = CFDataGetBytePtr(pixelData) else { return false }
-        
-        let bytesPerPixel = 4
-        let pixelIndex = Int(point.y) * cgImage.bytesPerRow + Int(point.x) * bytesPerPixel
-        
-        let r = CGFloat(data[pixelIndex]) / 255.0
-        let g = CGFloat(data[pixelIndex + 1]) / 255.0
-        let b = CGFloat(data[pixelIndex + 2]) / 255.0
-        let a = CGFloat(data[pixelIndex + 3]) / 255.0
-        
-        return (r.isZero && g.isZero && b.isZero) || a.isZero
+        guard let context = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let data = context.data else { return nil }
+        context.clear(CGRect(x: 0, y: 0, width: 1, height: 1))
+        context.translateBy(x: -sample.bounds.midX, y: -sample.bounds.midY)
+        sample.layer.render(in: context)
+        let pixel = data.assumingMemoryBound(to: UInt8.self)
+        return pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0
     }
 
     struct LoadRequest<Value: Equatable>: Equatable {
@@ -395,7 +384,9 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject {
-        var loadSample: (() -> Void)?
+        var probeHost: UIView? {
+            didSet { oldValue?.removeFromSuperview() }
+        }
         var loadContent: ((TvWebContent<String>, URL?) -> Void)?
         var unloadContent: (() -> Void)?
         let dependencyLoadGate = ArtworkContentResolver.makeLoadGate()
@@ -406,7 +397,6 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         private var currentRequest: LoadRequest<ArtworkSource>?
         private var currentFallbackImageTask: Task<Void, Never>?
         private weak var fallbackView: UIImageView?
-        private var needsSampleReload = false
         private var onLocalLoadFailure: (() -> Void)?
         private var isLoadingLocalHTML = false
         private var didHandleLocalLoadFailure = false
@@ -420,6 +410,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             self.onLocalLoadFailure = onLocalLoadFailure
             guard currentRequest != request else { return nil }
 
+            probeHost = nil
             localFile.cancel()
             isLoadingLocalHTML = false
 
@@ -434,7 +425,6 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         func prepareForDependencies() {
             clearFallbackView()
             unloadContent?()
-            needsSampleReload = true
             showDependencyStatus(failed: false)
         }
 
@@ -450,25 +440,22 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             let overlay = UIView(frame: webView.bounds)
             overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             overlay.backgroundColor = .black
+            webView.addSubview(overlay)
+            dependencyStatusView = overlay
+            guard failed else { return }
+
             let label = UILabel()
-            label.text = failed ? "The artwork could not load its required files." : "Loading artwork…"
+            label.text = "The artwork could not load its required files."
             label.textColor = .white
             label.textAlignment = .center
             label.numberOfLines = 0
-            let stack = UIStackView(arrangedSubviews: [label])
+            let retry = UIButton(type: .system)
+            retry.setTitle(Strings.retry, for: .normal)
+            retry.addTarget(self, action: #selector(retryDependencyLoad), for: .primaryActionTriggered)
+            let stack = UIStackView(arrangedSubviews: [label, retry])
             stack.axis = .vertical
             stack.alignment = .center
             stack.spacing = 24
-            if failed {
-                let retry = UIButton(type: .system)
-                retry.setTitle("Retry", for: .normal)
-                retry.addTarget(self, action: #selector(retryDependencyLoad), for: .primaryActionTriggered)
-                stack.addArrangedSubview(retry)
-            } else {
-                let progress = UIActivityIndicatorView(style: .large)
-                progress.startAnimating()
-                stack.addArrangedSubview(progress)
-            }
             overlay.addSubview(stack)
             stack.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
@@ -476,12 +463,8 @@ struct TvGeneratedTokenView: UIViewRepresentable {
                 stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
                 stack.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, multiplier: 0.85)
             ])
-            webView.addSubview(overlay)
-            dependencyStatusView = overlay
-            onDependencyFailureChange?(failed)
-            if failed {
-                webView.setNeedsFocusUpdate()
-            }
+            onDependencyFailureChange?(true)
+            webView.setNeedsFocusUpdate()
         }
 
         @objc private func retryDependencyLoad() {
@@ -499,19 +482,13 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             fallbackView = nil
         }
 
-        func prepareForSamplingIfNeeded() {
-            guard needsSampleReload else { return }
-            clearFallbackView()
-            loadSample?()
-            needsSampleReload = false
+        func loadPreparedContent(_ request: LoadRequest<String>) {
+            loadContent?(request.webContent, needsImageFallback == false ? nil : request.fallbackURL)
         }
 
         func finishWithoutSampling(loadGeneration: Int) {
             guard isCurrentGeneration(loadGeneration) else { return }
             currentRequest = nil
-            if shouldSampleTvFallback {
-                needsSampleReload = true
-            }
         }
 
         func attachWebView(_ webView: UIView) {
@@ -539,12 +516,11 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             clearDependencyStatus()
             loadGeneration += 1
             currentRequest = nil
-            needsSampleReload = false
+            probeHost = nil
             isLoadingLocalHTML = false
             didHandleLocalLoadFailure = true
             clearFallbackView()
             unloadContent?()
-            loadSample = nil
             loadContent = nil
             unloadContent = nil
             detachWebView()
