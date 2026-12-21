@@ -304,25 +304,43 @@
           ],
         },
       ],
-    },
-    {
+    }, {
       "kind": "folder",
       "path": "nft-player-iosTests",
-      "opaque-folders": [ "Fixtures/Hypertype", "Fixtures/JavaScriptLibraries" ],
-      "target-membership": [ "nft-player-iosTests" ],
+      "opaque-folders": [
+        "Fixtures/Hypertype",
+        "Fixtures/JavaScriptLibraries",
+      ],
+      "target-membership": [
+        "nft-player-iosTests",
+      ],
       "membership-exceptions": [
         {
           "target": "nft-playerTests",
-          "inclusions": [ "Fixtures/Hypertype", "Fixtures/JavaScriptLibraries", "JavaScriptLibraryFixtures.swift" ],
+          "inclusions": [
+            "Fixtures/Hypertype",
+            "Fixtures/JavaScriptLibraries",
+            "JavaScriptLibraryFixtures.swift",
+          ],
         },
       ],
-    },
-    {
+    }, {
       "kind": "group",
       "name": "Generated Test Fixtures",
       "children": [
-        { "path": "<PROJECT>/build/test-collection-manifests/CollectionManifests", "target-membership": [ "nft-player-iosTests/resources", "nft-playerTests/resources" ] },
-        { "path": "<PROJECT>/build/test-artwork-sources/ArtworkScripts", "target-membership": [ "nft-player-iosTests/resources", "nft-playerTests/resources" ] },
+        {
+          "path": "<PROJECT>/build/test-collection-manifests/CollectionManifests",
+          "target-membership": [
+            "nft-playerTests/resources",
+            "nft-player-iosTests/resources",
+          ],
+        }, {
+          "path": "<PROJECT>/build/test-artwork-sources/ArtworkScripts",
+          "target-membership": [
+            "nft-playerTests/resources",
+            "nft-player-iosTests/resources",
+          ],
+        },
       ],
     }, {
       "kind": "folder",
@@ -596,7 +614,7 @@
         "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.nft-folder",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "PROVISIONING_PROFILE_SPECIFIER": "",
-        "PROVISIONING_PROFILE_SPECIFIER[sdk=appletvos*]": "nft player tvos",
+        "PROVISIONING_PROFILE_SPECIFIER[sdk=appletvos*]": "nft player tvos Y534XCLP6G",
         "SDKROOT": "appletvos",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
