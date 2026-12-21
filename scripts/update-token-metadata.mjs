@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs/promises";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -11,7 +11,7 @@ import aspectRatios from "../tools/aspect_ratios.js";
 import suggestedItems from "../tools/suggested_items.js";
 import tokenManifest from "../tools/token_manifest.js";
 
-const { decodeAspectRatioMetadata, normalizedRatio } = aspectRatios;
+const { normalizedRatio } = aspectRatios;
 const { assertValidInternalSlugs } = suggestedItems;
 const { decodeTokenManifest, serializeTokenManifest } = tokenManifest;
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,10 +19,11 @@ const defaultItemsPath = path.join(repositoryRoot, "Suggested Items/items.json")
 const metadataFields = ["manifestTokenCount", "hasUniformAspectRatio"];
 let mediaValidator;
 
-async function validateDownloadableCounts(collections) {
+export function resolveMediaExclusions(manifests) {
+  const collections = manifests.filter(({ item }) => item.tokenCount != null && item.generativeOnly !== true);
   if (collections.length === 0) return;
   if (!mediaValidator) {
-    const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "nft-media-validator-"));
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "nft-media-validator-"));
     process.once("exit", () => rmSync(temporaryDirectory, { recursive: true, force: true }));
     const executable = path.join(temporaryDirectory, "validate-media");
     const compilation = spawnSync("xcrun", ["swiftc", "-O",
@@ -34,50 +35,62 @@ async function validateDownloadableCounts(collections) {
     mediaValidator = executable;
   }
   const result = spawnSync(mediaValidator, [], {
-    input: JSON.stringify(collections.map(({ urls }) => urls)),
+    input: JSON.stringify(collections.map(({ item, items }) => items.map(token => token.urlSuffix != null
+      ? `${item.urlPrefix ?? ""}${token.urlSuffix}` : null))),
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`Cannot validate downloadable media: ${result.stderr.trim()}`);
   const excludedGroups = JSON.parse(result.stdout);
-  collections.forEach((collection, index) => {
-    const { slug, tokenCount, urls } = collection;
-    const excludedMediaIndices = excludedGroups[index];
-    const acceptedCount = urls.length - excludedMediaIndices.length;
-    if (tokenCount !== acceptedCount) {
-      throw new Error(`${slug}: tokenCount is ${tokenCount}, but ${acceptedCount} tokens have supported downloadable media. Update tokenCount before regenerating metadata.`);
-    }
-    collection.manifest.excludedMediaIndices = excludedMediaIndices;
+  collections.forEach((manifest, index) => {
+    manifest.excludedMediaIndices = excludedGroups[index];
   });
 }
 
-function decodePayload(payload, slug) {
+export function canonicalManifest({ item, items, excludedMediaIndices }) {
+  if (excludedMediaIndices != null) {
+    const acceptedCount = items.length - excludedMediaIndices.length;
+    if (item.tokenCount !== acceptedCount) {
+      throw new Error(`${item.internal_slug}: tokenCount is ${item.tokenCount}, but ${acceptedCount} tokens have supported downloadable media. Update tokenCount before regenerating metadata.`);
+    }
+  }
+  const expected = serializeTokenManifest(items, { excludedMediaIndices: excludedMediaIndices ?? [] });
+  assert.deepEqual(decodeTokenManifest(JSON.parse(expected)).items,
+    items, `${item.internal_slug}: compact conversion must preserve every ordered token value`);
+  return expected;
+}
+
+export function requiresManifest(item) {
+  return item.internal_slug !== "card_nft_2" || item.script?.kind !== "native.card-nft-2";
+}
+
+export function matchesTokenMetadata(item, metadata) {
+  return metadataFields.every(field => Object.hasOwn(item, field) === Object.hasOwn(metadata, field)
+    && item[field] === metadata[field]);
+}
+
+export function decodeManifest(collection, payload) {
+  const slug = collection.internal_slug;
+  let items;
   try {
-    return decodeTokenManifest(payload);
+    items = decodeTokenManifest(payload).items;
   } catch (error) {
     throw new Error(`${slug}: ${error.message}`, { cause: error });
   }
-}
-
-export function tokenMetadata(collection, payload) {
-  const slug = collection.internal_slug;
-  const decoded = decodePayload(payload, slug);
   const defaultRatio = collection.aspectRatio == null
     ? null
     : normalizedRatio(collection.aspectRatio, `${slug}: collection aspectRatio`);
-  let ratios;
-  try {
-    ratios = decodeAspectRatioMetadata(payload, defaultRatio);
-  } catch (error) {
-    throw new Error(`${slug}: ${error.message}`, { cause: error });
-  }
-  return {
-    manifestTokenCount: decoded.items.length,
-    hasUniformAspectRatio: decoded.items.length > 0 && defaultRatio != null
-      && ratios.every((ratio) => ratio != null
-        && ratio[0] === defaultRatio[0] && ratio[1] === defaultRatio[1]),
-  };
+  const hasUniformAspectRatio = items.length > 0 && defaultRatio != null && items.every(({ aspectRatio }) => {
+    if (aspectRatio == null) return true;
+    const [width, height] = normalizedRatio(aspectRatio);
+    return width === defaultRatio[0] && height === defaultRatio[1];
+  });
+  return { items, metadata: { manifestTokenCount: items.length, hasUniformAspectRatio } };
+}
+
+export function tokenMetadata(collection, payload) {
+  return decodeManifest(collection, payload).metadata;
 }
 
 export async function updateTokenMetadata({
@@ -93,7 +106,6 @@ export async function updateTokenMetadata({
   assertValidInternalSlugs(items);
   const updatedItems = [];
   const staleSlugs = [];
-  const downloadableCollections = [];
   const manifests = [];
   let tokenFileCount = 0;
   let tokenCount = 0;
@@ -101,7 +113,7 @@ export async function updateTokenMetadata({
     const slug = item.internal_slug;
     const updated = { ...item };
     metadataFields.forEach((field) => { delete updated[field]; });
-    if (slug !== "card_nft_2" || item.script?.kind !== "native.card-nft-2") {
+    if (requiresManifest(item)) {
       const tokenPath = path.join(manifestDirectory, `${slug}.json`);
       let payload;
       let source;
@@ -111,35 +123,19 @@ export async function updateTokenMetadata({
       } catch (error) {
         throw new Error(`${slug}: cannot read token manifest ${tokenPath}: ${error.message}`, { cause: error });
       }
-      const metadata = tokenMetadata(item, payload);
-      const decoded = decodePayload(payload, slug);
-      const manifest = { slug, tokenPath, source, items: decoded.items, excludedMediaIndices: [] };
-      manifests.push(manifest);
-      if (item.tokenCount != null && item.generativeOnly !== true) {
-        downloadableCollections.push({
-          slug,
-          tokenCount: item.tokenCount,
-          manifest,
-          urls: decoded.items.map((token) => token.urlSuffix != null
-            ? `${item.urlPrefix ?? ""}${token.urlSuffix}`
-            : null),
-        });
-      }
+      const { items: tokens, metadata } = decodeManifest(item, payload);
+      manifests.push({ item, slug, tokenPath, source, items: tokens });
       Object.assign(updated, metadata);
       tokenFileCount += 1;
       tokenCount += metadata.manifestTokenCount;
     }
-    if (metadataFields.some((field) => Object.hasOwn(item, field) !== Object.hasOwn(updated, field)
-        || item[field] !== updated[field])) staleSlugs.push(slug);
+    if (!matchesTokenMetadata(item, updated)) staleSlugs.push(slug);
     updatedItems.push(updated);
   }
-  await validateDownloadableCounts(downloadableCollections);
+  resolveMediaExclusions(manifests);
   const staleManifests = [];
   for (const manifest of manifests) {
-    const { items, excludedMediaIndices } = manifest;
-    manifest.expected = serializeTokenManifest(items, { excludedMediaIndices });
-    assert.deepEqual(decodeTokenManifest(JSON.parse(manifest.expected)).items,
-      items, `${manifest.slug}: compact conversion must preserve every ordered token value`);
+    manifest.expected = canonicalManifest(manifest);
     if (manifest.source !== manifest.expected) staleManifests.push(manifest);
   }
   const changedSlugs = new Set([...staleSlugs, ...staleManifests.map(({ slug }) => slug)]);

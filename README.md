@@ -11,43 +11,38 @@ download on the [app store](https://player.lil.org)
 
 ## development
 
-Open `nft-player.xcodeproj` in Xcode 27 or later. Xcode tracks files in synchronized folders. New files in `Shared` join all four apps by default. Check target membership for platform-specific files and widget code. The Swift package still lists its sources in `Package.swift`.
+Builds and tests run in a dedicated headless macOS VM on Apple silicon. The host compiles a small Virtualization.framework launcher, starts the VM and transfers files. Project builds, app windows, simulators and test processes stay in the guest. Xcode tracks synchronized folders in `nft-player.xcodeproj`. Check platform-specific target membership when adding files. The Swift package lists its sources in `Package.swift`.
 
-Install Node.js and an iOS 26 or later simulator runtime. Run the tooling, Swift package, and iOS tests from the repository root.
+### One-time setup
+
+Install Xcode 27 or newer. Setup reuses the provisioning utilities in a sibling `../big-wallet` checkout and the stopped, locally signed development baseline in `~/Library/Application Support/Big Wallet Test VM`. It takes an APFS copy-on-write clone, assigns fresh machine and network identities, and installs an NFT Player login agent and a dedicated SSH key in the clone. Setup never boots the template or a Big Wallet test machine.
+
+```sh
+scripts/test.sh setup
+scripts/test.sh status
+```
+
+The VM lives under `~/Library/Application Support/NFT Player Test VM`. It uses 4 CPUs, 8 GiB of memory and a Retina display. The visionOS suite uses 6 CPUs and 12 GiB. The iOS suite and full suite use 6 CPUs and 16 GiB. Its sparse disks share unchanged blocks with the template and grow as the guest writes data. The existing guest account and installed Xcode and simulator runtimes come from the template. Subsequent runs use only NFT Player's own VM and lock. One job runs at a time. If setup or guest verification fails, the command stops.
+
+### Running tests
 
 ```sh
 scripts/test.sh
+scripts/test.sh tools
+scripts/test.sh swift
+scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
+scripts/test.sh macos
+scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests
+scripts/test.sh visionos
+scripts/test.sh build macos
+scripts/test.sh exec xcrun simctl list devices available
 ```
 
-The script verifies generated metadata, prepares artwork fixtures, and selects the first available iPhone simulator running iOS 26 or later. iOS tests run serially to avoid contention between WebKit renderers in simulator workers. Derived data defaults to the ignored `build/test-derived-data` directory. Override either setting when needed:
+With no arguments, the runner executes tooling, Swift package, macOS, visionOS and iOS tests. Pass Xcode test identifiers after the platform to focus on a target, class or method. Test runs fail if no cases run or if any requested Xcode identifier or Swift package filter matches no cases.
 
-```sh
-IOS_TEST_DESTINATION='platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
-TEST_DERIVED_DATA_PATH='build/custom-derived-data' \
-scripts/test.sh
-```
+The `build` command makes a Release build for the requested platform. Builds use local signing inside the VM. Distribution signing and the project's normal signing settings stay separate.
 
-Before running iOS tests directly from Xcode, prepare their local fixtures:
-
-```sh
-node scripts/hydrate-artwork-test-sources.mjs
-node scripts/hydrate-collection-test-manifests.mjs
-```
-
-Both hydrators support an offline `--check` mode. Rendering tests use the prepared fixtures; Swift package tests generate their own.
-
-The macOS suite checks thumbnail handoff, WebKit retries, and Metal card presentation using local fixtures.
-
-```sh
-xcodebuild test -project nft-player.xcodeproj -scheme nft-player -destination 'platform=macOS'
-```
-
-The visionOS suite covers widget playback, the media cache, the media loader shared with tvOS, and the WebView dependency loader shared with macOS. The widget tests use an in-memory token manifest and isolated viewing progress. Run the suite with a visionOS simulator installed.
-
-```sh
-xcodebuild test -project nft-player.xcodeproj -scheme nft-player-vision \
-  -destination 'platform=visionOS Simulator,name=Apple Vision Pro'
-```
+Each job copies tracked files and nonignored edits, including new source files. Native test jobs and `exec` stage cached host fixtures separately. The guest validates them against the catalog and uses them only to fill missing or corrupt cache entries. The `tools`, `all` and `exec` jobs also copy the App Store screenshots for validation. The runner skips Git history, signing inputs and release artifacts. The guest has its own working copy and build caches. Test results are logged under `build/vm-results/`, and the VM shuts down at the end of the job.
 
 ## iCloud sync
 

@@ -88,6 +88,13 @@ test("version creation recovers from an ambiguous failure only for the exact dra
   assert.doesNotMatch(rejected, /versions create .*\nversions list /);
 });
 
+test("repository screenshots are present and valid for every platform", async () => {
+  for (const platform of ["ios", "macos", "tvos", "visionos"]) {
+    await fs.access(path.join(repositoryRoot, "app_store/screenshots", platform));
+    execFileSync(process.execPath, ["scripts/asc-screenshots.mjs", "validate", platform], { cwd: repositoryRoot });
+  }
+});
+
 test("release validation accepts the supported asc baseline and newer versions", async (t) => {
   const { run, log } = await fixture(t);
   for (const version of ["1.9.1 (commit: unknown, date: unknown)", "1.10.0", "2.0.0"]) {

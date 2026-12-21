@@ -4,13 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { collectionManifestDescriptors, hydrateCollectionTestManifests } from "./hydrate-collection-test-manifests.mjs";
+import { updateTokenMetadata } from "./update-token-metadata.mjs";
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "nft-collection-manifests-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const itemsPath = path.join(directory, "items.json");
   const outputDirectory = path.join(directory, "CollectionManifests");
-  await fs.writeFile(itemsPath, JSON.stringify([{ internal_slug: "sample", manifestTokenCount: 2 }]));
+  await fs.writeFile(itemsPath, JSON.stringify([{ internal_slug: "sample", manifestTokenCount: 2, hasUniformAspectRatio: false }]));
   return { itemsPath, outputDirectory };
 }
 
@@ -24,6 +25,15 @@ test("descriptors use collection slugs and omit the native ranged collection", (
   for (const items of [{}, [{ internal_slug: "../sample", manifestTokenCount: 1 }],
     [{ internal_slug: "sample" }], [{ internal_slug: "sample", manifestTokenCount: -1 }]]) {
     assert.throws(() => collectionManifestDescriptors(items));
+  }
+});
+
+test("native ranged collections cannot retain generated manifest metadata", async (t) => {
+  const options = await fixture(t);
+  const native = { internal_slug: "card_nft_2", script: { kind: "native.card-nft-2" } };
+  for (const stale of [{ manifestTokenCount: 0 }, { hasUniformAspectRatio: false }]) {
+    await fs.writeFile(options.itemsPath, JSON.stringify([{ ...native, ...stale }]));
+    await assert.rejects(hydrateCollectionTestManifests(options), /card_nft_2: unexpected manifest metadata/u);
   }
 });
 
@@ -45,6 +55,10 @@ test("hydration downloads once and remains usable with an offline transport", as
 
 test("check is offline and read-only when fixtures are missing or corrupt", async (t) => {
   const options = await fixture(t);
+  options.stagingDirectory = path.join(options.outputDirectory, "..", "seeds");
+  await fs.mkdir(options.stagingDirectory);
+  const seed = path.join(options.stagingDirectory, "sample.json");
+  await fs.writeFile(seed, validData);
   const transport = async () => { assert.fail("check must not download"); };
   await assert.rejects(hydrateCollectionTestManifests({ ...options, check: true, transport }), /missing or corrupt/u);
   await assert.rejects(fs.access(options.outputDirectory), { code: "ENOENT" });
@@ -53,6 +67,9 @@ test("check is offline and read-only when fixtures are missing or corrupt", asyn
   await fs.writeFile(file, "corrupt");
   await assert.rejects(hydrateCollectionTestManifests({ ...options, check: true, transport }), /missing or corrupt/u);
   assert.equal(await fs.readFile(file, "utf8"), "corrupt");
+  assert.deepEqual(await fs.readFile(seed), validData);
+  await hydrateCollectionTestManifests({ ...options, transport });
+  assert.deepEqual(await fs.readFile(file), validData);
 });
 
 test("invalid HTTP responses, schema, and counts never become fixtures", async (t) => {
@@ -79,4 +96,54 @@ test("corrupt fixtures are replaced only after a valid download", async (t) => {
   await hydrateCollectionTestManifests({ ...options, transport: async () => ({ statusCode: 200, data: validData }) });
   assert.deepEqual(await fs.readFile(file), validData);
   assert.deepEqual(await fs.readdir(options.outputDirectory), ["sample.json"]);
+});
+
+test("same-count stale manifests fail offline checks and require valid replacement downloads", async (t) => {
+  const options = await fixture(t);
+  await fs.writeFile(options.itemsPath, JSON.stringify([{
+    internal_slug: "sample", manifestTokenCount: 2, hasUniformAspectRatio: true, aspectRatio: [1, 1],
+  }]));
+  await fs.mkdir(options.outputDirectory);
+  const file = path.join(options.outputDirectory, "sample.json");
+  for (const stale of [
+    Buffer.from(validData.toString().trim()),
+    Buffer.from('{"version":2,"count":2,"firstId":"1","aspectRatio":[null,[1,2]]}\n'),
+  ]) {
+    await fs.writeFile(file, stale);
+    await assert.rejects(hydrateCollectionTestManifests({ ...options, check: true,
+      transport: async () => assert.fail("check must stay offline") }), /missing or corrupt/u);
+    await assert.rejects(hydrateCollectionTestManifests({ ...options,
+      transport: async () => ({ statusCode: 200, data: stale }) }), /noncanonical|metadata/u);
+    assert.deepEqual(await fs.readFile(file), stale);
+    const repaired = await hydrateCollectionTestManifests({ ...options,
+      transport: async () => ({ statusCode: 200, data: validData }) });
+    assert.equal(repaired.downloaded, 1);
+    assert.deepEqual(await fs.readFile(file), validData);
+  }
+});
+
+test("media exclusions must match the native resolver even when the count matches", async (t) => {
+  const options = await fixture(t);
+  await fs.writeFile(options.itemsPath, JSON.stringify([{
+    internal_slug: "sample", manifestTokenCount: 2, hasUniformAspectRatio: false,
+    tokenCount: 1, urlPrefix: "https://cdn.lil.org/",
+  }]));
+  const payload = { version: 2, count: 2, firstId: "1", urlSuffix: ["1.png", "2.txt"] };
+  const data = index => Buffer.from(JSON.stringify({ ...payload, excludedMediaIndices: [index] }) + "\n");
+  await fs.mkdir(options.outputDirectory);
+  const file = path.join(options.outputDirectory, "sample.json");
+  await fs.writeFile(file, data(0));
+  const stagingDirectory = path.join(options.outputDirectory, "..", "seeds");
+  await fs.mkdir(stagingDirectory);
+  const seed = path.join(stagingDirectory, "sample.json");
+  await fs.writeFile(seed, data(1));
+  await hydrateCollectionTestManifests({ ...options, stagingDirectory,
+    transport: async () => assert.fail("valid seeds must repair the cache offline") });
+  assert.deepEqual(await fs.readFile(file), data(1));
+  await fs.rm(file);
+  await fs.writeFile(seed, data(0));
+  const repaired = await hydrateCollectionTestManifests({ ...options, stagingDirectory,
+    transport: async () => ({ statusCode: 200, data: data(1) }) });
+  assert.equal(repaired.downloaded, 1);
+  await updateTokenMetadata({ itemsPath: options.itemsPath, manifestDirectory: options.outputDirectory, check: true });
 });

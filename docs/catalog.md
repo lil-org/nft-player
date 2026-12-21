@@ -115,13 +115,13 @@ If an image cannot load, widgets retain an image cached under the current policy
 
 ## Test fixtures
 
-Prepare fixtures before running iOS tests directly from Xcode:
+The VM retains valid artwork and collection fixtures across jobs. Before native tests or `exec` commands, the guest can repair missing or invalid fixtures using validated copies from the host cache. To check the resulting files offline in the guest, use
 
 ```sh
-node scripts/hydrate-artwork-test-sources.mjs
-node scripts/hydrate-collection-test-manifests.mjs
+scripts/test.sh exec node scripts/hydrate-artwork-test-sources.mjs --check
+scripts/test.sh exec node scripts/hydrate-collection-test-manifests.mjs --check
 ```
 
-The artwork hydrator verifies byte counts and SHA-256 pins. The collection hydrator validates compact manifests and catalog counts. Both download only missing or corrupt files, with at most four requests at a time. Their `--check` modes are offline and write nothing.
+The artwork hydrator verifies byte counts and SHA-256 pins. The collection hydrator and VM seeder verify canonical manifest formatting, token counts, aspect-ratio metadata and media exclusions using the same rules as the metadata updater. Both hydrators download only missing or invalid files, with at most four requests at a time. Their `--check` modes stay offline and leave fixture files unchanged.
 
 Fixtures live in ignored `build/test-artwork-sources/ArtworkScripts/<sha256>.<extension>` and `build/test-collection-manifests/CollectionManifests/<internal_slug>.json` directories and are copied only into the test bundle. Rendering tests inject these files and never download sources or manifests. Swift package tests use generated fixtures and require neither cache.

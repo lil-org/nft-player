@@ -57,7 +57,7 @@ function validateSource(data, descriptor) {
   }
 }
 
-async function hasValidSource(filePath, descriptor) {
+export async function hasValidSource(filePath, descriptor) {
   let data;
   try { data = await fs.readFile(filePath); } catch (error) {
     if (error.code === "ENOENT") return false;
