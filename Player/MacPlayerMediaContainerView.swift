@@ -2,6 +2,7 @@
 
 import AppKit
 import WebKit
+import PlayerPlayback
 
 enum MacPlayerMediaRenderMode {
     case active

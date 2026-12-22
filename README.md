@@ -11,7 +11,20 @@ download on the [app store](https://player.lil.org)
 
 ## development
 
-Builds and tests run in a dedicated headless macOS VM on Apple silicon. The host compiles a small Virtualization.framework launcher, starts the VM and transfers files. Project builds, app windows, simulators and test processes stay in the guest. Xcode tracks synchronized folders in `nft-player.xcodeproj`. Check platform-specific target membership when adding files. The Swift package lists its sources in `Package.swift`.
+Builds and tests run in a dedicated headless macOS VM on Apple silicon. The host compiles a small Virtualization.framework launcher, starts the VM and transfers files. Project builds, app windows, simulators and test processes stay in the guest.
+
+### Shared code
+
+The four apps link the local `PlayerCore` product from [Package.swift](Package.swift). The widgets link only `PlayerCatalog`. SwiftPM discovers source and test files in the corresponding folders under `Sources` and `Tests`.
+
+| Module | Owns | Project dependencies |
+| --- | --- | --- |
+| [PlayerCatalog](Sources/PlayerCatalog) | Compact manifests, token indexes, media URLs, platform availability and widget data | None |
+| [PlayerMedia](Sources/PlayerMedia) | Persistent dependencies, library references, covers and web content loading | PlayerCatalog |
+| [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
+| [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
+
+The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid and native cards use folder-level target membership under `Features`.
 
 ### One-time setup
 
@@ -30,18 +43,20 @@ The VM lives under `~/Library/Application Support/NFT Player Test VM`. It uses 4
 scripts/test.sh
 scripts/test.sh tools
 scripts/test.sh swift
+scripts/test.sh swift --filter BookmarkPartitionSyncTests
 scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
 scripts/test.sh macos
 scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests
 scripts/test.sh visionos
 scripts/test.sh artblocks
 scripts/test.sh build macos
+scripts/test.sh build-for-testing
 scripts/test.sh exec xcrun simctl list devices available
 ```
 
 With no arguments, the runner executes tooling, Swift package, macOS, visionOS and iOS tests. Pass Xcode test identifiers after the platform to focus on a target, class or method. Test runs fail if no cases run or if any requested Xcode identifier or Swift package filter matches no cases.
 
-The normal Mac suite renders six representative projects. `artblocks` checks all 292 projects at five token positions including a revisit. It starts a fresh test process for each of six batches so WebKit can release resources between batches. The `build` command makes a Release build for the requested platform. Builds use local signing inside the VM. Distribution signing and the project's normal signing settings stay separate.
+The normal Mac suite renders six representative projects. `artblocks` checks all 292 projects at five token positions including a revisit. It starts a fresh test process for each of six batches so WebKit can release resources between batches. The `build` command makes a Release build for the requested platform. `build-for-testing` compiles the iOS and visionOS simulator test bundles in Release without starting a simulator. Use it when changing package boundaries or test access. Builds use local signing inside the VM. Distribution signing and the project's normal signing settings stay separate.
 
 Each job copies tracked files and nonignored edits, including new source files. Native test jobs and `exec` stage cached host fixtures separately. The guest validates them against the catalog and uses them only to fill missing or corrupt cache entries. The `tools`, `all` and `exec` jobs also copy the App Store screenshots for validation. The runner skips Git history, signing inputs and release artifacts. The guest has its own working copy and build caches. Test results are logged under `build/vm-results/`, and the VM shuts down at the end of the job.
 
@@ -49,9 +64,27 @@ Each job copies tracked files and nonignored edits, including new source files. 
 
 The player keeps all collection positions in one local progress record. A page change updates that record and Continue Viewing before notifying observers once and scheduling sync for the changed records.
 
-The player fetches viewing progress, Continue Viewing, and bookmarks together on launch and activation. If a sync is still running when the app returns to the foreground, the player fetches fresh records after it finishes. The player uploads changed records together and retries conflicts after merging server values. When CloudKit rejects a batch for size, the player splits the rejected records into smaller requests. A record that exceeds the limit on its own stays pending while other records sync.
+The player fetches viewing progress, Continue Viewing, and the bookmark root together on launch and activation. If a sync is still running when the app returns to the foreground, the player fetches fresh records after it finishes. It uploads changed records and retries conflicts after merging server values. When CloudKit rejects a batch for size, the player splits the rejected records into smaller requests.
 
 While the app stays active, idle checks back off from one minute to five minutes. Applying a remote change resets the interval, even if the same batch contains invalid timestamps. Local changes sync after 1.5 seconds without further edits. New edits never postpone a scheduled retry. Signing out pauses polling until activation or an iCloud account change.
+
+### Bookmark migration
+
+[BookmarkMerge](Sources/PlayerSync/BookmarkMerge.swift) computes the local history, rejected versions, and upload plan from one snapshot. It resolves overlapping cloud copies before applying them to local edits. A future-dated value cannot replace a protected edit. After a partial read, an unseen version that was already plausible can still merge on retry unless a local edit succeeds. Rejections remain until a complete read covers the partition that could contain them.
+
+Inline saves store bookmarks and their rejected versions in one defaults value so an interruption cannot mix two edits.
+
+[BookmarkPartitions](Sources/PlayerSync/BookmarkPartitions.swift) keeps small histories in the original version 1 record. A history over 128 KiB, or a multi-entry record rejected for size, splits into 16 children using a stable hash of collection and token IDs. Only overflowing children split further. New bookmarks must fit the 512 KiB single-entry limit, including both IDs and room for a later deletion. The CloudKit record type, field names, and deletion history stay intact.
+
+[PlayerICloudSync](Sources/PlayerSync/PlayerICloudSync.swift) applies the readable parent first. It checks child zero for interrupted splits, including under unchanged leaves. A reader adopts a split only after validating every child. During a first upload, retries keep the local snapshot until a server root exists. A writer reserves missing intermediate parents, uploads changed leaves, then publishes version 2 routing markers from the bottom up. A broken published branch stops bookmark sync until the entire snapshot is readable. CloudKit change tags allow reuse of unchanged records.
+
+#### tvOS storage
+
+[BookmarkStorage](Sources/PlayerSync/BookmarkStorage.swift) keeps bookmarks and rejected versions together. To respect [tvOS defaults limits](https://developer.apple.com/documentation/foundation/userdefaults/sizelimitexceedednotification), it compresses each value above 128 KiB. If either still exceeds that budget, it writes the full archive atomically before replacing legacy defaults with recent edits and their matching rejections. Local revisions distinguish interrupted saves from obsolete files. The archive fingerprint identifies stale recovery data. A complete inline copy must survive a restart before the archive can be retired.
+
+Local recovery runs before the iCloud account check. If the archive disappears, the player restores the last validated snapshot from memory even while offline. After a cold start with a missing file, the player uses the recovery subset and checks for a restored archive before syncing or editing. Older unsynced changes outside that subset can be lost. An unreadable or corrupt file blocks bookmark edits and sync while leaving progress and Continue Viewing available.
+
+**Compatibility** — Older clients skip migrated bookmark histories and keep their local edits until updated. Update all devices before relying on cross-device bookmark sync. Progress and Continue Viewing keep their existing formats.
 
 ## reference
 

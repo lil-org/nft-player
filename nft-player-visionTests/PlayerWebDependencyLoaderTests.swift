@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import XCTest
+import PlayerMedia
 @testable import nft_player_vision
 
 nonisolated final class PlayerWebDependencyLoaderTests: XCTestCase {}

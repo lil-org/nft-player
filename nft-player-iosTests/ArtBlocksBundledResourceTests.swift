@@ -3,6 +3,8 @@ import Foundation
 import UIKit
 import XCTest
 import WebKit
+import PlayerCatalog
+import PlayerMedia
 @testable import nft_player_ios
 
 nonisolated final class ArtBlocksBundledResourceTests: CollectionTokenFixtureTestCase {}

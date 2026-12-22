@@ -2,6 +2,8 @@
 
 import SwiftUI
 import UIKit
+import PlayerCatalog
+import PlayerSync
 
 private let isHostingUnitTests = NSClassFromString("XCTestCase") != nil
 

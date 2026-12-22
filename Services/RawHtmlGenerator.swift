@@ -2,6 +2,8 @@
 
 import CryptoKit
 import Foundation
+import PlayerCatalog
+import PlayerMedia
 
 nonisolated struct ArtworkDocument: Sendable {
     struct Startup: Sendable {

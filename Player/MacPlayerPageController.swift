@@ -2,6 +2,7 @@
 
 import AppKit
 import SwiftUI
+import PlayerPlayback
 
 enum MacPlayerNavigationAnimation {
     case animated

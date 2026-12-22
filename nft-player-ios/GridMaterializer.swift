@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerCatalog
+import PlayerPlayback
 
 @MainActor
 final class GridMaterializer: GridMaterializationWork {

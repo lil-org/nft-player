@@ -1,4 +1,5 @@
 import XCTest
+import PlayerPlayback
 @testable import nft_player_ios
 
 nonisolated final class GridMaterializationSchedulerTests: XCTestCase {}

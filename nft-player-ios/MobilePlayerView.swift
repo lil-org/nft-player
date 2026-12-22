@@ -4,6 +4,8 @@ import SwiftUI
 import UIKit
 import LinkPresentation
 import Observation
+import PlayerMedia
+import PlayerSync
 
 struct MobilePlayerConfig: Hashable, Identifiable {
     var id = UUID()

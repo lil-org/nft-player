@@ -59,6 +59,12 @@
       "zh-Hant",
     ],
   },
+  "packages": [
+    {
+      "kind": "local",
+      "path": ".",
+    },
+  ],
   "files": [
     {
       "kind": "folder",
@@ -77,21 +83,10 @@
     },
     { "kind": "folder", "path": "nft-playerTests", "target-membership": [ "nft-playerTests" ] },
     { "kind": "folder", "path": "Models", "target-membership": [ "nft-player", "nft-player-ios", "nft-player-tvos", "nft-player-vision" ] },
-    {
-      "kind": "folder",
-      "path": "Player",
-      "target-membership": [
-        "nft-player",
-      ],
-      "membership-exceptions": [
-        {
-          "target": "nft-player-tvos",
-          "inclusions": [
-            "PlayerModel.swift",
-          ],
-        },
-      ],
-    },
+    { "kind": "folder", "path": "Player", "target-membership": [ "nft-player" ] },
+    { "kind": "folder", "path": "Features/NativeCards", "target-membership": [ "nft-player", "nft-player-ios" ] },
+    { "kind": "folder", "path": "Features/CollectionBrowser", "target-membership": [ "nft-player", "nft-player-ios" ] },
+    { "kind": "folder", "path": "Features/CollectionsGrid", "target-membership": [ "nft-player", "nft-player-tvos", "nft-player-vision" ] },
     { "kind": "folder", "path": "Services", "target-membership": [ "nft-player", "nft-player-ios", "nft-player-tvos", "nft-player-vision" ] },
     { "kind": "folder", "path": "Helpers", "target-membership": [ "nft-player" ] },
     { "kind": "folder", "path": "Views", "target-membership": [ "nft-player" ] },
@@ -105,122 +100,8 @@
         "nft-player-vision",
       ],
       "membership-exceptions": [
-        {
-          "target": "nft-player",
-          "exclusions": [
-            "Models/PlayerBrowserGridSourceCoverage.swift",
-            "Models/PlayerBrowserGridTransitionRuntime.swift",
-            "Models/PlayerViewingProgressRefresh.swift",
-            "Models/WidgetArtwork.swift",
-            "Services/PlayerMediaLoader.swift",
-          ],
-        }, {
-          "target": "nft-player-vision",
-          "exclusions": [
-            "Assets/AppIcon.icon",
-            "Extensions/Notification.swift",
-            "Models/CardNft2CardMetadata.swift",
-            "Models/CollectionBrowseThumbnails.swift",
-            "Models/CollectionBrowserConfiguration.swift",
-            "Models/Consts.swift",
-            "Models/Images.swift",
-            "Models/MobilePlayerBrowserLayout.swift",
-            "Models/NativeMetalCardMetadata.swift",
-            "Models/PlayerBrowserGridCrossfade.swift",
-            "Models/PlayerBrowserGridInteractionCoordinator.swift",
-            "Models/PlayerBrowserGridPinchPolicy.swift",
-            "Models/PlayerBrowserGridSourceCoverage.swift",
-            "Models/PlayerBrowserGridTransitionRuntime.swift",
-            "Models/PlayerCardMinimizePinchPolicy.swift",
-            "Models/PlayerCollectionBrowserSupport.swift",
-            "Models/PonchoDrifellaCardMetadata.swift",
-            "Models/WidgetArtwork.swift",
-            "Services/CardNft2AssetCache.swift",
-            "Services/NativeMetalCardAssetCache.swift",
-            "Services/NativeMetalCardRendererCore.swift",
-            "Services/PonchoDrifellaAssetCache.swift",
-            "Views/ContinueViewingPills.swift",
-          ],
-        }, {
-          "target": "nft-player-tvos",
-          "exclusions": [
-            "Assets/AppIcon.icon",
-            "Extensions/Links.swift",
-            "Extensions/Notification.swift",
-            "Models/CardNft2CardMetadata.swift",
-            "Models/CollectionBrowseThumbnails.swift",
-            "Models/Consts.swift",
-            "Models/Images.swift",
-            "Models/MobilePlayerBrowserLayout.swift",
-            "Models/NativeMetalCardMetadata.swift",
-            "Models/PlayerBrowserGridCrossfade.swift",
-            "Models/PlayerBrowserGridInteractionCoordinator.swift",
-            "Models/PlayerBrowserGridPinchPolicy.swift",
-            "Models/PlayerBrowserGridSourceCoverage.swift",
-            "Models/PlayerBrowserGridTransitionRuntime.swift",
-            "Models/PlayerCardMinimizePinchPolicy.swift",
-            "Models/PlayerCollectionBrowserSupport.swift",
-            "Models/PlayerZoomGeometry.swift",
-            "Models/PonchoDrifellaCardMetadata.swift",
-            "Models/WidgetArtwork.swift",
-            "Models/WidgetDeepLink.swift",
-            "Services/CardNft2AssetCache.swift",
-            "Services/NativeMetalCardAssetCache.swift",
-            "Services/NativeMetalCardRendererCore.swift",
-            "Services/PlayerWebContentLoadCoordinator.swift",
-            "Services/PlayerWebDependencyLoader.swift",
-            "Services/PonchoDrifellaAssetCache.swift",
-            "Views/ContinueViewingPills.swift",
-          ],
-        }, {
-          "target": "nft-player-ios",
-          "exclusions": [
-            "Extensions/CollectionsGridScrollViewHelpers.swift",
-            "Extensions/Notification.swift",
-            "Models/CollectionsGridScrollMemory.swift",
-            "Models/Consts.swift",
-            "Models/Images.swift",
-            "Models/WidgetArtwork.swift",
-            "Services/PlayerMediaLoader.swift",
-            "Services/PlayerWebDependencyLoader.swift",
-          ],
-        }, {
-          "target": "nft-player-ios-widget",
-          "inclusions": [
-            "Models/ArtworkAssetPolicy.swift",
-            "Models/ArtworkMediaResolver.swift",
-            "Models/CollectionBrowserConfiguration.swift",
-            "Models/CollectionPlatformAvailability.swift",
-            "Models/CompactTokenManifest.swift",
-            "Models/WidgetArtwork.swift",
-            "Models/WidgetDeepLink.swift",
-            "Services/PersistentCollectionTokenCache.swift",
-          ],
-        }, {
-          "target": "nft-player-widget",
-          "inclusions": [
-            "Models/ArtworkAssetPolicy.swift",
-            "Models/ArtworkMediaResolver.swift",
-            "Models/CollectionBrowserConfiguration.swift",
-            "Models/CollectionPlatformAvailability.swift",
-            "Models/CompactTokenManifest.swift",
-            "Models/WidgetArtwork.swift",
-            "Models/WidgetDeepLink.swift",
-            "Services/PersistentCollectionTokenCache.swift",
-          ],
-        }, {
-          "target": "nft-player-vision-widget",
-          "inclusions": [
-            "Models/ArtworkAssetPolicy.swift",
-            "Models/ArtworkMediaResolver.swift",
-            "Models/CollectionBrowserConfiguration.swift",
-            "Models/CollectionPlatformAvailability.swift",
-            "Models/CompactTokenManifest.swift",
-            "Models/WidgetArtwork.swift",
-            "Models/WidgetDeepLink.swift",
-            "Services/PersistentCollectionTokenCache.swift",
-          ],
-        },
+        { "target": "nft-player-vision", "exclusions": [ "Assets/AppIcon.icon" ] },
+        { "target": "nft-player-tvos", "exclusions": [ "Assets/AppIcon.icon" ] },
       ],
     },
     { "kind": "folder", "path": "Widgets", "target-membership": [ "nft-player-ios-widget", "nft-player-vision-widget", "nft-player-widget" ] },
@@ -437,6 +318,13 @@
           "bundle-base-path": "plugins-directory",
         },
       ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
@@ -524,6 +412,13 @@
           "bundle-base-path": "plugins-directory",
         },
       ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
@@ -589,6 +484,13 @@
         "frameworks",
         "resources",
       ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "App Icon & Top Shelf Image",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
@@ -636,6 +538,13 @@
           "kind": "copy",
           "name": "Embed Foundation Extensions",
           "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCore",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
@@ -714,6 +623,13 @@
         "frameworks",
         "resources",
       ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCatalog",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "APPLICATION_EXTENSION_API_ONLY": "YES",
         "CODE_SIGN_ENTITLEMENTS": "nft-player-ios-widget/nft_player_ios_widget.entitlements",
@@ -750,6 +666,13 @@
         "compile-sources",
         "frameworks",
         "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCatalog",
+          "build-phase": { "build-phase": "frameworks" },
+        },
       ],
       "build-settings": {
         "APPLICATION_EXTENSION_API_ONLY": "YES",
@@ -789,6 +712,13 @@
         "compile-sources",
         "frameworks",
         "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": ".",
+          "product-name": "PlayerCatalog",
+          "build-phase": { "build-phase": "frameworks" },
+        },
       ],
       "build-settings": {
         "APPLICATION_EXTENSION_API_ONLY": "YES",

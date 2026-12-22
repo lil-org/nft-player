@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PlayerCatalog
+import PlayerSync
 
 private let feedbackShortcutItemType = "org.lil.nft-folder.feedback"
 

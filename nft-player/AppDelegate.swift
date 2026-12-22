@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerCatalog
+import PlayerSync
 
 @main
 @MainActor

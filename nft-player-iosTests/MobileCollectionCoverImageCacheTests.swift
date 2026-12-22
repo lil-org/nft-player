@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+@_spi(Testing) import PlayerMedia
 @testable import nft_player_ios
 
 private actor CoverResponses {

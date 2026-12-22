@@ -3,6 +3,8 @@
 import QuartzCore
 import UIKit
 import os
+import PlayerCatalog
+import PlayerPlayback
 
 enum MobilePlayerCollectionBrowserDisplayPreparationResult: Equatable {
     case prepared

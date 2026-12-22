@@ -3,6 +3,7 @@
 import Cocoa
 import Observation
 import SwiftUI
+import PlayerPlayback
 
 /// The one-per-page screen. Wraps the `NSPageController` based pager and owns the
 /// keyboard navigation, cursor hiding and completion controls that used to live on

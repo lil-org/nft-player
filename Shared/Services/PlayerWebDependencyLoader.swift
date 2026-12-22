@@ -1,4 +1,6 @@
+#if os(macOS) || os(visionOS)
 import WebKit
+import PlayerMedia
 
 @MainActor
 final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
@@ -116,3 +118,4 @@ final class PlayerWebDependencyLoader: NSObject, WKNavigationDelegate {
         self.webView(webView, didFail: navigation, withError: error)
     }
 }
+#endif

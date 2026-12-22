@@ -1,6 +1,8 @@
 import os
 import QuartzCore
 import UIKit
+import PlayerCatalog
+import PlayerPlayback
 
 @MainActor
 final class MobilePlayerCollectionBrowserImagePipeline {

@@ -1,5 +1,6 @@
 import WebKit
 import XCTest
+@_spi(Testing) import PlayerMedia
 @testable import nft_player_ios
 
 nonisolated final class PlayerWebContentLoadCoordinatorTests: XCTestCase {}

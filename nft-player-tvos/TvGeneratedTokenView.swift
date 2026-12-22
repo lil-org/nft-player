@@ -2,6 +2,8 @@
 
 import SwiftUI
 import UIKit
+import PlayerCatalog
+import PlayerMedia
 
 private let maxLayoutRetryCount = 60
 private let layoutRetryDelay: Duration = .milliseconds(50)

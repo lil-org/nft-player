@@ -2,6 +2,8 @@
 
 import UIKit
 import SwiftUI
+import PlayerCatalog
+import PlayerPlayback
 
 func resolvedDisplayScale(_ scale: CGFloat) -> CGFloat {
     scale > 0 ? scale : UIGraphicsImageRendererFormat.preferred().scale

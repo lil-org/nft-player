@@ -1,4 +1,5 @@
 import UIKit
+import PlayerSync
 
 @MainActor
 final class MobilePlayerBookmarkMenuAction {

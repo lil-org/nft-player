@@ -4,6 +4,8 @@ import Foundation
 import SwiftUI
 import UIKit
 import XCTest
+import PlayerCatalog
+@_spi(Testing) import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class MobileCollectionsSessionCoordinatorTests: CollectionTokenFixtureTestCase {

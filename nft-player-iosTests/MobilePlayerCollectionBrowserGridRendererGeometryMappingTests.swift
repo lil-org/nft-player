@@ -3,6 +3,7 @@
 import QuartzCore
 import UIKit
 import XCTest
+import PlayerPlayback
 @testable import nft_player_ios
 
 @MainActor

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerPlayback
 
 @MainActor
 enum MobilePlayerCollectionBrowserTransitionSupport {

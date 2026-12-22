@@ -3,6 +3,7 @@
 import QuartzCore
 import UIKit
 import os
+import PlayerPlayback
 
 private let gridPlaneRendererSignposter = OSSignposter(
     subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player",

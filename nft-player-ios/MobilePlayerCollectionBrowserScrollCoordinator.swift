@@ -1,5 +1,6 @@
 import QuartzCore
 import UIKit
+import PlayerPlayback
 
 @MainActor
 final class MobilePlayerCollectionBrowserScrollCoordinator {

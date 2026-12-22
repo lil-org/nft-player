@@ -3,6 +3,7 @@
 import UIKit
 import WebKit
 import CryptoKit
+import PlayerMedia
 
 private final class ArtBlocksRenderingMessageHandler: NSObject, WKScriptMessageHandler {
     weak var webView: AutoReloadingWebView?

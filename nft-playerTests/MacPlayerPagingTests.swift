@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import XCTest
+import PlayerSync
 @testable import NFT_Player
 
 nonisolated final class MacPlayerPagingTests: XCTestCase {}

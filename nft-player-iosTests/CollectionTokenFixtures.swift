@@ -1,5 +1,7 @@
 import Foundation
 import XCTest
+import PlayerCatalog
+import PlayerSync
 @testable import nft_player_ios
 
 nonisolated enum CollectionTokenFixtures {

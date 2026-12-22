@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerPlayback
+import PlayerSync
 
 final class MacCollectionBrowserViewController: NSViewController,
     MacNavigationScreen,

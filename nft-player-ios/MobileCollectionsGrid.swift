@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PlayerMedia
 
 private let initialCollectionItemFadeDuration: TimeInterval = 0.3
 private let initialCollectionItemFadeAnimationKey = "initialGridItemFade"

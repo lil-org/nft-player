@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import XCTest
+import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class MobilePlaybackSessionTests: CollectionTokenFixtureTestCase {}

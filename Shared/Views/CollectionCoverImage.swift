@@ -1,4 +1,5 @@
 import SwiftUI
+import PlayerMedia
 
 #if os(macOS)
 import AppKit

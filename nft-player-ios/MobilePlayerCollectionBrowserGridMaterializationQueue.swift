@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerCatalog
+import PlayerPlayback
 
 extension GridMaterializer {
     enum MaterializationKind {

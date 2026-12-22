@@ -2,6 +2,8 @@
 
 import Cocoa
 import SwiftUI
+import PlayerCatalog
+import PlayerSync
 
 private let continueViewingButtonPadding: CGFloat = 16
 private let collectionsGridMinimumItemWidth: CGFloat = 100

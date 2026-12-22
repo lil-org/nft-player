@@ -2,6 +2,8 @@
 
 import QuartzCore
 import UIKit
+import PlayerCatalog
+import PlayerPlayback
 
 struct MobilePlayerCollectionBrowserLayoutAspectState: Equatable {
     enum Placeholders: Equatable {

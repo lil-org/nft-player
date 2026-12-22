@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerSync
 
 @MainActor
 enum PlayerTokenPrewarmer {

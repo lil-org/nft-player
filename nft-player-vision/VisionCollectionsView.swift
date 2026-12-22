@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import SwiftUI
+import PlayerCatalog
+import PlayerSync
 
 private let visionCollectionsMinimumWindowWidth: CGFloat = 720
 private let visionCollectionsMinimumWindowHeight: CGFloat = 540

@@ -2,6 +2,7 @@ import Foundation
 import Network
 import UIKit
 import XCTest
+import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class PlayerMediaWindowTests: XCTestCase {}

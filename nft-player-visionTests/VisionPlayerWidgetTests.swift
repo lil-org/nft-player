@@ -1,4 +1,5 @@
 import XCTest
+@_spi(Testing) import PlayerSync
 @testable import nft_player_vision
 
 nonisolated final class VisionPlayerWidgetTests: XCTestCase {}
@@ -41,9 +42,10 @@ extension VisionPlayerWidgetTests {
             collectionId: item.id, widgetTokenId: "0", progress: opening.progress
         ))
         if syncWhileOpening {
+            let next = await store.prepareContinueViewingUpdate(collectionId: item.id)
             let synced = PlayerViewingProgress(
                 collectionId: item.id, collectionName: item.name, tokenId: "2", tokenIndex: 2, tokenCount: 5,
-                updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress)
+                updatedAt: try XCTUnwrap(next).updatedAt
             )
             _ = await store.mergeSyncedProgressData(try JSONEncoder().encode([item.id: synced]))
         }

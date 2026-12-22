@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import PlayerMedia
+
 #if os(macOS)
 @testable import NFT_Player
 #else

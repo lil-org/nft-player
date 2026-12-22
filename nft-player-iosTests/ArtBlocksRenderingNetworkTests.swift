@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import WebKit
+import PlayerCatalog
 @testable import nft_player_ios
 
 nonisolated final class ArtBlocksRenderingNetworkTests: XCTestCase {}

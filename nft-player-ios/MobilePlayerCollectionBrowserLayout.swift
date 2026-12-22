@@ -1,4 +1,5 @@
 import UIKit
+import PlayerPlayback
 
 final class MobilePlayerCollectionBrowserLayout: UICollectionViewLayout {
     private var cachedItemAttributes = [

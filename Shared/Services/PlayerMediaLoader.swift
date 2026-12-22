@@ -1,3 +1,4 @@
+#if os(tvOS) || os(visionOS)
 import Observation
 import UIKit
 
@@ -424,3 +425,4 @@ final class PlayerMediaLoader {
         }
     }
 }
+#endif

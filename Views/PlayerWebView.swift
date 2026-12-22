@@ -2,6 +2,7 @@
 
 import AppKit
 import WebKit
+import PlayerMedia
 
 final class PlayerWebView: WebViewWithMenu {
 

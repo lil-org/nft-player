@@ -3,6 +3,7 @@ import Foundation
 import UIKit
 import WebKit
 import XCTest
+import PlayerCatalog
 @testable import nft_player_ios
 
 nonisolated final class ArtBlocksRenderingTests: CollectionTokenFixtureTestCase {}

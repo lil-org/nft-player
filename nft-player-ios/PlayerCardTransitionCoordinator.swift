@@ -1,4 +1,5 @@
 import UIKit
+import PlayerPlayback
 
 protocol PlayerCardTransitionCoordinatorDelegate: AnyObject {
     func configurePagerScrollViews()

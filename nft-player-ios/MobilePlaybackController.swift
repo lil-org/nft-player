@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerCatalog
+import PlayerSync
 
 @MainActor
 protocol MobilePlaybackSessionDisplay: AnyObject {

@@ -3,6 +3,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import PlayerSync
 
 private let tvContinueViewingButtonMaxWidth: CGFloat = 500
 private let tvContinueViewingCollectionNameMaxWidth: CGFloat = 440

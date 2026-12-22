@@ -3,6 +3,8 @@
 import CoreImage
 import UIKit
 import XCTest
+import PlayerCatalog
+import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class MobileCollectionBrowserGridModePresentationTests:

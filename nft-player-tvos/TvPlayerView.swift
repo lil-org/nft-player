@@ -1,5 +1,6 @@
 // ∅ 2026 lil org
 
+import PlayerSync
 import SwiftUI
 import UIKit
 
@@ -126,8 +127,9 @@ struct TvPlayerView: View {
         guard playerModel.canToggleCurrentTokenBookmark else { return }
 
         let shouldShowHUD = !isChromeVisible
-        playerModel.toggleCurrentTokenBookmark { target, isBookmarked in
-            guard playerModel.currentToken.fullCollectionId == target.collectionId,
+        playerModel.toggleCurrentTokenBookmark { target, result in
+            guard case let .applied(isBookmarked) = result,
+                  playerModel.currentToken.fullCollectionId == target.collectionId,
                   playerModel.currentToken.id == target.tokenId,
                   shouldShowHUD else {
                 return

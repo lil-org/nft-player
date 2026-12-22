@@ -1,4 +1,6 @@
 import Foundation
+import PlayerCatalog
+import PlayerMedia
 
 nonisolated enum ArtworkContentResolver {
     enum Failure: Error, Equatable {

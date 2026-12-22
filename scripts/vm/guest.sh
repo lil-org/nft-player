@@ -48,15 +48,23 @@ simulator() {
 
 native() {
     prepare_xcode
-    local platform=$1 action=$2 scheme destination id
+    local platform=$1 action=$2 scheme destination id runtime device
     shift 2
     case "$platform" in
         macos) scheme=nft-player; destination=platform=macOS ;;
-        ios) scheme=nft-player-ios; id=$(simulator iOS iPhone); destination="platform=iOS Simulator,id=$id" ;;
-        visionos) scheme=nft-player-vision; id=$(simulator xrOS Vision); destination="platform=visionOS Simulator,id=$id" ;;
+        ios) scheme=nft-player-ios; runtime=iOS; device=iPhone; destination="platform=iOS Simulator" ;;
+        visionos) scheme=nft-player-vision; runtime=xrOS; device=Vision; destination="platform=visionOS Simulator" ;;
         tvos) scheme=nft-player-tvos; destination='generic/platform=tvOS Simulator' ;;
         *) echo "Unknown platform $platform" >&2; exit 2 ;;
     esac
+    if [[ -n ${runtime:-} ]]; then
+        if [[ "$action" == build-for-testing ]]; then
+            destination="generic/$destination"
+        else
+            id=$(simulator "$runtime" "$device")
+            destination="$destination,id=$id"
+        fi
+    fi
     local common=(-project nft-player.xcodeproj -scheme "$scheme" -destination "$destination"
         -derivedDataPath "$work/DerivedData/$scheme" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual
         DEVELOPMENT_TEAM= PROVISIONING_PROFILE= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_ALLOWED=YES)
@@ -131,6 +139,11 @@ case "$suite" in
     tools) tooling ;;
     swift) package_tests "$@" ;;
     build) native "${1:-macos}" build ;;
+    build-for-testing)
+        fixtures
+        native ios build-for-testing
+        native visionos build-for-testing
+        ;;
     exec)
         seed_fixtures || echo "Warning: could not seed guest fixtures. Continuing with the existing cache." >&2
         exec "$@"

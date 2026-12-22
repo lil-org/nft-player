@@ -2,6 +2,7 @@
 
 import QuartzCore
 import UIKit
+import PlayerPlayback
 
 let mobilePlayerBrowserPlaceholderToneColor = UIColor(
     white: 0.14,

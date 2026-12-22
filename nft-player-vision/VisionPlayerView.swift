@@ -3,6 +3,8 @@
 import Observation
 import SwiftUI
 import UIKit
+import PlayerPlayback
+import PlayerSync
 
 private let visionPlayerTitlePillWidth: CGFloat = 280
 private let visionPlayerCompactTitlePillWidth: CGFloat = 104

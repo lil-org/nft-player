@@ -5,6 +5,9 @@ import Dispatch
 import os
 import UIKit
 import XCTest
+import PlayerCatalog
+import PlayerPlayback
+import PlayerSync
 @testable import nft_player_ios
 
 @MainActor

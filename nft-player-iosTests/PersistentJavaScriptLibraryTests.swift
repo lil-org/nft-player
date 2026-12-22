@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 import UIKit
 import XCTest
+import PlayerCatalog
+import PlayerMedia
 @testable import nft_player_ios
 
 nonisolated final class PersistentJavaScriptLibraryTests: CollectionTokenFixtureTestCase {}

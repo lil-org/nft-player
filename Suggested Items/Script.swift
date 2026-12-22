@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import os
+import PlayerMedia
 
 nonisolated struct Script: Sendable {
 

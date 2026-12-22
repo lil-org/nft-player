@@ -1,4 +1,5 @@
 import UIKit
+import PlayerPlayback
 
 final class MobilePlayerCollectionBrowserCollectionView: UICollectionView {
     struct AccessibilityScrollAttempt {

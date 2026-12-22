@@ -4,6 +4,9 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import os
+import PlayerCatalog
+import PlayerPlayback
+import PlayerSync
 
 nonisolated struct PlayerBackgroundColorComponents: Sendable {
     let red: CGFloat

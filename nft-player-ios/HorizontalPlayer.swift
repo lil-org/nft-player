@@ -3,6 +3,9 @@
 import UIKit
 import SwiftUI
 import WebKit
+import PlayerCatalog
+import PlayerMedia
+import PlayerPlayback
 
 fileprivate final class NativeMetalCardProvisionalOverlayView: UIView {
     private let imageView = NativeMetalCardCornerMaskedImageView()

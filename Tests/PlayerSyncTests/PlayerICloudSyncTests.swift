@@ -1,0 +1,693 @@
+import CloudKit
+import XCTest
+@_spi(Testing) @testable import PlayerSync
+
+#if os(macOS)
+import AppKit
+private typealias TestApplication = NSApplication
+#else
+import UIKit
+private typealias TestApplication = UIApplication
+#endif
+
+@MainActor
+final class PlayerICloudSyncTests: XCTestCase {
+    private let bookmarks = Data(#"{"collection":{"local":{"bookmarkedAt":100}}}"#.utf8)
+
+    private typealias Results = PlayerICloudSync.RecordResults
+
+    @MainActor
+    private final class Cloud {
+        var status: CKAccountStatus = .available
+        var accountQuery: (() throws -> CKAccountStatus)?
+        var fetch: (([CKRecord.ID]) async throws -> Results)?
+        var save: (([CKRecord]) throws -> Results)?
+        var fetches: [[CKRecord.ID]] = []
+        var saves: [[CKRecord]] = []
+        var failures: [String] = []
+
+        var client: PlayerICloudSync.Client {
+            PlayerICloudSync.Client(
+                accountStatus: { try self.accountQuery?() ?? self.status },
+                fetch: { ids in
+                    self.fetches.append(ids)
+                    if let fetch = self.fetch { return try await fetch(ids) }
+                    return Dictionary(uniqueKeysWithValues: ids.map { ($0, .failure(CKError(.unknownItem))) })
+                },
+                save: { records in
+                    self.saves.append(records)
+                    if let save = self.save { return try save(records) }
+                    return Dictionary(uniqueKeysWithValues: records.map { ($0.recordID, .success($0)) })
+                }
+            )
+        }
+    }
+
+    private let probe = CKRecord.ID(recordName: "player-bookmarks-0")
+    private var allFetchIDs: [CKRecord.ID] { PlayerSyncDomain.allCases.map(id) + [probe] }
+    private let cloud = Cloud()
+    private let notifications = NotificationCenter()
+    private let allDomains = Set(PlayerSyncDomain.allCases)
+
+    private func id(_ domain: PlayerSyncDomain) -> CKRecord.ID {
+        CKRecord.ID(recordName: domain.cloudKitRecordName)
+    }
+
+    func testMissingRecordsSeedOnlyFetchedDomainsAndDeriveContinueViewing() async throws {
+        let sync = try makeSync()
+        let domains: Set<PlayerSyncDomain> = [.viewingProgress, .continueViewingState]
+        let result = await sync.syncDomains(domains)
+        XCTAssertTrue(result.failedDomains.isEmpty)
+        XCTAssertEqual(cloud.fetches, [[id(.viewingProgress), id(.continueViewingState)]])
+        XCTAssertEqual(cloud.saves.count, 1)
+        let saves = try XCTUnwrap(cloud.saves.first)
+        XCTAssertEqual(Set(saves.map(\.recordID.recordName)), Set(domains.map(\.cloudKitRecordName)))
+        let state = saves.first { $0["domain"] as? String == PlayerSyncDomain.continueViewingState.key }
+        let data = try XCTUnwrap(state?["payloadData"] as? Data)
+        let entries = try JSONDecoder().decode(PlayerContinueViewingState.self, from: data).entries
+        XCTAssertEqual(entries.map(\.collectionId), ["collection"])
+    }
+
+    func testIncompatibleRecordsAreSkippedOnFetchAndConflict() async throws {
+        let sync = try makeSync()
+        let future = record()
+        future["schemaVersion"] = 2 as NSNumber
+        let wrongDomain = record()
+        wrongDomain["domain"] = PlayerSyncDomain.viewingProgress.key as NSString
+        let empty = record()
+        empty["payloadData"] = nil
+        let wrongType = record()
+        wrongType["payloadData"] = "invalid" as NSString
+        let missingDate = record()
+        missingDate["updatedAt"] = nil
+        let wrongID = record(for: .viewingProgress)
+        wrongID["domain"] = PlayerSyncDomain.bookmarks.key as NSString
+        for invalid in [future, wrongDomain, empty, wrongType, missingDate, wrongID, record(type: "Other")] {
+            await assertSkipped(invalid, for: .bookmarks, sync: sync)
+        }
+    }
+
+    func testUndecodablePayloadsAreSkippedOnFetchAndConflict() async throws {
+        let sync = try makeSync()
+        for domain in PlayerSyncDomain.allCases {
+            await assertSkipped(record(for: domain, data: Data("invalid".utf8)), for: domain, sync: sync)
+        }
+    }
+
+    func testConflictDoesNotRewriteMatchingOrNewerServerValues() async throws {
+        let sync = try makeSync()
+        let newer = Data(#"{"collection":{"local":{"bookmarkedAt":100,"updatedAt":200,"isDeleted":false}}}"#.utf8)
+        for payload in [bookmarks, newer] {
+            let saves = await savesOnConflict(with: record(data: payload), for: .bookmarks, sync: sync)
+            XCTAssertEqual(saves.count, 1)
+        }
+        let saved = await savesOnConflict(with: record(data: bookmarks), for: .bookmarks, sync: sync)
+        XCTAssertEqual(saved.count, 2)
+        let data = try XCTUnwrap(saved.last?["payloadData"] as? Data)
+        let records = try JSONDecoder().decode([String: [String: PlayerBookmark]].self, from: data)
+        XCTAssertEqual(records["collection"]?["local"]?.updatedAt, Date(timeIntervalSinceReferenceDate: 200))
+    }
+
+    func testConflictRetriesWithMergedBookmarks() async throws {
+        let sync = try makeSync()
+        let remote = Data(#"{"collection":{"remote":{"bookmarkedAt":200}}}"#.utf8)
+        let server = record(data: remote)
+        let saves = await savesOnConflict(with: server, for: .bookmarks, sync: sync)
+        XCTAssertEqual(saves.count, 2)
+        XCTAssertTrue(saves.last === server)
+        let data = try XCTUnwrap(saves.last?["payloadData"] as? Data)
+        let records = try JSONDecoder().decode([String: [String: PlayerBookmark]].self, from: data)
+        XCTAssertEqual(records["collection"]?.keys.sorted(), ["local", "remote"])
+    }
+
+    func testTransientSaveFailureRetriesOnlyTheAffectedDomain() async throws {
+        let sync = try makeSync()
+        let bookmarkID = id(.bookmarks)
+        cloud.save = { records in
+            Dictionary(uniqueKeysWithValues: records.map { record in
+                (record.recordID, record.recordID == bookmarkID ? .failure(CKError(.networkFailure)) : .success(record))
+            })
+        }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.failedDomains, [.bookmarks])
+        XCTAssertEqual(cloud.fetches.count, 1)
+        XCTAssertEqual(cloud.saves.map(\.count), [3])
+        XCTAssertEqual(cloud.failures, [
+            "CloudKit save failed for bookmark (\(CKErrorDomain) code \(CKError.Code.networkFailure.rawValue))"
+        ])
+    }
+
+    func testOversizedRequestsSplitUntilAllRecordsSucceed() async throws {
+        let sync = try makeSync()
+        cloud.fetch = { ids in
+            guard ids.count == 1 else { throw CKError(.limitExceeded) }
+            throw CKError(.unknownItem)
+        }
+        cloud.save = { records in
+            guard records.count == 1 else { throw CKError(.limitExceeded) }
+            return [records[0].recordID: .success(records[0])]
+        }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertTrue(result.failedDomains.isEmpty)
+        let ids = PlayerSyncDomain.allCases.map(id)
+        let expected = [ids, [ids[0]], Array(ids.suffix(2)), [ids[1]], [ids[2]]]
+        XCTAssertEqual(cloud.fetches, [
+            allFetchIDs, Array(ids.prefix(2)), [ids[0]], [ids[1]], [ids[2], probe], [ids[2]], [probe]
+        ])
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, expected)
+        XCTAssertTrue(cloud.failures.isEmpty)
+    }
+
+    func testSplitReportsMissingResultAfterSizeError() async throws {
+        let sync = try makeSync()
+        let bookmarkID = id(.bookmarks)
+        cloud.save = { records in
+            if records.count > 1 { throw CKError(.limitExceeded) }
+            let record = records[0]
+            return record.recordID == bookmarkID ? [:] : [record.recordID: .success(record)]
+        }
+        let result = await sync.syncDomains([.viewingProgress, .bookmarks])
+        XCTAssertEqual(result.failedDomains, [.bookmarks])
+        XCTAssertEqual(cloud.failures, ["CloudKit save failed for bookmark (missing result)"])
+    }
+
+    func testSingleOversizedSaveRetriesAloneWithoutResubmittingSuccessfulRecords() async throws {
+        let sync = try makeSync()
+        let bookmarks = id(.bookmarks)
+        cloud.save = { records in
+            Dictionary(uniqueKeysWithValues: records.map { record in
+                let rejected = records.count > 1 && record.recordID == bookmarks
+                return (record.recordID, rejected ? .failure(CKError(.limitExceeded)) : .success(record))
+            })
+        }
+        let result = await sync.syncDomains([.viewingProgress, .bookmarks])
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[id(.viewingProgress), bookmarks], [bookmarks]])
+        XCTAssertTrue(result.failedDomains.isEmpty)
+        XCTAssertTrue(cloud.failures.isEmpty)
+    }
+
+    func testSingleOversizedFetchStopsAfterOneStandaloneAttempt() async throws {
+        let sync = try makeSync()
+        let bookmarks = id(.bookmarks)
+        cloud.fetch = { ids in
+            Dictionary(uniqueKeysWithValues: ids.map { id in
+                (id, .failure(CKError(id == bookmarks ? .limitExceeded : .unknownItem)))
+            })
+        }
+        let result = await sync.syncDomains([.viewingProgress, .bookmarks])
+        XCTAssertEqual(cloud.fetches, [[id(.viewingProgress), bookmarks, probe], [bookmarks]])
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[id(.viewingProgress)]])
+        XCTAssertEqual(result.failedDomains, [.bookmarks])
+        XCTAssertEqual(cloud.failures, [
+            "CloudKit fetch failed for bookmark (\(CKErrorDomain) code \(CKError.Code.limitExceeded.rawValue))"
+        ])
+    }
+
+    func testSplittingOversizedItemsDoesNotResubmitSuccessfulSaves() async throws {
+        let sync = try makeSync()
+        let progress = id(.viewingProgress)
+        cloud.save = { records in
+            Dictionary(uniqueKeysWithValues: records.map { record in
+                let rejected = records.count > 1 && record.recordID != progress
+                return (record.recordID, rejected ? .failure(CKError(.limitExceeded)) : .success(record))
+            })
+        }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertTrue(result.failedDomains.isEmpty)
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [
+            PlayerSyncDomain.allCases.map(id), [id(.continueViewingState)], [id(.bookmarks)]
+        ])
+    }
+
+    func testOversizedBookmarkRecordDoesNotBlockOtherSavesOrConflictRecovery() async throws {
+        let sync = try makeSync()
+        let oversized = id(.bookmarks)
+        let server = record(for: .viewingProgress)
+        cloud.save = { records in
+            if records.contains(where: { $0.recordID == oversized }) { throw CKError(.limitExceeded) }
+            if records.contains(where: { $0.recordID == server.recordID && $0 !== server }) {
+                throw CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: server])
+            }
+            return Dictionary(uniqueKeysWithValues: records.map { ($0.recordID, .success($0)) })
+        }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.failedDomains, [.bookmarks])
+        let singleSaves = cloud.saves.filter { $0.count == 1 }.map { $0[0] }
+        XCTAssertEqual(singleSaves.map(\.recordID), PlayerSyncDomain.allCases.map(id) + [server.recordID])
+        XCTAssertTrue(singleSaves.last === server)
+    }
+
+    func testMixedFetchOnlySeedsExplicitlyMissingRecords() async throws {
+        let sync = try makeSync()
+        let missing = id(.viewingProgress)
+        let existing = record(data: bookmarks)
+        cloud.fetch = { [probe] _ in
+            [missing: .failure(CKError(.unknownItem)), existing.recordID: .success(existing),
+             probe: .failure(CKError(.unknownItem))]
+        }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.failedDomains, [.continueViewingState])
+        XCTAssertEqual(cloud.fetches, [allFetchIDs])
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[missing]])
+    }
+
+    func testUnchangedRemoteStateIsNotUploadedAgain() async throws {
+        let sync = try makeSync()
+        let first = await sync.syncDomains(allDomains)
+        XCTAssertTrue(first.didChange)
+        let snapshot = try XCTUnwrap(cloud.saves.first)
+        let response = legacyResponse(snapshot)
+        cloud.fetch = { _ in response }
+        let unchanged = await sync.syncDomains(allDomains)
+        XCTAssertFalse(unchanged.didChange)
+        XCTAssertTrue(unchanged.failedDomains.isEmpty)
+        XCTAssertEqual(cloud.saves.count, 1)
+    }
+
+    func testValidUpdatesAlongsideQuarantinedBookmarksResetPollingOnlyOnce() async throws {
+        let sync = try makeSync()
+        _ = await sync.syncDomains(allDomains)
+        let snapshot = try XCTUnwrap(cloud.saves.first)
+        let bookmarks = try XCTUnwrap(snapshot.first { $0.recordID == id(.bookmarks) })
+        let invalid = PlayerBookmark(bookmarkedAt: .distantFuture, updatedAt: .distantFuture, isDeleted: true)
+        let valid = PlayerBookmark(bookmarkedAt: Date(timeIntervalSinceReferenceDate: 200))
+        let data = try JSONEncoder().encode(["collection": ["local": invalid, "remote": valid]])
+        bookmarks["payloadData"] = data as NSData
+        let response = legacyResponse(snapshot)
+        cloud.fetch = { _ in response }
+        var polling = PlayerICloudSync.Polling()
+        polling.record(.init(), fullSync: true)
+        polling.record(.init(), fullSync: true)
+        XCTAssertEqual(polling.interval, 120)
+
+        let changed = await sync.syncDomains(allDomains)
+        XCTAssertTrue(changed.failedDomains.isEmpty)
+        XCTAssertTrue(changed.didChange)
+        polling.record(changed, fullSync: true)
+        XCTAssertEqual(polling.interval, 60)
+
+        let unchanged = await sync.syncDomains(allDomains)
+        XCTAssertFalse(unchanged.didChange)
+        polling.record(unchanged, fullSync: true)
+        XCTAssertEqual(polling.interval, 120)
+        XCTAssertEqual(cloud.saves.count, 1)
+    }
+
+    func testConflictRetryBatchesOnlyDomainsWithOutstandingChanges() async throws {
+        let sync = try makeSync()
+        let progress = record(for: .viewingProgress)
+        let remoteBookmarks = record()
+        let state = id(.continueViewingState)
+        cloud.save = { [weak cloud] _ in
+            cloud?.save = nil
+            return [
+                progress.recordID: .failure(CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: progress])),
+                remoteBookmarks.recordID: .failure(CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: remoteBookmarks])),
+                state: .failure(CKError(.networkUnavailable))
+            ]
+        }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.failedDomains, [.continueViewingState])
+        XCTAssertEqual(cloud.saves.map(\.count), [3, 2])
+        let retry = try XCTUnwrap(cloud.saves.last)
+        XCTAssertTrue(retry.first === progress)
+        XCTAssertTrue(retry.last === remoteBookmarks)
+    }
+
+    func testSecondConflictAndMissingSaveResultAreRetriedLater() async throws {
+        let sync = try makeSync()
+        let conflict = record()
+        cloud.save = { _ in
+            [conflict.recordID: .failure(CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: conflict]))]
+        }
+        let result = await sync.syncDomains([.viewingProgress, .bookmarks])
+        XCTAssertEqual(result.failedDomains, [.viewingProgress, .bookmarks])
+        XCTAssertEqual(cloud.saves.map(\.count), [2, 1])
+        XCTAssertEqual(cloud.failures, [
+            "CloudKit save failed for viewing progress (missing result)",
+            "CloudKit save retry failed for bookmark (\(CKErrorDomain) code \(CKError.Code.serverRecordChanged.rawValue))"
+        ])
+    }
+
+    func testPartialFetchAndThrownSaveDoNotUploadUnfetchedSnapshots() async throws {
+        let sync = try makeSync()
+        let missing = id(.bookmarks)
+        let progress = id(.viewingProgress)
+        cloud.fetch = { [probe] _ in
+            throw CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [
+                missing: CKError(.unknownItem), progress: CKError(.networkFailure), probe: CKError(.unknownItem)
+            ]])
+        }
+        cloud.save = { _ in throw CKError(.networkUnavailable) }
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.failedDomains, allDomains)
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[missing]])
+        XCTAssertEqual(cloud.failures, [
+            "CloudKit fetch failed for viewing progress (\(CKErrorDomain) code \(CKError.Code.networkFailure.rawValue))",
+            "CloudKit fetch failed for continue viewing state (missing result)",
+            "CloudKit save failed for bookmark (\(CKErrorDomain) code \(CKError.Code.networkUnavailable.rawValue))"
+        ])
+    }
+
+    func testWholeFetchFailureCannotSeedLocalValues() async throws {
+        let sync = try makeSync()
+        for code in [CKError.Code.networkFailure, .unknownItem] {
+            cloud.failures.removeAll()
+            cloud.fetch = { _ in throw CKError(code, userInfo: [NSLocalizedDescriptionKey: "private record details"]) }
+            let result = await sync.syncDomains(allDomains)
+            XCTAssertEqual(result.failedDomains, allDomains)
+            XCTAssertTrue(cloud.saves.isEmpty)
+            XCTAssertEqual(cloud.failures, PlayerSyncDomain.allCases.map {
+                "CloudKit fetch failed for \($0.logLabel) (\(CKErrorDomain) code \(code.rawValue))"
+            })
+        }
+    }
+
+    func testPollingBacksOffOnlyAfterUnchangedFullSyncsAndResetsOnActivity() {
+        var polling = PlayerICloudSync.Polling()
+        for interval: TimeInterval in [60, 120, 240, 300, 300] {
+            polling.record(.init(), fullSync: true)
+            XCTAssertEqual(polling.interval, interval)
+            polling.record(.init(), fullSync: false)
+            XCTAssertEqual(polling.interval, interval)
+        }
+        polling.record(.init(didChange: true), fullSync: false)
+        XCTAssertEqual(polling.interval, 60)
+        polling.record(.init(pausePolling: true), fullSync: true)
+        XCTAssertNil(polling.interval)
+    }
+
+    func testQueuedFullSyncPreservesActivityUntilTheNextPoll() async throws {
+        let sync = try makeSync()
+        func queueAllDomains() {
+            sync.scheduleLocalSync(for: [.viewingProgress, .continueViewingState])
+            sync.playerBookmarksDidChange()
+        }
+        func flush() async {
+            let flushed = expectation(description: "Synced all pending changes")
+            sync.flushPendingChanges { flushed.fulfill() }
+            await fulfillment(of: [flushed], timeout: 2)
+        }
+
+        sync.start()
+        await flush()
+        let records = try XCTUnwrap(cloud.saves.first)
+        let snapshot = legacyResponse(records)
+        cloud.fetch = { _ in snapshot }
+        for _ in 0..<3 {
+            queueAllDomains()
+            await flush()
+        }
+        XCTAssertEqual(sync.polling.interval, 300)
+
+        let bookmarks = try XCTUnwrap(records.first { $0.recordID == id(.bookmarks) })
+        bookmarks["payloadData"] = Data(#"{"collection":{"local":{"bookmarkedAt":100},"remote":{"bookmarkedAt":200}}}"#.utf8) as NSData
+        cloud.fetch = { [weak cloud] _ in
+            cloud?.fetch = { _ in snapshot }
+            queueAllDomains()
+            return snapshot
+        }
+        let previousFetches = cloud.fetches.count
+        queueAllDomains()
+        await flush()
+        XCTAssertEqual(cloud.fetches.count, previousFetches + 2)
+        XCTAssertEqual(cloud.saves.count, 1)
+        XCTAssertEqual(sync.polling.interval, 60)
+
+        queueAllDomains()
+        await flush()
+        XCTAssertEqual(sync.polling.interval, 120)
+    }
+
+    func testUnavailableAccountsPauseAndTransientStatusesRetry() async throws {
+        let sync = try makeSync()
+        for status in [CKAccountStatus.noAccount, .restricted, .temporarilyUnavailable, .couldNotDetermine] {
+            cloud.status = status
+            let result = await sync.syncDomains([.bookmarks])
+            let shouldPause = status == .noAccount || status == .restricted
+            XCTAssertEqual(result.pausePolling, shouldPause)
+            XCTAssertEqual(result.failedDomains, shouldPause ? [] : [.bookmarks])
+        }
+        XCTAssertTrue(cloud.fetches.isEmpty)
+    }
+
+    func testSignedOutRefreshRestoresEvictedBookmarksAndPausesPolling() async throws {
+        cloud.status = .noAccount
+        try await assertOfflineArchiveRecovery(pausePolling: true)
+        XCTAssertTrue(cloud.fetches.isEmpty)
+    }
+
+    func testAccountQueryFailureRestoresEvictedBookmarksAndKeepsRetryPending() async throws {
+        cloud.accountQuery = { throw CKError(.networkUnavailable) }
+        try await assertOfflineArchiveRecovery(pausePolling: false)
+        XCTAssertTrue(cloud.fetches.isEmpty)
+    }
+
+    func testFailedCloudFetchStillRestoresEvictedBookmarks() async throws {
+        cloud.fetch = { _ in throw CKError(.networkUnavailable) }
+        try await assertOfflineArchiveRecovery(pausePolling: false)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs])
+    }
+
+    func testCorruptBookmarkArchiveDoesNotBlockOtherDomains() async throws {
+        let (sync, archive, _) = try await makeArchivedSync()
+        let corrupt = Data("invalid".utf8)
+        try corrupt.write(to: archive, options: .atomic)
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.failedDomains, [.bookmarks])
+        XCTAssertFalse(result.pausePolling)
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[id(.viewingProgress), id(.continueViewingState)]])
+        XCTAssertEqual(try Data(contentsOf: archive), corrupt)
+    }
+
+    func testActivationCoalescesWithLaunchWithoutLosingLocalEditsOrFlush() async throws {
+        let sync = try makeSync()
+        sync.start()
+        notifications.post(name: TestApplication.didBecomeActiveNotification, object: nil)
+        sync.playerBookmarksDidChange()
+        let flushed = expectation(description: "Initial and subsequent changes synced")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, [id(.bookmarks), probe]])
+    }
+
+    func testReactivationDuringSaveFetchesFreshRecordsBeforeFlushing() async throws {
+        let sync = try makeSync()
+        cloud.save = { [weak cloud, notifications] records in
+            cloud?.save = nil
+            notifications.post(name: TestApplication.willResignActiveNotification, object: nil)
+            notifications.post(name: TestApplication.didBecomeActiveNotification, object: nil)
+            return Dictionary(uniqueKeysWithValues: records.map { ($0.recordID, .success($0)) })
+        }
+        sync.start()
+        let flushed = expectation(description: "Refreshed after reactivation")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, allFetchIDs])
+    }
+
+    func testContinuousEditsCannotPostponeARetry() async throws {
+        weak var scheduler: PlayerICloudSync?
+        let sync = try makeSync { delay in
+            if delay == 5 {
+                for _ in 0..<20 { scheduler?.scheduleLocalSync(for: [.viewingProgress]) }
+            } else {
+                try await Task.sleep(for: .seconds(30))
+            }
+        }
+        scheduler = sync
+        let bookmarks = id(.bookmarks)
+        cloud.save = { [weak cloud] records in
+            cloud?.save = nil
+            return Dictionary(uniqueKeysWithValues: records.map { record in
+                (record.recordID, record.recordID == bookmarks ? .failure(CKError(.networkFailure)) : .success(record))
+            })
+        }
+        sync.start()
+        let flushed = expectation(description: "Retried before edits settled")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, [id(.viewingProgress), bookmarks, probe]])
+    }
+
+    func testSettledEditCanSyncBeforeRetryAndCancelsOldTimer() async throws {
+        let cancelled = expectation(description: "Cancelled the outstanding retry")
+        weak var scheduler: PlayerICloudSync?
+        let sync = try makeSync { delay in
+            if delay == 5 {
+                scheduler?.playerBookmarksDidChange()
+                defer { if Task.isCancelled { cancelled.fulfill() } }
+                try await Task.sleep(for: .seconds(30))
+            } else {
+                XCTAssertEqual(delay, 1.5)
+            }
+        }
+        scheduler = sync
+        cloud.fetch = { [weak cloud] _ in
+            cloud?.fetch = nil
+            throw CKError(.networkUnavailable)
+        }
+        sync.start()
+        let flushed = expectation(description: "Synced after edit")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed, cancelled], timeout: 2)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, allFetchIDs])
+    }
+
+    func testAccountChangeDiscardsThePreviousAccountsFetchBeforeAnyWrite() async throws {
+        let sync = try makeSync()
+        cloud.fetch = { [weak cloud, notifications] ids in
+            cloud?.status = .noAccount
+            notifications.post(name: .CKAccountChanged, object: nil)
+            return Dictionary(uniqueKeysWithValues: ids.map { ($0, .failure(CKError(.unknownItem))) })
+        }
+        sync.start()
+        let flushed = expectation(description: "Completed the replacement account check")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+        XCTAssertEqual(cloud.fetches.count, 1)
+        XCTAssertTrue(cloud.saves.isEmpty)
+        XCTAssertNil(sync.polling.interval)
+    }
+
+    func testAccountChangeResumesAFullSyncAfterSignIn() async throws {
+        cloud.status = .noAccount
+        let sync = try makeSync()
+        sync.start()
+        let initial = expectation(description: "Signed out")
+        sync.flushPendingChanges { initial.fulfill() }
+        await fulfillment(of: [initial], timeout: 2)
+        XCTAssertTrue(cloud.fetches.isEmpty)
+        cloud.status = .available
+        notifications.post(name: .CKAccountChanged, object: nil)
+        let refreshed = expectation(description: "Signed in")
+        sync.flushPendingChanges { refreshed.fulfill() }
+        await fulfillment(of: [refreshed], timeout: 2)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs])
+    }
+
+    func testLocalEditDuringSignInSurvivesAnEarlierSignedOutResponse() async throws {
+        let sync = try makeSync()
+        cloud.accountQuery = { [weak cloud, notifications] in
+            cloud?.accountQuery = nil
+            notifications.post(name: .CKAccountChanged, object: nil)
+            return .noAccount
+        }
+        cloud.save = { [weak sync, weak cloud] records in
+            cloud?.save = nil
+            sync?.playerBookmarksDidChange()
+            return Dictionary(uniqueKeysWithValues: records.map { ($0.recordID, .success($0)) })
+        }
+        sync.start()
+        let flushed = expectation(description: "Signed in and saved edits made during sync")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, [id(.bookmarks), probe]])
+    }
+
+    private func legacyResponse(_ records: [CKRecord]) -> Results {
+        var response: Results = [probe: .failure(CKError(.unknownItem))]
+        for record in records { response[record.recordID] = .success(record) }
+        return response
+    }
+
+    private func assertSkipped(_ record: CKRecord, for domain: PlayerSyncDomain, sync: PlayerICloudSync) async {
+        let requestedID = id(domain)
+        cloud.fetch = { _ in [requestedID: .success(record)] }
+        cloud.saves.removeAll()
+        let result = await sync.syncDomains([domain])
+        XCTAssertTrue(result.failedDomains.isEmpty)
+        XCTAssertFalse(result.didChange)
+        XCTAssertTrue(cloud.saves.isEmpty)
+        let saves = await savesOnConflict(with: record, for: domain, sync: sync)
+        XCTAssertEqual(saves.count, 1)
+    }
+
+    private func savesOnConflict(
+        with server: CKRecord,
+        for domain: PlayerSyncDomain,
+        sync: PlayerICloudSync
+    ) async -> [CKRecord] {
+        cloud.fetch = nil
+        cloud.saves.removeAll()
+        cloud.save = { [weak cloud] records in
+            cloud?.save = nil
+            XCTAssertEqual(records.count, 1)
+            throw CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: server])
+        }
+        let result = await sync.syncDomains([domain])
+        XCTAssertTrue(result.failedDomains.isEmpty)
+        XCTAssertTrue(cloud.saves.allSatisfy { $0.count == 1 })
+        return cloud.saves.flatMap { $0 }
+    }
+
+    private func record(
+        for domain: PlayerSyncDomain = .bookmarks,
+        data: Data = Data("{}".utf8),
+        type: String = "PlayerSyncState"
+    ) -> CKRecord {
+        let record = CKRecord(recordType: type, recordID: CKRecord.ID(recordName: domain.cloudKitRecordName))
+        record["schemaVersion"] = 1 as NSNumber
+        record["domain"] = domain.key as NSString
+        record["updatedAt"] = Date() as NSDate
+        record["payloadData"] = data as NSData
+        return record
+    }
+
+    private func makeArchivedSync() async throws -> (sync: PlayerICloudSync, archive: URL, suite: String) {
+        let suite = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        addTeardownBlock {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory)
+        let newer = PlayerBookmark(bookmarkedAt: Date(timeIntervalSinceReferenceDate: 100))
+        var tokens = ["oldest": PlayerBookmark(bookmarkedAt: .distantPast)]
+        for _ in 0..<8000 { tokens[UUID().uuidString] = newer }
+        _ = try await store.mergeCloudBookmarksData(JSONEncoder().encode(["collection": tokens]))
+        return (try makeSync(bookmarksStore: store), directory.appendingPathComponent("BookmarkSnapshot.plist"), suite)
+    }
+
+    private func assertOfflineArchiveRecovery(pausePolling: Bool, line: UInt = #line) async throws {
+        let (sync, archive, suite) = try await makeArchivedSync()
+        try FileManager.default.removeItem(at: archive)
+        let result = await sync.syncDomains(allDomains)
+        XCTAssertEqual(result.pausePolling, pausePolling, line: line)
+        XCTAssertEqual(result.failedDomains, pausePolling ? [] : allDomains, line: line)
+        XCTAssertFalse(result.didChange, line: line)
+        XCTAssertTrue(cloud.saves.isEmpty, line: line)
+        let restarted = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: archive.deletingLastPathComponent()
+        )
+        let restored = try await restarted.readBookmark(collectionId: "collection", tokenId: "oldest")
+        XCTAssertTrue(restored, line: line)
+    }
+
+    private func makeSync(
+        bookmarksStore: PlayerBookmarksStore? = nil,
+        waitForSync: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) throws -> PlayerICloudSync {
+        let suite = "PlayerICloudSyncTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let progress = PlayerViewingProgress(
+            collectionId: "collection",
+            collectionName: "Collection",
+            tokenId: "local",
+            tokenIndex: 1,
+            tokenCount: 10,
+            updatedAt: Date(timeIntervalSinceReferenceDate: 100)
+        )
+        defaults.set(try JSONEncoder().encode(["collection": progress]), forKey: PlayerSyncDomain.viewingProgress.key)
+        defaults.set(bookmarks, forKey: PlayerSyncDomain.bookmarks.key)
+        return PlayerICloudSync(
+            progressStore: PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!),
+            bookmarksStore: bookmarksStore ?? PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!),
+            client: cloud.client,
+            notificationCenter: notifications,
+            logRecordFailure: { [cloud] in cloud.failures.append($0) },
+            waitForSync: waitForSync
+        )
+    }
+}

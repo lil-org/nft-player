@@ -3,6 +3,7 @@
 import AppIntents
 import SwiftUI
 import WidgetKit
+import PlayerCatalog
 
 nonisolated struct CollectionOfTheDayEntry: TimelineEntry, Sendable {
     let date: Date

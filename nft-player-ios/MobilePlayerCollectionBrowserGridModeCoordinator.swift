@@ -1,5 +1,7 @@
 import UIKit
 import os
+import PlayerCatalog
+import PlayerPlayback
 
 private let gridModeCoordinatorSignposter = OSSignposter(
     subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player",

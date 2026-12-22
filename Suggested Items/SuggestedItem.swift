@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerCatalog
+import PlayerMedia
 
 nonisolated struct SuggestedItem: Identifiable, Hashable, Codable, Sendable {
     

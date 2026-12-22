@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import PlayerCatalog
+import PlayerPlayback
 
 nonisolated struct CollectionOpeningDestination: Identifiable, Equatable, Sendable {
     enum Layout: Equatable, Sendable {

@@ -3,6 +3,8 @@
 import Foundation
 import SwiftUI
 import UIKit
+import PlayerCatalog
+import PlayerSync
 
 struct TvPlayerMediaView: View {
 

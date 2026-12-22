@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+import PlayerCatalog
+import PlayerMedia
+@_spi(Testing) import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class ArtBlocksLocalGenerationTests: CollectionTokenFixtureTestCase {}
@@ -224,10 +227,10 @@ extension ArtBlocksLocalGenerationTests {
             updatedAt: Date()
         )
         defaults.set(try JSONEncoder().encode([project.id: savedProgress]),
-                     forKey: PlayerSyncDomain.viewingProgress.key)
+                     forKey: "playerViewingProgressByCollectionId")
         defaults.set(try JSONEncoder().encode([
-            project.id: ["2000050": PlayerBookmark(bookmarkedAt: Date())]
-        ]), forKey: PlayerSyncDomain.bookmarks.key)
+            project.id: ["2000050": ["bookmarkedAt": Date()]]
+        ]), forKey: "playerBookmarksByCollectionId")
         let progressStore = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suiteName)!)
         let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suiteName)!)
         let restoredProgress = await progressStore.progress(collectionId: project.id)

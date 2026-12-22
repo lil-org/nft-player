@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import PlayerCatalog
 @testable import nft_player_ios
 
 extension CollectionTokens.Items {

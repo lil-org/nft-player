@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+@_spi(Testing) import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class PlayerBackgroundSyncCoordinatorTests: XCTestCase {}

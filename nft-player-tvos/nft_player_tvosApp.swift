@@ -2,6 +2,7 @@
 
 import SwiftUI
 import UIKit
+import PlayerSync
 
 @main
 struct nft_player_tvosApp: App {

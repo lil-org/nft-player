@@ -1,6 +1,8 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerCatalog
+import PlayerPlayback
 
 struct GridRenderTransitionImageRequest: Equatable {
     let sourceItem: Int

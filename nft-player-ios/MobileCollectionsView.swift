@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+import PlayerCatalog
+import PlayerMedia
+import PlayerSync
 
 private let playerCrossfadeAnimation = Animation.easeInOut(duration: 0.18)
 

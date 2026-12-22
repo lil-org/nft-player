@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerSync
 
 nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
     let insertedToken: GeneratedToken

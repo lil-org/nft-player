@@ -2,6 +2,8 @@
 
 import Observation
 import SwiftUI
+import PlayerCatalog
+import PlayerSync
 
 nonisolated protocol MobileCollectionsProgressStoring: Sendable {
     func progress(collectionId: String) async -> MobileViewingProgress?

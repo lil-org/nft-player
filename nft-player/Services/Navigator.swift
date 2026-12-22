@@ -2,6 +2,7 @@
 
 import Cocoa
 import SwiftUI
+import PlayerSync
 
 @MainActor
 final class Navigator: NSObject, NSWindowDelegate {

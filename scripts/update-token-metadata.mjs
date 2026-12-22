@@ -27,8 +27,8 @@ export function resolveMediaExclusions(manifests) {
     process.once("exit", () => rmSync(temporaryDirectory, { recursive: true, force: true }));
     const executable = path.join(temporaryDirectory, "validate-media");
     const compilation = spawnSync("xcrun", ["swiftc", "-O",
-      path.join(repositoryRoot, "Shared/Models/ArtworkAssetPolicy.swift"),
-      path.join(repositoryRoot, "Shared/Models/ArtworkMediaResolver.swift"),
+      path.join(repositoryRoot, "Sources/PlayerCatalog/ArtworkAssetPolicy.swift"),
+      path.join(repositoryRoot, "Sources/PlayerCatalog/ArtworkMediaResolver.swift"),
       path.join(repositoryRoot, "scripts/count-downloadable-media.swift"), "-o", executable], { encoding: "utf8" });
     if (compilation.error) throw compilation.error;
     if (compilation.status !== 0) throw new Error(`Cannot compile downloadable media validator: ${compilation.stderr.trim()}`);

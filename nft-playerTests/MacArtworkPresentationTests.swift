@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import XCTest
+import PlayerMedia
 @testable import NFT_Player
 
 nonisolated final class MacArtworkPresentationTests: XCTestCase {}

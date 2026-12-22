@@ -3,6 +3,7 @@
 import Foundation
 import ImageIO
 import os
+import PlayerCatalog
 
 #if canImport(UIKit)
 import UIKit

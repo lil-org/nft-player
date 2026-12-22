@@ -20,7 +20,7 @@ final class VMHost: NSObject, VZVirtualMachineDelegate {
         switch CommandLine.arguments[1] {
         case "ios", "all", "artblocks": memory = 16
         case "visionos": memory = 12
-        case "macos", "tools", "swift", "setup", "exec", "build": memory = 8
+        case "macos", "tools", "swift", "setup", "exec", "build", "build-for-testing": memory = 8
         default: exit(2)
         }
         let app = NSApplication.shared

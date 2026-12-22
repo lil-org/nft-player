@@ -2,6 +2,7 @@
 
 import Foundation
 import os
+import PlayerCatalog
 
 nonisolated private let alternativeResourcesPathStorage = OSAllocatedUnfairLock(
     initialState: Optional<String>.none

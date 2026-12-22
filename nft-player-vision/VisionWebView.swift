@@ -2,6 +2,7 @@
 
 import SwiftUI
 import WebKit
+import PlayerMedia
 
 enum VisionWebContent {
     case artwork(ArtworkSource, preload: PlayerMediaLoader.ImagePreload? = nil)

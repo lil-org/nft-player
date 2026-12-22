@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+@_spi(Testing) import PlayerSync
 @testable import nft_player_ios
 
 nonisolated final class MobilePlayerBookmarkMenuActionTests: XCTestCase {}
@@ -201,7 +202,10 @@ extension MobilePlayerBookmarkMenuActionTests {
 @MainActor
 private final class BookmarkMenuBackend {
     typealias Target = PlayerBookmarkController.Target
-    typealias Update = PlayerBookmarkPresentationState.ToggleRequest
+    struct Update {
+        let target: Target
+        let isBookmarked: Bool
+    }
 
     @MainActor
     final class Read {

@@ -258,7 +258,7 @@ def snapshot(archive, suite):
                     ".p8", ".p12", ".pem", ".key", ".mobileprovision", ".provisionprofile"}:
                 continue
             include(ROOT / rel)
-        if suite in ("all", "macos", "ios", "visionos", "artblocks", "exec"):
+        if suite in ("all", "macos", "ios", "visionos", "artblocks", "build-for-testing", "exec"):
             for folder in ("test-artwork-sources/ArtworkScripts", "test-collection-manifests/CollectionManifests"):
                 for path in (ROOT / "build" / folder).glob("*"):
                     if path.suffix in {".js", ".html", ".pde", ".json"}:
@@ -351,10 +351,11 @@ exec /usr/local/bin/node -e {shlex.quote(MONITOR)} "$pid"
 def main():
     parser = argparse.ArgumentParser(description="Run NFT Player in its private headless macOS guest.")
     parser.add_argument("suite", nargs="?", default="all",
-                        choices=["setup", "status", "all", "macos", "ios", "visionos", "tools", "swift", "artblocks", "build", "exec"])
+                        choices=["setup", "status", "all", "macos", "ios", "visionos", "tools", "swift",
+                                 "artblocks", "build", "build-for-testing", "exec"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.suite in ("setup", "all", "status", "tools", "artblocks") and args.args:
+    if args.suite in ("setup", "all", "status", "tools", "artblocks", "build-for-testing") and args.args:
         parser.error(f"{args.suite} does not take arguments")
     if args.suite == "exec" and not args.args:
         parser.error("exec needs a guest command")
