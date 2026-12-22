@@ -6,6 +6,14 @@ import PlayerSync
 
 nonisolated final class MacPlayerPagingTests: XCTestCase {}
 
+private actor PagingTracker: PlayerViewingSessionTracking {
+    private(set) var restarts = 0
+
+    func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
+    func beginRestart(update: PlayerContinueViewingUpdate?) async { restarts += 1 }
+    func markViewed(_ progress: PlayerViewingProgress) async {}
+}
+
 @MainActor
 extension MacPlayerPagingTests {
 #if DEBUG
@@ -27,6 +35,61 @@ extension MacPlayerPagingTests {
         XCTAssertNil(model.currentProgress)
         XCTAssertTrue(model.exitWidgetTokenInsertion(selectingTokenAt: 0))
         XCTAssertEqual(model.currentProgress, insertion.anchorProgress)
+    }
+
+    func testWidgetRestartCommitsOnlyWhileThePagerIsCurrent() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
+        let manifest = #"{"version":2,"count":5,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
+        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
+        let saved = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "4",
+            tokenIndex: 4, tokenCount: 5, updatedAt: .distantPast
+        )
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: "0", progress: saved
+        ))
+        let tracker = PagingTracker()
+        let model = PlayerModel(playback: PlayerPlaybackSession(
+            config: .init(initialItemId: item.id, widgetTokenInsertion: insertion), tracker: tracker
+        ))
+        try await withPager(model: model, fileExtension: "png") { pager, _ in
+            XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+            XCTAssertEqual(pager.arrangedObjects.count, 6)
+            XCTAssertEqual(pager.selectedIndex, 4)
+            XCTAssertTrue(pager.navigateForwardFromChrome(animation: .immediate))
+            XCTAssertTrue(model.isCurrentCollectionComplete)
+            await model.restartCollection(ifCurrent: { false }, onCommit: { XCTFail("Stale restart") }).value
+            XCTAssertEqual(model.widgetTokenInsertion, insertion)
+            XCTAssertEqual(model.currentToken.id, "4")
+            XCTAssertEqual(pager.selectedIndex, 5)
+            XCTAssertEqual(pager.arrangedObjects.count, 6)
+
+            await model.restartCollection(ifCurrent: { true }, onCommit: { pager.syncSelection() }).value
+            await PlayerPersistenceUpdates.flush()
+            let restarts = await tracker.restarts
+            XCTAssertEqual(restarts, 1)
+            XCTAssertNil(model.widgetTokenInsertion)
+            XCTAssertEqual(model.currentProgress?.tokenId, "0")
+            XCTAssertEqual(model.playback.getToken(pagePosition: .initial.advanced(by: 4)).id, "4")
+            XCTAssertFalse(model.playback.canRender(pagePosition: .initial.advanced(by: 5)))
+            XCTAssertEqual(pager.arrangedObjects.count, 5)
+            XCTAssertEqual(pager.selectedIndex, 0)
+            let first = try XCTUnwrap(pager.arrangedObjects.first as? NSObject)
+            XCTAssertEqual(pager.selectedViewController?.representedObject as? NSObject, first)
+            XCTAssertFalse(pager.navigateBackFromChrome(animation: .immediate))
+
+            for index in 1...4 {
+                XCTAssertTrue(pager.navigateForwardFromChrome(animation: .immediate))
+                XCTAssertEqual(pager.selectedIndex, index)
+                XCTAssertEqual(model.currentToken.id, String(index))
+                XCTAssertFalse(model.isCurrentTokenInsertedWidgetToken)
+            }
+            XCTAssertFalse(pager.navigateForwardFromChrome(animation: .immediate))
+            XCTAssertTrue(pager.navigateBackFromChrome(animation: .immediate))
+            XCTAssertEqual(model.currentToken.id, "3")
+        }
     }
 
     func testPagerAndBrowserProgressRequireAnIntentionalViewAfterFailedRestoration() throws {
@@ -68,7 +131,18 @@ extension MacPlayerPagingTests {
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
         let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".\#(fileExtension)"}}"#
         try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
+        let model = PlayerModel(collectionId: id, initialProgress: nil)
+        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 2)))
+        try await withPager(model: model, fileExtension: fileExtension) { pager, cache in
+            try await run(pager, model, cache)
+        }
+    }
 
+    private func withPager(
+        model: PlayerModel,
+        fileExtension: String,
+        run: @MainActor (MacPlayerPageController, DownloadableMediaCache) async throws -> Void
+    ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let artwork: Data
         if fileExtension == "mp4" {
@@ -87,8 +161,6 @@ extension MacPlayerPagingTests {
             downloader: ArtworkFixtureDownloader(failures: [], artwork: artwork),
             notificationCenter: NotificationCenter()
         )
-        let model = PlayerModel(collectionId: id, initialProgress: nil)
-        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 2)))
         let pager = MacPlayerPageController(playerModel: model, playerMenuDelegate: nil, mediaCache: cache)
         let window = makeArtworkTestWindow(content: pager.view)
         defer {
@@ -99,7 +171,7 @@ extension MacPlayerPagingTests {
         }
         pager.view.layoutSubtreeIfNeeded()
         pager.activateContent()
-        try await run(pager, model, cache)
+        try await run(pager, cache)
     }
 
     func testAnimatedPagingKeepsThePrefetchedNeighborDecoded() async throws {

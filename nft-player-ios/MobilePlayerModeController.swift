@@ -4,6 +4,7 @@ import UIKit
 
 protocol MobilePlayerPagerProviding: AnyObject {
 
+    var canRestartCollection: Bool { get }
     func pagerCurrentPagePosition() -> PlayerPagePosition
     @discardableResult
     func reanchorPager(
@@ -411,6 +412,16 @@ final class MobilePlayerSessionModeController {
 }
 
 extension MobilePlayerSessionModeController: MobilePlaybackSessionDisplay {
+
+    var canRestartCollection: Bool {
+        guard !chrome.isPlayerContentHiddenForCardTransition,
+              activeOperationGeneration == nil,
+              navigationController?.transitionCoordinator == nil else { return false }
+        switch activeMode {
+        case .onePerPage: return chrome.pagerProvider?.canRestartCollection == true
+        case .collectionBrowser: return browserViewController != nil
+        }
+    }
 
     func navigate(_ direction: PlaybackNavigationDirection) {
         guard activeMode == .collectionBrowser else {

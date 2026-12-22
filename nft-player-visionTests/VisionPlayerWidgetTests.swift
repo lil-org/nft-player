@@ -109,6 +109,37 @@ extension VisionPlayerWidgetTests {
         XCTAssertGreaterThan(latest.updatedAt, opening.updatedAt)
     }
 
+    func testRestartRemovesWidgetAndRecordsTheRealFirstPage() async throws {
+        let (model, store) = try await makePlayer()
+        let collectionId = model.currentToken.fullCollectionId
+        model.display(pagePosition: .initial.advanced(by: 1), direction: .forward)
+        XCTAssertTrue(model.showsCompletionControls)
+
+        let restart = try XCTUnwrap(model.restartCollection())
+        await restart.value
+        await PlayerPersistenceUpdates.flush()
+
+        XCTAssertEqual(model.currentPagePosition, .initial)
+        XCTAssertEqual(model.currentToken.id, "0")
+        XCTAssertFalse(model.canGoBack)
+        XCTAssertFalse(model.showsCompletionControls)
+        let saved = await store.progress(collectionId: collectionId)
+        XCTAssertEqual(saved?.tokenId, "0")
+        XCTAssertEqual(saved?.hasViewedToEnd, true)
+        let first = model.pageMedia(
+            for: model.currentPagePosition, direction: model.preferredPrefetchDirection, ownsWindow: true
+        )
+        XCTAssertEqual(first.window?.adjacentDescriptor?.tokenId, "1")
+        XCTAssertEqual(first.request?.adjacentImage?.tokenId, "1")
+
+        for index in 1...4 {
+            model.display(pagePosition: .initial.advanced(by: index), direction: .forward)
+            XCTAssertEqual(model.currentToken.id, String(index))
+        }
+        XCTAssertTrue(model.showsCompletionControls)
+        XCTAssertFalse(model.canGoForward)
+    }
+
     func testCancellingRestartPreservesWidgetAnchorAndCompletion() async throws {
         let (model, store) = try await makePlayer()
         let anchor = PlayerPagePosition.initial.advanced(by: 1)
@@ -125,8 +156,27 @@ extension VisionPlayerWidgetTests {
 
         XCTAssertEqual(model.currentPagePosition, anchor)
         XCTAssertTrue(model.showsCompletionControls)
+        model.display(pagePosition: .initial, direction: .backward)
+        XCTAssertEqual(model.currentToken.id, "0")
+        XCTAssertTrue(model.canGoBack)
+        await PlayerPersistenceUpdates.flush()
         let after = await store.progress(collectionId: collectionId)
         XCTAssertEqual(after, before)
+    }
+
+    func testTransitionStartingDuringRestartKeepsTheWidgetPageOrder() async throws {
+        let (model, _) = try await makePlayer()
+        let last = PlayerPagePosition.initial.advanced(by: 1)
+        model.display(pagePosition: last, direction: .forward)
+        var transitioning = true
+        XCTAssertNil(model.restartCollection { !transitioning })
+        transitioning = false
+        let restart = try XCTUnwrap(model.restartCollection { !transitioning })
+        transitioning = true
+        await restart.value
+        XCTAssertEqual(model.currentPagePosition, last)
+        XCTAssertTrue(model.showsCompletionControls)
+        XCTAssertEqual(model.pageMedia(for: .initial.advanced(by: -1), direction: .backward, ownsWindow: false).token.id, "3")
     }
 
     func testDismissingBeforeRestartCompletesPreservesSavedPosition() async throws {

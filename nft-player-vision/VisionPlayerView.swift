@@ -9,15 +9,7 @@ import PlayerSync
 private let visionPlayerTitlePillWidth: CGFloat = 280
 private let visionPlayerCompactTitlePillWidth: CGFloat = 104
 
-struct VisionPlayerConfig: Hashable, Identifiable {
-    var id = UUID()
-    var initialItemId: String?
-    var specificToken: GeneratedToken?
-    var initialTokenId: String?
-    var initialTokenIndex: Int?
-    var continueViewingCollectionId: String?
-    var widgetTokenInsertion: PlayerWidgetTokenInsertion?
-}
+typealias VisionPlayerConfig = PlayerPlaybackConfiguration
 
 struct VisionPlayerView: View {
     
@@ -214,7 +206,8 @@ struct VisionPlayerView: View {
     }
 
     private func viewAgain() {
-        playerModel.restartCollection()
+        guard let pager = navigationBridge.pageController else { return }
+        playerModel.restartCollection { [weak pager] in pager?.canRestartCollection == true }
     }
 
     private func toggleCurrentTokenBookmark() {
@@ -240,11 +233,9 @@ final class VisionPlayerModelOwner {
 final class VisionPlayerModel {
 
     let id: UUID
-    private let dataSource: PlayerTokenPagingDataSource
-    private let viewingSessionTracker: PlayerViewingSessionTracker
+    private let playback: PlayerPlaybackSession
     private var displayState: VisionPlayerDisplayState
     private let bookmarkController: PlayerBookmarkController
-    @ObservationIgnored private var restartRequestGeneration: UInt = 0
 
     init(
         config: VisionPlayerConfig,
@@ -252,33 +243,16 @@ final class VisionPlayerModel {
         bookmarkController: PlayerBookmarkController = PlayerBookmarkController()
     ) {
         self.bookmarkController = bookmarkController
-        let initialPagePosition = PlayerPagePosition.initial
-        let dataSource = PlayerTokenPagingDataSource(
-            initialCollectionId: config.initialItemId,
-            specificInitialToken: config.specificToken,
-            initialTokenId: config.initialTokenId,
-            initialTokenIndex: config.initialTokenIndex,
-            widgetTokenInsertion: config.widgetTokenInsertion
-        )
         id = config.id
-        self.dataSource = dataSource
-        let tracker = PlayerViewingSessionTracker(
-            continueViewingCollectionId: config.continueViewingCollectionId,
-            progressStore: progressStore
+        let playback = PlayerPlaybackSession(
+            config: config,
+            tracker: PlayerViewingSessionTracker(
+                continueViewingCollectionId: config.continueViewingCollectionId,
+                progressStore: progressStore
+            )
         )
-        let token = dataSource.getToken(pagePosition: initialPagePosition)
-        let progress = dataSource.progress(pagePosition: initialPagePosition, resolvedToken: token)
-        viewingSessionTracker = tracker
-        displayState = VisionPlayerDisplayState(
-            pagePosition: initialPagePosition,
-            token: token,
-            progress: progress,
-            pageLabel: dataSource.pageLabel(pagePosition: initialPagePosition) ?? "",
-            preferredPrefetchDirection: .forward
-        )
-        if !dataSource.isInsertedWidgetToken(pagePosition: initialPagePosition) {
-            tracker.enqueueViewed(progress)
-        }
+        self.playback = playback
+        displayState = Self.displayPage(.initial, in: playback, direction: .forward)
         updateBookmarkTarget()
         bookmarkController.start()
     }
@@ -293,7 +267,7 @@ final class VisionPlayerModel {
 
     var showsCompletionControls: Bool {
         displayState.progress?.isComplete == true
-            && !dataSource.isInsertedWidgetToken(pagePosition: currentPagePosition)
+            && !playback.isInsertedWidgetToken(pagePosition: currentPagePosition)
     }
 
     var currentPageLabel: String {
@@ -317,11 +291,11 @@ final class VisionPlayerModel {
     }
 
     var canGoBack: Bool {
-        canRender(offset: -1)
+        playback.destination(from: currentPagePosition, direction: .back) != nil
     }
 
     var canGoForward: Bool {
-        canRender(offset: 1)
+        playback.destination(from: currentPagePosition, direction: .forward) != nil
     }
 
     func pageMedia(
@@ -329,9 +303,9 @@ final class VisionPlayerModel {
         direction: DownloadableMediaCache.PrefetchDirection,
         ownsWindow: Bool
     ) -> VisionPlayerPageMedia {
-        let token = dataSource.getToken(pagePosition: pagePosition)
+        let token = playback.getToken(pagePosition: pagePosition)
         let window = ownsWindow
-            ? dataSource.downloadableMediaWindow(pagePosition: pagePosition, direction: direction)
+            ? playback.downloadableMediaWindow(pagePosition: pagePosition, direction: direction)
             : nil
         return VisionPlayerPageMedia(
             token: token,
@@ -342,57 +316,34 @@ final class VisionPlayerModel {
     }
 
     func canRender(_ pagePosition: PlayerPagePosition) -> Bool {
-        dataSource.canRender(pagePosition: pagePosition)
+        playback.canRender(pagePosition: pagePosition)
     }
 
     func display(
         pagePosition: PlayerPagePosition,
         direction: DownloadableMediaCache.PrefetchDirection
     ) {
-        guard dataSource.canRender(pagePosition: pagePosition) else { return }
+        guard playback.canRender(pagePosition: pagePosition) else { return }
 
-        cancelPendingCollectionRestart()
-        dataSource.acknowledgeIntentionalViewingPosition()
-        displayState = makeDisplayState(pagePosition: pagePosition, direction: direction)
-        if !dataSource.isInsertedWidgetToken(pagePosition: pagePosition) {
-            viewingSessionTracker.enqueueViewed(displayState.progress)
-        }
+        playback.acknowledgeIntentionalViewingPosition()
+        displayState = Self.displayPage(pagePosition, in: playback, direction: direction)
         updateBookmarkTarget()
     }
 
     @discardableResult
-    func restartCollection() -> Task<Void, Never>? {
-        guard let context = dataSource.collectionTokenContext(
-            pagePosition: currentPagePosition
-        ) else {
-            return nil
-        }
-
-        let startingPagePosition = currentPagePosition
-        let firstPagePosition = dataSource.pagePosition(forTokenIndex: 0)
-        let requestGeneration = advanceRestartRequestGeneration()
-        let viewingSessionTracker = self.viewingSessionTracker
-        return Task { [weak self] in
-            let update = await viewingSessionTracker.prepareRestartUpdate(
-                collectionId: context.collectionId
-            )
-            guard !Task.isCancelled,
-                  let self,
-                  restartRequestGeneration == requestGeneration,
-                  currentPagePosition == startingPagePosition else {
-                return
-            }
-
-            restartRequestGeneration &+= 1
-            PlayerPersistenceUpdates.enqueue {
-                await viewingSessionTracker.beginRestart(update: update)
-            }
-            display(pagePosition: firstPagePosition, direction: .backward)
-        }
+    func restartCollection(
+        ifCurrent: @escaping @MainActor () -> Bool = { true }
+    ) -> Task<Void, Never>? {
+        let start = currentPagePosition
+        guard ifCurrent(), canRender(start) else { return nil }
+        return playback.restart(
+            ifCurrent: { [weak self] in self?.currentPagePosition == start && ifCurrent() },
+            onCommit: { [weak self] page, _ in self?.display(pagePosition: page, direction: .forward) }
+        )
     }
 
     func cancelPendingCollectionRestart() {
-        restartRequestGeneration &+= 1
+        playback.cancelPendingRestart()
     }
 
     func toggleCurrentTokenBookmark() {
@@ -406,27 +357,18 @@ final class VisionPlayerModel {
         ))
     }
 
-    private func canRender(offset: Int) -> Bool {
-        canRender(currentPagePosition.advanced(by: offset))
-    }
-
-    @discardableResult
-    private func advanceRestartRequestGeneration() -> UInt {
-        restartRequestGeneration &+= 1
-        return restartRequestGeneration
-    }
-
-    private func makeDisplayState(
-        pagePosition: PlayerPagePosition,
+    private static func displayPage(
+        _ pagePosition: PlayerPagePosition,
+        in playback: PlayerPlaybackSession,
         direction: DownloadableMediaCache.PrefetchDirection
     ) -> VisionPlayerDisplayState {
-        let token = dataSource.getToken(pagePosition: pagePosition)
-        let progress = dataSource.progress(pagePosition: pagePosition, resolvedToken: token)
+        let token = playback.getToken(pagePosition: pagePosition)
+        let progress = playback.markViewed(pagePosition: pagePosition, resolvedToken: token)
         return VisionPlayerDisplayState(
             pagePosition: pagePosition,
             token: token,
             progress: progress,
-            pageLabel: dataSource.pageLabel(pagePosition: pagePosition) ?? "",
+            pageLabel: playback.pageLabel(pagePosition: pagePosition) ?? "",
             preferredPrefetchDirection: direction
         )
     }
@@ -909,6 +851,10 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
 
     private var currentPage: VisionPlayerPageHostController? {
         viewControllers?.first as? VisionPlayerPageHostController
+    }
+
+    var canRestartCollection: Bool {
+        !isTransitioning && transitionCoordinator == nil && currentPage?.pagePosition == playerModel.currentPagePosition
     }
 
     private var displayedPagePosition: PlayerPagePosition {
@@ -2312,29 +2258,4 @@ enum VisionPlayerPrewarmer {
             initialCollectionIds: initialCollectionIds
         )
     }
-
-    static func preparedConfig(
-        initialItemId: String?,
-        initialTokenId: String? = nil,
-        initialTokenIndex: Int? = nil,
-        continueViewingCollectionId: String?,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
-    ) -> VisionPlayerConfig {
-        let specificToken = widgetTokenInsertion == nil
-            ? PlayerTokenPrewarmer.preparedToken(
-                initialCollectionId: initialItemId,
-                initialTokenId: initialTokenId
-            )
-            : nil
-
-        return VisionPlayerConfig(
-            initialItemId: initialItemId,
-            specificToken: specificToken,
-            initialTokenId: initialTokenId,
-            initialTokenIndex: initialTokenIndex,
-            continueViewingCollectionId: continueViewingCollectionId,
-            widgetTokenInsertion: widgetTokenInsertion
-        )
-    }
-
 }

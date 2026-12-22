@@ -7,15 +7,7 @@ import Observation
 import PlayerMedia
 import PlayerSync
 
-struct MobilePlayerConfig: Hashable, Identifiable {
-    var id = UUID()
-    var initialItemId: String?
-    var specificToken: GeneratedToken?
-    var initialTokenId: String?
-    var initialTokenIndex: Int?
-    var continueViewingCollectionId: String?
-    var widgetTokenInsertion: PlayerWidgetTokenInsertion?
-}
+typealias MobilePlayerConfig = PlayerPlaybackConfiguration
 
 private let playerChromeToggleAnimation = Animation.easeInOut(duration: 0.12)
 private let playerManualGlassHideAnimation = Animation.smooth(duration: 0.23)

@@ -228,6 +228,31 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(metrics.orderingEvents, ["present", "apply"])
     }
 
+    func testShufflePrefersUnfinishedCollectionsAndRechecksCompletionBeforePlayback() async throws {
+        let items = try firstCollectionItems(count: 2)
+        let finished = makeProgress(collectionId: items[0].id, tokenIndex: 9)
+        let partial = makeProgress(collectionId: items[1].id, tokenIndex: 3)
+        let store = CoordinatorProgressStore(snapshot: makeSnapshot([finished, partial]))
+        let fixture = try makeFixture(store: store)
+        let opening = CollectionOpeningCoordinator(
+            gate: PlayerPresentationRequestGate(), dependencies: fixture.dependencies.opening
+        )
+        let selection = await opening.shuffledCollection(in: items)
+        let chosen = try XCTUnwrap(selection)
+        XCTAssertEqual(chosen.id, partial.collectionId)
+        XCTAssertEqual(chosen.initialTokenIndex, partial.tokenIndex)
+
+        await store.setProgress(makeProgress(collectionId: chosen.id, tokenIndex: 9))
+        let opened = await opening.open(
+            collectionId: chosen.id, intent: .shuffle, preparation: CollectionPreparationState(),
+            present: { destination in
+                XCTAssertEqual(destination.collectionId, chosen.id)
+                XCTAssertNil(destination.progress)
+            }
+        )
+        XCTAssertTrue(opened)
+    }
+
     func testCollectionOpenWithoutProgressStartsAtCollection() async throws {
         await PlayerPersistenceUpdates.flush()
         let item = try firstCollectionItem()
@@ -712,6 +737,34 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(fixture.coordinator.playerConfig?.initialItemId, item.id)
         XCTAssertEqual(fixture.coordinator.playerConfig?.initialTokenId, progress.tokenId)
         XCTAssertEqual(fixture.coordinator.playerConfig?.initialTokenIndex, progress.tokenIndex)
+    }
+
+    func testRetryResumesProgressUpdatedWhileManifestIsLoading() async throws {
+        let item = try firstCollectionItem()
+        let original = makeProgress(collectionId: item.id, tokenIndex: 2)
+        let latest = makeProgress(collectionId: item.id, tokenIndex: 6)
+        let store = CoordinatorProgressStore(progressByCollectionId: [item.id: original])
+        let retry = CoordinatorValueQueue<Void>()
+        var attempts = 0
+        let fixture = try makeFixture(store: store, prepareCollection: { _ in
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            await retry.next()
+        })
+
+        let opened = await fixture.coordinator.requestResumeViewing(original).value
+        XCTAssertFalse(opened)
+        fixture.coordinator.collectionPreparation.retry()
+        await assertWaiterCount(1, in: retry)
+        await store.setProgress(latest)
+        await retry.send(())
+        await assertPlayerPresented(fixture.coordinator)
+        await PlayerPersistenceUpdates.flush()
+
+        XCTAssertEqual(fixture.coordinator.playerConfig?.initialTokenId, latest.tokenId)
+        XCTAssertEqual(fixture.coordinator.playerConfig?.initialTokenIndex, latest.tokenIndex)
+        let metrics = await store.metrics()
+        XCTAssertEqual(metrics.orderingEvents, ["present", "apply"])
     }
 
     func testCancelledManifestPreparationNeverPresentsOrSaves() async throws {
@@ -1239,35 +1292,36 @@ extension MobileCollectionsSessionCoordinatorTests {
         let recorder = CoordinatorRecorder()
         let visibleCollectionIds = Set(items.map(\.id))
         let dependencies = MobileCollectionsSessionCoordinator.Dependencies(
-            progressStore: store,
-            flushPersistenceUpdates: {
-                recorder.flushCount += 1
-                if let flushQueue {
-                    await flushQueue.next()
-                }
-            },
-            prepareCollection: prepareCollection,
-            canOpenCollection: { visibleCollectionIds.contains($0) },
-            makeWidgetTokenInsertion: { collectionId, tokenId, progress in
-                recorder.widgetRequests.append(
-                    CoordinatorWidgetRequest(
-                        collectionId: collectionId,
-                        tokenId: tokenId,
-                        progress: progress
+            opening: .init(
+                progressStore: store,
+                flushPersistenceUpdates: {
+                    recorder.flushCount += 1
+                    if let flushQueue {
+                        await flushQueue.next()
+                    }
+                },
+                prepareCollection: prepareCollection,
+                makeWidgetTokenInsertion: { collectionId, tokenId, progress in
+                    recorder.widgetRequests.append(
+                        CoordinatorWidgetRequest(
+                            collectionId: collectionId,
+                            tokenId: tokenId,
+                            progress: progress
+                        )
                     )
-                )
-                return widgetTokenInsertion
-            },
+                    return widgetTokenInsertion
+                }
+            ),
+            canOpenCollection: { visibleCollectionIds.contains($0) },
             preparePlayerConfig: { request in
                 recorder.preparedRequests.append(
                     CoordinatorPreparedRequest(request: request)
                 )
                 return MobilePlayerConfig(
-                    initialItemId: request.initialItemId,
-                    initialTokenId: request.initialTokenId,
-                    initialTokenIndex: request.initialTokenIndex,
-                    continueViewingCollectionId:
-                        request.continueViewingCollectionId,
+                    initialItemId: request.collectionId,
+                    initialTokenId: request.progress?.tokenId,
+                    initialTokenIndex: request.progress?.tokenIndex,
+                    continueViewingCollectionId: request.collectionId,
                     widgetTokenInsertion: request.widgetTokenInsertion
                 )
             },
@@ -1482,13 +1536,13 @@ private struct CoordinatorPreparedRequest: Equatable {
     }
 
     init(
-        request: MobileCollectionsSessionCoordinator.PlayerConfigurationRequest
+        request: CollectionOpeningCoordinator.Destination
     ) {
         self.init(
-            initialItemId: request.initialItemId,
-            initialTokenId: request.initialTokenId,
-            initialTokenIndex: request.initialTokenIndex,
-            continueViewingCollectionId: request.continueViewingCollectionId,
+            initialItemId: request.collectionId,
+            initialTokenId: request.progress?.tokenId,
+            initialTokenIndex: request.progress?.tokenIndex,
+            continueViewingCollectionId: request.collectionId,
             widgetTokenInsertion: request.widgetTokenInsertion
         )
     }
@@ -1505,7 +1559,7 @@ private struct CoordinatorWidgetRequest: Equatable {
     let progress: MobileViewingProgress?
 }
 
-private actor CoordinatorProgressStore: MobileCollectionsProgressStoring {
+private actor CoordinatorProgressStore: CollectionProgressStoring {
     struct Metrics: Sendable {
         let requestedProgressCollectionIds: [String]
         let preparedUpdates: [PlayerContinueViewingUpdate]
@@ -1538,6 +1592,10 @@ private actor CoordinatorProgressStore: MobileCollectionsProgressStoring {
         self.snapshotQueue = snapshotQueue
         self.progressQueue = progressQueue
         self.allowsContinueViewingUpdate = allowsContinueViewingUpdate
+    }
+
+    func setProgress(_ progress: MobileViewingProgress) {
+        progressByCollectionId[progress.collectionId] = progress
     }
 
     func progress(collectionId: String) async -> MobileViewingProgress? {

@@ -38,6 +38,7 @@ private final class PlayerInteractionDismissRecorder {
 @MainActor
 private final class PlayerInteractionDisconnectFlushDisplay:
     MobilePlaybackSessionDisplay {
+    var canRestartCollection = true
 
     private let onFlush: () -> Void
 
@@ -317,6 +318,26 @@ extension MobilePlayerInteractionCoordinatorTests {
         await assertSettled(.initial, visits: [0])
         try await swipe(.forward)
         await assertSettled(firstRealPage, visits: [0, 0])
+
+        let pendingRestart = try XCTUnwrap(fixture.playbackSession.restartCollection())
+        fixture.chrome.setPlayerContentHiddenForCardTransition(true)
+        await pendingRestart.value
+        await assertSettled(firstRealPage, visits: [0, 0])
+        let didRestart = await fixture.tracker.didRestart
+        XCTAssertFalse(didRestart)
+        XCTAssertTrue(fixture.playbackSession.isInsertedWidgetToken(pagePosition: .initial))
+        XCTAssertNil(fixture.playbackSession.restartCollection())
+        fixture.chrome.setPlayerContentHiddenForCardTransition(false)
+
+        let restart = try XCTUnwrap(fixture.playbackSession.restartCollection())
+        await restart.value
+        let restarted = await waitUntil(timeout: 5) {
+            player.canRestartCollection && player.pagerCurrentPagePosition() == .initial
+        }
+        XCTAssertTrue(restarted)
+        await assertSettled(.initial, visits: [0, 0, 0])
+        try await swipe(.forward)
+        await assertSettled(.initial.advanced(by: 1), visits: [0, 0, 0, 1])
     }
 
     func testCancelledSwipeDismissesPendingRestartWithoutAcceptingFallbackPage() async throws {
@@ -333,6 +354,7 @@ extension MobilePlayerInteractionCoordinatorTests {
 
         let restart = try XCTUnwrap(session.restartCollection())
         delegate.pageViewController?(pager, willTransitionTo: [pending])
+        XCTAssertNil(session.restartCollection())
         pending.beginAppearanceTransition(true, animated: false)
         pending.endAppearanceTransition()
         current.beginAppearanceTransition(false, animated: false)

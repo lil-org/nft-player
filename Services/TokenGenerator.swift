@@ -8,8 +8,7 @@ nonisolated enum TokenGenerator {
     private static let cardNft2NativeCollection = RangedNativeCollection(
         collectionId: NativeMetalCardRenderKind.cardNft2.collectionId,
         tokenCount: { cardNft2RangedTokenCount },
-        tokenAtIndex: { cardNft2Token(at: $0) },
-        tokenWithID: { cardNft2Token(id: $0) }
+        tokenAtIndex: { cardNft2Token(at: $0) }
     )
     private static let rangedNativeCollectionsById: [String: RangedNativeCollection] = [
         cardNft2NativeCollection.collectionId: cardNft2NativeCollection
@@ -20,7 +19,6 @@ nonisolated enum TokenGenerator {
         let collectionId: String
         let tokenCount: @Sendable () -> Int
         let tokenAtIndex: @Sendable (Int) -> CollectionTokens.Item?
-        let tokenWithID: @Sendable (Int) -> CollectionTokens.Item
 
         var count: Int {
             tokenCount()
@@ -37,18 +35,6 @@ nonisolated enum TokenGenerator {
                   tokenID >= 1,
                   tokenID <= count else { return nil }
             return tokenID - 1
-        }
-
-        func randomToken(notTokenId: String?) -> CollectionTokens.Item? {
-            let availableCount = count
-            guard availableCount > 0 else { return nil }
-
-            var tokenID = Int.random(in: 1...availableCount)
-            if availableCount > 1, String(tokenID) == notTokenId {
-                let offset = Int.random(in: 1..<availableCount)
-                tokenID = ((tokenID - 1 + offset) % availableCount) + 1
-            }
-            return tokenWithID(tokenID)
         }
     }
 
@@ -162,26 +148,6 @@ nonisolated enum TokenGenerator {
         }
         return generateToken(source.token, item: source.item, tokenIndex: tokenIndex)
     }
-    
-    static func generateRandomToken(specificCollectionId: String, notTokenId: String?) -> GeneratedToken? {
-        if isRangedNativeCollection(specificCollectionId) {
-            guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
-            guard let item = generativeItem(specificCollectionId: specificCollectionId),
-                  let token = collection.randomToken(notTokenId: notTokenId),
-                  let index = collection.tokenIndex(for: token.id) else { return nil }
-            return generateToken(token, item: item, tokenIndex: index)
-        }
-
-        guard let collectionData = collectionData(specificCollectionId: specificCollectionId) else { return nil }
-        let tokens = collectionData.sourceIndex.tokens
-        guard var index = tokens.indices.randomElement() else { return nil }
-        var token = tokens[index]
-        if token.id == notTokenId, let another = tokens.indices.randomElement() {
-            index = another
-            token = tokens[index]
-        }
-        return generateToken(token, item: collectionData.item, tokenIndex: index)
-    }
 
     static func collectionWebURL(specificCollectionId: String) -> URL? {
         guard let item = generativeItem(specificCollectionId: specificCollectionId) else { return nil }
@@ -235,11 +201,7 @@ nonisolated enum TokenGenerator {
     private static func cardNft2Token(at tokenIndex: Int) -> CollectionTokens.Item? {
         guard tokenIndex >= 0,
               tokenIndex < cardNft2RangedTokenCount else { return nil }
-        return cardNft2Token(id: tokenIndex + 1)
-    }
-
-    private static func cardNft2Token(id tokenID: Int) -> CollectionTokens.Item {
-        CollectionTokens.Item(id: String(tokenID), name: nil, hash: nil)
+        return CollectionTokens.Item(id: String(tokenIndex + 1), name: nil, hash: nil)
     }
 
     private static func collectionData(specificCollectionId: String) -> SuggestedItemsService.PreparedCollection? {

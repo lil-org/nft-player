@@ -58,7 +58,10 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     private var edgeClickNavigationConstraints = [NSLayoutConstraint]()
     private var displayedCollectionId: String?
     private var displayedCollectionTokenCount: Int?
-    private var tokenPagingDataSource: PlayerTokenPagingDataSource?
+    private var displayedWidgetInsertion = false
+    private var tokenPagingDataSource: PlayerPlaybackSession? {
+        displayedCollectionId == nil ? nil : playerModel.playback
+    }
     private var pageWindow: PlayerPageWindow<MacPlayerPageObject>?
     private var windowInstallationTarget: MacPlayerPageObject?
     private var pageObjects: [MacPlayerPageObject] { pageWindow?.pages ?? [] }
@@ -270,7 +273,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         guard displayedCollectionId == tokenContext.collectionId,
               displayedCollectionTokenCount == tokenContext.tokenCount,
               let dataSource = tokenPagingDataSource,
-              dataSource.isInsertedWidgetToken(pagePosition: .initial) == (playerModel.widgetTokenInsertion != nil) else {
+              displayedWidgetInsertion == (playerModel.widgetTokenInsertion != nil) else {
             displayCollection(tokenContext)
             return
         }
@@ -301,13 +304,8 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         transitionSourceIndex = nil
         transitionDestinationIndex = nil
         lastActivePrefetchDirection = .forward
-        let dataSource = PlayerTokenPagingDataSource(
-            initialCollectionId: context.collectionId,
-            specificInitialToken: playerModel.currentToken,
-            initialTokenId: playerModel.currentToken.id,
-            widgetTokenInsertion: playerModel.widgetTokenInsertion
-        )
-        tokenPagingDataSource = dataSource
+        let dataSource = playerModel.playback
+        displayedWidgetInsertion = playerModel.widgetTokenInsertion != nil
         let position = playerModel.isCurrentTokenInsertedWidgetToken
             ? PlayerPagePosition.initial
             : dataSource.pagePosition(forTokenIndex: context.tokenIndex)
@@ -321,7 +319,6 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     private func displayFallbackToken(_ token: GeneratedToken) {
         displayedCollectionId = nil
         displayedCollectionTokenCount = nil
-        tokenPagingDataSource = nil
         pendingNavigationRequest = nil
         transitionSourceIndex = nil
         transitionDestinationIndex = nil
@@ -1173,7 +1170,7 @@ private final class MacPlayerPageViewController: NSViewController {
     func render(
         _ token: GeneratedToken,
         mode: MacPlayerMediaRenderMode,
-        dataSource: PlayerTokenPagingDataSource?,
+        dataSource: PlayerPlaybackSession?,
         page: MacPlayerPageObject,
         direction: PlayerMediaPrefetchDirection
     ) {

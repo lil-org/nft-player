@@ -300,22 +300,19 @@ struct TvCollectionsView: View {
 
     private func showRandomPlayer() {
         collectionPreparation.cancel()
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
         Task {
-            await PlayerPersistenceUpdates.flush()
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            let snapshot = await PlayerViewingProgressStore.shared.progressSnapshot()
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            guard let item = randomCollectionItemPreferringUnfinishedCollections(
-                progressSnapshot: snapshot
+            guard let selection = await opening.shuffledCollection(
+                in: collectionItems.filter(isPlayableCollectionItem)
             ) else { return }
 
             playerModel = nil
             isNavigatingToPlayer = true
-            await openPlayer(
-                collectionId: item.id,
-                opening: .shuffle,
-                request: request
+            await opening.open(
+                collectionId: selection.id,
+                intent: .shuffle,
+                preparation: collectionPreparation,
+                present: { playerModel = $0 }
             )
         }
     }
@@ -334,51 +331,17 @@ struct TvCollectionsView: View {
 
     private func beginOpening(collectionId: String, progress: PlayerViewingProgress?) {
         collectionPreparation.cancel()
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
         playerModel = nil
         isNavigatingToPlayer = true
         Task {
-            await openPlayer(
+            await opening.open(
                 collectionId: collectionId,
-                opening: .resume(fallback: progress),
-                request: request
+                intent: .resume(fallback: progress),
+                preparation: collectionPreparation,
+                present: { playerModel = $0 }
             )
         }
-    }
-
-    private func openPlayer(
-        collectionId: String,
-        opening: PlayerModel.Opening,
-        request: PlayerPresentationRequestGate.Request
-    ) async {
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard CollectionCatalog.canOpenCollection(specificCollectionId: collectionId) else { return }
-        guard await collectionPreparation.prepare(
-            collectionId: collectionId,
-            isCurrent: { playerPresentationGate.isPending(request) },
-            retry: {
-                Task {
-                    await openPlayer(
-                        collectionId: collectionId,
-                        opening: opening,
-                        request: request
-                    )
-                }
-            }
-        ) else { return }
-
-        guard let model = await PlayerModel.restore(
-            collectionId: collectionId,
-            opening: opening,
-            isCurrent: { playerPresentationGate.isPending(request) }
-        ) else { return }
-        playerPresentationGate.commit(
-            request,
-            present: {
-                playerModel = model
-            },
-            persist: model.prepareOpeningUpdate()
-        )
     }
 
     private func cancelPendingPlayerPresentation() {
@@ -393,16 +356,6 @@ struct TvCollectionsView: View {
         cancelPendingPlayerPresentation()
         playerModel = nil
         isNavigatingToPlayer = false
-    }
-
-    private func randomCollectionItemPreferringUnfinishedCollections(
-        progressSnapshot: PlayerViewingProgressSnapshot
-    ) -> CollectionCatalogItem? {
-        let playableItems = collectionItems.filter(isPlayableCollectionItem)
-        guard !playableItems.isEmpty else { return nil }
-
-        let unfinishedItems = playableItems.filter { !progressSnapshot.viewedToEndCollectionIds.contains($0.id) }
-        return (unfinishedItems.isEmpty ? playableItems : unfinishedItems).randomElement()
     }
 
     private func performViewingProgressRefresh(id refreshID: Int) async {

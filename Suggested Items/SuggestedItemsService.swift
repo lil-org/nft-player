@@ -4,15 +4,6 @@ import Foundation
 import os
 import PlayerCatalog
 
-nonisolated private let alternativeResourcesPathStorage = OSAllocatedUnfairLock(
-    initialState: Optional<String>.none
-)
-
-nonisolated var alternativeResourcesPath: String? {
-    get { alternativeResourcesPathStorage.withLock { $0 } }
-    set { alternativeResourcesPathStorage.withLock { $0 = newValue } }
-}
-
 nonisolated enum SuggestedItemsService {
 
     final class PreparedCollection: Sendable {
@@ -83,20 +74,12 @@ nonisolated enum SuggestedItemsService {
         }
 
     }
-    
-    private static let alternativeResourceDirectoryURL = alternativeResourcesPath.map {
-        URL(fileURLWithPath: $0 + "/Contents/Resources", isDirectory: true)
-    }
 
     static let bundle = Bundle.main
     private static let preparedCollections = OSAllocatedUnfairLock(initialState: [String: PreparedCollection]())
 
     static func resourceURL(_ name: String) -> URL? {
-        if let alternativeResourceDirectoryURL {
-            let url = alternativeResourceDirectoryURL.appendingPathComponent(name + ".json")
-            if FileManager.default.fileExists(atPath: url.path) { return url }
-        }
-        return bundle.url(forResource: name, withExtension: "json")
+        bundle.url(forResource: name, withExtension: "json")
     }
 
     private static let snapshot: Snapshot = {

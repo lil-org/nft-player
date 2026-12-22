@@ -48,7 +48,9 @@ struct TvPlayerView: View {
         }
         .onChange(of: playerModel.currentToken) {
             hasDependencyFailure = false
-            playerModel.markViewed(playerModel.currentProgress)
+        }
+        .onChange(of: playerModel.currentProgress) { _, position in
+            playerModel.markViewed(position)
         }
         .onMoveCommand(perform: hasDependencyFailure ? { handleMoveCommand($0) } : nil)
         .onPlayPauseCommand(perform: hasDependencyFailure ? { toggleChromeVisibility() } : nil)
@@ -79,7 +81,7 @@ struct TvPlayerView: View {
 
     private func navigateBack() {
         DispatchQueue.main.async { @MainActor in
-            if playerModel.goBack() {
+            if playerModel.navigate(.back) {
                 preferredPrefetchDirection = .backward
             }
         }
@@ -92,7 +94,7 @@ struct TvPlayerView: View {
                 return
             }
 
-            if playerModel.goForward() {
+            if playerModel.navigate(.forward) {
                 preferredPrefetchDirection = .forward
             }
         }

@@ -27,19 +27,19 @@ final class Navigator: NSObject, NSWindowDelegate {
         guard CollectionCatalog.allItems.contains(where: { $0.id == collectionId }) else { return }
         MacNavigationModel.shared.collectionPreparation.cancel()
         showMainWindow()
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
         presentOpening(
             collectionId: collectionId,
             initialTokenIndex: initialProgress?.tokenIndex,
             transition: transition
         )
         Task {
-            await showPlayerUsingProgress(
+            await openPlayer(
                 collectionId: collectionId,
+                intent: .resume(fallback: initialProgress),
                 ensureFrontAfterOpening: ensureFrontAfterOpening,
                 transition: transition,
-                request: request,
-                initialProgress: initialProgress
+                opening: opening
             )
         }
     }
@@ -47,34 +47,22 @@ final class Navigator: NSObject, NSWindowDelegate {
     func requestShuffledPlayer() {
         MacNavigationModel.shared.collectionPreparation.cancel()
         showMainWindow()
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
         Task {
-            guard let snapshot = await playerPresentationSnapshot(for: request),
-                  playerPresentationGate.isPending(request), !Task.isCancelled else {
+            guard let selection = await opening.shuffledCollection(in: CollectionCatalog.allItems) else {
                 return
             }
-
-            let items = CollectionCatalog.allItems
-            let unfinishedItems = items.filter {
-                !snapshot.viewedToEndCollectionIds.contains($0.id)
-            }
-            guard let item = (unfinishedItems.isEmpty ? items : unfinishedItems).randomElement() else {
-                return
-            }
-
-            let savedProgress = snapshot.progress(collectionId: item.id)
-            let progress = savedProgress?.isComplete == false ? savedProgress : nil
             presentOpening(
-                collectionId: item.id,
-                initialTokenIndex: progress?.tokenIndex,
+                collectionId: selection.id,
+                initialTokenIndex: selection.initialTokenIndex,
                 transition: .slide
             )
-            await showPlayer(
-                collectionId: item.id,
-                opening: .shuffle,
+            await openPlayer(
+                collectionId: selection.id,
+                intent: .shuffle,
                 ensureFrontAfterOpening: false,
                 transition: .slide,
-                request: request
+                opening: opening
             )
         }
     }
@@ -100,41 +88,6 @@ final class Navigator: NSObject, NSWindowDelegate {
         )
     }
 
-    private func playerPresentationSnapshot(
-        for request: PlayerPresentationRequestGate.Request
-    ) async -> PlayerViewingProgressSnapshot? {
-        await PlayerPersistenceUpdates.flush()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return nil }
-        let snapshot = await PlayerViewingProgressStore.shared.progressSnapshot()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return nil }
-        return snapshot
-    }
-
-    private func showPlayerUsingProgress(
-        collectionId: String,
-        ensureFrontAfterOpening: Bool,
-        transition: MacRouteTransition,
-        request: PlayerPresentationRequestGate.Request,
-        initialProgress: PlayerViewingProgress? = nil
-    ) async {
-        let progress = await PlayerViewingProgressStore.shared.progress(collectionId: collectionId)
-            ?? initialProgress
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        if let progress {
-            MacNavigationModel.shared.updateOpeningInitialTokenIndex(
-                progress.tokenIndex,
-                collectionId: collectionId
-            )
-        }
-        await showPlayer(
-            collectionId: collectionId,
-            opening: .resume(fallback: progress),
-            ensureFrontAfterOpening: ensureFrontAfterOpening,
-            transition: transition,
-            request: request
-        )
-    }
-
     func requestWidgetPlayer(
         collectionId: String,
         tokenId: String?,
@@ -147,7 +100,7 @@ final class Navigator: NSObject, NSWindowDelegate {
         }
         MacNavigationModel.shared.collectionPreparation.cancel()
         showMainWindow()
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
         presentOpening(
             collectionId: collectionId,
             opensToken: tokenId != nil,
@@ -156,128 +109,44 @@ final class Navigator: NSObject, NSWindowDelegate {
         Task {
             defer { completion() }
             await Task.yield()
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            if let tokenId {
-                await showPlayer(
-                    collectionId: collectionId,
-                    widgetTokenId: tokenId,
-                    ensureFrontAfterOpening: ensureFrontAfterOpening,
-                    request: request
-                )
-            } else {
-                await showPlayerUsingProgress(
-                    collectionId: collectionId,
-                    ensureFrontAfterOpening: ensureFrontAfterOpening,
-                    transition: .none,
-                    request: request
-                )
-            }
-        }
-    }
-
-    private func showPlayer(
-        collectionId: String,
-        widgetTokenId: String,
-        ensureFrontAfterOpening: Bool,
-        request: PlayerPresentationRequestGate.Request
-    ) async {
-        guard await MacNavigationModel.shared.collectionPreparation.prepare(
-            collectionId: collectionId,
-            isCurrent: { self.playerPresentationGate.isPending(request) },
-            retry: { [weak self] in
-                guard let self else { return }
-                Task {
-                    await self.showPlayer(
-                        collectionId: collectionId,
-                        widgetTokenId: widgetTokenId,
-                        ensureFrontAfterOpening: ensureFrontAfterOpening,
-                        request: request
-                    )
-                }
-            }
-        ) else { return }
-        await PlayerPersistenceUpdates.flush()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        let store = PlayerViewingProgressStore.shared
-        guard let opening = await store.prepareWidgetOpening(collectionId: collectionId),
-              playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard let insertion = CollectionCatalog.widgetTokenInsertion(
-            collectionId: collectionId,
-            widgetTokenId: widgetTokenId,
-            progress: opening.progress
-        ) else {
-            await showPlayer(
+            await openPlayer(
                 collectionId: collectionId,
-                opening: .resume(fallback: opening.progress),
+                intent: tokenId.map { .widget(tokenId: $0) } ?? .resume(),
                 ensureFrontAfterOpening: ensureFrontAfterOpening,
                 transition: .none,
-                request: request
+                opening: opening
             )
-            return
         }
-        commitPlayerPresentation(
-            model: PlayerModel(widgetTokenInsertion: insertion),
-            persist: { await store.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress) },
-            ensureFrontAfterOpening: ensureFrontAfterOpening,
-            transition: .none,
-            request: request
-        )
     }
 
-    private func showPlayer(
+    private func openPlayer(
         collectionId: String,
-        opening: PlayerModel.Opening,
+        intent: CollectionOpeningCoordinator.Intent,
         ensureFrontAfterOpening: Bool,
         transition: MacRouteTransition,
-        request: PlayerPresentationRequestGate.Request
+        opening: CollectionOpeningCoordinator
     ) async {
-        guard await MacNavigationModel.shared.collectionPreparation.prepare(
-            collectionId: collectionId,
-            isCurrent: { self.playerPresentationGate.isPending(request) },
-            retry: { [weak self] in
-                guard let self else { return }
-                Task {
-                    await self.showPlayer(
-                        collectionId: collectionId,
-                        opening: opening,
-                        ensureFrontAfterOpening: ensureFrontAfterOpening,
-                        transition: transition,
-                        request: request
-                    )
-                }
+        if case .resume = intent {
+            Task {
+                guard let progress = await PlayerViewingProgressStore.shared.progress(collectionId: collectionId),
+                      playerPresentationGate.isPending(opening.request) else { return }
+                MacNavigationModel.shared.updateOpeningInitialTokenIndex(
+                    progress.tokenIndex,
+                    collectionId: collectionId
+                )
             }
-        ) else { return }
-        guard let model = await PlayerModel.restore(
+        }
+        await opening.open(
             collectionId: collectionId,
-            opening: opening,
-            isCurrent: { self.playerPresentationGate.isPending(request) }
-        ) else { return }
-        commitPlayerPresentation(
-            model: model,
-            persist: model.prepareOpeningUpdate(),
-            ensureFrontAfterOpening: ensureFrontAfterOpening,
-            transition: transition,
-            request: request
-        )
-    }
-
-    private func commitPlayerPresentation(
-        model: PlayerModel,
-        persist: @escaping PlayerPersistenceUpdates.Operation,
-        ensureFrontAfterOpening: Bool,
-        transition: MacRouteTransition,
-        request: PlayerPresentationRequestGate.Request
-    ) {
-        playerPresentationGate.commit(
-            request,
-            present: {
-                self.showPlayer(
+            intent: intent,
+            preparation: MacNavigationModel.shared.collectionPreparation,
+            present: { [weak self] model in
+                self?.showPlayer(
                     model: model,
                     ensureFrontAfterOpening: ensureFrontAfterOpening,
                     transition: transition
                 )
-            },
-            persist: persist
+            }
         )
     }
 

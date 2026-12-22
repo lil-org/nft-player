@@ -194,14 +194,14 @@ extension CollectionTokenColdPreparationTests {
             CollectionCatalog.resetPreparedCollectionForTesting(collectionId: collectionId)
             try CollectionCatalog.installPreparedTokens(JSONSerialization.data(withJSONObject: payload), collectionId: collectionId)
 
-            let source = PlayerTokenPagingDataSource(
-                initialCollectionId: collectionId, specificInitialToken: nil, initialTokenId: ids[3], initialTokenIndex: 3
+            let source = PlayerPlaybackSession(
+                config: .init(initialItemId: collectionId, initialTokenId: ids[3], initialTokenIndex: 3)
             )
             let token = source.getToken(pagePosition: .initial)
             let context = try XCTUnwrap(CollectionCatalog.tokenContext(for: token))
             XCTAssertEqual(context.tokenIndex, 3)
-            let pager = PlayerTokenPagingDataSource(
-                initialCollectionId: collectionId, specificInitialToken: token, initialTokenId: token.id
+            let pager = PlayerPlaybackSession(
+                config: .init(initialItemId: collectionId, specificToken: token, initialTokenId: token.id)
             )
             XCTAssertEqual(pager.progress(pagePosition: .initial)?.tokenIndex, 3)
             XCTAssertEqual(pager.getToken(pagePosition: .initial.advanced(by: 1)).id, ids[4])

@@ -284,26 +284,10 @@ struct VisionCollectionsView: View {
 
     private func showRandomPlayer() {
         guard !collectionItems.isEmpty else { return }
-        let request = beginPlayerPresentation()
+        let opening = beginPlayerPresentation()
         Task {
-            await PlayerPersistenceUpdates.flush()
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            let snapshot = await PlayerViewingProgressStore.shared.progressSnapshot()
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            guard let item = randomCollectionItemPreferringUnfinishedCollections(
-                progressSnapshot: snapshot
-            ) else { return }
-            let progress = snapshot.progress(collectionId: item.id)
-            let initialTokenId = progress?.isComplete == false ? progress?.tokenId : nil
-            let initialTokenIndex = progress?.isComplete == false ? progress?.tokenIndex : nil
-
-            await openPlayer(
-                initialItemId: item.id,
-                initialTokenId: initialTokenId,
-                initialTokenIndex: initialTokenIndex,
-                continueViewingCollectionId: item.id,
-                request: request
-            )
+            guard let selection = await opening.shuffledCollection(in: collectionItems) else { return }
+            await openPlayer(collectionId: selection.id, intent: .shuffle, opening: opening)
         }
     }
 
@@ -431,55 +415,10 @@ struct VisionCollectionsView: View {
     private func openCollection(collectionId: String) {
         guard isVisibleCollection(collectionId) else { return }
 
-        let request = beginPlayerPresentation()
+        let opening = beginPlayerPresentation()
         Task {
-            await openCollection(
-                collectionId: collectionId,
-                request: request
-            )
+            await openPlayer(collectionId: collectionId, intent: .resume(), opening: opening)
         }
-    }
-
-    private func openCollection(
-        collectionId: String,
-        request: PlayerPresentationRequestGate.Request
-    ) async {
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard isVisibleCollection(collectionId) else { return }
-
-        await PlayerPersistenceUpdates.flush()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        if let progress = await PlayerViewingProgressStore.shared.progress(collectionId: collectionId) {
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            await resumeViewing(progress, request: request)
-            return
-        }
-
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        await openPlayer(
-            initialItemId: collectionId,
-            continueViewingCollectionId: collectionId,
-            request: request
-        )
-    }
-
-    private func resumeViewing(
-        _ progress: PlayerViewingProgress,
-        request: PlayerPresentationRequestGate.Request
-    ) async {
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard isVisibleCollection(progress.collectionId) else {
-            progressRefresh.request()
-            return
-        }
-
-        await openPlayer(
-            initialItemId: progress.collectionId,
-            initialTokenId: progress.tokenId,
-            initialTokenIndex: progress.tokenIndex,
-            continueViewingCollectionId: progress.collectionId,
-            request: request
-        )
     }
 
     private func requestWidgetURL(_ url: URL) {
@@ -490,125 +429,32 @@ struct VisionCollectionsView: View {
             return
         }
 
-        let request = beginPlayerPresentation()
+        let opening = beginPlayerPresentation()
         let handoffRequest = widgetLaunchPresentationState.beginWidgetPlayerHandoff(for: url)
         Task {
             defer {
                 widgetLaunchPresentationState.finishWidgetPlayerHandoff(handoffRequest)
             }
-            if let tokenId {
-                await openWidgetToken(
-                    collectionId: collectionId,
-                    tokenId: tokenId,
-                    request: request
-                )
-            } else {
-                await openCollection(
-                    collectionId: collectionId,
-                    request: request
-                )
-            }
-        }
-    }
-
-    private func openWidgetToken(
-        collectionId: String,
-        tokenId: String,
-        request: PlayerPresentationRequestGate.Request
-    ) async {
-        guard await collectionPreparation.prepare(
-            collectionId: collectionId,
-            isCurrent: { playerPresentationGate.isPending(request) },
-            retry: {
-                Task {
-                    await openWidgetToken(
-                        collectionId: collectionId,
-                        tokenId: tokenId,
-                        request: request
-                    )
-                }
-            }
-        ) else { return }
-        await PlayerPersistenceUpdates.flush()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard let opening = await PlayerViewingProgressStore.shared.prepareWidgetOpening(collectionId: collectionId),
-              playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard let widgetTokenInsertion = CollectionCatalog.widgetTokenInsertion(
-            collectionId: collectionId,
-            widgetTokenId: tokenId,
-            progress: opening.progress
-        ) else {
-            await openCollection(
+            await openPlayer(
                 collectionId: collectionId,
-                request: request
+                intent: tokenId.map { .widget(tokenId: $0) } ?? .resume(),
+                opening: opening
             )
-            return
         }
-
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        await openPlayer(
-            initialItemId: collectionId,
-            continueViewingCollectionId: collectionId,
-            widget: (opening, widgetTokenInsertion),
-            request: request
-        )
     }
 
     private func openPlayer(
-        initialItemId: String?,
-        initialTokenId: String? = nil,
-        initialTokenIndex: Int? = nil,
-        continueViewingCollectionId: String,
-        widget: (opening: PlayerWidgetOpening, insertion: PlayerWidgetTokenInsertion)? = nil,
-        request: PlayerPresentationRequestGate.Request
+        collectionId: String,
+        intent: CollectionOpeningCoordinator.Intent,
+        opening: CollectionOpeningCoordinator
     ) async {
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard isVisibleCollection(continueViewingCollectionId),
-              initialItemId.map({ isVisibleCollection($0) }) ?? true else {
-            progressRefresh.request()
-            return
-        }
-        let progressStore = PlayerViewingProgressStore.shared
-        let persist: PlayerPersistenceUpdates.Operation
-        if let widget {
-            persist = {
-                await progressStore.applyWidgetOpening(widget.opening, anchor: widget.insertion.automaticAnchorProgress)
+        await opening.open(
+            collectionId: collectionId,
+            intent: intent,
+            preparation: collectionPreparation,
+            present: { destination in
+                playerModelOwner = VisionPlayerModelOwner(config: destination.preparedConfig())
             }
-        } else {
-            guard await collectionPreparation.prepare(
-                collectionId: initialItemId ?? continueViewingCollectionId,
-                isCurrent: { playerPresentationGate.isPending(request) },
-                retry: {
-                    Task {
-                        await openPlayer(
-                            initialItemId: initialItemId,
-                            initialTokenId: initialTokenId,
-                            initialTokenIndex: initialTokenIndex,
-                            continueViewingCollectionId: continueViewingCollectionId,
-                            request: request
-                        )
-                    }
-                }
-            ) else { return }
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            guard let update = await progressStore.prepareContinueViewingUpdate(collectionId: continueViewingCollectionId),
-                  playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-            persist = { await progressStore.applyContinueViewingUpdate(update) }
-        }
-
-        let config = VisionPlayerPrewarmer.preparedConfig(
-            initialItemId: initialItemId,
-            initialTokenId: initialTokenId,
-            initialTokenIndex: initialTokenIndex,
-            continueViewingCollectionId: continueViewingCollectionId,
-            widgetTokenInsertion: widget?.insertion
-        )
-        playerPresentationGate.commit(
-            request,
-            present: {
-                playerModelOwner = VisionPlayerModelOwner(config: config)
-            },
-            persist: persist
         )
     }
 
@@ -620,21 +466,12 @@ struct VisionCollectionsView: View {
         }
     }
 
-    private func beginPlayerPresentation() -> PlayerPresentationRequestGate.Request {
+    private func beginPlayerPresentation() -> CollectionOpeningCoordinator {
         collectionPreparation.cancel()
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
         playerModelOwner = nil
-        playerRequest = request
-        return request
-    }
-
-    private func randomCollectionItemPreferringUnfinishedCollections(
-        progressSnapshot: PlayerViewingProgressSnapshot
-    ) -> CollectionCatalogItem? {
-        let unfinishedItems = collectionItems.filter {
-            !progressSnapshot.viewedToEndCollectionIds.contains($0.id)
-        }
-        return (unfinishedItems.isEmpty ? collectionItems : unfinishedItems).randomElement()
+        playerRequest = opening.request
+        return opening
     }
 
     private func performViewingProgressRefresh(id refreshID: Int) async {

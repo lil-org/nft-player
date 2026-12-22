@@ -7,6 +7,7 @@ import PlayerSync
 @MainActor
 protocol MobilePlaybackSessionDisplay: AnyObject {
 
+    var canRestartCollection: Bool { get }
     func navigate(_ direction: PlaybackNavigationDirection)
     func getCurrentPagePosition() -> PlayerPagePosition
     func flushPendingViewingProgress()
@@ -147,14 +148,13 @@ final class MobilePlaybackSession {
     }
 
     private weak var display: MobilePlaybackSessionDisplay?
-    private let viewingSessionTracker: any PlayerViewingSessionTracking
+    private let playback: PlayerPlaybackSession
     fileprivate let mediaWindowOwnerID = UUID()
     private let disconnect: @MainActor (MobilePlaybackSession) -> Void
     private let preloadArtworkDependency: @MainActor (String) -> Void
     private let clearActiveMediaWindow: @MainActor (UUID) -> Void
     private var preloadedArtworkCollectionIDs = Set<String>()
     private var lifecycleState = LifecycleState.active
-    private var navigationRequestGeneration: UInt = 0
     let thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning
     private let installDownloadableMediaWindow: @MainActor (
         PlayerDownloadableMediaWindow,
@@ -167,13 +167,6 @@ final class MobilePlaybackSession {
         (@MainActor (
             MobileCollectionBrowseThumbnailWindowPreparationResult
         ) -> Void)?
-    private lazy var dataSource = PlayerTokenPagingDataSource(
-        initialCollectionId: config.initialItemId,
-        specificInitialToken: config.specificToken,
-        initialTokenId: config.initialTokenId,
-        initialTokenIndex: config.initialTokenIndex,
-        widgetTokenInsertion: config.widgetTokenInsertion
-    )
 
     fileprivate init(
         config: MobilePlayerConfig,
@@ -185,7 +178,7 @@ final class MobilePlaybackSession {
         disconnect: @escaping @MainActor (MobilePlaybackSession) -> Void
     ) {
         self.config = config
-        self.viewingSessionTracker = viewingSessionTracker
+        self.playback = PlayerPlaybackSession(config: config, tracker: viewingSessionTracker)
         self.thumbnailPlanner = thumbnailPlanner
         self.installDownloadableMediaWindow = installDownloadableMediaWindow
         self.clearActiveMediaWindow = clearActiveMediaWindow
@@ -221,7 +214,7 @@ final class MobilePlaybackSession {
         lifecycleState = .disconnecting
         let thumbnailWindowCompletion =
             detachPendingCollectionBrowseThumbnailWindowPreparation()
-        advanceNavigationRequestGeneration()
+        playback.cancelPendingRestart()
         display?.flushPendingViewingProgress()
         display = nil
         thumbnailPlanner.imageSourcesCache.clear()
@@ -232,50 +225,32 @@ final class MobilePlaybackSession {
 
     func goForward() {
         guard lifecycleState == .active else { return }
-        advanceNavigationRequestGeneration()
+        playback.cancelPendingRestart()
         display?.navigate(.forward)
     }
 
     func goBack() {
         guard lifecycleState == .active else { return }
-        advanceNavigationRequestGeneration()
+        playback.cancelPendingRestart()
         display?.navigate(.back)
     }
 
     @discardableResult
     func restartCollection() -> Task<Void, Never>? {
-        guard lifecycleState == .active,
-              let display else {
-            return nil
-        }
-        let requestGeneration = advanceNavigationRequestGeneration()
-        let startingPagePosition = display.getCurrentPagePosition()
-        let displayIdentity = ObjectIdentifier(display)
-        let collectionId = dataSource
-            .collectionTokenContext(pagePosition: startingPagePosition)?.collectionId
-        let tracker = viewingSessionTracker
-        return Task { @MainActor [weak self] in
-            let update = await tracker.prepareRestartUpdate(collectionId: collectionId)
-            guard !Task.isCancelled,
-                  let self,
-                  self.lifecycleState == .active,
-                  self.navigationRequestGeneration == requestGeneration,
-                  let currentDisplay = self.display,
-                  ObjectIdentifier(currentDisplay) == displayIdentity,
-                  currentDisplay.getCurrentPagePosition() == startingPagePosition else {
-                return
-            }
-            PlayerPersistenceUpdates.enqueue {
-                await tracker.beginRestart(update: update)
-            }
-            self.dataSource.acknowledgeIntentionalViewingPosition()
-            currentDisplay.navigate(.restartCollection)
-        }
+        guard isActive, let display, display.canRestartCollection else { return nil }
+        let startingPage = display.getCurrentPagePosition()
+        return playback.restart(
+            ifCurrent: { [weak self, weak display] in
+                guard let self, let display else { return false }
+                return self.isActive && self.display === display && display.canRestartCollection
+                    && display.getCurrentPagePosition() == startingPage
+            },
+            onCommit: { [weak display] _, _ in display?.navigate(.restartCollection) }
+        )
     }
 
     func cancelPendingCollectionRestart() {
-        guard lifecycleState != .disconnected else { return }
-        advanceNavigationRequestGeneration()
+        playback.cancelPendingRestart()
     }
 
     func clearDownloadableMediaWindow() {
@@ -287,35 +262,35 @@ final class MobilePlaybackSession {
     }
 
     func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken {
-        activeDataSource?.getToken(pagePosition: pagePosition) ?? .empty
+        activePlayback?.getToken(pagePosition: pagePosition) ?? .empty
     }
 
     func canRender(pagePosition: PlayerPagePosition) -> Bool {
-        activeDataSource?.canRender(pagePosition: pagePosition) ?? false
+        activePlayback?.canRender(pagePosition: pagePosition) ?? false
     }
 
     func pageLabel(pagePosition: PlayerPagePosition) -> String? {
-        activeDataSource?.pageLabel(pagePosition: pagePosition)
+        activePlayback?.pageLabel(pagePosition: pagePosition)
     }
 
     func isInsertedWidgetToken(pagePosition: PlayerPagePosition) -> Bool {
-        activeDataSource?.isInsertedWidgetToken(pagePosition: pagePosition) ?? false
+        activePlayback?.isInsertedWidgetToken(pagePosition: pagePosition) ?? false
     }
 
     func collectionBrowseSnapshot() -> PlayerCollectionBrowseSnapshot? {
-        activeDataSource?.collectionBrowseSnapshot()
+        activePlayback?.collectionBrowseSnapshot()
     }
 
     func prepareCollectionBrowse(
         containing pagePosition: PlayerPagePosition
     ) -> PlayerCollectionBrowsePreparation? {
-        activeDataSource?.prepareCollectionBrowse(containing: pagePosition)
+        activePlayback?.prepareCollectionBrowse(containing: pagePosition)
     }
 
     func commitCollectionBrowse(
         preparation: PlayerCollectionBrowsePreparation
     ) -> PlayerCollectionBrowsePositionResolution {
-        let result = activeDataSource?.commitCollectionBrowse(preparation) ?? .unavailable
+        let result = activePlayback?.commitCollectionBrowse(preparation) ?? .unavailable
         if case .resolved = result {
             preloadArtworkDependencyIfNeeded(collectionId: preparation.snapshot.collectionId)
         }
@@ -376,7 +351,7 @@ final class MobilePlaybackSession {
         guard lifecycleState == .active else { return nil }
         let completion =
             detachPendingCollectionBrowseThumbnailWindowPreparation()
-        guard let window = dataSource.downloadableMediaWindow(
+        guard let window = playback.downloadableMediaWindow(
             pagePosition: pagePosition,
             direction: direction
         ) else {
@@ -526,42 +501,31 @@ final class MobilePlaybackSession {
         from pagePosition: PlayerPagePosition,
         direction: PlaybackNavigationDirection
     ) -> Bool {
-        guard let targetOffset = direction.pageOffset else { return false }
-
-        return canRender(pagePosition: pagePosition.advanced(by: targetOffset))
+        activePlayback?.destination(from: pagePosition, direction: direction) != nil
     }
 
     func markViewed(
         pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool = false
     ) -> PlayerViewingPosition? {
-        guard let dataSource = activeDataSource,
-              let progress = dataSource.progress(
-                  pagePosition: pagePosition,
-                  hasViewedToEnd: hasViewedToEnd
-        ) else {
-            return nil
+        guard let playback = activePlayback,
+              let progress = playback.markViewed(pagePosition: pagePosition, hasViewedToEnd: hasViewedToEnd)
+        else { return nil }
+        if !playback.isInsertedWidgetToken(pagePosition: pagePosition) {
+            preloadArtworkDependencyIfNeeded(collectionId: progress.collectionId)
         }
-        guard !dataSource.isInsertedWidgetToken(pagePosition: pagePosition) else { return progress }
-        if pagePosition != .initial {
-            dataSource.acknowledgeIntentionalViewingPosition()
-        }
-        preloadArtworkDependencyIfNeeded(collectionId: progress.collectionId)
-        viewingSessionTracker.enqueueViewed(progress)
         return progress
     }
 
     func acknowledgeIntentionalViewingPosition() {
-        guard let dataSource = activeDataSource else { return }
-        advanceNavigationRequestGeneration()
-        dataSource.acknowledgeIntentionalViewingPosition()
+        activePlayback?.acknowledgeIntentionalViewingPosition()
     }
 
     func progress(
         pagePosition: PlayerPagePosition,
         resolvedToken: GeneratedToken
     ) -> PlayerViewingPosition? {
-        activeDataSource?.progress(
+        activePlayback?.progress(
             pagePosition: pagePosition,
             resolvedToken: resolvedToken
         )
@@ -570,7 +534,7 @@ final class MobilePlaybackSession {
     func downloadedFileShareItem(
         pagePosition: PlayerPagePosition
     ) async -> MobilePlayerFileShareItem? {
-        guard let dataSource = activeDataSource,
+        guard let dataSource = activePlayback,
               let context = downloadableMediaTokenContext(
                 dataSource: dataSource,
                 pagePosition: pagePosition
@@ -614,23 +578,17 @@ final class MobilePlaybackSession {
     }
 
     func startPagePosition() -> PlayerPagePosition {
-        activeDataSource?.pagePosition(forTokenIndex: 0) ?? .initial
+        activePlayback?.pagePosition(forTokenIndex: 0) ?? .initial
     }
 
-    private var activeDataSource: PlayerTokenPagingDataSource? {
-        lifecycleState == .disconnected ? nil : dataSource
-    }
-
-    @discardableResult
-    private func advanceNavigationRequestGeneration() -> UInt {
-        navigationRequestGeneration &+= 1
-        return navigationRequestGeneration
+    private var activePlayback: PlayerPlaybackSession? {
+        lifecycleState == .disconnected ? nil : playback
     }
 
     private func downloadableMediaTokenContext(
         pagePosition: PlayerPagePosition
     ) -> PlayerTokenContext? {
-        guard let dataSource = activeDataSource else { return nil }
+        guard let dataSource = activePlayback else { return nil }
         return downloadableMediaTokenContext(
             dataSource: dataSource,
             pagePosition: pagePosition
@@ -640,11 +598,11 @@ final class MobilePlaybackSession {
     private func collectionTokenContext(
         pagePosition: PlayerPagePosition
     ) -> PlayerTokenContext? {
-        activeDataSource?.collectionTokenContext(pagePosition: pagePosition)
+        activePlayback?.collectionTokenContext(pagePosition: pagePosition)
     }
 
     private func downloadableMediaTokenContext(
-        dataSource: PlayerTokenPagingDataSource,
+        dataSource: PlayerPlaybackSession,
         pagePosition: PlayerPagePosition
     ) -> PlayerTokenContext? {
         guard let context = dataSource.collectionTokenContext(pagePosition: pagePosition),
@@ -758,28 +716,5 @@ enum MobilePlayerPrewarmer {
             continueViewingProgress: continueViewingProgress,
             initialCollectionIds: initialCollectionIds
         )
-    }
-
-    static func preparedConfig(
-        initialItemId: String?,
-        initialTokenId: String? = nil,
-        initialTokenIndex: Int? = nil,
-        continueViewingCollectionId: String?,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
-    ) -> MobilePlayerConfig {
-        var config = MobilePlayerConfig(
-            initialItemId: initialItemId,
-            initialTokenId: initialTokenId,
-            initialTokenIndex: initialTokenIndex,
-            continueViewingCollectionId: continueViewingCollectionId,
-            widgetTokenInsertion: widgetTokenInsertion
-        )
-        if widgetTokenInsertion == nil {
-            config.specificToken = PlayerTokenPrewarmer.preparedToken(
-                initialCollectionId: initialItemId,
-                initialTokenId: initialTokenId
-            )
-        }
-        return config
     }
 }

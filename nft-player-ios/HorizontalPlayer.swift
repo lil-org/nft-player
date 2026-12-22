@@ -1180,6 +1180,10 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         pagingVC.setActive(false)
     }
 
+    var canRestartCollection: Bool {
+        pagingVC.isActive && pagingVC.canStartNavigation
+    }
+
     func navigatePager(_ direction: PlaybackNavigationDirection) {
         pagingVC.navigate(direction)
     }
@@ -1825,8 +1829,8 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         }
     }
 
-    func update(pagePosition: PlayerPagePosition) {
-        guard self.pagePosition != pagePosition else { return }
+    func update(pagePosition: PlayerPagePosition, forceReload: Bool = false) {
+        guard forceReload || self.pagePosition != pagePosition else { return }
         cleanupDisplayedContent()
         self.pagePosition = pagePosition
     }
@@ -2308,8 +2312,6 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     private var isPageTransitioning = false
     private var inPlaceReloadGeneration = 0
     private var activeInPlaceReloadGeneration: Int?
-    private var pendingNavigationDirection: PlaybackNavigationDirection?
-    private var pendingNavigationRetryTask: Task<Void, Never>?
     private var configuredPagingPanGestures = Set<ObjectIdentifier>()
     private var didNotifyPaginationAttemptDuringCurrentPan = false
     private var didNotifyUnavailableNavigationDuringCurrentPan = false
@@ -2613,7 +2615,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     private func restartCollection() {
-        jumpToPagePosition(playerDataSource?.startPagePosition() ?? .initial)
+        jumpToPagePosition(playerDataSource?.startPagePosition() ?? .initial, forceReload: true)
     }
 
     @discardableResult
@@ -2646,14 +2648,11 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
             didDisplayRenderablePagePosition(pagePosition, forceUpdate: forceDisplayUpdate)
         }
         updatePagingScrollEnabled()
-        reloadPageControllerAfterInPlaceNavigation(pageDirection) { [weak self] in
-            self?.performPendingNavigationIfNeeded()
-            completion()
-        }
+        reloadPageControllerAfterInPlaceNavigation(pageDirection, completion: completion)
         return true
     }
 
-    private func jumpToPagePosition(_ pagePosition: PlayerPagePosition) {
+    private func jumpToPagePosition(_ pagePosition: PlayerPagePosition, forceReload: Bool = false) {
         guard canRender(pagePosition) else { return }
 
         isPageTransitioning = true
@@ -2661,9 +2660,9 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         pageA.preferredPrefetchDirection = .forward
         pageB.preferredPrefetchDirection = .forward
         pageC.preferredPrefetchDirection = .forward
-        pageA.update(pagePosition: pagePosition)
-        pageB.update(pagePosition: pagePosition.advanced(by: 1))
-        pageC.update(pagePosition: pagePosition.advanced(by: -1))
+        pageA.update(pagePosition: pagePosition, forceReload: forceReload)
+        pageB.update(pagePosition: pagePosition.advanced(by: 1), forceReload: forceReload)
+        pageC.update(pagePosition: pagePosition.advanced(by: -1), forceReload: forceReload)
 
         setViewControllers([pageA], direction: .forward, animated: false) { [weak self] _ in
             guard let self else { return }
@@ -2671,7 +2670,6 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
             self.pageA.renderCurrentItem()
             self.didDisplayRenderablePagePosition(pagePosition)
             self.isPageTransitioning = false
-            self.performPendingNavigationIfNeeded()
         }
     }
 
@@ -2779,7 +2777,6 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         if !completed {
             currentPage?.refreshDownloadableMediaWindow()
         }
-        performPendingNavigationIfNeeded()
     }
 
     @discardableResult
@@ -2824,23 +2821,18 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     func navigate(_ direction: PlaybackNavigationDirection) {
+        guard canStartNavigation else { return }
         switch direction {
         case .back, .forward:
-            guard canStartNavigation else { return }
             isPageTransitioning = true
             let pageDirection: UIPageViewController.NavigationDirection = direction == .back ? .reverse : .forward
             let didStartTransition = performPageTransition(pageDirection, animated: true) { [weak self] in
                 self?.isPageTransitioning = false
-                self?.performPendingNavigationIfNeeded()
             }
             if !didStartTransition {
                 isPageTransitioning = false
             }
         case .restartCollection:
-            guard canStartNavigation else {
-                pendingNavigationDirection = direction
-                return
-            }
             restartCollection()
         }
     }
@@ -2873,18 +2865,15 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
         playerDataSource?.didAttemptPagination()
         guard didSettleOnCurrentPage() else { return true }
-        reloadPageControllerAfterInPlaceNavigation(direction) { [weak self] in
-            self?.performPendingNavigationIfNeeded()
-        }
+        reloadPageControllerAfterInPlaceNavigation(direction)
         return true
     }
 
     private func reloadPageControllerAfterInPlaceNavigation(
-        _ direction: PlaybackNavigationDirection,
-        completion: @escaping () -> Void
+        _ direction: PlaybackNavigationDirection
     ) {
         let pageDirection: UIPageViewController.NavigationDirection = direction == .back ? .reverse : .forward
-        reloadPageControllerAfterInPlaceNavigation(pageDirection, completion: completion)
+        reloadPageControllerAfterInPlaceNavigation(pageDirection, completion: {})
     }
 
     private func reloadPageControllerAfterInPlaceNavigation(
@@ -2960,7 +2949,6 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
             animated: false
         ) { [weak self] in
             self?.isPageTransitioning = false
-            self?.performPendingNavigationIfNeeded()
         }
         if !didStartTransition {
             isPageTransitioning = false
@@ -2983,30 +2971,8 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         return canRender(currentPage.pagePosition.advanced(by: targetOffset))
     }
 
-    private var canStartNavigation: Bool {
+    var canStartNavigation: Bool {
         !isPageTransitioning && transitionCoordinator == nil
-    }
-
-    private func performPendingNavigationIfNeeded() {
-        guard let pendingNavigationDirection else { return }
-        guard canStartNavigation else {
-            guard pendingNavigationRetryTask == nil else { return }
-            pendingNavigationRetryTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(30))
-                } catch {
-                    return
-                }
-                guard let self else { return }
-                pendingNavigationRetryTask = nil
-                performPendingNavigationIfNeeded()
-            }
-            return
-        }
-        pendingNavigationRetryTask?.cancel()
-        pendingNavigationRetryTask = nil
-        self.pendingNavigationDirection = nil
-        navigate(pendingNavigationDirection)
     }
 
     private func canRender(_ pagePosition: PlayerPagePosition) -> Bool {

@@ -14,6 +14,7 @@ nonisolated final class MobileCollectionBrowserGridModePresentationTests:
 extension MobileCollectionBrowserGridModePresentationTests {
 
     final class PlaybackDisplay: MobilePlaybackSessionDisplay {
+        var canRestartCollection = true
         func navigate(_ direction: PlaybackNavigationDirection) {}
 
         func getCurrentPagePosition() -> PlayerPagePosition {

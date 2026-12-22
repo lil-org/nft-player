@@ -5,20 +5,6 @@ import SwiftUI
 import PlayerCatalog
 import PlayerSync
 
-nonisolated protocol MobileCollectionsProgressStoring: Sendable {
-    func progress(collectionId: String) async -> MobileViewingProgress?
-    func progressSnapshot() async -> PlayerViewingProgressSnapshot
-    func prepareContinueViewingUpdate(
-        collectionId: String,
-        isRemoved: Bool
-    ) async -> PlayerContinueViewingUpdate?
-    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async
-    func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening?
-    func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async
-}
-
-extension PlayerViewingProgressStore: MobileCollectionsProgressStoring {}
-
 enum PlayerPresentationTransition {
     case animated
     case instant
@@ -36,57 +22,18 @@ enum PlayerPresentationTransition {
 @MainActor
 @Observable
 final class MobileCollectionsSessionCoordinator {
-    struct PlayerConfigurationRequest {
-        let initialItemId: String?
-        let initialTokenId: String?
-        let initialTokenIndex: Int?
-        let continueViewingCollectionId: String?
-        let widgetTokenInsertion: PlayerWidgetTokenInsertion?
-    }
-
     struct Dependencies {
         let id = UUID()
-        let progressStore: any MobileCollectionsProgressStoring
-        let flushPersistenceUpdates: @MainActor () async -> Void
-        let prepareCollection: @MainActor (String) async throws -> Void
+        let opening: CollectionOpeningCoordinator.Dependencies
         let canOpenCollection: (String) -> Bool
-        let makeWidgetTokenInsertion: (
-            String,
-            String,
-            MobileViewingProgress?
-        ) -> PlayerWidgetTokenInsertion?
-        let preparePlayerConfig: (PlayerConfigurationRequest) -> MobilePlayerConfig
+        let preparePlayerConfig: (CollectionOpeningCoordinator.Destination) -> MobilePlayerConfig
         let schedulePlayerPrewarm: (MobileViewingProgress?, [String]) -> Void
         let emitSelectionHaptic: () -> Void
 
         static let live = Dependencies(
-            progressStore: MobileViewingProgressStore.shared,
-            flushPersistenceUpdates: {
-                await PlayerPersistenceUpdates.flush()
-            },
-            prepareCollection: prepareLiveCollection,
-            canOpenCollection: { collectionId in
-                MobileCollectionCatalog.canOpenCollection(
-                    specificCollectionId: collectionId
-                )
-            },
-            makeWidgetTokenInsertion: { collectionId, tokenId, progress in
-                MobileCollectionCatalog.widgetTokenInsertion(
-                    collectionId: collectionId,
-                    widgetTokenId: tokenId,
-                    progress: progress
-                )
-            },
-            preparePlayerConfig: { request in
-                MobilePlayerPrewarmer.preparedConfig(
-                    initialItemId: request.initialItemId,
-                    initialTokenId: request.initialTokenId,
-                    initialTokenIndex: request.initialTokenIndex,
-                    continueViewingCollectionId:
-                        request.continueViewingCollectionId,
-                    widgetTokenInsertion: request.widgetTokenInsertion
-                )
-            },
+            opening: .live,
+            canOpenCollection: MobileCollectionCatalog.canOpenCollection,
+            preparePlayerConfig: { $0.preparedConfig() },
             schedulePlayerPrewarm: { continueViewingProgress, collectionIds in
                 MobilePlayerPrewarmer.scheduleAfterLaunch(
                     continueViewingProgress: continueViewingProgress,
@@ -97,10 +44,6 @@ final class MobileCollectionsSessionCoordinator {
                 Haptic.selectionChanged()
             }
         )
-
-        private static func prepareLiveCollection(_ collectionId: String) async throws {
-            try await CollectionCatalog.prepareCollection(collectionId: collectionId)
-        }
     }
 
     private struct WidgetPlayerHandoff {
@@ -237,12 +180,12 @@ final class MobileCollectionsSessionCoordinator {
             transition: transition,
             initialTokenIndex: initialTokenIndex
         )
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate, dependencies: dependencies.opening)
         return Task { @MainActor in
             return await self.openCollection(
                 collectionId: collectionId,
                 transition: transition,
-                request: request
+                opening: opening
             )
         }
     }
@@ -261,7 +204,8 @@ final class MobileCollectionsSessionCoordinator {
     func handleOpenURL(_ url: URL) -> Task<Void, Never>? {
         guard let deepLink = WidgetDeepLink(url: url),
               case let .collection(collectionId, tokenId) = deepLink,
-              visibleCollectionIds.contains(collectionId) else {
+              visibleCollectionIds.contains(collectionId),
+              dependencies.canOpenCollection(collectionId) else {
             widgetLaunchPresentationState.finishWidgetPlayerHandoff(for: url)
             return nil
         }
@@ -272,32 +216,21 @@ final class MobileCollectionsSessionCoordinator {
             transition: .instant,
             opensToken: tokenId != nil
         )
-        let request = playerPresentationGate.begin()
+        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate, dependencies: dependencies.opening)
         widgetPlayerHandoff = nil
         let handoffRequest = widgetLaunchPresentationState
             .beginWidgetPlayerHandoff(for: url)
         pendingWidgetHandoffRequest = handoffRequest
         return Task { @MainActor in
-            let didAcceptPresentation: Bool
-            if let tokenId {
-                didAcceptPresentation = await self.openWidgetToken(
-                    collectionId: collectionId,
-                    tokenId: tokenId,
-                    request: request,
-                    widgetHandoffRequest: handoffRequest
-                )
-            } else {
-                didAcceptPresentation = await self.openCollection(
-                    collectionId: collectionId,
-                    transition: .instant,
-                    request: request,
-                    widgetHandoffRequest: handoffRequest
-                )
-            }
+            let didAcceptPresentation = await self.openCollection(
+                collectionId: collectionId,
+                intent: tokenId.map { .widget(tokenId: $0) } ?? .resume(),
+                transition: .instant,
+                opening: opening,
+                widgetHandoffRequest: handoffRequest
+            )
             if !didAcceptPresentation {
-                self.finishPendingWidgetHandoff(
-                    handoffRequest
-                )
+                self.finishPendingWidgetHandoff(handoffRequest)
             }
         }
     }
@@ -314,7 +247,7 @@ final class MobileCollectionsSessionCoordinator {
     func refreshViewingProgress(id refreshID: Int) async {
         let previousLeadingCollectionId =
             recentContinueViewingProgresses.first?.collectionId
-        let snapshot = await dependencies.progressStore.progressSnapshot()
+        let snapshot = await dependencies.opening.progressStore.progressSnapshot()
         guard let update = progressRefresh.apply(snapshot, id: refreshID) else { return }
 
         if shouldResetScrollAfterViewingProgressRefresh
@@ -407,147 +340,19 @@ final class MobileCollectionsSessionCoordinator {
 
     private func openCollection(
         collectionId: String,
+        intent: CollectionOpeningCoordinator.Intent = .resume(),
         transition: PlayerPresentationTransition,
-        request: PlayerPresentationRequestGate.Request,
+        opening: CollectionOpeningCoordinator,
         widgetHandoffRequest: WidgetLaunchPresentationState.Request? = nil
     ) async -> Bool {
-        guard visibleCollectionIds.contains(collectionId),
-              dependencies.canOpenCollection(collectionId) else { return false }
-        await dependencies.flushPersistenceUpdates()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        let progress = await dependencies.progressStore.progress(
-            collectionId: collectionId
-        )
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        if let progress {
-            return await openPlayer(
-                initialItemId: progress.collectionId,
-                initialTokenId: progress.tokenId,
-                initialTokenIndex: progress.tokenIndex,
-                continueViewingCollectionId: progress.collectionId,
-                transition: transition,
-                request: request,
-                widgetHandoffRequest: widgetHandoffRequest
-            )
-        }
-        return await openPlayer(
-            initialItemId: collectionId,
-            continueViewingCollectionId: collectionId,
-            transition: transition,
-            request: request,
-            widgetHandoffRequest: widgetHandoffRequest
-        )
-    }
-
-    private func openWidgetToken(
-        collectionId: String,
-        tokenId: String,
-        request: PlayerPresentationRequestGate.Request,
-        widgetHandoffRequest: WidgetLaunchPresentationState.Request?
-    ) async -> Bool {
-        guard await collectionPreparation.prepare(
-            collectionId: collectionId,
-            operation: dependencies.prepareCollection,
-            isCurrent: { self.playerPresentationGate.isPending(request) },
-            retry: { [weak self] in
-                guard let self else { return }
-                Task {
-                    _ = await self.openWidgetToken(
-                        collectionId: collectionId,
-                        tokenId: tokenId,
-                        request: request,
-                        widgetHandoffRequest: widgetHandoffRequest
-                    )
-                }
-            }
-        ) else { return false }
-        await dependencies.flushPersistenceUpdates()
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        guard let opening = await dependencies.progressStore.prepareWidgetOpening(collectionId: collectionId),
-              playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        guard let widgetTokenInsertion =
-            dependencies.makeWidgetTokenInsertion(
-                collectionId,
-                tokenId,
-                opening.progress
-            ) else {
-            return await openCollection(
-                collectionId: collectionId,
-                transition: .instant,
-                request: request,
-                widgetHandoffRequest: widgetHandoffRequest
-            )
-        }
-
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        return await openPlayer(
-            initialItemId: collectionId,
-            continueViewingCollectionId: collectionId,
-            widget: (opening, widgetTokenInsertion),
-            transition: .instant,
-            request: request,
-            widgetHandoffRequest: widgetHandoffRequest
-        )
-    }
-
-    private func openPlayer(
-        initialItemId: String,
-        initialTokenId: String? = nil,
-        initialTokenIndex: Int? = nil,
-        continueViewingCollectionId: String,
-        widget: (opening: PlayerWidgetOpening, insertion: PlayerWidgetTokenInsertion)? = nil,
-        transition: PlayerPresentationTransition,
-        request: PlayerPresentationRequestGate.Request,
-        widgetHandoffRequest: WidgetLaunchPresentationState.Request? = nil
-    ) async -> Bool {
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        let progressStore = dependencies.progressStore
-        let persist: PlayerPersistenceUpdates.Operation
-        if let widget {
-            persist = {
-                await progressStore.applyWidgetOpening(widget.opening, anchor: widget.insertion.automaticAnchorProgress)
-            }
-        } else {
-            guard await collectionPreparation.prepare(
-                collectionId: initialItemId,
-                operation: dependencies.prepareCollection,
-                isCurrent: { self.playerPresentationGate.isPending(request) },
-                retry: { [weak self] in
-                    guard let self else { return }
-                    Task {
-                        _ = await self.openPlayer(
-                            initialItemId: initialItemId,
-                            initialTokenId: initialTokenId,
-                            initialTokenIndex: initialTokenIndex,
-                            continueViewingCollectionId: continueViewingCollectionId,
-                            transition: transition,
-                            request: request,
-                            widgetHandoffRequest: widgetHandoffRequest
-                        )
-                    }
-                }
-            ) else { return false }
-            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-            guard let update = await progressStore.prepareContinueViewingUpdate(
-                collectionId: continueViewingCollectionId,
-                isRemoved: false
-            ), playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-            persist = { await progressStore.applyContinueViewingUpdate(update) }
-        }
-        let config = dependencies.preparePlayerConfig(
-            PlayerConfigurationRequest(
-                initialItemId: initialItemId,
-                initialTokenId: initialTokenId,
-                initialTokenIndex: initialTokenIndex,
-                continueViewingCollectionId: continueViewingCollectionId,
-                widgetTokenInsertion: widget?.insertion
-            )
-        )
         let widgetLaunchPresentationState = widgetLaunchPresentationState
-        return playerPresentationGate.commit(
-            request,
-            present: { [weak self] in
+        return await opening.open(
+            collectionId: collectionId,
+            intent: intent,
+            preparation: collectionPreparation,
+            present: { [weak self] destination in
                 guard let self else { return }
+                let config = dependencies.preparePlayerConfig(destination)
                 if let widgetHandoffRequest {
                     if pendingWidgetHandoffRequest
                         == widgetHandoffRequest {
@@ -574,7 +379,6 @@ final class MobileCollectionsSessionCoordinator {
                 }
                 dependencies.emitSelectionHaptic()
             },
-            persist: persist,
             discard: { [weak self] in
                 guard let self else {
                     widgetLaunchPresentationState
