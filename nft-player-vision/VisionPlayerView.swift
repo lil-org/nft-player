@@ -265,7 +265,7 @@ final class VisionPlayerModel {
             progressStore: progressStore
         )
         let token = dataSource.getToken(pagePosition: initialPagePosition)
-        let progress = dataSource.progress(pagePosition: initialPagePosition)
+        let progress = dataSource.progress(pagePosition: initialPagePosition, resolvedToken: token)
         viewingSessionTracker = tracker
         displayState = VisionPlayerDisplayState(
             pagePosition: initialPagePosition,
@@ -274,10 +274,8 @@ final class VisionPlayerModel {
             pageLabel: dataSource.pageLabel(pagePosition: initialPagePosition) ?? "",
             preferredPrefetchDirection: .forward
         )
-        if let progress {
-            PlayerPersistenceUpdates.enqueue {
-                await tracker.markViewed(progress)
-            }
+        if !dataSource.isInsertedWidgetToken(pagePosition: initialPagePosition) {
+            tracker.enqueueViewed(progress)
         }
         updateBookmarkTarget()
         bookmarkController.start()
@@ -354,11 +352,8 @@ final class VisionPlayerModel {
         cancelPendingCollectionRestart()
         dataSource.acknowledgeIntentionalViewingPosition()
         displayState = makeDisplayState(pagePosition: pagePosition, direction: direction)
-        if let progress = displayState.progress {
-            let tracker = viewingSessionTracker
-            PlayerPersistenceUpdates.enqueue {
-                await tracker.markViewed(progress)
-            }
+        if !dataSource.isInsertedWidgetToken(pagePosition: pagePosition) {
+            viewingSessionTracker.enqueueViewed(displayState.progress)
         }
         updateBookmarkTarget()
     }
@@ -375,12 +370,12 @@ final class VisionPlayerModel {
         let firstPagePosition = dataSource.pagePosition(forTokenIndex: 0)
         let requestGeneration = advanceRestartRequestGeneration()
         let viewingSessionTracker = self.viewingSessionTracker
-        dataSource.acknowledgeIntentionalViewingPosition()
         return Task { [weak self] in
             let update = await viewingSessionTracker.prepareRestartUpdate(
                 collectionId: context.collectionId
             )
-            guard let self,
+            guard !Task.isCancelled,
+                  let self,
                   restartRequestGeneration == requestGeneration,
                   currentPagePosition == startingPagePosition else {
                 return
@@ -424,7 +419,7 @@ final class VisionPlayerModel {
         direction: DownloadableMediaCache.PrefetchDirection
     ) -> VisionPlayerDisplayState {
         let token = dataSource.getToken(pagePosition: pagePosition)
-        let progress = dataSource.progress(pagePosition: pagePosition)
+        let progress = dataSource.progress(pagePosition: pagePosition, resolvedToken: token)
         return VisionPlayerDisplayState(
             pagePosition: pagePosition,
             token: token,
@@ -450,7 +445,7 @@ struct VisionPlayerPageMedia {
 private struct VisionPlayerDisplayState {
     let pagePosition: PlayerPagePosition
     let token: GeneratedToken
-    let progress: PlayerViewingProgress?
+    let progress: PlayerViewingPosition?
     let pageLabel: String
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
 }

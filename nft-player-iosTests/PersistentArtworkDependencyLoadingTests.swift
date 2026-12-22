@@ -118,7 +118,7 @@ extension ArtworkContentResolverTests {
         let item = try item()
         let dependency = try XCTUnwrap(item.scriptDependency)
         let expected = try JavaScriptLibraryFixtures.script(collectionId: item.id)
-        XCTAssertTrue(RawHtmlGenerator.requiredDependencies(for: expected).isEmpty)
+        XCTAssertTrue(expected.renderPlan.dependencies.isEmpty)
         let probe = ArtworkSourceTransport()
         let directory = root()
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await probe.download($0) })
@@ -142,7 +142,7 @@ extension ArtworkContentResolverTests {
         let collection = try item("cushions")
         let generated = try token(collection)
         let script = try JavaScriptLibraryFixtures.script(collectionId: collection.id)
-        let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+        let profile = try XCTUnwrap(script.renderPlan.profile)
         let gate = ArtworkContentResolver.makeDocumentLoadGate()
         gate.cache = JavaScriptLibraryFixtures.makeCache(rootURL: root())
         let ready = expectation(description: "Prepared artwork")
@@ -198,6 +198,44 @@ extension ArtworkContentResolverTests {
         }
         let urls = await probe.urls
         XCTAssertEqual(urls, [try XCTUnwrap(item.scriptDependency).remoteURL])
+    }
+
+    func testVerifiedScriptsSharePlansAcrossAliasesWithoutSharingCacheAccess() async throws {
+        let collection = try item("cushions")
+        let cache = JavaScriptLibraryFixtures.makeCache(rootURL: root())
+        let aliases = [collection.id, collection.resourceName]
+        let tasks = (0..<8).map { index in
+            Task.detached {
+                try await ArtworkContentResolver.script(collectionId: aliases[index % 2], cache: cache).renderPlan
+            }
+        }
+        let plan = try await tasks[0].value
+        for task in tasks.dropFirst() {
+            let other = try await task.value
+            XCTAssertTrue(plan === other)
+        }
+        XCTAssertNotNil(plan.profile)
+        XCTAssertTrue(plan.beforeArtist.contains("p5.prototype.loadPixels"))
+        let original = try JavaScriptLibraryFixtures.script(collectionId: collection.id)
+        XCTAssertEqual(original.renderPlan.profile, plan.profile)
+        let changed = original.replacing(value: original.value + "\n")
+        XCTAssertEqual(changed.metadata.sha256, original.metadata.sha256)
+        XCTAssertNil(changed.renderPlan.profile)
+        XCTAssertFalse(changed.renderPlan.beforeArtist.contains("p5.prototype.loadPixels"))
+        XCTAssertNil(original.replacing(name: "Another artist").renderPlan.profile)
+
+        let emptyCache = PersistentArtworkDependencyCache(rootURL: root()) { _ in
+            XCTFail("Preview should not download the source")
+            throw URLError(.notConnectedToInternet)
+        }
+        do {
+            _ = try await ArtworkContentResolver.script(
+                collectionId: collection.id, cache: emptyCache, allowsDownloads: false
+            )
+            XCTFail("A cached plan cannot supply the artist source")
+        } catch let error as PersistentArtworkDependencyCache.Failure {
+            XCTAssertEqual(error, .notCached)
+        }
     }
 
     func testCacheOnlyPreviewDoesNotDownloadSourceOrMissingLibraries() async throws {

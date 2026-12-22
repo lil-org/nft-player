@@ -5,27 +5,15 @@ import Foundation
 nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
     let insertedToken: GeneratedToken
     let insertedTokenIndex: Int
-    let anchorProgress: PlayerViewingProgress
+    let anchorProgress: PlayerViewingPosition
     let isAnchorProgressResolved: Bool
 
-    init(
-        insertedToken: GeneratedToken,
-        insertedTokenIndex: Int,
-        anchorProgress: PlayerViewingProgress,
-        isAnchorProgressResolved: Bool
-    ) {
-        self.insertedToken = insertedToken
-        self.insertedTokenIndex = insertedTokenIndex
-        self.anchorProgress = anchorProgress
-        self.isAnchorProgressResolved = isAnchorProgressResolved
+    var automaticAnchorProgress: PlayerViewingPosition? {
+        isAnchorProgressResolved ? anchorProgress : nil
     }
 
     var collectionId: String {
         anchorProgress.collectionId
-    }
-
-    var anchorTokenId: String {
-        anchorProgress.tokenId
     }
 
     var anchorTokenIndex: Int {
@@ -50,19 +38,5 @@ nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
         let relativeIndex = offset < 0 ? offset : offset - 1
         let (tokenIndex, overflow) = anchorTokenIndex.addingReportingOverflow(relativeIndex)
         return overflow ? nil : tokenIndex
-    }
-
-    func automaticAnchorProgress() -> PlayerViewingProgress? {
-        guard isAnchorProgressResolved else { return nil }
-
-        return PlayerViewingProgress(
-            collectionId: anchorProgress.collectionId,
-            collectionName: anchorProgress.collectionName,
-            tokenId: anchorProgress.tokenId,
-            tokenIndex: anchorProgress.tokenIndex,
-            tokenCount: anchorProgress.tokenCount,
-            updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress),
-            hasViewedToEnd: anchorProgress.hasViewedToEnd
-        )
     }
 }

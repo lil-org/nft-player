@@ -47,11 +47,7 @@ struct TvPlayerView: View {
         }
         .onChange(of: playerModel.currentToken) {
             hasDependencyFailure = false
-            if let progress = playerModel.currentProgress {
-                PlayerPersistenceUpdates.enqueue {
-                    await playerModel.markViewed(progress)
-                }
-            }
+            playerModel.markViewed(playerModel.currentProgress)
         }
         .onMoveCommand(perform: hasDependencyFailure ? { handleMoveCommand($0) } : nil)
         .onPlayPauseCommand(perform: hasDependencyFailure ? { toggleChromeVisibility() } : nil)

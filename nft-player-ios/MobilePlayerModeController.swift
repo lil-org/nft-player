@@ -92,7 +92,7 @@ final class MobilePlayerSessionModeController {
             return
         }
 
-        playbackSession.acknowledgeIntentionalViewingPosition()
+        playbackSession.cancelPendingCollectionRestart()
         let generation = beginOperation()
         stageBrowserViewForTransition()
         browserViewController.prepareForDisplay(
@@ -260,7 +260,6 @@ final class MobilePlayerSessionModeController {
             return
         }
 
-        playbackSession.acknowledgeIntentionalViewingPosition()
         supersedeActiveOperation()
         let sourcePagePosition = chrome.pagerProvider?.pagerCurrentPagePosition()
         let preparation = sourcePagePosition.flatMap {
@@ -308,6 +307,7 @@ final class MobilePlayerSessionModeController {
     private func commitCollectionBrowserPresentation(performsPop: Bool) {
         guard let browserViewController else { return }
 
+        playbackSession.acknowledgeIntentionalViewingPosition()
         activeMode = .collectionBrowser
         chrome.pagerProvider?.deactivatePagerForCollectionBrowser()
         browserViewController.setBrowserActive(true)

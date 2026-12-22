@@ -11,17 +11,6 @@ protocol MobilePlaybackSessionDisplay: AnyObject {
 
 }
 
-nonisolated protocol MobilePlaybackViewingSessionTracking: Sendable {
-    func prepareRestartUpdate(
-        collectionId: String?
-    ) async -> PlayerContinueViewingUpdate?
-    func beginRestart(update: PlayerContinueViewingUpdate?) async
-    func markViewed(_ progress: MobileViewingProgress) async
-}
-
-nonisolated extension PlayerViewingSessionTracker:
-    MobilePlaybackViewingSessionTracking {}
-
 struct MobilePlayerFileShareItem {
     let fileURL: URL
     let previewTitle: String
@@ -156,7 +145,7 @@ final class MobilePlaybackSession {
     }
 
     private weak var display: MobilePlaybackSessionDisplay?
-    private let viewingSessionTracker: any MobilePlaybackViewingSessionTracking
+    private let viewingSessionTracker: any PlayerViewingSessionTracking
     fileprivate let mediaWindowOwnerID = UUID()
     private let disconnect: @MainActor (MobilePlaybackSession) -> Void
     private let preloadArtworkDependency: @MainActor (String) -> Void
@@ -186,7 +175,7 @@ final class MobilePlaybackSession {
 
     fileprivate init(
         config: MobilePlayerConfig,
-        viewingSessionTracker: any MobilePlaybackViewingSessionTracking,
+        viewingSessionTracker: any PlayerViewingSessionTracking,
         thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning,
         installDownloadableMediaWindow: @escaping @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void,
         clearActiveMediaWindow: @escaping @MainActor (UUID) -> Void,
@@ -260,13 +249,13 @@ final class MobilePlaybackSession {
         let requestGeneration = advanceNavigationRequestGeneration()
         let startingPagePosition = display.getCurrentPagePosition()
         let displayIdentity = ObjectIdentifier(display)
-        dataSource.acknowledgeIntentionalViewingPosition()
         let collectionId = dataSource
             .collectionTokenContext(pagePosition: startingPagePosition)?.collectionId
         let tracker = viewingSessionTracker
         return Task { @MainActor [weak self] in
             let update = await tracker.prepareRestartUpdate(collectionId: collectionId)
-            guard let self,
+            guard !Task.isCancelled,
+                  let self,
                   self.lifecycleState == .active,
                   self.navigationRequestGeneration == requestGeneration,
                   let currentDisplay = self.display,
@@ -277,6 +266,7 @@ final class MobilePlaybackSession {
             PlayerPersistenceUpdates.enqueue {
                 await tracker.beginRestart(update: update)
             }
+            self.dataSource.acknowledgeIntentionalViewingPosition()
             currentDisplay.navigate(.restartCollection)
         }
     }
@@ -542,7 +532,7 @@ final class MobilePlaybackSession {
     func markViewed(
         pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool = false
-    ) -> MobileViewingProgress? {
+    ) -> PlayerViewingPosition? {
         guard let dataSource = activeDataSource,
               let progress = dataSource.progress(
                   pagePosition: pagePosition,
@@ -550,15 +540,12 @@ final class MobilePlaybackSession {
         ) else {
             return nil
         }
-        preloadArtworkDependencyIfNeeded(
-            collectionId: dataSource.isInsertedWidgetToken(pagePosition: pagePosition)
-                ? config.widgetTokenInsertion?.insertedToken.fullCollectionId
-                : progress.collectionId
-        )
-        let tracker = viewingSessionTracker
-        PlayerPersistenceUpdates.enqueue {
-            await tracker.markViewed(progress)
+        guard !dataSource.isInsertedWidgetToken(pagePosition: pagePosition) else { return progress }
+        if pagePosition != .initial {
+            dataSource.acknowledgeIntentionalViewingPosition()
         }
+        preloadArtworkDependencyIfNeeded(collectionId: progress.collectionId)
+        viewingSessionTracker.enqueueViewed(progress)
         return progress
     }
 
@@ -571,7 +558,7 @@ final class MobilePlaybackSession {
     func progress(
         pagePosition: PlayerPagePosition,
         resolvedToken: GeneratedToken
-    ) -> MobileViewingProgress? {
+    ) -> PlayerViewingPosition? {
         activeDataSource?.progress(
             pagePosition: pagePosition,
             resolvedToken: resolvedToken
@@ -673,7 +660,7 @@ final class MobilePlaybackSessionRegistry {
 
     struct Dependencies {
         let makeViewingSessionTracker:
-            @MainActor (String?) -> any MobilePlaybackViewingSessionTracking
+            @MainActor (String?) -> any PlayerViewingSessionTracking
         let clearActiveMediaWindow: @MainActor (UUID) -> Void
         let cancelAllMediaDownloads: @MainActor () -> Void
         var makeThumbnailPlanner: @MainActor () -> any CollectionBrowseThumbnailWindowPlanning = {

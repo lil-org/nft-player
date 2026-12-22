@@ -371,17 +371,12 @@ struct TvCollectionsView: View {
             opening: opening,
             isCurrent: { playerPresentationGate.isPending(request) }
         ) else { return }
-        let openingProgress = model.currentProgress
         playerPresentationGate.commit(
             request,
             present: {
                 playerModel = model
             },
-            persist: {
-                if let openingProgress {
-                    await model.markViewed(openingProgress)
-                }
-            }
+            persist: model.prepareOpeningUpdate()
         )
     }
 

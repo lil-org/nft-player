@@ -5,7 +5,9 @@ nonisolated final class VisionPlayerWidgetTests: XCTestCase {}
 
 @MainActor
 extension VisionPlayerWidgetTests {
-    private func makePlayer() throws -> (VisionPlayerModel, PlayerViewingProgressStore) {
+    private func makePlayer(
+        syncWhileOpening: Bool = false
+    ) async throws -> (VisionPlayerModel, PlayerViewingProgressStore) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
         let manifest = Data("""
         {"version":2,"count":5,"firstId":"0",
@@ -31,10 +33,21 @@ extension VisionPlayerWidgetTests {
             tokenCount: 5,
             updatedAt: .distantPast
         )
-        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
-            collectionId: item.id, widgetTokenId: "0", progress: anchor
-        ))
         let store = PlayerViewingProgressStore(userDefaults: defaults)
+        await store.save(anchor)
+        let prepared = await store.prepareWidgetOpening(collectionId: item.id)
+        let opening = try XCTUnwrap(prepared)
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: "0", progress: opening.progress
+        ))
+        if syncWhileOpening {
+            let synced = PlayerViewingProgress(
+                collectionId: item.id, collectionName: item.name, tokenId: "2", tokenIndex: 2, tokenCount: 5,
+                updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress)
+            )
+            _ = await store.mergeSyncedProgressData(try JSONEncoder().encode([item.id: synced]))
+        }
+        await store.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
         let bookmarks = PlayerBookmarkController(
             dependencies: .init(
                 storedState: { _ in .init(isBookmarked: false, isTogglePending: false, isReady: true) },
@@ -44,21 +57,40 @@ extension VisionPlayerWidgetTests {
             notificationCenter: NotificationCenter()
         )
         let model = VisionPlayerModel(
-            config: VisionPlayerConfig(initialItemId: item.id, widgetTokenInsertion: insertion),
+            config: VisionPlayerConfig(initialItemId: item.id, continueViewingCollectionId: item.id, widgetTokenInsertion: insertion),
             progressStore: store,
             bookmarkController: bookmarks
         )
         return (model, store)
     }
 
+    func testWidgetDisplayPreservesSyncedProgressUntilARealPageIsViewed() async throws {
+        let (model, store) = try await makePlayer(syncWhileOpening: true)
+        let id = model.currentToken.fullCollectionId
+        await PlayerPersistenceUpdates.flush()
+        let afterLaunch = await store.progress(collectionId: id)
+        XCTAssertEqual(afterLaunch?.tokenId, "2")
+        model.display(pagePosition: .initial.advanced(by: -1), direction: .backward)
+        await PlayerPersistenceUpdates.flush()
+        let afterNavigation = await store.progress(collectionId: id)
+        XCTAssertEqual(afterNavigation?.tokenId, "3")
+        model.display(pagePosition: .initial, direction: .forward)
+        await PlayerPersistenceUpdates.flush()
+        let afterReturn = await store.progress(collectionId: id)
+        XCTAssertEqual(afterReturn, afterNavigation)
+    }
+
     func testCompletionControlsFollowDisplayedPageWhileWidgetPreservesSavedPosition() async throws {
-        let (model, store) = try makePlayer()
+        let (model, store) = try await makePlayer()
         XCTAssertFalse(model.showsCompletionControls)
         XCTAssertTrue(model.canGoForward)
         XCTAssertEqual(model.currentToken.id, "0")
         await PlayerPersistenceUpdates.flush()
         let persisted = await store.progress(collectionId: model.currentToken.fullCollectionId)
-        XCTAssertEqual(persisted?.tokenId, "4")
+        let opening = try XCTUnwrap(persisted)
+        XCTAssertEqual(opening.tokenId, "4")
+        XCTAssertTrue(opening.hasViewedToEnd)
+        XCTAssertGreaterThan(opening.updatedAt, .distantPast)
 
         model.display(pagePosition: .initial.advanced(by: 1), direction: .forward)
         XCTAssertTrue(model.showsCompletionControls)
@@ -68,10 +100,35 @@ extension VisionPlayerWidgetTests {
         model.display(pagePosition: .initial, direction: .backward)
         XCTAssertFalse(model.showsCompletionControls)
         XCTAssertEqual(model.currentToken.id, "0")
+        await PlayerPersistenceUpdates.flush()
+        let returned = await store.progress(collectionId: model.currentToken.fullCollectionId)
+        let latest = try XCTUnwrap(returned)
+        XCTAssertEqual(latest.position, opening.position)
+        XCTAssertGreaterThan(latest.updatedAt, opening.updatedAt)
+    }
+
+    func testCancellingRestartPreservesWidgetAnchorAndCompletion() async throws {
+        let (model, store) = try await makePlayer()
+        let anchor = PlayerPagePosition.initial.advanced(by: 1)
+        model.display(pagePosition: anchor, direction: .forward)
+        await PlayerPersistenceUpdates.flush()
+        let collectionId = model.currentToken.fullCollectionId
+        let before = await store.progress(collectionId: collectionId)
+        XCTAssertEqual(before?.tokenId, "4")
+
+        let restart = try XCTUnwrap(model.restartCollection())
+        restart.cancel()
+        await restart.value
+        await PlayerPersistenceUpdates.flush()
+
+        XCTAssertEqual(model.currentPagePosition, anchor)
+        XCTAssertTrue(model.showsCompletionControls)
+        let after = await store.progress(collectionId: collectionId)
+        XCTAssertEqual(after, before)
     }
 
     func testDismissingBeforeRestartCompletesPreservesSavedPosition() async throws {
-        let (model, store) = try makePlayer()
+        let (model, store) = try await makePlayer()
         let lastPage = PlayerPagePosition.initial.advanced(by: 1)
         model.display(pagePosition: lastPage, direction: .forward)
         XCTAssertTrue(model.showsCompletionControls)
@@ -94,8 +151,8 @@ extension VisionPlayerWidgetTests {
         XCTAssertEqual(saved?.tokenId, "4")
     }
 
-    func testImageFallbackAndPrefetchUseWidgetPageOrderInBothDirections() throws {
-        let (model, _) = try makePlayer()
+    func testImageFallbackAndPrefetchUseWidgetPageOrderInBothDirections() async throws {
+        let (model, _) = try await makePlayer()
         let widget = model.pageMedia(for: .initial, direction: .forward, ownsWindow: true)
         let saved = model.pageMedia(for: .initial.advanced(by: 1), direction: .backward, ownsWindow: true)
         let widgetURL = try XCTUnwrap(widget.descriptor?.url.absoluteString)
@@ -111,8 +168,8 @@ extension VisionPlayerWidgetTests {
         ))
     }
 
-    func testFallbackOmitsIneligiblePreloadsAndPreservesNonImageHTML() throws {
-        let (model, _) = try makePlayer()
+    func testFallbackOmitsIneligiblePreloadsAndPreservesNonImageHTML() async throws {
+        let (model, _) = try await makePlayer()
         let end = model.pageMedia(for: .initial.advanced(by: 1), direction: .forward, ownsWindow: true)
         let inactive = model.pageMedia(for: .initial, direction: .forward, ownsWindow: false)
         let beforeHTML = model.pageMedia(for: .initial, direction: .backward, ownsWindow: true)

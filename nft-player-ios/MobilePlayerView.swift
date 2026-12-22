@@ -331,7 +331,7 @@ struct MobilePlayerView: View {
 
     @State private var isAllowedToHideStatusBar = false
     @State private var currentToken = GeneratedToken.empty
-    @State private var currentProgress: MobileViewingProgress?
+    @State private var currentProgress: PlayerViewingPosition?
     @State private var currentPagePosition: PlayerPagePosition?
     @State private var isCurrentPagePositionInsertedWidgetToken = false
     @State private var canGoBack = false
@@ -374,9 +374,6 @@ struct MobilePlayerView: View {
                     webGenerativePresentationMode: webGenerativePresentationMode,
                     onFocusedPagePositionUpdate: handleFocusedPagePositionUpdate,
                     onSettledPagePositionUpdate: handleSettledPagePositionUpdate,
-                    onPaginationAttempt: {
-                        playbackSession.acknowledgeIntentionalViewingPosition()
-                    },
                     onUnavailableNavigation: {
                         chrome.setControlsVisible(true)
                     },
@@ -660,8 +657,8 @@ struct MobilePlayerView: View {
         _ pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool
     ) -> Bool {
-        let progress = markViewed(
-            pagePosition,
+        let progress = playbackSession.markViewed(
+            pagePosition: pagePosition,
             hasViewedToEnd: hasViewedToEnd
         )
         Task { @MainActor in
@@ -670,16 +667,6 @@ struct MobilePlayerView: View {
             self.currentProgress = progress
         }
         return progress != nil
-    }
-
-    private func markViewed(
-        _ pagePosition: PlayerPagePosition,
-        hasViewedToEnd: Bool
-    ) -> MobileViewingProgress? {
-        playbackSession.markViewed(
-            pagePosition: pagePosition,
-            hasViewedToEnd: hasViewedToEnd
-        )
     }
 
     private func goBack() {
@@ -797,7 +784,7 @@ struct PlayerCollectionTitlePill: View {
 
 private struct PlayerBottomControls: View {
     let isVisible: Bool
-    let progress: MobileViewingProgress?
+    let progress: PlayerViewingPosition?
     let canGoBack: Bool
     let canGoForward: Bool
     let onBack: () -> Void

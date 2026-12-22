@@ -53,6 +53,43 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertGreaterThan(progressTimestamp, explicitTimestamp)
     }
 
+    func testViewingUpdatesCaptureOneTimestampPerEventBeforeDeferredPersistence() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let tracker = PlayerViewingSessionTracker(continueViewingCollectionId: "A", progressStore: progressStore)
+        let saved = progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: now)
+        await progressStore.save(saved)
+        let previous = PlayerSyncLogicalClock.next(for: .continueViewingState)
+        let position = saved.position
+        XCTAssertEqual(position, saved.position)
+        XCTAssertFalse(position.hasBeenViewedToEnd)
+        XCTAssertEqual(position.recorded(at: saved.updatedAt), saved)
+        await tracker.enqueueViewed(nil)
+        let opening = await tracker.prepareViewingUpdate(position)
+        let completion = progress(
+            collectionId: "A", tokenId: "7", tokenIndex: 7, updatedAt: now, hasViewedToEnd: true
+        ).position
+        XCTAssertFalse(completion.isComplete)
+        XCTAssertTrue(completion.hasBeenViewedToEnd)
+        let finished = await tracker.prepareViewingUpdate(completion)
+
+        let pending = await progressStore.progress(collectionId: "A")
+        XCTAssertEqual(pending, saved)
+        await finished()
+        await opening()
+        let snapshot = await progressStore.progressSnapshot()
+        let latest = try XCTUnwrap(snapshot.progress(collectionId: "A"))
+        XCTAssertEqual(latest.position, completion)
+        XCTAssertEqual(latest.updatedAt.timeIntervalSinceReferenceDate,
+                       previous.timeIntervalSinceReferenceDate.nextUp.nextUp)
+        XCTAssertTrue(snapshot.recentContinueViewingProgresses.isEmpty)
+        XCTAssertTrue(snapshot.viewedToEndCollectionIds.contains("A"))
+        let state = try await syncedContinueViewingState()
+        XCTAssertEqual(state.entries.first?.updatedAt, latest.updatedAt)
+        XCTAssertEqual(state.entries.first?.isRemoved, true)
+    }
+
     func testLogicalClockBoundsImplausibleFutureTimestamps() {
         let implausibleTimestamp = Date().addingTimeInterval(365 * 24 * 60 * 60)
         PlayerSyncLogicalClock.observe(implausibleTimestamp, for: .viewingProgress)
@@ -2262,6 +2299,70 @@ final class PlayerSyncMergeTests: XCTestCase {
         let state = try await syncedContinueViewingState()
         XCTAssertEqual(result, .localChanged)
         XCTAssertEqual(Set(state.entries), Set([localEntry, remoteEntry]))
+    }
+
+    func testWidgetOpeningRejectsSyncChangesEvenWhenTheyPredateItsReservedTimestamp() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let previous = progress(collectionId: "A", tokenId: "7", tokenIndex: 7, updatedAt: now.addingTimeInterval(-60))
+        await progressStore.save(previous)
+        let prepared = await progressStore.prepareWidgetOpening(collectionId: "A")
+        let opening = try XCTUnwrap(prepared)
+        XCTAssertEqual(opening.progress, previous)
+        let incoming = progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: now.addingTimeInterval(-1))
+        XCTAssertGreaterThan(opening.update.updatedAt, incoming.updatedAt)
+        let removal = PlayerContinueViewingEntry(collectionId: "A", updatedAt: incoming.updatedAt, isRemoved: true)
+        _ = await progressStore.mergeSyncedProgressData(try encodedProgress(["A": incoming]))
+        _ = await progressStore.mergeSyncedContinueViewingStateData(
+            try JSONEncoder().encode(PlayerContinueViewingState(entries: [removal]))
+        )
+
+        await progressStore.applyWidgetOpening(opening, anchor: previous.position)
+
+        let stored = await progressStore.progress(collectionId: "A")
+        let state = try await syncedContinueViewingState()
+        XCTAssertEqual(stored, incoming)
+        XCTAssertEqual(state.entries, [removal])
+    }
+
+    func testWidgetOpeningHandlesAnEmptyOrUnresolvedAnchorWithoutClobberingProgress() async throws {
+        let prepared = await progressStore.prepareWidgetOpening(collectionId: "A")
+        let opening = try XCTUnwrap(prepared)
+        XCTAssertNil(opening.progress)
+        await progressStore.applyWidgetOpening(opening, anchor: nil)
+        let untouched = await progressStore.syncedContinueViewingStateData()
+        XCTAssertNil(untouched)
+
+        let first = progress(collectionId: "A", tokenId: "0", tokenIndex: 0, updatedAt: .distantPast)
+        await progressStore.applyWidgetOpening(opening, anchor: first.position)
+        let saved = await progressStore.progress(collectionId: "A")
+        XCTAssertEqual(saved, first.position.recorded(at: opening.update.updatedAt))
+        let state = try await syncedContinueViewingState()
+        XCTAssertEqual(state.entries, [PlayerContinueViewingEntry(collectionId: "A", updatedAt: opening.update.updatedAt)])
+
+        let later = progress(collectionId: "A", tokenId: "5", tokenIndex: 5,
+                             updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress))
+        _ = await progressStore.mergeSyncedProgressData(try encodedProgress(["A": later]))
+        await progressStore.applyWidgetOpening(opening, anchor: first.position)
+        let current = await progressStore.progress(collectionId: "A")
+        XCTAssertEqual(current, later)
+    }
+
+    func testWidgetOpeningRecordsStickyCompletionAndRemovalWithOneTimestamp() async throws {
+        let previous = progress(collectionId: "A", tokenId: "2", tokenIndex: 2,
+                                updatedAt: Date().addingTimeInterval(60), hasViewedToEnd: true)
+        await progressStore.save(previous)
+        let prepared = await progressStore.prepareWidgetOpening(collectionId: "A")
+        let opening = try XCTUnwrap(prepared)
+        XCTAssertGreaterThan(opening.update.updatedAt, previous.updatedAt)
+        await progressStore.applyWidgetOpening(opening, anchor: previous.position)
+        let saved = await progressStore.progress(collectionId: "A")
+        let state = try await syncedContinueViewingState()
+        XCTAssertEqual(saved, previous.position.recorded(at: opening.update.updatedAt))
+        XCTAssertEqual(state.entries, [
+            PlayerContinueViewingEntry(collectionId: "A", updatedAt: opening.update.updatedAt, isRemoved: true)
+        ])
     }
 
     func testDeferredOpeningUpdateDoesNotOverrideLaterCompletedProgress() async throws {

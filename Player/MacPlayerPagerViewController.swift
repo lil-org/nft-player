@@ -153,12 +153,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
         if observedPage != page {
             observedPage = page
             pageController.syncSelection()
-            let playerModel = self.playerModel
-            if let progress = playerModel.currentProgress {
-                PlayerPersistenceUpdates.enqueue {
-                    await playerModel.markViewed(progress)
-                }
-            }
+            playerModel.markViewed(playerModel.currentProgress)
         }
 
         updateCompletionControls()

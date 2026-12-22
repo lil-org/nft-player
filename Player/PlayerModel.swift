@@ -180,24 +180,19 @@ final class PlayerModel {
         await bookmarkController.refresh()
     }
 
-    var currentProgress: PlayerViewingProgress? {
-        guard !suppressesUnresolvedInitialProgress else { return nil }
-        if isCurrentTokenInsertedWidgetToken, let widgetTokenInsertion {
-            return widgetTokenInsertion.automaticAnchorProgress()
-        }
-        guard let context = currentContext else { return nil }
-        return PlayerViewingProgress(
-            collectionId: context.collectionId,
-            collectionName: currentToken.collectionName,
-            tokenId: currentToken.id,
-            tokenIndex: context.tokenIndex,
-            tokenCount: context.tokenCount,
-            updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress)
-        )
+    var currentProgress: PlayerViewingPosition? {
+        guard !suppressesUnresolvedInitialProgress, !isCurrentTokenInsertedWidgetToken,
+              let context = currentContext else { return nil }
+        return PlayerViewingPosition(context: context, token: currentToken)
     }
 
-    func markViewed(_ progress: PlayerViewingProgress) async {
-        await viewingSessionTracker.markViewed(progress)
+    func prepareOpeningUpdate() -> PlayerPersistenceUpdates.Operation {
+        guard let currentProgress else { return {} }
+        return viewingSessionTracker.prepareViewingUpdate(currentProgress)
+    }
+
+    func markViewed(_ position: PlayerViewingPosition?) {
+        viewingSessionTracker.enqueueViewed(position)
     }
 
 #if os(macOS)
@@ -205,7 +200,7 @@ final class PlayerModel {
         collectionId: String,
         tokenIndex: Int,
         hasViewedToEnd: Bool
-    ) -> PlayerViewingProgress? {
+    ) -> PlayerViewingPosition? {
         guard !suppressesUnresolvedInitialProgress, !collectionId.isEmpty else { return nil }
         let tokenCount = Self.tokenCount(specificCollectionId: collectionId)
         guard tokenCount > 0,
@@ -217,13 +212,12 @@ final class PlayerModel {
             return nil
         }
 
-        return PlayerViewingProgress(
+        return PlayerViewingPosition(
             collectionId: collectionId,
             collectionName: identity.collectionName,
             tokenId: identity.tokenId,
             tokenIndex: tokenIndex,
             tokenCount: tokenCount,
-            updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress),
             hasViewedToEnd: hasViewedToEnd
         )
     }

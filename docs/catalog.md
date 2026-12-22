@@ -40,6 +40,14 @@ The player keeps prepared manifests in their compact column format so an open co
 
 Each generated token carries a downloadable media descriptor, a native card type, or a web source. A generative web source identifies its collection, token ID, manifest index, and pinned script digest. The resolver verifies the pin and the token at that index before loading the script. Downloadable tokens build their fallback HTML only when a renderer requests it.
 
+Collection preparation and playback share an immutable rendering plan for each verified script version. It selects the library references and their formats, startup calibration, and artist-specific hooks once. The plan retains no artist source, library bytes or token data. Each request still uses its own dependency cache and download policy. Scripts constructed from arbitrary strings get independent plans based on their actual source.
+
+For the pinned LeWitt Generator Generator script, macOS and the iOS simulator periodically drain the WebGL draw queue during setup. This prevents virtual GPUs from losing the context between tokens. The wrapper restores the original drawing methods after setup. Physical iOS devices use the original script without this wrapper.
+
+The player reads a viewing position to display the page, preview a neighbor or show completion controls. These reads cannot advance the sync clock or accept a fallback after a failed restoration. A committed viewing event captures its timestamp before queued persistence. On iOS a cancelled swipe or browser transition leaves the last settled page in place.
+
+When opening a widget token, the store reads saved progress and reserves one timestamp for the anchor and Continue Viewing together. Presentation saves the resolved anchor only if the stored progress is still unchanged. Displaying or revisiting the inserted page never writes that snapshot again. Navigating to a real collection page records a fresh viewing event, even when the token also appears on the inserted page.
+
 On macOS, collections with more than 1,000 logical pages keep up to 300 renderable neighbors on either side of the selected page. An inserted widget page has its own position even when its underlying token also appears in the window.
 
 ## Updating metadata

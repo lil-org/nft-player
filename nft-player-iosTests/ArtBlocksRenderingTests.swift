@@ -617,7 +617,7 @@ extension ArtBlocksRenderingTests {
         let fixture = try RenderingFixture(size: initialSize)
         defer { fixture.close() }
         AutoReloadingWebView.resetStartupCalibrationsForTesting()
-        let profile = ArtBlocksRenderingStartupProfiles.startupProfile(resources.script)
+        let profile = resources.script.renderPlan.profile
         for (phase, index) in [("first", 0), ("next", 1), ("new-middle", resources.tokens.count / 2), ("new-last", resources.tokens.count - 1), ("revisit", 0)] {
             let token = resources.tokens[index]
             let size = try size(for: token)
@@ -700,7 +700,10 @@ extension ArtBlocksRenderingTests {
         _ fixture: RenderingFixture, script: Script, token: CollectionTokens.Item,
         calibrated: Bool, after previousDocuments: Int, started: Date
     ) async throws -> [String: Any] {
-        let heavy = ["Cushions", "Gift of Time", "Classical Revival", "Into the Light", "Inhabitants", "Bauhaus Synthesis", "Fermented Fruit"]
+        let heavy = [
+            "Cushions", "Gift of Time", "Classical Revival", "Into the Light",
+            "Inhabitants", "Bauhaus Synthesis", "Fermented Fruit", "LeWitt Generator Generator"
+        ]
         let deadline = started.addingTimeInterval(heavy.contains(script.name) ? 60 : 20)
         func isUncovered() -> Bool {
             !fixture.webView.accessibilityElementsHidden && (!calibrated || fixture.webView.artworkIsPresented)

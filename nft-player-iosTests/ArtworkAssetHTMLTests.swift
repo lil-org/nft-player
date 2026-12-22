@@ -214,7 +214,7 @@ extension ArtworkAssetHTMLTests {
             id: "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270340", address: "0x", name: "Vahria", value: source,
             metadata: .init(kind: .three, renderingProfile: .artBlocks, nftPlayerDisplayTuning: source)
         )
-        let hook = ArtBlocksRenderingResolutionOverrides.afterArtist(script)
+        let hook = script.renderPlan.afterArtist
         XCTAssertFalse(hook.isEmpty)
         let html = RawHtmlGenerator.createHtml(script: script, token: token(), forceLibScript: source)
         XCTAssertEqual(html.components(separatedBy: hook).count, 2)
@@ -275,7 +275,7 @@ extension ArtworkAssetHTMLTests {
         let script = try JavaScriptLibraryFixtures.script(collectionId: item.id)
         let token = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)?.items.first)
         XCTAssertEqual(script.kind, .twemoji)
-        XCTAssertTrue(RawHtmlGenerator.requiredDependencies(for: script).isEmpty)
+        XCTAssertTrue(script.renderPlan.dependencies.isEmpty)
         let html = RawHtmlGenerator.createHtml(script: script, token: token, forceLibScript: "throw new Error('Twemoji must not load');")
         XCTAssertTrue(PersistentJavaScriptLibrary.requiredDependencies(in: html).isEmpty)
         for (saved, headless) in [(false, false), (true, false), (true, true)] {

@@ -271,9 +271,9 @@ extension PlayerMediaWindowTests {
         let insertion = PlayerWidgetTokenInsertion(
             insertedToken: .empty,
             insertedTokenIndex: 300,
-            anchorProgress: PlayerViewingProgress(
+            anchorProgress: PlayerViewingPosition(
                 collectionId: "pictures", collectionName: "Pictures", tokenId: "499",
-                tokenIndex: 499, tokenCount: 1_000, updatedAt: .distantPast
+                tokenIndex: 499, tokenCount: 1_000, hasViewedToEnd: false
             ),
             isAnchorProgressResolved: true
         )

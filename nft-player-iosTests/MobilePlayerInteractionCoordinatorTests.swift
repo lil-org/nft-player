@@ -5,7 +5,10 @@ import XCTest
 nonisolated final class MobilePlayerInteractionCoordinatorTests: CollectionTokenFixtureTestCase {}
 
 private actor PlayerInteractionTestViewingTracker:
-    MobilePlaybackViewingSessionTracking {
+    PlayerViewingSessionTracking {
+
+    private(set) var viewedIndices = [Int]()
+    private(set) var didRestart = false
 
     func prepareRestartUpdate(
         collectionId: String?
@@ -13,9 +16,13 @@ private actor PlayerInteractionTestViewingTracker:
         nil
     }
 
-    func beginRestart(update: PlayerContinueViewingUpdate?) async {}
+    func beginRestart(update: PlayerContinueViewingUpdate?) async {
+        didRestart = true
+    }
 
-    func markViewed(_ progress: MobileViewingProgress) async {}
+    func markViewed(_ progress: MobileViewingProgress) async {
+        viewedIndices.append(progress.tokenIndex)
+    }
 }
 
 @MainActor
@@ -51,6 +58,7 @@ private final class PlayerInteractionDisconnectFlushDisplay:
 @MainActor
 private final class PlayerInteractionTestFixture {
     let registry: MobilePlaybackSessionRegistry
+    let tracker = PlayerInteractionTestViewingTracker()
     let playbackSession: MobilePlaybackSession
     let chrome: MobilePlayerChromeController
     let rootViewController: UIViewController
@@ -83,9 +91,7 @@ private final class PlayerInteractionTestFixture {
         )
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    PlayerInteractionTestViewingTracker()
-                },
+                makeViewingSessionTracker: { [tracker] _ in tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 installDownloadableMediaWindow:
@@ -197,22 +203,12 @@ private final class PlayerInteractionTestFixture {
 extension MobilePlayerInteractionCoordinatorTests {
 
 #if DEBUG
-    func testPagerExternalDisplayPreloadSurvivesCancelledSwipeAndRefreshesAfterBrowsing() async throws {
+    private func cachedLandscape() throws -> (item: SuggestedItem, media: [DownloadableMediaDescriptor], images: [UIImage]) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
         let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
         let media = try (0..<count).map { index in
             try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(specificCollectionId: item.id, tokenIndex: index))
         }
-        guard media.count > 6, media.allSatisfy(\.isStaticImage) else {
-            return XCTFail("Expected a collection of at least seven static images")
-        }
-        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
-            collectionId: item.id, widgetTokenId: media[1].tokenId,
-            progress: .init(
-                collectionId: item.id, collectionName: item.name, tokenId: media[6].tokenId,
-                tokenIndex: 6, tokenCount: count, updatedAt: .distantPast
-            )
-        ))
         let cache = DownloadableMediaCache.shared
         let images = media.map { _ in UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { _ in } }
         let cached = media.flatMap { descriptor in
@@ -222,7 +218,185 @@ extension MobilePlayerInteractionCoordinatorTests {
         for descriptor in cached {
             cache.installDecodedImageForTesting(images[descriptor.tokenIndex], for: descriptor)
         }
-        defer { for descriptor in cached { cache.removeDecodedImageForTesting(for: descriptor) } }
+        addTeardownBlock {
+            await MainActor.run {
+                for descriptor in cached { cache.removeDecodedImageForTesting(for: descriptor) }
+            }
+        }
+        return (item, media, images)
+    }
+
+    private func unresolvedPager() async throws -> PlayerInteractionTestFixture {
+        let item = try cachedLandscape().item
+        let fixture = try PlayerInteractionTestFixture(
+            displayMode: .onePerPage,
+            config: MobilePlayerConfig(initialItemId: item.id, initialTokenId: "removed-token", initialTokenIndex: Int.max),
+            installDownloadableMediaWindow: { _, _ in }
+        )
+        let ready = await waitUntil(timeout: 5) {
+            fixture.chrome.pagerProvider != nil && fixture.navigationController.transitionCoordinator == nil
+        }
+        XCTAssertTrue(ready)
+        return fixture
+    }
+
+    func testRevisitingRealPageThroughResolvedWidgetRecordsBothVisits() async throws {
+        try await checkWidgetPageRevisit(missingSavedToken: false)
+    }
+
+    func testRevisitingRealPageThroughUnresolvedWidgetRecordsBothVisits() async throws {
+        try await checkWidgetPageRevisit(missingSavedToken: true)
+    }
+
+    private func checkWidgetPageRevisit(missingSavedToken: Bool) async throws {
+        let (item, media, _) = try cachedLandscape()
+        let saved = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "removed-token",
+            tokenIndex: media.count, tokenCount: media.count + 1, updatedAt: .distantPast
+        )
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: try XCTUnwrap(media.last).tokenId,
+            progress: missingSavedToken ? saved : nil
+        ))
+        XCTAssertEqual(insertion.isAnchorProgressResolved, !missingSavedToken)
+        XCTAssertEqual(insertion.anchorTokenIndex, 0)
+        let fixture = try PlayerInteractionTestFixture(
+            displayMode: .onePerPage,
+            config: MobilePlayerConfig(
+                initialItemId: item.id, continueViewingCollectionId: item.id, widgetTokenInsertion: insertion
+            ),
+            installDownloadableMediaWindow: { _, _ in }
+        )
+        defer { fixture.tearDown() }
+
+        let ready = await waitUntil(timeout: 5) {
+            fixture.chrome.layoutInteractionState.pagePosition == .initial &&
+                fixture.navigationController.transitionCoordinator == nil
+        }
+        XCTAssertTrue(ready)
+        let player = try XCTUnwrap(fixture.chrome.pagerProvider as? HorizontalPlayerContainer)
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let source = try XCTUnwrap(pager.dataSource)
+        let delegate = try XCTUnwrap(pager.delegate)
+
+        func swipe(_ direction: UIPageViewController.NavigationDirection) async throws {
+            let current = try XCTUnwrap(pager.viewControllers?.first)
+            let destination = try XCTUnwrap(direction == .forward
+                ? source.pageViewController(pager, viewControllerAfter: current)
+                : source.pageViewController(pager, viewControllerBefore: current))
+            delegate.pageViewController?(pager, willTransitionTo: [destination])
+            let finished = await withCheckedContinuation { continuation in
+                pager.setViewControllers([destination], direction: direction, animated: false) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            XCTAssertTrue(finished)
+            delegate.pageViewController?(
+                pager, didFinishAnimating: finished, previousViewControllers: [current], transitionCompleted: true
+            )
+        }
+
+        func assertSettled(_ position: PlayerPagePosition, visits: [Int], line: UInt = #line) async {
+            XCTAssertEqual(player.pagerCurrentPagePosition(), position, line: line)
+            await PlayerPersistenceUpdates.flush()
+            let beforeFlush = await fixture.tracker.viewedIndices
+            XCTAssertEqual(beforeFlush, visits, line: line)
+            fixture.modeController.flushPendingViewingProgress()
+            fixture.modeController.flushPendingViewingProgress()
+            await PlayerPersistenceUpdates.flush()
+            let recorded = await fixture.tracker.viewedIndices
+            XCTAssertEqual(recorded, visits, line: line)
+        }
+
+        let firstRealPage = PlayerPagePosition.initial.advanced(by: 1)
+        await assertSettled(.initial, visits: [])
+        try await swipe(.forward)
+        await assertSettled(firstRealPage, visits: [0])
+        try await swipe(.reverse)
+        await assertSettled(.initial, visits: [0])
+        try await swipe(.forward)
+        await assertSettled(firstRealPage, visits: [0, 0])
+    }
+
+    func testCancelledSwipeDismissesPendingRestartWithoutAcceptingFallbackPage() async throws {
+        let fixture = try await unresolvedPager()
+        defer { fixture.tearDown() }
+        let player = try XCTUnwrap(fixture.chrome.pagerProvider as? HorizontalPlayerContainer)
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let pending = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: current))
+        let delegate = try XCTUnwrap(pager.delegate)
+        let session = fixture.playbackSession
+        let fallback = session.getToken(pagePosition: .initial)
+        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+
+        let restart = try XCTUnwrap(session.restartCollection())
+        delegate.pageViewController?(pager, willTransitionTo: [pending])
+        pending.beginAppearanceTransition(true, animated: false)
+        pending.endAppearanceTransition()
+        current.beginAppearanceTransition(false, animated: false)
+        current.endAppearanceTransition()
+        player.flushPagerViewingProgress()
+        current.beginAppearanceTransition(true, animated: false)
+        current.endAppearanceTransition()
+        pending.beginAppearanceTransition(false, animated: false)
+        pending.endAppearanceTransition()
+        delegate.pageViewController?(
+            pager, didFinishAnimating: true, previousViewControllers: [current], transitionCompleted: false
+        )
+        player.flushPagerViewingProgress()
+        await restart.value
+        await PlayerPersistenceUpdates.flush()
+        let didRestart = await fixture.tracker.didRestart
+        let cancelled = await fixture.tracker.viewedIndices
+        XCTAssertFalse(didRestart)
+        XCTAssertTrue(cancelled.isEmpty)
+        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+
+        session.goForward()
+        let settled = await waitUntil(timeout: 5) {
+            session.progress(pagePosition: .initial, resolvedToken: fallback) != nil
+        }
+        XCTAssertTrue(settled)
+        await PlayerPersistenceUpdates.flush()
+        let viewed = await fixture.tracker.viewedIndices
+        XCTAssertEqual(viewed, [1])
+    }
+
+    func testCancelledBrowserPreparationKeepsFallbackPageSuppressedUntilCommit() async throws {
+        let fixture = try await unresolvedPager()
+        defer { fixture.tearDown() }
+        let session = fixture.playbackSession
+        let fallback = session.getToken(pagePosition: .initial)
+        var didApply: Bool?
+        fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil) { didApply = $0 }
+        XCTAssertNil(didApply)
+        fixture.browserViewController.cancelPendingDisplayPreparation()
+        XCTAssertEqual(didApply, false)
+        fixture.modeController.flushPendingViewingProgress()
+        await PlayerPersistenceUpdates.flush()
+        let cancelled = await fixture.tracker.viewedIndices
+        XCTAssertTrue(cancelled.isEmpty)
+        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+
+        fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil) { didApply = $0 }
+        let committed = await waitUntil { didApply == true }
+        XCTAssertTrue(committed)
+        XCTAssertNotNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+    }
+
+    func testPagerExternalDisplayPreloadSurvivesCancelledSwipeAndRefreshesAfterBrowsing() async throws {
+        let (item, media, images) = try cachedLandscape()
+        guard media.count > 6, media.allSatisfy(\.isStaticImage) else {
+            return XCTFail("Expected a collection of at least seven static images")
+        }
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: media[1].tokenId,
+            progress: .init(
+                collectionId: item.id, collectionName: item.name, tokenId: media[6].tokenId,
+                tokenIndex: 6, tokenCount: media.count, updatedAt: .distantPast
+            )
+        ))
 
         updateExternalDisplayToken(.empty)
         let display = ExternalDisplayViewController()
@@ -499,13 +673,13 @@ extension MobilePlayerInteractionCoordinatorTests {
                 url: nil
             ),
             insertedTokenIndex: insertedTokenIndex,
-            anchorProgress: PlayerViewingProgress(
+            anchorProgress: PlayerViewingPosition(
                 collectionId: item.id,
                 collectionName: item.name,
                 tokenId: "anchor-token",
                 tokenIndex: anchorTokenIndex,
                 tokenCount: tokenCount,
-                updatedAt: .distantPast
+                hasViewedToEnd: false
             ),
             isAnchorProgressResolved: true
         )

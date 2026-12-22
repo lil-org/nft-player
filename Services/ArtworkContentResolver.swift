@@ -47,14 +47,13 @@ nonisolated enum ArtworkContentResolver {
         allowsDownloads: Bool = true
     ) async throws -> ArtworkDocument {
         try Task.checkCancellation()
-        let document: ArtworkDocument
         switch source {
         case let .generative(collectionId, tokenId, tokenIndex, sha256):
-            guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId),
-                  let dependency = item.scriptDependency,
-                  dependency.sha256 == sha256 else {
+            guard let source = Script.catalogSource(for: collectionId),
+                  source.dependency?.sha256 == sha256 else {
                 throw Failure.invalidReference
             }
+            let item = source.item
             try await CollectionCatalog.prepareCollection(
                 collectionId: item.id, allowsDownloads: allowsDownloads
             )
@@ -62,29 +61,24 @@ nonisolated enum ArtworkContentResolver {
                   token.id == tokenId else {
                 throw Failure.unavailableToken
             }
-            let value = try await cache.javaScript(for: dependency, allowsDownloads: allowsDownloads)
+            let script = try await source.load(cache: cache, allowsDownloads: allowsDownloads)
+            let document = RawHtmlGenerator.createDocument(script: script, token: token)
             try Task.checkCancellation()
-            guard let script = Script(item: item, value: value) else { throw Failure.unavailableCollection }
-            document = RawHtmlGenerator.createDocument(script: script, token: token)
             guard !document.html.isEmpty else { throw Failure.emptyArtwork }
+            let references = script.renderPlan.references
+            guard !references.isEmpty else { return document }
+            let html = try await PersistentJavaScriptLibrary.resolve(
+                document.html, matching: references, cache: cache, allowsDownloads: allowsDownloads
+            )
+            try Task.checkCancellation()
+            return ArtworkDocument(html: html, startup: document.startup, logicalRenderSize: document.logicalRenderSize)
         case let .html(html):
-            let resolved = try await resolveHTML(html, cache: cache, allowsDownloads: allowsDownloads)
-            return inlineDocument(resolved)
+            let resolved = try await PersistentJavaScriptLibrary.resolve(
+                html, cache: cache, allowsDownloads: allowsDownloads
+            )
+            try Task.checkCancellation()
+            return inlineDocument(ArtworkAssetPolicy.protectHTML(resolved))
         }
-        let html = try await resolveHTML(document.html, cache: cache, allowsDownloads: allowsDownloads)
-        return ArtworkDocument(html: html, startup: document.startup, logicalRenderSize: document.logicalRenderSize)
-    }
-
-    private static func resolveHTML(
-        _ html: String,
-        cache: PersistentArtworkDependencyCache,
-        allowsDownloads: Bool
-    ) async throws -> String {
-        let resolved = try await PersistentJavaScriptLibrary.resolve(
-            html, cache: cache, allowsDownloads: allowsDownloads
-        )
-        try Task.checkCancellation()
-        return ArtworkAssetPolicy.protectHTML(resolved)
     }
 
     private static func inlineDocument(_ html: String) -> ArtworkDocument {
@@ -115,19 +109,8 @@ nonisolated enum ArtworkContentResolver {
         allowsDownloads: Bool = true
     ) async throws -> Script {
         try Task.checkCancellation()
-        guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId),
-              let metadata = item.script else { throw Failure.unavailableCollection }
-        let source: String
-        if metadata.kind.isNativeRenderer {
-            source = ""
-        } else {
-            guard let dependency = item.scriptDependency else {
-                throw PersistentArtworkDependencyCache.Failure.invalidDescriptor
-            }
-            source = try await cache.javaScript(for: dependency, allowsDownloads: allowsDownloads)
-        }
-        guard let script = Script(item: item, value: source) else { throw Failure.unavailableCollection }
-        return script
+        guard let source = Script.catalogSource(for: collectionId) else { throw Failure.unavailableCollection }
+        return try await source.load(cache: cache, allowsDownloads: allowsDownloads)
     }
 
     @concurrent
@@ -137,12 +120,9 @@ nonisolated enum ArtworkContentResolver {
     ) async throws {
         let script = try await script(collectionId: collectionId, cache: cache)
         try Task.checkCancellation()
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for dependency in RawHtmlGenerator.requiredDependencies(for: script) {
-                group.addTask { _ = try await cache.javaScript(for: dependency) }
-            }
-            try await group.waitForAll()
-        }
+        _ = try await PersistentJavaScriptLibrary.resolve(
+            script.renderPlan.references, cache: cache, allowsDownloads: true
+        )
     }
 }
 

@@ -91,7 +91,7 @@ extension PersistentJavaScriptLibraryTests {
         var usingLibraries = 0
         var references = 0
         for script in scripts {
-            let dependencies = RawHtmlGenerator.requiredDependencies(for: script)
+            let dependencies = script.renderPlan.dependencies
             let libraries = dependencies.filter { $0.id.hasPrefix("library:") }
             if !libraries.isEmpty { usingLibraries += 1 }
             references += libraries.count
@@ -100,6 +100,12 @@ extension PersistentJavaScriptLibraryTests {
             let deferred = RawHtmlGenerator.createHtml(script: script, token: token)
             XCTAssertEqual(PersistentJavaScriptLibrary.requiredDependencies(in: deferred), dependencies, script.name)
             let actual = try await PersistentJavaScriptLibrary.resolve(deferred, cache: cache)
+            let verified = try await ArtworkContentResolver.script(collectionId: script.id, cache: cache)
+            let planned = try await PersistentJavaScriptLibrary.resolve(
+                RawHtmlGenerator.createHtml(script: verified, token: token),
+                matching: verified.renderPlan.references, cache: cache, allowsDownloads: false
+            )
+            XCTAssertTrue(planned.utf8.elementsEqual(actual.utf8), script.name)
             let inline = RawHtmlGenerator.createHtml(script: script, token: token, libraryScriptProvider: { sources[$0] })
             let expected = try await PersistentJavaScriptLibrary.resolve(inline, cache: cache)
             XCTAssertEqual(actual, expected, script.name)

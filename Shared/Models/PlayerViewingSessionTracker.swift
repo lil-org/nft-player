@@ -4,6 +4,8 @@ import Foundation
 
 @MainActor
 enum PlayerPersistenceUpdates {
+    typealias Operation = @MainActor @Sendable () async -> Void
+
     private struct PendingUpdate {
         let id: UUID
         let task: Task<Void, Never>
@@ -11,9 +13,7 @@ enum PlayerPersistenceUpdates {
 
     private static var pendingUpdate: PendingUpdate?
 
-    static func enqueue(
-        _ operation: @escaping @MainActor @Sendable () async -> Void
-    ) {
+    static func enqueue(_ operation: @escaping Operation) {
         let previousTask = pendingUpdate?.task
         let updateID = UUID()
         let task = Task { @MainActor in
@@ -39,7 +39,7 @@ enum PlayerPersistenceUpdates {
 final class PlayerPresentationRequestGate {
 
     typealias PresentationOperation = @MainActor () -> Void
-    private typealias PersistenceOperation = @MainActor @Sendable () async -> Void
+    private typealias PersistenceOperation = PlayerPersistenceUpdates.Operation
 
     private struct Suspension: Equatable {
         let id: UUID
@@ -99,7 +99,7 @@ final class PlayerPresentationRequestGate {
     func commit(
         _ request: Request,
         present: @escaping PresentationOperation,
-        persist: @escaping @MainActor @Sendable () async -> Void,
+        persist: @escaping PlayerPersistenceUpdates.Operation,
         discard: @escaping PresentationOperation = {}
     ) -> Bool {
         guard isPending(request) else { return false }
@@ -175,7 +175,26 @@ final class PlayerPresentationRequestGate {
     }
 }
 
-actor PlayerViewingSessionTracker {
+nonisolated protocol PlayerViewingSessionTracking: Sendable {
+    func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate?
+    func beginRestart(update: PlayerContinueViewingUpdate?) async
+    func markViewed(_ progress: PlayerViewingProgress) async
+}
+
+@MainActor
+extension PlayerViewingSessionTracking {
+    func prepareViewingUpdate(_ position: PlayerViewingPosition) -> PlayerPersistenceUpdates.Operation {
+        let progress = position.recorded(at: PlayerSyncLogicalClock.next(for: .viewingProgress))
+        return { await self.markViewed(progress) }
+    }
+
+    func enqueueViewed(_ position: PlayerViewingPosition?) {
+        guard let position else { return }
+        PlayerPersistenceUpdates.enqueue(prepareViewingUpdate(position))
+    }
+}
+
+actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
 
     private let progressStore: PlayerViewingProgressStore
     private let continueViewingCollectionId: String?

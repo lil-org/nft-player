@@ -80,14 +80,15 @@ nonisolated enum PersistentJavaScriptLibrary {
 
     static let hypertypeReference = "nft-player-dependency:hypertype:" + PersistentArtworkDependency.hypertype.sha256
 
-    private struct Reference {
+    struct Reference: Sendable {
         let dependency: PersistentArtworkDependency
         let format: ReferenceFormat
         let text: String
         let prefixOffset: Int
         let length: Int
 
-        init(dependency: PersistentArtworkDependency, format: ReferenceFormat, text: String) {
+        init(_ dependency: PersistentArtworkDependency, format: ReferenceFormat = .inline) {
+            let text = PersistentJavaScriptLibrary.reference(for: dependency, format: format)
             self.dependency = dependency
             self.format = format
             self.text = text
@@ -107,9 +108,9 @@ nonisolated enum PersistentJavaScriptLibrary {
 
     private static let references = all.flatMap { dependency in
         ReferenceFormat.allCases.map { format in
-            Reference(dependency: dependency, format: format, text: reference(for: dependency, format: format))
+            Reference(dependency, format: format)
         }
-    } + [Reference(dependency: .hypertype, format: .dataURL, text: hypertypeReference)]
+    } + [Reference(.hypertype, format: .dataURL)]
 
     private static let dataURLReferencesByInlineReference = Dictionary(uniqueKeysWithValues: all.map {
         (reference(for: $0), reference(for: $0, format: .dataURL))
@@ -134,7 +135,9 @@ nonisolated enum PersistentJavaScriptLibrary {
         dataURLReferencesByInlineReference[reference]
     }
 
-    private static func occurrences(in document: NSString, firstOnly: Bool) -> [Occurrence] {
+    private static func occurrences(
+        in document: NSString, firstOnly: Bool, matching candidates: [Reference] = references
+    ) -> [Occurrence] {
         let length = document.length
         var search = NSRange(location: 0, length: length)
         var prefix = document.range(of: "nft-player-", options: .literal, range: search)
@@ -142,7 +145,7 @@ nonisolated enum PersistentJavaScriptLibrary {
         var found: [Occurrence] = []
         var seen: Set<String> = []
         while prefix.location != NSNotFound {
-            for reference in references where !firstOnly || !seen.contains(reference.text) {
+            for reference in candidates where !firstOnly || !seen.contains(reference.text) {
                 let start = prefix.location - reference.prefixOffset
                 guard start >= 0, start + reference.length <= length else { continue }
                 let window = NSRange(location: start, length: reference.length)
@@ -169,29 +172,21 @@ nonisolated enum PersistentJavaScriptLibrary {
         dependencies(in: occurrences(in: html as NSString, firstOnly: true))
     }
 
-    @concurrent
     static func resolve(
-        _ html: String,
-        cache: PersistentArtworkDependencyCache = .shared,
-        allowsDownloads: Bool = true
-    ) async throws -> String {
-        let occurrences = occurrences(in: html as NSString, firstOnly: false)
-        for (previous, current) in zip(occurrences, occurrences.dropFirst())
-        where NSMaxRange(previous.range) > current.range.location {
-            throw Failure.overlappingReferences
-        }
-        guard let first = occurrences.first else { return html }
+        _ references: [Reference],
+        cache: PersistentArtworkDependencyCache,
+        allowsDownloads: Bool
+    ) async throws -> [String: String] {
+        guard let first = references.first else { return [:] }
         var replacements: [String: String] = [:]
-        if occurrences.count == 1 {
-            let reference = first.reference
-            replacements[reference.text] = try await cache.javaScript(
-                for: reference.dependency, format: reference.format, allowsDownloads: allowsDownloads
+        if references.count == 1 {
+            replacements[first.text] = try await cache.javaScript(
+                for: first.dependency, format: first.format, allowsDownloads: allowsDownloads
             )
         } else {
             try await withThrowingTaskGroup(of: (String, String).self) { group in
                 var seen: Set<String> = []
-                for occurrence in occurrences where seen.insert(occurrence.reference.text).inserted {
-                    let reference = occurrence.reference
+                for reference in references where seen.insert(reference.text).inserted {
                     group.addTask {
                         let value = try await cache.javaScript(
                             for: reference.dependency, format: reference.format, allowsDownloads: allowsDownloads
@@ -203,6 +198,27 @@ nonisolated enum PersistentJavaScriptLibrary {
             }
         }
         try Task.checkCancellation()
+        return replacements
+    }
+
+    @concurrent
+    static func resolve(
+        _ html: String,
+        matching candidates: [Reference] = references,
+        cache: PersistentArtworkDependencyCache = .shared,
+        allowsDownloads: Bool = true
+    ) async throws -> String {
+        try Task.checkCancellation()
+        guard !candidates.isEmpty else { return html }
+        let occurrences = occurrences(in: html as NSString, firstOnly: false, matching: candidates)
+        for (previous, current) in zip(occurrences, occurrences.dropFirst())
+        where NSMaxRange(previous.range) > current.range.location {
+            throw Failure.overlappingReferences
+        }
+        guard !occurrences.isEmpty else { return html }
+        let replacements = try await resolve(
+            occurrences.map(\.reference), cache: cache, allowsDownloads: allowsDownloads
+        )
         let capacity = occurrences.reduce(html.utf8.count) { size, occurrence in
             size - occurrence.reference.length + (replacements[occurrence.reference.text]?.utf8.count ?? 0)
         }

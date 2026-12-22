@@ -8,6 +8,56 @@ nonisolated final class MacPlayerPagingTests: XCTestCase {}
 @MainActor
 extension MacPlayerPagingTests {
 #if DEBUG
+    func testOnlyRealPagesCanPublishProgressAfterAWidgetOpening() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
+        let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
+        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
+        let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 3))
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: token.id, progress: nil
+        ))
+        let model = PlayerModel(widgetTokenInsertion: insertion)
+        XCTAssertNil(model.currentProgress)
+        model.showPagedToken(token)
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 3)
+        model.showPagedToken(token, isInsertedWidgetToken: true)
+        XCTAssertNil(model.currentProgress)
+        XCTAssertTrue(model.exitWidgetTokenInsertion(selectingTokenAt: 0))
+        XCTAssertEqual(model.currentProgress, insertion.anchorProgress)
+    }
+
+    func testPagerAndBrowserProgressRequireAnIntentionalViewAfterFailedRestoration() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
+        let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
+        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
+        let saved = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "removed",
+            tokenIndex: 7, tokenCount: 8, updatedAt: .distantPast
+        )
+        let model = PlayerModel(collectionId: item.id, initialProgress: saved)
+        XCTAssertNil(model.currentProgress)
+        XCTAssertNil(model.viewingProgress(collectionId: item.id, tokenIndex: 1, hasViewedToEnd: true))
+        XCTAssertTrue(model.suppressesUnresolvedInitialProgress)
+
+        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(
+            specificCollectionId: item.id, tokenIndex: 1
+        )))
+        let displayed = try XCTUnwrap(model.currentProgress)
+        XCTAssertEqual(displayed, model.currentProgress)
+        XCTAssertEqual(displayed, model.viewingProgress(collectionId: item.id, tokenIndex: 1, hasViewedToEnd: false))
+        let completed = try XCTUnwrap(model.viewingProgress(
+            collectionId: item.id, tokenIndex: 1, hasViewedToEnd: true
+        ))
+        XCTAssertFalse(completed.isComplete)
+        XCTAssertTrue(completed.hasBeenViewedToEnd)
+        XCTAssertFalse(displayed.hasBeenViewedToEnd)
+        XCTAssertEqual(model.currentProgress, displayed)
+    }
+
     private func withPager(
         fileExtension: String,
         run: @MainActor (MacPlayerPageController, PlayerModel, DownloadableMediaCache) async throws -> Void

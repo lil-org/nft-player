@@ -1,12 +1,6 @@
-import CryptoKit
 import Foundation
 
 nonisolated enum ArtBlocksRenderingStartupProfiles {
-    enum StartupPolicy: Sendable, Equatable {
-        case direct
-        case calibrated(Profile)
-    }
-
     struct Profile: Codable, Sendable, Equatable {
         let revision: String
         let authoredPixelDensity: Double?
@@ -49,16 +43,6 @@ nonisolated enum ArtBlocksRenderingStartupProfiles {
         }
     }
 
-    static func startupPolicy(_ script: Script) -> StartupPolicy {
-        guard let entry = validatedEntry(script) else { return .direct }
-        return .calibrated(entry.profile)
-    }
-
-    static func startupProfile(_ script: Script) -> Profile? {
-        guard case let .calibrated(profile) = startupPolicy(script) else { return nil }
-        return profile
-    }
-
 #if os(macOS)
     static func hasFixedDirectCanvas(collectionId: String) -> Bool {
         guard let item = SuggestedItemsService.item(id: collectionId), let script = item.script,
@@ -74,8 +58,19 @@ nonisolated enum ArtBlocksRenderingStartupProfiles {
     }
 #endif
 
-    static func beforeArtist(_ script: Script) -> String {
-        guard let entry = validatedEntry(script), entry.name == "Cushions" else { return "" }
+    static func calibration(
+        for script: Script, digest: String
+    ) -> (profile: Profile, before: String, after: String)? {
+        guard script.usesArtBlocksRenderer,
+              let entry = entries[script.id],
+              entry.name == script.name,
+              entry.kind == script.kind,
+              entry.sourceSHA256 == digest else { return nil }
+        return (entry.profile, beforeArtist(entry), afterArtist(entry))
+    }
+
+    private static func beforeArtist(_ entry: Entry) -> String {
+        guard entry.name == "Cushions" else { return "" }
         return """
         (function () {
           if (typeof p5 !== "function" || typeof p5.prototype.loadPixels !== "function") return;
@@ -100,8 +95,7 @@ nonisolated enum ArtBlocksRenderingStartupProfiles {
         """
     }
 
-    static func afterArtist(_ script: Script) -> String {
-        guard let entry = validatedEntry(script) else { return "" }
+    private static func afterArtist(_ entry: Entry) -> String {
         if entry.name == "pool party" {
             return """
             timeline_mode = true;
@@ -143,16 +137,6 @@ nonisolated enum ArtBlocksRenderingStartupProfiles {
           };
         }());
         """
-    }
-
-    private static func validatedEntry(_ script: Script) -> Entry? {
-        guard script.usesArtBlocksRenderer,
-              let entry = entries[script.id],
-              entry.name == script.name,
-              entry.kind == script.kind else { return nil }
-        let digest = SHA256.hash(data: Data(script.value.utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        return digest == entry.sourceSHA256 ? entry : nil
     }
 
     private static let entries: [String: Entry] = [

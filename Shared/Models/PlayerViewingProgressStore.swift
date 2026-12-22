@@ -37,6 +37,11 @@ nonisolated struct PlayerContinueViewingUpdate: Hashable, Sendable {
     let isRemoved: Bool
 }
 
+nonisolated struct PlayerWidgetOpening: Sendable {
+    let progress: PlayerViewingProgress?
+    let update: PlayerContinueViewingUpdate
+}
+
 nonisolated struct PlayerContinueViewingState: Codable, Hashable, Sendable {
     let entries: [PlayerContinueViewingEntry]
     let updatedAt: Date
@@ -68,6 +73,35 @@ nonisolated struct PlayerContinueViewingState: Codable, Hashable, Sendable {
         entries.first { !$0.isRemoved }?.updatedAt
             ?? entries.first?.updatedAt
             ?? .distantPast
+    }
+}
+
+nonisolated struct PlayerViewingPosition: Hashable, Sendable {
+    let collectionId: String
+    let collectionName: String
+    let tokenId: String
+    let tokenIndex: Int
+    let tokenCount: Int
+    let hasViewedToEnd: Bool
+
+    var isComplete: Bool {
+        tokenCount > 0 && tokenIndex >= tokenCount - 1
+    }
+
+    var hasBeenViewedToEnd: Bool {
+        hasViewedToEnd || isComplete
+    }
+
+    func recorded(at updatedAt: Date) -> PlayerViewingProgress {
+        PlayerViewingProgress(
+            collectionId: collectionId,
+            collectionName: collectionName,
+            tokenId: tokenId,
+            tokenIndex: tokenIndex,
+            tokenCount: tokenCount,
+            updatedAt: updatedAt,
+            hasViewedToEnd: hasViewedToEnd
+        )
     }
 }
 
@@ -119,6 +153,17 @@ nonisolated struct PlayerViewingProgress: Codable, Hashable, Sendable {
         hasViewedToEnd = try container.decodeIfPresent(Bool.self, forKey: .hasViewedToEnd) ?? false
     }
 
+    var position: PlayerViewingPosition {
+        PlayerViewingPosition(
+            collectionId: collectionId,
+            collectionName: collectionName,
+            tokenId: tokenId,
+            tokenIndex: tokenIndex,
+            tokenCount: tokenCount,
+            hasViewedToEnd: hasViewedToEnd
+        )
+    }
+
     var fraction: Double {
         guard tokenCount > 0 else { return 0 }
         return min(max(Double(tokenIndex + 1) / Double(tokenCount), 0), 1)
@@ -131,11 +176,11 @@ nonisolated struct PlayerViewingProgress: Codable, Hashable, Sendable {
     }
 
     var isComplete: Bool {
-        tokenCount > 0 && tokenIndex >= tokenCount - 1
+        position.isComplete
     }
 
     var hasBeenViewedToEnd: Bool {
-        hasViewedToEnd || isComplete
+        position.hasBeenViewedToEnd
     }
 
     var pageLabel: String {
@@ -234,6 +279,13 @@ actor PlayerViewingProgressStore {
     @discardableResult
     private func recordProgress(_ incomingProgress: PlayerViewingProgress) -> (saved: PlayerViewingProgress, changed: Bool) {
         var allProgress = readProgress()
+        return recordProgress(incomingProgress, in: &allProgress)
+    }
+
+    private func recordProgress(
+        _ incomingProgress: PlayerViewingProgress,
+        in allProgress: inout ProgressByCollectionId
+    ) -> (saved: PlayerViewingProgress, changed: Bool) {
         let existingProgress = allProgress[incomingProgress.collectionId]
         let progress: PlayerViewingProgress
         if PlayerSyncTimestampPolicy.isPlausible(
@@ -242,9 +294,8 @@ actor PlayerViewingProgressStore {
         ) {
             progress = incomingProgress
         } else {
-            progress = self.progress(
-                incomingProgress,
-                replacingUpdatedAtWith: PlayerSyncLogicalClock.next(
+            progress = incomingProgress.position.recorded(
+                at: PlayerSyncLogicalClock.next(
                     for: .viewingProgress,
                     after: existingProgress?.updatedAt
                 )
@@ -338,13 +389,29 @@ actor PlayerViewingProgressStore {
         )
     }
 
-    func applyContinueViewingUpdate(
-        _ update: PlayerContinueViewingUpdate,
-        saving progress: PlayerViewingProgress? = nil
-    ) async {
+    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async {
+        await commitLocalChanges { recordContinueViewing(update) }
+    }
+
+    func prepareWidgetOpening(collectionId: String) -> PlayerWidgetOpening? {
+        Self.progressLock.withLock {
+            let progress = readProgress()[collectionId]
+            guard let update = prepareContinueViewingUpdate(collectionId: collectionId) else { return nil }
+            return PlayerWidgetOpening(progress: progress, update: update)
+        }
+    }
+
+    func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async {
+        guard let anchor, anchor.collectionId == opening.update.collectionId else { return }
         await commitLocalChanges {
-            if let progress { recordProgress(progress) }
-            recordContinueViewing(update)
+            var records = readProgress()
+            guard records[anchor.collectionId] == opening.progress else { return }
+            let saved = recordProgress(anchor.recorded(at: opening.update.updatedAt), in: &records).saved
+            recordContinueViewing(PlayerContinueViewingUpdate(
+                collectionId: saved.collectionId,
+                updatedAt: saved.updatedAt,
+                isRemoved: saved.hasBeenViewedToEnd
+            ))
         }
     }
 
@@ -590,23 +657,8 @@ actor PlayerViewingProgressStore {
                 relativeTo: now
             )
             guard updatedAt != progress.updatedAt else { return progress }
-            return self.progress(progress, replacingUpdatedAtWith: updatedAt)
+            return progress.position.recorded(at: updatedAt)
         }
-    }
-
-    private func progress(
-        _ progress: PlayerViewingProgress,
-        replacingUpdatedAtWith updatedAt: Date
-    ) -> PlayerViewingProgress {
-        PlayerViewingProgress(
-            collectionId: progress.collectionId,
-            collectionName: progress.collectionName,
-            tokenId: progress.tokenId,
-            tokenIndex: progress.tokenIndex,
-            tokenCount: progress.tokenCount,
-            updatedAt: updatedAt,
-            hasViewedToEnd: progress.hasViewedToEnd
-        )
     }
 
     private func filteredRemoteProgress(

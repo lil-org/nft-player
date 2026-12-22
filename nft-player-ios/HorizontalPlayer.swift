@@ -966,7 +966,6 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
     private let webGenerativePresentationMode: MobileWebGenerativePresentationMode
     private let onFocusedPagePositionUpdate: (HorizontalPlayerFocus) -> Void
     private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
-    private let onPaginationAttempt: (() -> Void)
     private let onUnavailableNavigation: (() -> Void)
     private let onToggleChrome: (() -> Void)
     private let onZoomStateChange: ((Bool) -> Void)
@@ -978,7 +977,6 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
         onFocusedPagePositionUpdate: @escaping (HorizontalPlayerFocus) -> Void,
         onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
-        onPaginationAttempt: @escaping () -> Void,
         onUnavailableNavigation: @escaping () -> Void,
         onToggleChrome: @escaping () -> Void,
         onZoomStateChange: @escaping (Bool) -> Void
@@ -989,7 +987,6 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
         self.webGenerativePresentationMode = webGenerativePresentationMode
         self.onFocusedPagePositionUpdate = onFocusedPagePositionUpdate
         self.onSettledPagePositionUpdate = onSettledPagePositionUpdate
-        self.onPaginationAttempt = onPaginationAttempt
         self.onUnavailableNavigation = onUnavailableNavigation
         self.onToggleChrome = onToggleChrome
         self.onZoomStateChange = onZoomStateChange
@@ -1007,7 +1004,6 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
             webGenerativePresentationMode: webGenerativePresentationMode,
             onFocusedPagePositionUpdate: onFocusedPagePositionUpdate,
             onSettledPagePositionUpdate: onSettledPagePositionUpdate,
-            onPaginationAttempt: onPaginationAttempt,
             onUnavailableNavigation: onUnavailableNavigation,
             onToggleChrome: onToggleChrome,
             onZoomStateChange: onZoomStateChange
@@ -1033,7 +1029,6 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     private var webGenerativePresentationMode: MobileWebGenerativePresentationMode
     private let onFocusedPagePositionUpdate: (HorizontalPlayerFocus) -> Void
     private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
-    private let onPaginationAttempt: (() -> Void)
     private let onUnavailableNavigation: (() -> Void)
     private let onToggleChrome: (() -> Void)
     private let onZoomStateChange: ((Bool) -> Void)
@@ -1081,7 +1076,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }()
     private var renderedPages = [PlayerPagePosition: (count: Int, media: PlayerMediaRequest?)]()
     private var displayedFocus: HorizontalPlayerFocus?
-    private var persistedPagePosition: PlayerPagePosition?
+    private var handledPagePosition: PlayerPagePosition?
     private var pendingEdgeTapHighlightSide: PlayerEdgeTapSide?
     private var edgeTapHighlightTask: Task<Void, Never>?
     private var edgeTapFlashTask: Task<Void, Never>?
@@ -1094,7 +1089,6 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
         onFocusedPagePositionUpdate: @escaping (HorizontalPlayerFocus) -> Void,
         onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
-        onPaginationAttempt: @escaping () -> Void,
         onUnavailableNavigation: @escaping () -> Void,
         onToggleChrome: @escaping () -> Void,
         onZoomStateChange: @escaping (Bool) -> Void
@@ -1105,7 +1099,6 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         self.webGenerativePresentationMode = webGenerativePresentationMode
         self.onFocusedPagePositionUpdate = onFocusedPagePositionUpdate
         self.onSettledPagePositionUpdate = onSettledPagePositionUpdate
-        self.onPaginationAttempt = onPaginationAttempt
         self.onUnavailableNavigation = onUnavailableNavigation
         self.onToggleChrome = onToggleChrome
         self.onZoomStateChange = onZoomStateChange
@@ -1199,10 +1192,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     func flushPagerViewingProgress() {
-        _ = persistPagePositionIfNeeded(
-            pagingVC.getCurrentPagePosition(),
-            forceUpdate: false
-        )
+        guard pagingVC.isActive else { return }
+        publishSettledPageIfNeeded(pagingVC.settledPagePosition, forceUpdate: false)
     }
 
     fileprivate func setWebGenerativePresentationMode(
@@ -1543,7 +1534,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     fileprivate func didAttemptPagination() {
-        onPaginationAttempt()
+        playbackSession.cancelPendingCollectionRestart()
     }
 
     fileprivate func didDisplayPagePosition(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
@@ -1551,36 +1542,24 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     private func didUpdateRenderedPagePositions() {
-        if renderedPages.count == 1, let pagePosition = renderedPages.keys.first {
-            updateDisplayedPagePosition(pagePosition, forceUpdate: false)
-        }
+        let position = pagingVC.settledPagePosition
+        guard renderedPages.count == 1, renderedPages[position] != nil else { return }
+        updateDisplayedPagePosition(position, forceUpdate: false)
     }
 
     private func updateDisplayedPagePosition(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
         guard pagingVC.isActive else { return }
         let focus = HorizontalPlayerFocus(pagePosition: pagePosition, media: renderedPages[pagePosition]?.media)
-        let shouldUpdateDisplay = forceUpdate || displayedFocus != focus
-        let shouldPersist = forceUpdate || persistedPagePosition != pagePosition
-        guard shouldUpdateDisplay || shouldPersist else { return }
-
-        if shouldUpdateDisplay {
+        if forceUpdate || displayedFocus != focus {
             displayedFocus = focus
             onFocusedPagePositionUpdate(focus)
         }
-        if shouldPersist {
-            _ = persistPagePositionIfNeeded(pagePosition, forceUpdate: forceUpdate)
-        }
+        publishSettledPageIfNeeded(pagePosition, forceUpdate: forceUpdate)
     }
 
-    @discardableResult
-    private func persistPagePositionIfNeeded(
-        _ pagePosition: PlayerPagePosition,
-        forceUpdate: Bool
-    ) -> Bool {
-        guard forceUpdate || persistedPagePosition != pagePosition else { return true }
-        guard onSettledPagePositionUpdate(pagePosition, false) else { return false }
-        persistedPagePosition = pagePosition
-        return true
+    private func publishSettledPageIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
+        guard forceUpdate || handledPagePosition != pagePosition else { return }
+        handledPagePosition = onSettledPagePositionUpdate(pagePosition, false) ? pagePosition : nil
     }
 
 }
@@ -2334,7 +2313,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     private var isPagingScrollEnabled = true
     private var isPlaybackActive = true
     private var isCurrentPageZoomed = false
-    private var lastSettledPagePosition: PlayerPagePosition?
+    private(set) var settledPagePosition = PlayerPagePosition.initial
     private var zoomedPagingPanRestingOffsets = [ObjectIdentifier: CGFloat]()
     private var unlockedZoomedPagingPanGestures = Set<ObjectIdentifier>()
     private weak var playerDataSource: HorizontalPlayerDataSource?
@@ -2707,7 +2686,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     private func didDisplayRenderablePagePosition(_ pagePosition: PlayerPagePosition, forceUpdate: Bool = false) {
-        lastSettledPagePosition = pagePosition
+        settledPagePosition = pagePosition
         playerDataSource?.didDisplayPagePosition(pagePosition, forceUpdate: forceUpdate)
     }
 
@@ -2728,9 +2707,8 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
             }
         }
 
-        if let lastSettledPagePosition,
-           canRender(lastSettledPagePosition) {
-            return lastSettledPagePosition
+        if canRender(settledPagePosition) {
+            return settledPagePosition
         }
 
         let startPagePosition = playerDataSource?.startPagePosition() ?? .initial

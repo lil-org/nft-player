@@ -1,13 +1,24 @@
 nonisolated enum ArtBlocksRenderingResolutionOverrides {
-    static func usesProcessingRetinaCanvas(_ script: Script) -> Bool {
-        guard script.usesArtBlocksRenderer, script.kind == .processingjs146 else { return false }
+    static func resolve(
+        _ script: Script, digest: String, calibrated: Bool
+    ) -> (processingRetina: Bool, before: String, after: String) {
+        guard script.usesArtBlocksRenderer else { return (false, "", "") }
+        if usesProcessingRetinaCanvas(script) { return (true, processingRetinaCanvas, "") }
+        let snapshot = snapshotProfile(script)
+        return (
+            false, beforeArtist(script, snapshot: snapshot),
+            afterArtist(script, snapshot: snapshot, digest: digest, calibrated: calibrated)
+        )
+    }
+
+    private static func usesProcessingRetinaCanvas(_ script: Script) -> Bool {
+        guard script.kind == .processingjs146 else { return false }
         return (script.id == "0x059edd72cd353df5106d2b9cc5ab83a52287ac3a1" && script.name == "Genesis")
             || (script.id == "0x059edd72cd353df5106d2b9cc5ab83a52287ac3a2" && script.name == "Construction Token")
     }
 
-    static func beforeArtist(_ script: Script) -> String {
-        if usesProcessingRetinaCanvas(script) { return processingRetinaCanvas }
-        if snapshotProfile(script) == "murano" {
+    private static func beforeArtist(_ script: Script, snapshot: String?) -> String {
+        if snapshot == "murano" {
             return highResolutionSnapshots("""
             p5.prototype.registerMethod("init", function () {
               const instance = this;
@@ -28,8 +39,7 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
             });
             """)
         }
-        guard script.usesArtBlocksRenderer,
-              script.id == "0x99a9b7c1116f9ceeb1652de04d5969cce509b069488",
+        guard script.id == "0x99a9b7c1116f9ceeb1652de04d5969cce509b069488",
               script.name == "Växt",
               script.kind == .js else { return "" }
         return """
@@ -52,11 +62,13 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
         """
     }
 
-    static func afterArtist(_ script: Script) -> String {
-#if os(macOS)
-        if script.usesArtBlocksRenderer, script.kind == .p5js100,
+    private static func afterArtist(
+        _ script: Script, snapshot: String?, digest: String, calibrated: Bool
+    ) -> String {
+#if os(macOS) || (os(iOS) && targetEnvironment(simulator))
+        if script.kind == .p5js100,
            script.id == "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270118",
-           script.metadata.sha256 == "e738daaca0ef42279ba138d5892eab080ccbad7eaf2fc6dc421f14efe54147df" {
+           script.metadata.sha256 == digest, digest == "e738daaca0ef42279ba138d5892eab080ccbad7eaf2fc6dc421f14efe54147df" {
             // LeWitt can queue over 100,000 draws in setup and lose the WebGL context on a virtual GPU.
             return """
             (function () {
@@ -80,7 +92,7 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
             """
         }
 #endif
-        if let profile = snapshotProfile(script), profile != "murano" {
+        if let profile = snapshot, profile != "murano" {
             let replacement: String
             switch profile {
             case "bauhaus":
@@ -103,8 +115,7 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
             }
             return highResolutionSnapshots(replacement)
         }
-        if script.usesArtBlocksRenderer,
-           script.id == "0x0a1bbd57033f57e7b6743621b79fcb9eb2ce367629",
+        if script.id == "0x0a1bbd57033f57e7b6743621b79fcb9eb2ce367629",
            script.name == "100 Sunsets", script.kind == .p5js100,
            script.value.contains("density=2,pixelDensity(density)"), script.value.contains("function changeResWebgl(e)") {
             return """
@@ -122,8 +133,7 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
             }());
             """
         }
-        if script.usesArtBlocksRenderer,
-           script.id == "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd27062",
+        if script.id == "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd27062",
            script.name == "Bubble Blobby", script.kind == .regl,
            script.value.contains("c=a.get(\"q\")||3,f=[1,1.5,2,2.5,3]"), script.value.contains("V||(30==t") {
             return """
@@ -137,8 +147,7 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
         if let replacement = compositingReplacement(script) {
             return highResolutionCompositing(replacement)
         }
-        guard script.usesArtBlocksRenderer,
-              script.id == "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270340",
+        guard script.id == "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270340",
               script.name == "Vahria",
               script.kind == .three else { return "" }
         return """
@@ -172,13 +181,13 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
             synchronizeResolution();
             return originalRender.apply(this, arguments);
           };
-          \(ArtBlocksRenderingStartupProfiles.startupProfile(script) == nil ? "render();" : "synchronizeResolution();")
+          \(calibrated ? "synchronizeResolution();" : "render();")
         }());
         """
     }
 
     private static func snapshotProfile(_ script: Script) -> String? {
-        guard script.usesArtBlocksRenderer, script.kind == .p5js100 else { return nil }
+        guard script.kind == .p5js100 else { return nil }
         switch (script.id, script.name) {
         case ("0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd270193", "Murano Fantasy"):
             return script.value.contains("Le=b.get(),He(d)")
@@ -252,7 +261,7 @@ nonisolated enum ArtBlocksRenderingResolutionOverrides {
     }
 
     private static func compositingReplacement(_ script: Script) -> String? {
-        guard script.usesArtBlocksRenderer, script.kind == .p5js100 else { return nil }
+        guard script.kind == .p5js100 else { return nil }
         switch (script.id, script.name) {
         case ("0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd27063", "Ode to Roy"):
             guard script.value.contains("(im = ov.get()).mask(ma), image(im, -cn, -cn)") else { return nil }

@@ -152,6 +152,20 @@ nonisolated struct PlayerTokenContext: Hashable, Sendable {
     let tokenCount: Int
 }
 
+nonisolated extension PlayerViewingPosition {
+    init?(context: PlayerTokenContext, token: GeneratedToken, hasViewedToEnd: Bool = false) {
+        guard token.fullCollectionId == context.collectionId, !token.id.isEmpty else { return nil }
+        self.init(
+            collectionId: context.collectionId,
+            collectionName: token.collectionName,
+            tokenId: token.id,
+            tokenIndex: context.tokenIndex,
+            tokenCount: context.tokenCount,
+            hasViewedToEnd: hasViewedToEnd
+        )
+    }
+}
+
 nonisolated struct PlayerCollectionBrowseSnapshot: Hashable, Sendable {
     let collectionId: String
     let itemCount: Int
@@ -349,19 +363,13 @@ nonisolated enum PlaybackNavigationDirection: Sendable {
 @MainActor
 final class PlayerTokenPagingDataSource {
 
-    private let initialCollectionId: String?
-    private let specificInitialToken: GeneratedToken?
-    private let initialTokenId: String?
-    private let initialTokenIndex: Int?
-
-    private var collectionId: String?
-    private var collectionBaseTokenIndex: Int?
+    private let collectionId: String?
+    private var collectionBaseTokenIndex = 0
     private var latestToken: GeneratedToken?
     private var latestPagePosition: PlayerPagePosition?
     private let mediaWindowBuilder = PlayerMediaWindowBuilder()
     private var activeWidgetTokenInsertion: PlayerWidgetTokenInsertion?
     private(set) var suppressesUnresolvedInitialProgress = false
-    private var hasAcknowledgedIntentionalViewingPosition = false
 
     convenience init(collectionId: String, initialProgress: PlayerViewingProgress?) {
         let progress = initialProgress.flatMap { $0.collectionId == collectionId ? $0 : nil }
@@ -383,29 +391,32 @@ final class PlayerTokenPagingDataSource {
         initialTokenIndex: Int? = nil,
         widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
     ) {
-        self.initialCollectionId = initialCollectionId
-        self.specificInitialToken = specificInitialToken
-        self.initialTokenId = initialTokenId
-        self.initialTokenIndex = initialTokenIndex ?? specificInitialToken?.tokenIndex
+        self.collectionId = widgetTokenInsertion?.collectionId
+            ?? specificInitialToken?.fullCollectionId
+            ?? initialCollectionId
+            ?? CollectionCatalog.nextShuffledCollectionId()
         self.activeWidgetTokenInsertion = widgetTokenInsertion
 
         if let widgetTokenInsertion {
-            collectionId = widgetTokenInsertion.collectionId
-            latestToken = widgetTokenInsertion.insertedToken
-            latestPagePosition = .initial
             suppressesUnresolvedInitialProgress = !widgetTokenInsertion.isAnchorProgressResolved
-        } else if let specificInitialToken {
-            collectionId = specificInitialToken.fullCollectionId
-            let resolvedTokenIndex = CollectionCatalog.tokenContext(for: specificInitialToken)?.tokenIndex
-            let restorationTokenIndex = restorationTokenIndex(
-                collectionId: specificInitialToken.fullCollectionId,
-                requestedTokenId: specificInitialToken.id
-            )
-            collectionBaseTokenIndex = restorationTokenIndex
-            if resolvedTokenIndex == restorationTokenIndex {
-                latestToken = specificInitialToken
-                latestPagePosition = .initial
-            }
+            return
+        }
+
+        guard let collectionId else { return }
+        let tokenId = specificInitialToken?.id ?? initialTokenId
+        let tokenIndex = initialTokenIndex ?? specificInitialToken?.tokenIndex
+        let resolution = CollectionCatalog.restorationResolution(
+            collectionId: collectionId,
+            tokenId: tokenId,
+            tokenIndex: tokenIndex
+        )
+        collectionBaseTokenIndex = resolution.tokenIndex ?? 0
+        suppressesUnresolvedInitialProgress = (tokenId != nil || tokenIndex != nil)
+            && !resolution.didResolveRequestedPosition
+        if let specificInitialToken,
+           CollectionCatalog.tokenContext(for: specificInitialToken)?.tokenIndex == collectionBaseTokenIndex {
+            latestToken = specificInitialToken
+            latestPagePosition = .initial
         }
     }
 
@@ -414,7 +425,7 @@ final class PlayerTokenPagingDataSource {
     }
 
     func collectionTokenContext(pagePosition: PlayerPagePosition) -> PlayerTokenContext? {
-        guard let collectionId = activeCollectionId(),
+        guard let collectionId,
               let tokenIndex = tokenIndex(pagePosition: pagePosition) else {
             return nil
         }
@@ -494,12 +505,10 @@ final class PlayerTokenPagingDataSource {
         }
 
         if preparation.requiresWidgetInsertionExit {
-            let targetContext = PlayerTokenContext(
-                collectionId: preparation.snapshot.collectionId,
-                tokenIndex: preparation.focusedTokenIndex,
-                tokenCount: preparation.snapshot.itemCount
-            )
-            deactivateWidgetInsertion(using: targetContext)
+            activeWidgetTokenInsertion = nil
+            collectionBaseTokenIndex = preparation.focusedTokenIndex
+            latestToken = nil
+            latestPagePosition = nil
         }
 
         return .resolved(focusedPagePosition)
@@ -526,57 +535,26 @@ final class PlayerTokenPagingDataSource {
         if let widgetTokenInsertion = activeWidgetTokenInsertion {
             return widgetTokenInsertion.pagePosition(forTokenIndex: tokenIndex)
         }
-        ensureCollectionLoaded()
-        return PlayerPagePosition(position: tokenIndex - (collectionBaseTokenIndex ?? 0))
+        return PlayerPagePosition(position: tokenIndex - collectionBaseTokenIndex)
     }
 
     func progress(
         pagePosition: PlayerPagePosition,
+        resolvedToken: GeneratedToken? = nil,
         hasViewedToEnd: Bool = false
-    ) -> PlayerViewingProgress? {
-        progress(
-            pagePosition: pagePosition,
-            resolvedToken: getToken(pagePosition: pagePosition),
-            hasViewedToEnd: hasViewedToEnd
-        )
-    }
-
-    func progress(
-        pagePosition: PlayerPagePosition,
-        resolvedToken token: GeneratedToken,
-        hasViewedToEnd: Bool = false
-    ) -> PlayerViewingProgress? {
-        if isInsertedWidgetToken(pagePosition: pagePosition),
-           let widgetTokenInsertion = activeWidgetTokenInsertion {
-            return widgetTokenInsertion.automaticAnchorProgress()
+    ) -> PlayerViewingPosition? {
+        if isInsertedWidgetToken(pagePosition: pagePosition) {
+            return activeWidgetTokenInsertion?.automaticAnchorProgress
         }
-
-        guard let context = collectionTokenContext(pagePosition: pagePosition) else {
+        guard pagePosition != .initial || !suppressesUnresolvedInitialProgress,
+              let context = collectionTokenContext(pagePosition: pagePosition),
+              let token = resolvedToken ?? token(for: pagePosition) else {
             return nil
         }
-        if suppressesUnresolvedInitialProgress,
-           pagePosition == .initial {
-            return nil
-        }
-
-        guard token.fullCollectionId == context.collectionId,
-              !token.id.isEmpty else {
-            return nil
-        }
-        suppressesUnresolvedInitialProgress = false
-        return PlayerViewingProgress(
-            collectionId: context.collectionId,
-            collectionName: token.collectionName,
-            tokenId: token.id,
-            tokenIndex: context.tokenIndex,
-            tokenCount: context.tokenCount,
-            updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress),
-            hasViewedToEnd: hasViewedToEnd
-        )
+        return PlayerViewingPosition(context: context, token: token, hasViewedToEnd: hasViewedToEnd)
     }
 
     func acknowledgeIntentionalViewingPosition() {
-        hasAcknowledgedIntentionalViewingPosition = true
         suppressesUnresolvedInitialProgress = false
     }
 
@@ -590,26 +568,23 @@ final class PlayerTokenPagingDataSource {
     }
 
     func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken {
-        if latestPagePosition == pagePosition, let token = latestToken {
-            return token
-        }
-
-        if isInsertedWidgetToken(pagePosition: pagePosition),
-           let widgetTokenInsertion = activeWidgetTokenInsertion {
-            latestToken = widgetTokenInsertion.insertedToken
-            latestPagePosition = pagePosition
-            return widgetTokenInsertion.insertedToken
-        }
-
-        guard let collectionId = activeCollectionId(),
-              let tokenIndex = tokenIndex(pagePosition: pagePosition),
-              let token = CollectionCatalog.generateToken(specificCollectionId: collectionId, tokenIndex: tokenIndex) else {
-            return .empty
-        }
-
+        guard let token = token(for: pagePosition) else { return .empty }
         latestToken = token
         latestPagePosition = pagePosition
         return token
+    }
+
+    private func token(for pagePosition: PlayerPagePosition) -> GeneratedToken? {
+        if latestPagePosition == pagePosition, let latestToken {
+            return latestToken
+        }
+        if isInsertedWidgetToken(pagePosition: pagePosition) {
+            return activeWidgetTokenInsertion?.insertedToken
+        }
+        guard let collectionId, let tokenIndex = tokenIndex(pagePosition: pagePosition) else {
+            return nil
+        }
+        return CollectionCatalog.generateToken(specificCollectionId: collectionId, tokenIndex: tokenIndex)
     }
 
     private func tokenIndex(pagePosition: PlayerPagePosition) -> Int? {
@@ -617,7 +592,6 @@ final class PlayerTokenPagingDataSource {
             return widgetTokenInsertion.tokenIndex(for: pagePosition)
         }
 
-        guard let collectionBaseTokenIndex else { return nil }
         let (tokenIndex, overflow) = collectionBaseTokenIndex.addingReportingOverflow(
             pagePosition.position
         )
@@ -626,67 +600,6 @@ final class PlayerTokenPagingDataSource {
 
     private var isWidgetPositionSpace: Bool {
         activeWidgetTokenInsertion != nil
-    }
-
-    private func deactivateWidgetInsertion(using context: PlayerTokenContext) {
-        guard isWidgetPositionSpace else { return }
-
-        activeWidgetTokenInsertion = nil
-        collectionId = context.collectionId
-        collectionBaseTokenIndex = context.tokenIndex
-        latestToken = nil
-        latestPagePosition = nil
-    }
-
-    private func ensureCollectionLoaded() {
-        _ = activeCollectionId()
-    }
-
-    private func activeCollectionId() -> String? {
-        if let collectionId {
-            return collectionId
-        }
-
-        let collection = (
-            id: activeWidgetTokenInsertion?.collectionId ?? specificInitialToken?.fullCollectionId ?? initialCollectionId ?? CollectionCatalog.nextShuffledCollectionId(),
-            requestedTokenId: activeWidgetTokenInsertion?.anchorTokenId ?? specificInitialToken?.id ?? initialTokenId
-        )
-
-        guard let collectionId = collection.id else { return nil }
-        self.collectionId = collectionId
-
-        collectionBaseTokenIndex = restorationTokenIndex(
-            collectionId: collectionId,
-            requestedTokenId: collection.requestedTokenId
-        )
-        return collectionId
-    }
-
-    private func restorationTokenIndex(
-        collectionId: String,
-        requestedTokenId: String?
-    ) -> Int {
-        let tokenCount = CollectionCatalog.tokenCount(specificCollectionId: collectionId)
-        let hasRequestedPosition = requestedTokenId != nil || initialTokenIndex != nil
-        let resolution = PlayerCollectionScrollPolicy.restorationResolution(
-            savedIndex: initialTokenIndex,
-            tokenIdIndex: requestedTokenId.flatMap {
-                CollectionCatalog.tokenIndex(specificCollectionId: collectionId, tokenId: $0)
-            },
-            itemCount: tokenCount,
-            hasRequestedPosition: hasRequestedPosition,
-            isIndexAvailable: {
-                CollectionCatalog.canGenerateToken(
-                    specificCollectionId: collectionId,
-                    tokenIndex: $0
-                )
-            }
-        )
-
-        suppressesUnresolvedInitialProgress = !hasAcknowledgedIntentionalViewingPosition
-            && hasRequestedPosition
-            && !resolution.didResolveRequestedPosition
-        return resolution.tokenIndex ?? 0
     }
 }
 
@@ -813,6 +726,20 @@ nonisolated enum CollectionCatalog {
         )
     }
 
+    fileprivate static func restorationResolution(
+        collectionId: String,
+        tokenId: String?,
+        tokenIndex: Int?
+    ) -> PlayerCollectionRestorationResolution {
+        PlayerCollectionScrollPolicy.restorationResolution(
+            savedIndex: tokenIndex,
+            tokenIdIndex: tokenId.flatMap { Self.tokenIndex(specificCollectionId: collectionId, tokenId: $0) },
+            itemCount: tokenCount(specificCollectionId: collectionId),
+            hasRequestedPosition: tokenId != nil || tokenIndex != nil,
+            isIndexAvailable: { canGenerateToken(specificCollectionId: collectionId, tokenIndex: $0) }
+        )
+    }
+
     static func widgetTokenInsertion(
         collectionId: String,
         widgetTokenId: String,
@@ -830,19 +757,10 @@ nonisolated enum CollectionCatalog {
         let matchingProgress = progress.flatMap {
             $0.collectionId == collectionId ? $0 : nil
         }
-        let anchorResolution = PlayerCollectionScrollPolicy.restorationResolution(
-            savedIndex: matchingProgress?.tokenIndex,
-            tokenIdIndex: matchingProgress.flatMap {
-                tokenIndex(specificCollectionId: collectionId, tokenId: $0.tokenId)
-            },
-            itemCount: tokenCount,
-            hasRequestedPosition: matchingProgress != nil,
-            isIndexAvailable: {
-                canGenerateToken(
-                    specificCollectionId: collectionId,
-                    tokenIndex: $0
-                )
-            }
+        let anchorResolution = restorationResolution(
+            collectionId: collectionId,
+            tokenId: matchingProgress?.tokenId,
+            tokenIndex: matchingProgress?.tokenIndex
         )
         guard let anchorTokenIndex = anchorResolution.tokenIndex else { return nil }
 
@@ -850,13 +768,12 @@ nonisolated enum CollectionCatalog {
             return nil
         }
 
-        let anchorProgress = PlayerViewingProgress(
+        let anchorProgress = PlayerViewingPosition(
             collectionId: collectionId,
             collectionName: anchorToken.collectionName,
             tokenId: anchorToken.id,
             tokenIndex: anchorTokenIndex,
             tokenCount: tokenCount,
-            updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress),
             hasViewedToEnd: matchingProgress?.hasBeenViewedToEnd == true
         )
 

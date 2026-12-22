@@ -194,7 +194,7 @@ extension ArtBlocksBundledResourceTests {
         XCTAssertEqual(RawHtmlGenerator.requiredDependency(in: html, collectionId: script.id), .hypertype)
         XCTAssertFalse(html.contains("data:text/javascript;base64,"))
         XCTAssertTrue(html.contains("<script>" + script.value + "</script>"))
-        XCTAssertEqual(ArtBlocksRenderingStartupProfiles.startupPolicy(script), .direct)
+        XCTAssertNil(script.renderPlan.profile)
         let dependency = try XCTUnwrap(script.externalAssetDependencies?.first)
         var variations = [
             script.replacing(address: "0x0000000000000000000000000000000000000001"),

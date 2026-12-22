@@ -6,13 +6,15 @@ import XCTest
 nonisolated final class MobilePlaybackSessionTests: CollectionTokenFixtureTestCase {}
 
 private actor MobilePlaybackSessionTestViewingTracker:
-    MobilePlaybackViewingSessionTracking {
+    PlayerViewingSessionTracking {
 
     private let preparationStarted: AsyncStream<Void>
     private let preparationStartedContinuation: AsyncStream<Void>.Continuation
     private var restartContinuation:
         CheckedContinuation<PlayerContinueViewingUpdate?, Never>?
     private var isPreparationCancelled = false
+    private(set) var viewed = [PlayerViewingProgress]()
+    private(set) var restartCount = 0
 
     init() {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
@@ -31,9 +33,13 @@ private actor MobilePlaybackSessionTestViewingTracker:
         }
     }
 
-    func beginRestart(update: PlayerContinueViewingUpdate?) async {}
+    func beginRestart(update: PlayerContinueViewingUpdate?) async {
+        restartCount += 1
+    }
 
-    func markViewed(_ progress: MobileViewingProgress) async {}
+    func markViewed(_ progress: MobileViewingProgress) async {
+        viewed.append(progress)
+    }
 
     func waitUntilPrepareStarted() async -> Bool {
         var iterator = preparationStarted.makeAsyncIterator()
@@ -188,13 +194,13 @@ extension MobilePlaybackSessionTests {
         return PlayerWidgetTokenInsertion(
             insertedToken: insertedToken,
             insertedTokenIndex: 0,
-            anchorProgress: PlayerViewingProgress(
+            anchorProgress: PlayerViewingPosition(
                 collectionId: item.id,
                 collectionName: item.name,
                 tokenId: tokens[2].id,
                 tokenIndex: 2,
                 tokenCount: tokens.count,
-                updatedAt: .distantPast
+                hasViewedToEnd: false
             ),
             isAnchorProgressResolved: true
         )
@@ -274,14 +280,55 @@ extension MobilePlaybackSessionTests {
             updatedAt: .distantPast
         )
         let source = PlayerTokenPagingDataSource(collectionId: item.id, initialProgress: progress)
+        XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
         XCTAssertEqual(source.getToken(pagePosition: .initial).id, first.id)
         XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
         XCTAssertNil(source.progress(pagePosition: .initial))
-        XCTAssertTrue(source.canRender(pagePosition: .initial.advanced(by: 1)))
+        let next = PlayerPagePosition.initial.advanced(by: 1)
+        let preview = try XCTUnwrap(source.progress(pagePosition: next))
+        XCTAssertEqual(preview.tokenIndex, 1)
+        XCTAssertEqual(preview, source.progress(pagePosition: next, resolvedToken: source.getToken(pagePosition: next)))
+        XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
         XCTAssertNil(source.progress(pagePosition: .initial, hasViewedToEnd: true))
         source.acknowledgeIntentionalViewingPosition()
         XCTAssertFalse(source.suppressesUnresolvedInitialProgress)
         XCTAssertEqual(source.progress(pagePosition: .initial)?.tokenId, first.id)
+    }
+
+    func testOnlySettledPagesAcknowledgeRestorationAndRecordFreshProgress() async throws {
+        let tracker = MobilePlaybackSessionTestViewingTracker()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in tracker },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {}
+        ))
+        let session = registry.startSession(config: MobilePlayerConfig(
+            initialItemId: try dependencyFreeCollectionID(),
+            initialTokenId: "removed-token",
+            initialTokenIndex: Int.max
+        ))
+        defer { session.stopAndDisconnect() }
+        let next = PlayerPagePosition.initial.advanced(by: 1)
+        let token = session.getToken(pagePosition: next)
+        let preview = try XCTUnwrap(session.progress(pagePosition: next, resolvedToken: token))
+        XCTAssertEqual(session.progress(pagePosition: next, resolvedToken: token), preview)
+        XCTAssertNil(session.markViewed(pagePosition: .initial.advanced(by: -1)))
+        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        await PlayerPersistenceUpdates.flush()
+        let beforeSettlement = await tracker.viewed
+        XCTAssertTrue(beforeSettlement.isEmpty)
+
+        XCTAssertEqual(session.markViewed(pagePosition: next), preview)
+        let completion = try XCTUnwrap(session.markViewed(pagePosition: next, hasViewedToEnd: true))
+        XCTAssertTrue(completion.hasBeenViewedToEnd)
+        XCTAssertFalse(completion.isComplete)
+        let first = try XCTUnwrap(session.markViewed(pagePosition: .initial))
+        await PlayerPersistenceUpdates.flush()
+        let saved = await tracker.viewed
+        XCTAssertEqual(saved.map(\.position), [preview, completion, first])
+        XCTAssertEqual(saved.map(\.tokenIndex), [1, 1, 0])
+        XCTAssertEqual(Set(saved.map(\.updatedAt)).count, 3)
+        XCTAssertEqual(saved.map(\.updatedAt), saved.map(\.updatedAt).sorted())
     }
 
     func testWidgetPagePrefetchesTheSavedLastPageAndPreservesItsProgress() throws {
@@ -313,6 +360,9 @@ extension MobilePlaybackSessionTests {
         let progress = try XCTUnwrap(source.progress(pagePosition: .initial))
         XCTAssertEqual(progress.tokenId, last.id)
         XCTAssertTrue(progress.isComplete)
+        XCTAssertTrue(progress.hasViewedToEnd)
+        XCTAssertEqual(progress, source.progress(pagePosition: .initial))
+        XCTAssertEqual(progress, insertion.automaticAnchorProgress)
         let forward = try XCTUnwrap(source.downloadableMediaWindow(pagePosition: .initial, direction: .forward))
         XCTAssertEqual(forward.descriptors.prefix(2).map(\.tokenId), [first.id, last.id])
         XCTAssertEqual(forward.adjacentDescriptor?.tokenId, last.id)
@@ -322,6 +372,62 @@ extension MobilePlaybackSessionTests {
         let backward = try XCTUnwrap(source.downloadableMediaWindow(pagePosition: next, direction: .backward))
         XCTAssertEqual(backward.currentDescriptor.tokenId, last.id)
         XCTAssertEqual(backward.adjacentDescriptor?.tokenId, first.id)
+    }
+
+    func testUnresolvedWidgetAnchorIsNeverRecordedAsAnAutomaticView() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let saved = PlayerViewingProgress(
+            collectionId: item.id,
+            collectionName: item.name,
+            tokenId: "removed-token",
+            tokenIndex: tokens.count,
+            tokenCount: tokens.count + 1,
+            updatedAt: .distantPast
+        )
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id,
+            widgetTokenId: try XCTUnwrap(tokens.last).id,
+            progress: saved
+        ))
+        let source = PlayerTokenPagingDataSource(
+            initialCollectionId: item.id, specificInitialToken: nil, initialTokenId: nil,
+            widgetTokenInsertion: insertion
+        )
+        XCTAssertNil(insertion.automaticAnchorProgress)
+        XCTAssertNil(source.progress(pagePosition: .initial))
+        let next = PlayerPagePosition.initial.advanced(by: 1)
+        XCTAssertEqual(source.progress(pagePosition: next)?.tokenIndex, 0)
+        XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
+        source.acknowledgeIntentionalViewingPosition()
+        XCTAssertNil(source.progress(pagePosition: .initial))
+        XCTAssertEqual(source.progress(pagePosition: next)?.tokenId, tokens.first?.id)
+    }
+
+    func testWidgetSettlementAndRevisitsNeverStampTheOpeningAnchorAgain() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let widget = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 3))
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: widget.id, progress: nil
+        ))
+        let tracker = MobilePlaybackSessionTestViewingTracker()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in tracker },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {}
+        ))
+        let session = registry.startSession(config: MobilePlayerConfig(
+            initialItemId: item.id, widgetTokenInsertion: insertion
+        ))
+        defer { session.stopAndDisconnect() }
+        XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
+        XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
+        let realPage = try XCTUnwrap(session.markViewed(pagePosition: .initial.advanced(by: 2)))
+        XCTAssertEqual(realPage.tokenIndex, 1)
+        XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
+        await PlayerPersistenceUpdates.flush()
+        let events = await tracker.viewed
+        XCTAssertEqual(events.map(\.position), [realPage])
     }
 
     func testWidgetAnchorDependencyWaitsForCommittedCollectionBrowse() throws {
@@ -572,6 +678,38 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(cancelAllCount, 1)
     }
 
+    func testCancellingRestartDuringPreparationPreservesUnresolvedRestoration() async throws {
+        let tracker = MobilePlaybackSessionTestViewingTracker()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in tracker },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {}
+        ))
+        let session = registry.startSession(config: MobilePlayerConfig(
+            initialItemId: try dependencyFreeCollectionID(),
+            initialTokenId: "removed-token"
+        ))
+        defer { session.stopAndDisconnect() }
+        let display = MobilePlaybackSessionTestDisplay()
+        session.attach(display: display)
+        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        let restart = try XCTUnwrap(session.restartCollection())
+        guard await waitUntilPrepareStarted(tracker) else {
+            restart.cancel()
+            await tracker.cancelPreparedRestart()
+            return XCTFail("Restart preparation did not start")
+        }
+
+        restart.cancel()
+        await tracker.resumePreparedRestart()
+        await restart.value
+        XCTAssertTrue(display.navigations.isEmpty)
+        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        await PlayerPersistenceUpdates.flush()
+        let restartCount = await tracker.restartCount
+        XCTAssertEqual(restartCount, 0)
+    }
+
     func testPendingRestartDoesNotRetainOrNavigateReplacedDisplay() async throws {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(
@@ -581,7 +719,10 @@ extension MobilePlaybackSessionTests {
                 cancelAllMediaDownloads: {}
             )
         )
-        let session = registry.startSession(config: MobilePlayerConfig())
+        let session = registry.startSession(config: MobilePlayerConfig(
+            initialItemId: try dependencyFreeCollectionID(),
+            initialTokenId: "removed-token"
+        ))
         var originalDisplay: MobilePlaybackSessionTestDisplay? =
             MobilePlaybackSessionTestDisplay()
         let originalDisplayReference =
@@ -604,6 +745,7 @@ extension MobilePlaybackSessionTests {
         await restartTask.value
 
         XCTAssertTrue(replacementDisplay.navigations.isEmpty)
+        XCTAssertNil(session.markViewed(pagePosition: .initial))
         session.stopAndDisconnect()
     }
 

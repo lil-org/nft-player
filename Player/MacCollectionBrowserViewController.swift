@@ -706,16 +706,12 @@ final class MacCollectionBrowserViewController: NSViewController,
         guard let publication else { return }
         let playerModel = session.playerModel
         let collectionId = snapshot.collectionId
-        guard let progress = playerModel.viewingProgress(
+        let position = playerModel.viewingProgress(
             collectionId: collectionId,
             tokenIndex: publication.tokenIndex,
             hasViewedToEnd: publication.hasViewedToEnd
-        ) else {
-            return
-        }
-        PlayerPersistenceUpdates.enqueue {
-            await playerModel.markViewed(progress)
-        }
+        )
+        playerModel.markViewed(position)
     }
 
     // MARK: - Thumbnails

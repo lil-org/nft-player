@@ -215,8 +215,8 @@ extension ArtBlocksRenderingStartupTests {
         let source = try Data(contentsOf: scriptURL), tokenData = try Data(contentsOf: tokensURL)
         let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: id))
         let tokens = try CollectionTokens(data: tokenData).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: id)).aspectRatio)
-        let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
-        let expectsCycle = ArtBlocksRenderingStartupProfiles.afterArtist(script).contains("timeline_mode = true;")
+        let profile = try XCTUnwrap(script.renderPlan.profile)
+        let expectsCycle = script.renderPlan.afterArtist.contains("timeline_mode = true;")
         XCTAssertTrue(expectsCycle)
         XCTAssertEqual(tokens.count, 20)
         let fixture = try StartupFixture(size: CGSize(width: 300, height: 300))
@@ -580,8 +580,7 @@ extension ArtBlocksRenderingStartupTests {
         let items = try SuggestedItemsService.allItems.filter { item in
             guard TokenGenerator.usesArtBlocksRenderer(collectionId: item.id) else { return false }
             let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: item.id))
-            if case .calibrated = ArtBlocksRenderingStartupProfiles.startupPolicy(script) { return true }
-            return false
+            return script.renderPlan.profile != nil
         }
         XCTAssertFalse(items.isEmpty)
         var results: [[String: Any]] = []
@@ -592,7 +591,7 @@ extension ArtBlocksRenderingStartupTests {
             let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: item.id))
             let token = try XCTUnwrap(CollectionTokens(data: tokenData).items.resolvingAspectRatios(default: item.aspectRatio).first)
             let ratio = try XCTUnwrap(token.aspectRatio)
-            let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+            let profile = try XCTUnwrap(script.renderPlan.profile)
             let size = CGSize(width: 300, height: 300 / ratio.value)
             AutoReloadingWebView.resetStartupCalibrationsForTesting()
             let fixture = try StartupFixture(size: size)
@@ -659,7 +658,7 @@ extension ArtBlocksRenderingStartupTests {
             let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: id))
             let token = try XCTUnwrap(CollectionTokens(data: tokenData).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: id)).aspectRatio).first)
             let ratio = try XCTUnwrap(token.aspectRatio)
-            let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+            let profile = try XCTUnwrap(script.renderPlan.profile)
             let size = CGSize(width: 300, height: 300 / ratio.value)
             for pass in 1...2 {
                 AutoReloadingWebView.resetStartupCalibrationsForTesting()
@@ -841,7 +840,7 @@ extension ArtBlocksRenderingStartupTests {
         let additionalTokens = [allTokens[allTokens.count / 2], try XCTUnwrap(allTokens.last)]
             .filter { !reviewedTokenIDs.contains($0.id) }
         let tokens = reviewedTokens + additionalTokens
-        let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+        let profile = try XCTUnwrap(script.renderPlan.profile)
         XCTAssertEqual(script.name, "Cushions")
         XCTAssertEqual(reviewedTokens.count, 23)
         XCTAssertFalse(additionalTokens.isEmpty)
@@ -893,7 +892,7 @@ extension ArtBlocksRenderingStartupTests {
         let tokenURL = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: collectionId))
         let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: collectionId))
         let token = try XCTUnwrap(CollectionTokens(data: Data(contentsOf: tokenURL)).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: collectionId)).aspectRatio).first)
-        let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+        let profile = try XCTUnwrap(script.renderPlan.profile)
         let size = CGSize(width: 300, height: 300)
         AutoReloadingWebView.resetStartupCalibrationsForTesting()
         let fixture = try StartupFixture(size: size)
@@ -942,7 +941,7 @@ extension ArtBlocksRenderingStartupTests {
         let tokens = try CollectionTokens(data: originalTokens).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: collectionId)).aspectRatio)
         XCTAssertEqual(script.id, collectionId)
         XCTAssertEqual(script.name, name)
-        let profile = try XCTUnwrap(ArtBlocksRenderingStartupProfiles.startupProfile(script))
+        let profile = try XCTUnwrap(script.renderPlan.profile)
         XCTAssertGreaterThanOrEqual(tokens.count, 2)
         guard tokens.count >= 2 else { return }
         let first = tokens[0], next = tokens[1]

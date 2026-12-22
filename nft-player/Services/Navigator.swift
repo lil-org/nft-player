@@ -195,20 +195,28 @@ final class Navigator: NSObject, NSWindowDelegate {
                 }
             }
         ) else { return }
-        guard let snapshot = await playerPresentationSnapshot(for: request),
-              playerPresentationGate.isPending(request), !Task.isCancelled else {
-            return
-        }
-        let progress = snapshot.progress(collectionId: collectionId)
-        let insertion = CollectionCatalog.widgetTokenInsertion(
+        await PlayerPersistenceUpdates.flush()
+        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
+        let store = PlayerViewingProgressStore.shared
+        guard let opening = await store.prepareWidgetOpening(collectionId: collectionId),
+              playerPresentationGate.isPending(request), !Task.isCancelled else { return }
+        guard let insertion = CollectionCatalog.widgetTokenInsertion(
             collectionId: collectionId,
             widgetTokenId: widgetTokenId,
-            progress: progress
-        )
-        let model = insertion.map(PlayerModel.init(widgetTokenInsertion:))
-            ?? PlayerModel(collectionId: collectionId, initialProgress: progress)
+            progress: opening.progress
+        ) else {
+            await showPlayer(
+                collectionId: collectionId,
+                opening: .resume(fallback: opening.progress),
+                ensureFrontAfterOpening: ensureFrontAfterOpening,
+                transition: .none,
+                request: request
+            )
+            return
+        }
         commitPlayerPresentation(
-            model: model,
+            model: PlayerModel(widgetTokenInsertion: insertion),
+            persist: { await store.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress) },
             ensureFrontAfterOpening: ensureFrontAfterOpening,
             transition: .none,
             request: request
@@ -245,6 +253,7 @@ final class Navigator: NSObject, NSWindowDelegate {
         ) else { return }
         commitPlayerPresentation(
             model: model,
+            persist: model.prepareOpeningUpdate(),
             ensureFrontAfterOpening: ensureFrontAfterOpening,
             transition: transition,
             request: request
@@ -253,11 +262,11 @@ final class Navigator: NSObject, NSWindowDelegate {
 
     private func commitPlayerPresentation(
         model: PlayerModel,
+        persist: @escaping PlayerPersistenceUpdates.Operation,
         ensureFrontAfterOpening: Bool,
         transition: MacRouteTransition,
         request: PlayerPresentationRequestGate.Request
     ) {
-        let openingProgress = model.currentProgress
         playerPresentationGate.commit(
             request,
             present: {
@@ -267,11 +276,7 @@ final class Navigator: NSObject, NSWindowDelegate {
                     transition: transition
                 )
             },
-            persist: {
-                if let openingProgress {
-                    await model.markViewed(openingProgress)
-                }
-            }
+            persist: persist
         )
     }
 

@@ -401,6 +401,9 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
         let insertionMetrics = await insertionStore.metrics()
         XCTAssertEqual(insertionMetrics.savedProgresses.map(\.collectionId), [item.id])
+        let saved = try XCTUnwrap(insertionMetrics.savedProgresses.first)
+        XCTAssertEqual(saved.position, insertion.anchorProgress)
+        XCTAssertEqual(saved.updatedAt, insertionMetrics.appliedUpdates.first?.updatedAt)
         XCTAssertEqual(
             insertionMetrics.orderingEvents,
             ["present", "save", "apply"]
@@ -1354,7 +1357,7 @@ extension MobileCollectionsSessionCoordinatorTests {
                 url: nil
             ),
             insertedTokenIndex: 3,
-            anchorProgress: anchor,
+            anchorProgress: anchor.position,
             isAnchorProgressResolved: true
         )
     }
@@ -1402,7 +1405,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     }
 }
 
-private actor NavigationViewingTracker: MobilePlaybackViewingSessionTracking {
+private actor NavigationViewingTracker: PlayerViewingSessionTracking {
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
     func beginRestart(update: PlayerContinueViewingUpdate?) async {}
     func markViewed(_ progress: MobileViewingProgress) async {}
@@ -1564,14 +1567,22 @@ private actor CoordinatorProgressStore: MobileCollectionsProgressStoring {
         return update
     }
 
-    func applyContinueViewingUpdate(
-        _ update: PlayerContinueViewingUpdate,
-        saving progress: MobileViewingProgress?
-    ) async {
-        if let progress {
-            orderingRecorder.record("save")
-            savedProgresses.append(progress)
+    func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening? {
+        let progress = await progress(collectionId: collectionId)
+        guard let update = await prepareContinueViewingUpdate(collectionId: collectionId, isRemoved: false) else {
+            return nil
         }
+        return PlayerWidgetOpening(progress: progress, update: update)
+    }
+
+    func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async {
+        guard let anchor else { return }
+        orderingRecorder.record("save")
+        savedProgresses.append(anchor.recorded(at: opening.update.updatedAt))
+        await applyContinueViewingUpdate(opening.update)
+    }
+
+    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async {
         orderingRecorder.record("apply")
         appliedUpdates.append(update)
     }

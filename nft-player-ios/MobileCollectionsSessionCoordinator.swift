@@ -10,10 +10,9 @@ nonisolated protocol MobileCollectionsProgressStoring: Sendable {
         collectionId: String,
         isRemoved: Bool
     ) async -> PlayerContinueViewingUpdate?
-    func applyContinueViewingUpdate(
-        _ update: PlayerContinueViewingUpdate,
-        saving progress: MobileViewingProgress?
-    ) async
+    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async
+    func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening?
+    func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async
 }
 
 extension PlayerViewingProgressStore: MobileCollectionsProgressStoring {}
@@ -462,15 +461,13 @@ final class MobileCollectionsSessionCoordinator {
         ) else { return false }
         await dependencies.flushPersistenceUpdates()
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        let progress = await dependencies.progressStore.progress(
-            collectionId: collectionId
-        )
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
+        guard let opening = await dependencies.progressStore.prepareWidgetOpening(collectionId: collectionId),
+              playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
         guard let widgetTokenInsertion =
             dependencies.makeWidgetTokenInsertion(
                 collectionId,
                 tokenId,
-                progress
+                opening.progress
             ) else {
             return await openCollection(
                 collectionId: collectionId,
@@ -484,8 +481,7 @@ final class MobileCollectionsSessionCoordinator {
         return await openPlayer(
             initialItemId: collectionId,
             continueViewingCollectionId: collectionId,
-            widgetTokenInsertion: widgetTokenInsertion,
-            anchorProgress: widgetTokenInsertion.automaticAnchorProgress(),
+            widget: (opening, widgetTokenInsertion),
             transition: .instant,
             request: request,
             widgetHandoffRequest: widgetHandoffRequest
@@ -497,14 +493,19 @@ final class MobileCollectionsSessionCoordinator {
         initialTokenId: String? = nil,
         initialTokenIndex: Int? = nil,
         continueViewingCollectionId: String,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil,
-        anchorProgress: MobileViewingProgress? = nil,
+        widget: (opening: PlayerWidgetOpening, insertion: PlayerWidgetTokenInsertion)? = nil,
         transition: PlayerPresentationTransition,
         request: PlayerPresentationRequestGate.Request,
         widgetHandoffRequest: WidgetLaunchPresentationState.Request? = nil
     ) async -> Bool {
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        if widgetTokenInsertion == nil {
+        let progressStore = dependencies.progressStore
+        let persist: PlayerPersistenceUpdates.Operation
+        if let widget {
+            persist = {
+                await progressStore.applyWidgetOpening(widget.opening, anchor: widget.insertion.automaticAnchorProgress)
+            }
+        } else {
             guard await collectionPreparation.prepare(
                 collectionId: initialItemId,
                 operation: dependencies.prepareCollection,
@@ -517,8 +518,6 @@ final class MobileCollectionsSessionCoordinator {
                             initialTokenId: initialTokenId,
                             initialTokenIndex: initialTokenIndex,
                             continueViewingCollectionId: continueViewingCollectionId,
-                            widgetTokenInsertion: widgetTokenInsertion,
-                            anchorProgress: anchorProgress,
                             transition: transition,
                             request: request,
                             widgetHandoffRequest: widgetHandoffRequest
@@ -526,15 +525,12 @@ final class MobileCollectionsSessionCoordinator {
                     }
                 }
             ) else { return false }
-        }
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
-        guard let continueViewingUpdate = await dependencies.progressStore
-            .prepareContinueViewingUpdate(
+            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
+            guard let update = await progressStore.prepareContinueViewingUpdate(
                 collectionId: continueViewingCollectionId,
                 isRemoved: false
-            ),
-              playerPresentationGate.isPending(request), !Task.isCancelled else {
-            return false
+            ), playerPresentationGate.isPending(request), !Task.isCancelled else { return false }
+            persist = { await progressStore.applyContinueViewingUpdate(update) }
         }
         let config = dependencies.preparePlayerConfig(
             PlayerConfigurationRequest(
@@ -542,10 +538,9 @@ final class MobileCollectionsSessionCoordinator {
                 initialTokenId: initialTokenId,
                 initialTokenIndex: initialTokenIndex,
                 continueViewingCollectionId: continueViewingCollectionId,
-                widgetTokenInsertion: widgetTokenInsertion
+                widgetTokenInsertion: widget?.insertion
             )
         )
-        let progressStore = dependencies.progressStore
         let widgetLaunchPresentationState = widgetLaunchPresentationState
         return playerPresentationGate.commit(
             request,
@@ -577,12 +572,7 @@ final class MobileCollectionsSessionCoordinator {
                 }
                 dependencies.emitSelectionHaptic()
             },
-            persist: {
-                await progressStore.applyContinueViewingUpdate(
-                    continueViewingUpdate,
-                    saving: anchorProgress
-                )
-            },
+            persist: persist,
             discard: { [weak self] in
                 guard let self else {
                     widgetLaunchPresentationState

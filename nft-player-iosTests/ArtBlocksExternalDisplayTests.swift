@@ -397,7 +397,7 @@ extension ArtBlocksExternalDisplayTests {
             insertedToken: token, insertedTokenIndex: 3,
             anchorProgress: .init(
                 collectionId: current.collectionId, collectionName: token.collectionName,
-                tokenId: items[5].tokenId, tokenIndex: 5, tokenCount: items.count, updatedAt: .distantPast
+                tokenId: items[5].tokenId, tokenIndex: 5, tokenCount: items.count, hasViewedToEnd: false
             ),
             isAnchorProgressResolved: true
         )

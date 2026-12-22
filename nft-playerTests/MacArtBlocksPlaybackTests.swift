@@ -90,6 +90,15 @@ extension MacArtBlocksPlaybackTests {
         }
     }
 
+    func testLeWittOverrideRequiresThePinnedSource() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: "lewitt_generator_generator"))
+        let original = try JavaScriptLibraryFixtures.script(collectionId: item.id)
+        XCTAssertTrue(original.renderPlan.afterArtist.contains("this.finish()"))
+        let edited = original.replacing(value: original.value + "\n")
+        XCTAssertEqual(edited.metadata.sha256, original.metadata.sha256)
+        XCTAssertFalse(edited.renderPlan.afterArtist.contains("this.finish()"))
+    }
+
     func testLeWittKeepsWebGLContextAcrossTokens() async throws {
         let playback = try ArtBlocksPlaybackFixture(slug: "lewitt_generator_generator", size: CGSize(width: 300, height: 300))
         defer { playback.close() }

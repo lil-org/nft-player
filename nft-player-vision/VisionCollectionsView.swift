@@ -529,12 +529,12 @@ struct VisionCollectionsView: View {
         ) else { return }
         await PlayerPersistenceUpdates.flush()
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        let progress = await PlayerViewingProgressStore.shared.progress(collectionId: collectionId)
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
+        guard let opening = await PlayerViewingProgressStore.shared.prepareWidgetOpening(collectionId: collectionId),
+              playerPresentationGate.isPending(request), !Task.isCancelled else { return }
         guard let widgetTokenInsertion = CollectionCatalog.widgetTokenInsertion(
             collectionId: collectionId,
             widgetTokenId: tokenId,
-            progress: progress
+            progress: opening.progress
         ) else {
             await openCollection(
                 collectionId: collectionId,
@@ -547,8 +547,7 @@ struct VisionCollectionsView: View {
         await openPlayer(
             initialItemId: collectionId,
             continueViewingCollectionId: collectionId,
-            widgetTokenInsertion: widgetTokenInsertion,
-            anchorProgress: widgetTokenInsertion.automaticAnchorProgress(),
+            widget: (opening, widgetTokenInsertion),
             request: request
         )
     }
@@ -558,8 +557,7 @@ struct VisionCollectionsView: View {
         initialTokenId: String? = nil,
         initialTokenIndex: Int? = nil,
         continueViewingCollectionId: String,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil,
-        anchorProgress: PlayerViewingProgress? = nil,
+        widget: (opening: PlayerWidgetOpening, insertion: PlayerWidgetTokenInsertion)? = nil,
         request: PlayerPresentationRequestGate.Request
     ) async {
         guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
@@ -568,7 +566,13 @@ struct VisionCollectionsView: View {
             progressRefresh.request()
             return
         }
-        if widgetTokenInsertion == nil {
+        let progressStore = PlayerViewingProgressStore.shared
+        let persist: PlayerPersistenceUpdates.Operation
+        if let widget {
+            persist = {
+                await progressStore.applyWidgetOpening(widget.opening, anchor: widget.insertion.automaticAnchorProgress)
+            }
+        } else {
             guard await collectionPreparation.prepare(
                 collectionId: initialItemId ?? continueViewingCollectionId,
                 isCurrent: { playerPresentationGate.isPending(request) },
@@ -579,19 +583,15 @@ struct VisionCollectionsView: View {
                             initialTokenId: initialTokenId,
                             initialTokenIndex: initialTokenIndex,
                             continueViewingCollectionId: continueViewingCollectionId,
-                            widgetTokenInsertion: widgetTokenInsertion,
-                            anchorProgress: anchorProgress,
                             request: request
                         )
                     }
                 }
             ) else { return }
-        }
-        guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
-        guard let continueViewingUpdate = await PlayerViewingProgressStore.shared
-            .prepareContinueViewingUpdate(collectionId: continueViewingCollectionId),
-              playerPresentationGate.isPending(request), !Task.isCancelled else {
-            return
+            guard playerPresentationGate.isPending(request), !Task.isCancelled else { return }
+            guard let update = await progressStore.prepareContinueViewingUpdate(collectionId: continueViewingCollectionId),
+                  playerPresentationGate.isPending(request), !Task.isCancelled else { return }
+            persist = { await progressStore.applyContinueViewingUpdate(update) }
         }
 
         let config = VisionPlayerPrewarmer.preparedConfig(
@@ -599,19 +599,14 @@ struct VisionCollectionsView: View {
             initialTokenId: initialTokenId,
             initialTokenIndex: initialTokenIndex,
             continueViewingCollectionId: continueViewingCollectionId,
-            widgetTokenInsertion: widgetTokenInsertion
+            widgetTokenInsertion: widget?.insertion
         )
         playerPresentationGate.commit(
             request,
             present: {
                 playerModelOwner = VisionPlayerModelOwner(config: config)
             },
-            persist: {
-                await PlayerViewingProgressStore.shared.applyContinueViewingUpdate(
-                    continueViewingUpdate,
-                    saving: anchorProgress
-                )
-            }
+            persist: persist
         )
     }
 

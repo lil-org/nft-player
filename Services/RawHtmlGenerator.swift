@@ -35,39 +35,71 @@ nonisolated struct ArtworkDocument: Sendable {
 }
 
 nonisolated enum RawHtmlGenerator {
-    
-    private static func libScript(_ kind: Script.Kind) -> String {
-        guard let library = PersistentJavaScriptLibrary.library(named: kind.rawValue) else { return "" }
-        return PersistentJavaScriptLibrary.reference(for: library)
+    nonisolated struct Library: Sendable {
+        let kind: Script.Kind
+        let format: PersistentJavaScriptLibrary.ReferenceFormat
+        let reference: PersistentJavaScriptLibrary.Reference?
+
+        init(_ kind: Script.Kind, format: PersistentJavaScriptLibrary.ReferenceFormat = .inline) {
+            self.kind = kind
+            self.format = format
+            reference = kind == .twemoji ? nil : PersistentJavaScriptLibrary.library(named: kind.rawValue).map {
+                PersistentJavaScriptLibrary.Reference($0, format: format)
+            }
+        }
     }
 
     private static let embeddedP5Pattern = #"<script\s+src=["']https://cdnjs\.cloudflare\.com/ajax/libs/p5\.js/1\.4\.0/p5(?:\.min)?\.js["']\s*>\s*</script>"#
 
-    static func requiredDependencies(for script: Script) -> [PersistentArtworkDependency] {
-        guard !script.kind.isNativeRenderer else { return [] }
-        var kinds = additionalLibraries(for: script)
-        if script.kind == .html, script.value.range(of: embeddedP5Pattern, options: .regularExpression) != nil {
-            kinds.append(.p5js140)
-        } else if script.kind != .twemoji {
-            kinds.append(script.kind)
-        }
-        var dependencies: [PersistentArtworkDependency] = []
-        for kind in kinds {
-            if let library = PersistentJavaScriptLibrary.library(named: kind.rawValue), !dependencies.contains(library) {
-                dependencies.append(library)
+    nonisolated final class RenderPlan: Sendable {
+        let profile: ArtBlocksRenderingStartupProfiles.Profile?
+        let encodedProfile: Data?
+        let processingRetina: Bool
+        let beforeArtist: String
+        let afterArtist: String
+        let embeddedP5: NSRange?
+        let mainLibrary: Library
+        let extraLibraries: [Library]
+        let references: [PersistentJavaScriptLibrary.Reference]
+        let dependencies: [PersistentArtworkDependency]
+
+        init(script: Script, verifiedDigest: String?) {
+            let digest = verifiedDigest ?? (script.usesArtBlocksRenderer
+                ? SHA256.hash(data: Data(script.value.utf8)).map { String(format: "%02x", $0) }.joined()
+                : "")
+            let calibration = ArtBlocksRenderingStartupProfiles.calibration(for: script, digest: digest)
+            let overrides = ArtBlocksRenderingResolutionOverrides.resolve(
+                script, digest: digest, calibrated: calibration != nil
+            )
+            let hypertype = persistentHypertypeDependency(script, digest: digest)
+            profile = calibration?.profile
+            encodedProfile = profile.map { try! JSONEncoder().encode($0) }
+            processingRetina = overrides.processingRetina
+            beforeArtist = [overrides.before, hypertype, calibration?.before ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            afterArtist = [overrides.after, calibration?.after ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            embeddedP5 = script.kind == .html
+                ? script.value.range(of: embeddedP5Pattern, options: .regularExpression).map { NSRange($0, in: script.value) }
+                : nil
+            extraLibraries = (script.additionalLibraries ?? [])
+                .filter { $0 != script.kind && $0 != .three167 && $0 != .twemoji }
+                .map { Library($0) }
+            if embeddedP5 != nil {
+                mainLibrary = Library(.p5js140, format: .escapedInline)
+            } else {
+                mainLibrary = Library(script.kind, format: script.kind == .three167 ? .dataURL : .inline)
             }
+            var libraries = (extraLibraries + [mainLibrary]).compactMap(\.reference)
+            if !hypertype.isEmpty { libraries.append(.init(.hypertype, format: .dataURL)) }
+            var markers = Set<String>()
+            references = script.kind.isNativeRenderer ? [] : libraries.filter { markers.insert($0.text).inserted }
+            var seen = Set<PersistentArtworkDependency>()
+            dependencies = references.map(\.dependency).filter { seen.insert($0).inserted }
         }
-        if !persistentHypertypeDependency(script).isEmpty { dependencies.append(.hypertype) }
-        return dependencies
     }
 
     private static let viewport = #"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"/>"#
     private static let charset = #"<meta charset="utf-8">"#
     private static let canvas = "<canvas></canvas>"
-
-    private static func additionalLibraries(for script: Script) -> [Script.Kind] {
-        (script.additionalLibraries ?? []).filter { $0 != script.kind && $0 != .three167 && $0 != .twemoji }
-    }
 
     static func createHtml(
         script: Script,
@@ -88,27 +120,39 @@ nonisolated enum RawHtmlGenerator {
     ) -> ArtworkDocument {
         guard !script.kind.isNativeRenderer, let hash = token.hash else { return ArtworkDocument(html: "") }
 
-        func librarySource(_ kind: Script.Kind) -> String {
-            kind == .twemoji ? "" : libraryScriptProvider?(kind) ?? libScript(kind)
+        let plan = script.renderPlan
+        func librarySource(_ library: Library, force: String? = nil) -> String {
+            if let source = force ?? libraryScriptProvider?(library.kind) {
+                switch library.format {
+                case .inline: return source
+                case .escapedInline: return escapedInlineLibrary(source)
+                case .dataURL: return moduleDataURL(source)
+                }
+            }
+            return library.reference?.text ?? ""
         }
-        let source = forceLibScript ?? librarySource(script.kind)
-        let library = scriptTag(source)
+        var library: String { scriptTag(librarySource(plan.mainLibrary, force: forceLibScript)) }
         let data = scriptTag(tokenData(script: script, token: token, hash: hash))
         let tuning = script.nftPlayerDisplayTuning.map { "\n\(scriptTag($0))\n" } ?? ""
-        let extraLibraries = additionalLibraries(for: script).map { scriptTag(librarySource($0)) }.joined(separator: "\n")
-        let startup = ArtBlocksRenderingStartupProfiles.startupProfile(script).map {
+        let extraLibraries = plan.extraLibraries.map { scriptTag(librarySource($0)) }.joined(separator: "\n")
+        let startup = plan.profile.map {
             ArtworkDocument.Startup(collectionId: script.id, tokenId: token.id, profile: $0)
         }
-        let prelude = startupScripts(script: script, tokenId: token.id, profile: startup?.profile) + extraLibraries
+        let prelude = startupScripts(script: script, tokenId: token.id, plan: plan) + extraLibraries
         let initialCanvas = script.requiresInitialCanvas == false ? "" : canvas
-        var artist: String { artistScripts(script) + tuning }
+        func artistScripts(type: String? = nil) -> String {
+            let before = plan.beforeArtist.isEmpty ? "" : scriptTag(plan.beforeArtist)
+            let after = plan.afterArtist.isEmpty ? "" : scriptTag(plan.afterArtist)
+            return before + scriptTag(script.value, type: type) + after
+        }
+        var artist: String { artistScripts() + tuning }
 
         let html: String
         switch script.kind {
         case .html:
             var document = script.value
-            if let libraryTag = document.range(of: embeddedP5Pattern, options: .regularExpression) {
-                document.replaceSubrange(libraryTag, with: scriptTag(escapedInlineLibrary(librarySource(.p5js140))))
+            if let range = plan.embeddedP5, let libraryTag = Range(range, in: document) {
+                document.replaceSubrange(libraryTag, with: scriptTag(librarySource(plan.mainLibrary)))
             }
             let head = [prelude, viewport, embeddedCanvasStyle, data + tuning].filter { !$0.isEmpty }
             html = insertingInHead(head.joined(separator: "\n"), into: document)
@@ -119,7 +163,7 @@ nonisolated enum RawHtmlGenerator {
         case .processingjs146:
             html = page(
                 prelude, head: [charset, library, data, processingStyle],
-                body: [artistScripts(script, type: "application/processing"), canvas + tuning]
+                body: [artistScripts(type: "application/processing"), canvas + tuning]
             )
         case .p5js100, .p5js190, .p5js140, .p5js11111, .p5js160:
             html = page(prelude, head: [charset, library, data, artist, p5Style])
@@ -132,8 +176,8 @@ nonisolated enum RawHtmlGenerator {
                 body: [], afterBody: [data, artist], indent: "  "
             )
         case .three167:
-            let imports = moduleImportMap(script: script, threeLibrary: source)
-            let module = artistScripts(script, type: script.isModule == true ? "module" : nil)
+            let imports = moduleImportMap(script: script, threeLibrary: librarySource(plan.mainLibrary, force: forceLibScript))
+            let module = artistScripts(type: script.isModule == true ? "module" : nil)
             html = page(prelude, head: [charset, data, imports, moduleStyle], body: [module + tuning])
         case .babylon500:
             let babylonCanvas = script.requiresInitialCanvas == false ? "" : #"<canvas id="babylon-canvas"></canvas>"#
@@ -156,35 +200,16 @@ nonisolated enum RawHtmlGenerator {
         return "<script\(attribute)>\(source)</script>"
     }
 
-    private static func artistScripts(_ script: Script, type: String? = nil) -> String {
-        func hooks(_ sources: [String]) -> String {
-            let source = sources.filter { !$0.isEmpty }.joined(separator: "\n")
-            return source.isEmpty ? "" : scriptTag(source)
-        }
-        let before = hooks([
-            ArtBlocksRenderingResolutionOverrides.beforeArtist(script),
-            persistentHypertypeDependency(script),
-            ArtBlocksRenderingStartupProfiles.beforeArtist(script)
-        ])
-        let after = hooks([
-            ArtBlocksRenderingResolutionOverrides.afterArtist(script),
-            ArtBlocksRenderingStartupProfiles.afterArtist(script)
-        ])
-        return before + scriptTag(script.value, type: type) + after
-    }
-
-    private static func startupScripts(
-        script: Script, tokenId: String, profile: ArtBlocksRenderingStartupProfiles.Profile?
-    ) -> String {
+    private static func startupScripts(script: Script, tokenId: String, plan: RenderPlan) -> String {
         guard script.usesArtBlocksRenderer else { return "" }
         let bootstrap = artworkErrorBootstrap(
             collectionId: script.id,
             tokenId: tokenId,
-            measuresProcessingSampling: ArtBlocksRenderingResolutionOverrides.usesProcessingRetinaCanvas(script),
-            frameDrivenPresentation: profile != nil
+            measuresProcessingSampling: plan.processingRetina,
+            frameDrivenPresentation: plan.profile != nil
         )
-        guard let profile else { return bootstrap }
-        var fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as! [String: Any]
+        guard let encodedProfile = plan.encodedProfile else { return bootstrap }
+        var fields = try! JSONSerialization.jsonObject(with: encodedProfile) as! [String: Any]
         fields["collectionId"] = script.id
         fields["tokenId"] = tokenId
         let data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
@@ -625,7 +650,7 @@ nonisolated enum RawHtmlGenerator {
         return try await PersistentJavaScriptLibrary.resolve(html, cache: cache)
     }
 
-    private static func persistentHypertypeDependency(_ script: Script) -> String {
+    private static func persistentHypertypeDependency(_ script: Script, digest: String) -> String {
         let cid = "QmXWXHGkxYFjJF5AuPiVB91VXK31LnoPN9EXKgiWFUvfT6"
         guard script.usesArtBlocksRenderer, script.kind == .svg,
               script.name == "Hypertype", script.chain == .ethereum,
@@ -635,8 +660,7 @@ nonisolated enum RawHtmlGenerator {
               let dependency = dependencies.first, dependency.index == 0,
               dependency.dependency_type == "IPFS", dependency.cid == cid,
               dependency.data == nil, dependency.bytecode_address == nil,
-              SHA256.hash(data: Data(script.value.utf8)).map({ String(format: "%02x", $0) }).joined()
-                == "d90c56c0fe5a34593123ad9ff81cb4da43981c1f182a70ca5e2b1be777955e51" else { return "" }
+              digest == "d90c56c0fe5a34593123ad9ff81cb4da43981c1f182a70ca5e2b1be777955e51" else { return "" }
         return """
         (function nftPlayerHypertypePersistentDependency() {
           const prototype = HTMLScriptElement.prototype;
@@ -691,7 +715,7 @@ nonisolated enum RawHtmlGenerator {
     }
 
     private static func moduleImportMap(script: Script, threeLibrary: String) -> String {
-        var imports = ["three": moduleDataURL(threeLibrary)]
+        var imports = ["three": threeLibrary]
         if script.additionalLibraries?.contains(.tone1504) == true {
             imports["https://cdnjs.cloudflare.com/ajax/libs/tone/15.0.4/Tone.min.js"] = moduleDataURL("export default window.Tone;")
         }

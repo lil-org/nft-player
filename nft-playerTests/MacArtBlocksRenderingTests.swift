@@ -68,7 +68,7 @@ extension MacArtBlocksRenderingTests {
             print("Mac Art Blocks \(index + 1)/\(selection.count) \(item.resourceName)")
             let count = try XCTUnwrap(item.manifestTokenCount)
             let script = try JavaScriptLibraryFixtures.script(collectionId: item.id)
-            let profile = ArtBlocksRenderingStartupProfiles.startupProfile(script)
+            let profile = script.renderPlan.profile
             let indices = exhaustive ? [0, 1, count / 2, count - 1, 0] : [0]
             defer {
                 web.onArtworkPresentation = nil

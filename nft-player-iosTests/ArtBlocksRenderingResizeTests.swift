@@ -5,7 +5,7 @@ import XCTest
 
 nonisolated final class ArtBlocksRenderingResizeTests: CollectionTokenFixtureTestCase {}
 
-private actor PreviewResizeViewingTracker: MobilePlaybackViewingSessionTracking {
+private actor PreviewResizeViewingTracker: PlayerViewingSessionTracking {
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
     func beginRestart(update: PlayerContinueViewingUpdate?) async {}
     func markViewed(_ progress: MobileViewingProgress) async {}
@@ -234,7 +234,6 @@ extension ArtBlocksRenderingResizeTests {
             webGenerativePresentationMode: presentationMode,
             onFocusedPagePositionUpdate: { _ in },
             onSettledPagePositionUpdate: onSettledPagePositionUpdate,
-            onPaginationAttempt: {},
             onUnavailableNavigation: {},
             onToggleChrome: {},
             onZoomStateChange: { _ in }
