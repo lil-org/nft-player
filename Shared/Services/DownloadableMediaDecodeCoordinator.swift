@@ -4,9 +4,6 @@ import os
 @MainActor
 protocol DownloadableMediaDecodeDelegate: AnyObject {
     var foregroundKey: String? { get }
-    func hasImageDemand(forKey key: String) -> Bool
-    func hasForegroundImageDemand(forKey key: String) -> Bool
-    func requestedVariants(forKey key: String) -> Set<DownloadableMediaImageDecodeVariant>
     func didDecodeImage(
         _ entry: DownloadableMediaImageEntry,
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
@@ -43,7 +40,7 @@ final class DownloadableMediaDecodeCoordinator {
     private let memoryCache: DownloadableMediaMemoryCache
     private let planner: DownloadableMediaWindowPlanner
     private let diskStore: DownloadableMediaDiskStore
-    private let eviction: DownloadableMediaEviction
+    private let demand: DownloadableMediaDemand
     private var windowVariants = [String: Set<Variant>]()
     private var active = [String: Decode]()
     private var pending = DownloadableMediaDecodeQueue()
@@ -57,14 +54,14 @@ final class DownloadableMediaDecodeCoordinator {
         memoryCache: DownloadableMediaMemoryCache,
         planner: DownloadableMediaWindowPlanner,
         diskStore: DownloadableMediaDiskStore,
-        eviction: DownloadableMediaEviction
+        demand: DownloadableMediaDemand
     ) {
         self.foregroundDecoder = foregroundDecoder
         self.prefetchDecoder = prefetchDecoder
         self.memoryCache = memoryCache
         self.planner = planner
         self.diskStore = diskStore
-        self.eviction = eviction
+        self.demand = demand
     }
 
     func setWindow(_ requests: [Request]) {
@@ -88,7 +85,7 @@ final class DownloadableMediaDecodeCoordinator {
     func invalidateAll() {
         for decode in active.values {
             decode.generation.invalidate()
-            eviction.release(decode.location.descriptor)
+            demand.release(decode.location.key) { $0.decoding = false }
         }
         windowVariants.removeAll()
         active.removeAll()
@@ -143,11 +140,9 @@ final class DownloadableMediaDecodeCoordinator {
 
     private func preferredVariant(forKey key: String) -> Variant? {
         discardCachedVariants(forKey: key)
-        if let requested = delegate?.requestedVariants(forKey: key) {
-            for variant in requested.sorted(by: Variant.higherPriority)
-            where memoryCache.image(forKey: key, variant: variant) == nil {
-                return variant
-            }
+        for variant in demand.requestedVariants(forKey: key).sorted(by: Variant.higherPriority)
+        where memoryCache.image(forKey: key, variant: variant) == nil {
+            return variant
         }
         return windowVariants[key]?.min(by: Variant.higherPriority)
     }
@@ -178,7 +173,7 @@ final class DownloadableMediaDecodeCoordinator {
             existing.generation.invalidate()
             pending.remove(key)
         } else {
-            eviction.retain(location.descriptor)
+            demand.acquire(location.descriptor, key: key) { $0.decoding = true }
         }
 #if os(iOS) || os(macOS)
         diskStore.cancelPrune()
@@ -199,7 +194,7 @@ final class DownloadableMediaDecodeCoordinator {
     }
 
     private func enqueueKey(_ key: String) {
-        pending.enqueue(key, hasDemand: delegate?.hasImageDemand(forKey: key) == true)
+        pending.enqueue(key, hasDemand: demand.hasImageDemand(forKey: key))
         promoteForeground()
     }
 
@@ -210,7 +205,7 @@ final class DownloadableMediaDecodeCoordinator {
         guard let preferred else {
             active.removeValue(forKey: key)
             pending.remove(key)
-            eviction.release(decode.location.descriptor)
+            demand.release(decode.location.key) { $0.decoding = false }
             return
         }
         active[key] = Decode(
@@ -243,7 +238,7 @@ final class DownloadableMediaDecodeCoordinator {
               let (key, isForeground) = pending.popNext(
                 foregroundKey: delegate.foregroundKey,
                 runningPrefetchKey: runningPrefetchKey,
-                hasForegroundDemand: delegate.hasForegroundImageDemand(forKey:)
+                hasForegroundDemand: demand.hasForegroundImageDemand(forKey:)
               ), let decode = active[key] else { return }
         let decoder = isForeground ? foregroundDecoder : prefetchDecoder
         if isForeground {
@@ -278,7 +273,7 @@ final class DownloadableMediaDecodeCoordinator {
             }
             if let transfer, active[key]?.generation === decode.generation {
                 active.removeValue(forKey: key)
-                eviction.release(decode.location.descriptor)
+                demand.release(decode.location.key) { $0.decoding = false }
                 if let image = transfer.image {
                     let entry = DownloadableMediaImageEntry(image: image, variant: transfer.variant ?? fallback)
                     finish(decode, with: entry)

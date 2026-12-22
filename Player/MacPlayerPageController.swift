@@ -1182,12 +1182,13 @@ private final class MacPlayerPageViewController: NSViewController {
             ? dataSource?.downloadableMediaWindow(pagePosition: position, direction: direction)
             : nil
         let adjacent: CollectionCatalogDownloadableMediaDescriptor?
-        if !mode.managesDownloadWindow, case .animatedImage = token.media {
+        switch (mode, token.media) {
+        case (.transitionDestination, .staticImage), (.transitionDestination, .animatedImage), (.preview, .animatedImage):
             let next = position.advanced(by: direction.adjacentOffset)
             adjacent = CollectionCatalog.downloadableMediaDescriptor(
                 for: dataSource?.collectionTokenContext(pagePosition: next)
             )
-        } else {
+        default:
             adjacent = window?.adjacentDescriptor
         }
         ensureMediaView().render(

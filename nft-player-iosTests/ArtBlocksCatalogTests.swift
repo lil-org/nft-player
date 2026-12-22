@@ -275,11 +275,17 @@ extension ArtBlocksCatalogTests {
                 specificCollectionId: item.id, tokenIndex: index
             ))
             XCTAssertEqual(token.content, .downloadable(primary))
-            let next = CollectionCatalog.downloadableMediaDescriptor(specificCollectionId: item.id, tokenIndex: index + 1)
-            XCTAssertEqual(next == nil, index == count - 1)
-            XCTAssertEqual(primary.fallbackHTML, DownloadableTokenHTML.createImageHTML(
-                imageURL: primary.url.absoluteString, nextImageURL: next?.url.absoluteString
-            ))
+            for direction in [PlayerMediaPrefetchDirection.forward, .backward] {
+                let adjacent = index + direction.adjacentOffset
+                let next = CollectionCatalog.downloadableMediaDescriptor(
+                    specificCollectionId: item.id, tokenIndex: adjacent
+                )
+                XCTAssertEqual(next == nil, !(0..<count).contains(adjacent))
+                let request = PlayerMediaRequest(primary, direction: direction)
+                XCTAssertEqual(request.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+                    imageURL: primary.url.absoluteString, nextImageURL: next?.url.absoluteString
+                ))
+            }
         }
     }
 

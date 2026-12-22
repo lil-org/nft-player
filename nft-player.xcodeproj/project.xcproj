@@ -167,7 +167,6 @@
             "Services/CardNft2AssetCache.swift",
             "Services/NativeMetalCardAssetCache.swift",
             "Services/NativeMetalCardRendererCore.swift",
-            "Services/PlayerMediaMetadata.swift",
             "Services/PlayerWebContentLoadCoordinator.swift",
             "Services/PlayerWebDependencyLoader.swift",
             "Services/PonchoDrifellaAssetCache.swift",

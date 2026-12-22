@@ -23,14 +23,14 @@ final class DownloadableMediaDownloadScheduler {
 
     private let downloader: any DownloadableMediaDownloading
     private let stagingRoot: URL
-    private let eviction: DownloadableMediaEviction
+    private let demand: DownloadableMediaDemand
     private var pending = DownloadableMediaPendingQueue()
     private(set) var ongoing = [String: Download]()
 
-    init(downloader: any DownloadableMediaDownloading, stagingRoot: URL, eviction: DownloadableMediaEviction) {
+    init(downloader: any DownloadableMediaDownloading, stagingRoot: URL, demand: DownloadableMediaDemand) {
         self.downloader = downloader
         self.stagingRoot = stagingRoot
-        self.eviction = eviction
+        self.demand = demand
     }
 
     func contains(_ key: String) -> Bool {
@@ -46,7 +46,7 @@ final class DownloadableMediaDownloadScheduler {
     func enqueue(_ descriptor: Descriptor, key: String, foreground: Bool, hasFile: Bool) {
         guard ongoing[key] == nil, !hasFile || pending.contains(key) else { return }
         if pending.enqueue(descriptor, forKey: key, at: foreground ? .front : .back) {
-            eviction.retain(descriptor)
+            demand.acquire(descriptor, key: key) { $0.downloading = true }
         }
     }
 
@@ -112,19 +112,19 @@ final class DownloadableMediaDownloadScheduler {
     }
 
     func removePending(_ key: String) {
-        if let removed = pending.remove(forKey: key) { eviction.release(removed.descriptor) }
+        if pending.remove(forKey: key) != nil { demand.release(key) { $0.downloading = false } }
     }
 
     func removePending(where shouldRemove: (String, Descriptor) -> Bool) {
         for removed in pending.removeAll(where: { shouldRemove($0.key, $0.descriptor) }) {
-            eviction.release(removed.descriptor)
+            demand.release(removed.key) { $0.downloading = false }
         }
     }
 
     func finish(key: String, id: UUID) -> Bool {
         guard let download = ongoing[key], download.id == id else { return false }
         ongoing.removeValue(forKey: key)
-        eviction.release(download.descriptor)
+        demand.release(key) { $0.downloading = false }
         return true
     }
 

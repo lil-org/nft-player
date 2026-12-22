@@ -196,6 +196,101 @@ private final class PlayerInteractionTestFixture {
 @MainActor
 extension MobilePlayerInteractionCoordinatorTests {
 
+#if DEBUG
+    func testPagerExternalDisplayPreloadSurvivesCancelledSwipeAndRefreshesAfterBrowsing() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
+        let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
+        let media = try (0..<count).map { index in
+            try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(specificCollectionId: item.id, tokenIndex: index))
+        }
+        guard media.count > 6, media.allSatisfy(\.isStaticImage) else {
+            return XCTFail("Expected a collection of at least seven static images")
+        }
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            collectionId: item.id, widgetTokenId: media[1].tokenId,
+            progress: .init(
+                collectionId: item.id, collectionName: item.name, tokenId: media[6].tokenId,
+                tokenIndex: 6, tokenCount: count, updatedAt: .distantPast
+            )
+        ))
+        let cache = DownloadableMediaCache.shared
+        let images = media.map { _ in UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { _ in } }
+        let cached = media.flatMap { descriptor in
+            let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: descriptor)
+            return [descriptor] + CollectionCatalog.collectionBrowseImageSources(for: thumbnail).descriptorsByDescendingQuality
+        }
+        for descriptor in cached {
+            cache.installDecodedImageForTesting(images[descriptor.tokenIndex], for: descriptor)
+        }
+        defer { for descriptor in cached { cache.removeDecodedImageForTesting(for: descriptor) } }
+
+        updateExternalDisplayToken(.empty)
+        let display = ExternalDisplayViewController()
+        display.loadViewIfNeeded()
+        display.beginAppearanceTransition(true, animated: false)
+        display.endAppearanceTransition()
+        defer {
+            display.beginAppearanceTransition(false, animated: false)
+            display.endAppearanceTransition()
+            updateExternalDisplayToken(.empty)
+        }
+        var window: PlayerDownloadableMediaWindow?
+        let fixture = try PlayerInteractionTestFixture(
+            displayMode: .onePerPage,
+            config: MobilePlayerConfig(initialItemId: item.id, widgetTokenInsertion: insertion),
+            installDownloadableMediaWindow: { installed, _ in window = installed }
+        )
+        defer { fixture.tearDown() }
+
+        func assertDisplay(_ index: Int, preload: Int?, line: UInt = #line) async {
+            let expectedURL = preload.map { media[$0].url }
+            let matched = await waitUntil(timeout: 5) {
+                fixture.navigationController.transitionCoordinator == nil &&
+                    display.imageFallbackPreloadForTesting == expectedURL &&
+                    display.view.subviews.contains { ($0 as? UIImageView)?.image === images[index] && !$0.isHidden }
+            }
+            XCTAssertTrue(
+                matched,
+                "Expected image \(index) and preload \(String(describing: expectedURL)), got \(String(describing: display.imageFallbackPreloadForTesting))",
+                line: line
+            )
+        }
+
+        await assertDisplay(1, preload: 6)
+        fixture.playbackSession.goBack()
+        await assertDisplay(5, preload: 4)
+
+        let player = try XCTUnwrap(fixture.chrome.pagerProvider as? HorizontalPlayerContainer)
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let pending = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: current))
+        let delegate = try XCTUnwrap(pager.delegate)
+        delegate.pageViewController?(pager, willTransitionTo: [pending])
+        pending.beginAppearanceTransition(true, animated: false)
+        pending.endAppearanceTransition()
+        XCTAssertEqual(window?.currentDescriptor, media[1])
+        XCTAssertEqual(window?.adjacentDescriptor, media[6])
+        await waitForNextMainQueueTurn()
+        await assertDisplay(5, preload: 4)
+        pending.beginAppearanceTransition(false, animated: false)
+        pending.endAppearanceTransition()
+        delegate.pageViewController?(
+            pager, didFinishAnimating: true, previousViewControllers: [current], transitionCompleted: false
+        )
+        XCTAssertEqual(window?.currentDescriptor, media[5])
+        XCTAssertEqual(window?.adjacentDescriptor, media[4])
+        await waitForNextMainQueueTurn()
+        await assertDisplay(5, preload: 4)
+
+        fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil)
+        await assertDisplay(5, preload: nil)
+        XCTAssertEqual(fixture.modeController.activeMode, .collectionBrowser)
+        fixture.modeController.switchToOnePerPage(targetPagePosition: nil)
+        await assertDisplay(5, preload: 6)
+        XCTAssertEqual(fixture.modeController.activeMode, .onePerPage)
+    }
+#endif
+
     func testBrowserTracksCardTransitionVisibilityWhenRevealedAndOnscreen() async throws {
         let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }

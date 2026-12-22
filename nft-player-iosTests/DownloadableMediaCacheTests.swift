@@ -3083,11 +3083,11 @@ extension DownloadableMediaCacheTests {
         XCTAssertEqual(after.protectionWindowUpdates, before.protectionWindowUpdates)
     }
 
-    func testCancelAllPreservesLeasedFileRequest() async throws {
+    func testCancelAllPreservesLeasedFileRequestButEndsSharedImageDemand() async throws {
         let fixture = try makeControlledCacheFixture()
         let descriptor = makeDescriptor(name: "leased-cancel-all")
+        let baseline = fixture.cache.instrumentationCountsForTesting().protectionDeltas
         let lease = fixture.cache.fileLease(for: descriptor)
-        defer { lease.release() }
         let fileTask = Task { @MainActor in
             await fixture.cache.file(for: descriptor)
         }
@@ -3095,13 +3095,17 @@ extension DownloadableMediaCacheTests {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
         let requestID = await fixture.downloader.startedRequest(at: 0).id
+        let imageTask = Task { await fixture.cache.image(for: descriptor) }
+        try await waitForControlledEvent("image demand on leased file") {
+            try await fixture.cache.waitForImageDemandCountForTesting(for: descriptor, expectedCount: 1)
+        }
 
         fixture.cache.cancelAllDownloads()
 
-        XCTAssertEqual(
-            fixture.cache.fileDemandCountForTesting(for: descriptor),
-            1
-        )
+        let image = try await waitForControlledTaskValue(imageTask, event: "cancelled shared image")
+        XCTAssertNil(image)
+        XCTAssertEqual(fixture.cache.imageDemandCountForTesting(for: descriptor), 0)
+        XCTAssertEqual(fixture.cache.fileDemandCountForTesting(for: descriptor), 1)
         let didCompleteDownload = await fixture.downloader.succeed(
             requestID: requestID,
             data: Data("leased".utf8)
@@ -3117,8 +3121,18 @@ extension DownloadableMediaCacheTests {
             fileURL?.standardizedFileURL,
             fixture.layout.location(for: descriptor).mediaURL.standardizedFileURL
         )
-        XCTAssertFalse(snapshot.cancelledRequestIDs.contains(requestID))
+        XCTAssertEqual(snapshot.startedRequestIDs, [requestID])
+        XCTAssertTrue(snapshot.cancelledRequestIDs.isEmpty)
         XCTAssertEqual(snapshot.activeRequestCount, 0)
+        XCTAssertEqual(fixture.cache.instrumentationCountsForTesting().imageDecodes, 0)
+        XCTAssertEqual(fixture.cache.protectedDiskPathsForTesting(), Set(fixture.layout.diskPaths(for: descriptor)))
+
+        lease.release()
+        try await waitForControlledEvent("last owner releases shared file") {
+            await fixture.cache.waitForFileLeaseCountForTesting(for: descriptor, expectedCount: 0)
+        }
+        XCTAssertTrue(fixture.cache.protectedDiskPathsForTesting().isEmpty)
+        XCTAssertEqual(fixture.cache.instrumentationCountsForTesting().protectionDeltas - baseline, 2)
     }
 
     func testFileIndexUpdatesReverseLookupWhenKeysMoveOrDisappear() {
@@ -3989,7 +4003,7 @@ extension DownloadableMediaCacheTests {
         return try XCTUnwrap(cache.prepareWindow(
             for: PlayerTokenContext(collectionId: id, tokenIndex: 0, tokenCount: 1),
             ownerId: UUID(), direction: .forward
-        ))
+        )).currentDescriptor
     }
 
     private func waitForDownloadToFinish(
@@ -4019,7 +4033,7 @@ extension DownloadableMediaCacheTests {
         let fixture = try makeControlledCacheFixture(network: network)
         let item = try XCTUnwrap(fixture.cache.prepareWindow(
             for: .init(collectionId: id, tokenIndex: 0, tokenCount: 1), ownerId: UUID(), direction: .forward
-        ))
+        )).currentDescriptor
         try await waitForControlledEvent("external display download") {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
@@ -4117,7 +4131,7 @@ extension DownloadableMediaCacheTests {
         try await waitForControlledEvent("offline download") {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
-        coordinator.render(.image(item))
+        coordinator.render(.downloadable(.init(item)))
         try await waitForControlledEvent("visible demand joins download") {
             await fixture.downloader.waitForPriorityUpdateCount(1)
         }
@@ -4141,7 +4155,7 @@ extension DownloadableMediaCacheTests {
             await fixture.decoder.waitForStartedDecodeCount(1)
         }
         if navigateAway {
-            coordinator.render(.image(thumbnail, cached: .init(image: preview, variant: .full)))
+            coordinator.render(.downloadable(.init(thumbnail), cached: .init(image: preview, variant: .full)))
         }
         let decoded = await fixture.decoder.completeNext(with: .init(image: original))
         XCTAssertTrue(decoded)
@@ -4266,7 +4280,7 @@ extension DownloadableMediaCacheTests {
         network.updatePath(status: .satisfied, restricted: false)
         let fixture = try makeControlledCacheFixture(network: network)
         let owner = UUID()
-        let item = try XCTUnwrap(fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward))
+        let item = try XCTUnwrap(fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward)).currentDescriptor
         try await waitForControlledEvent("original download") {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
@@ -4556,10 +4570,10 @@ extension DownloadableMediaCacheTests {
         let scheduler = DownloadableMediaDownloadScheduler(
             downloader: fixture.downloader,
             stagingRoot: fixture.layout.stagingRoot,
-            eviction: DownloadableMediaEviction(
+            demand: DownloadableMediaDemand(eviction: DownloadableMediaEviction(
                 store: DownloadableMediaDiskStore(layout: fixture.layout),
                 planner: DownloadableMediaWindowPlanner(layout: fixture.layout)
-            )
+            ))
         )
         func start() {
             scheduler.startIfNeeded(

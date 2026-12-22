@@ -17,7 +17,7 @@ enum MacPlayerMediaRenderMode {
     }
 }
 
-final class MacPlayerMediaContainerView: NSView {
+final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
 
     private enum ZoomTuning {
         static let minimumScale: CGFloat = 1
@@ -26,10 +26,6 @@ final class MacPlayerMediaContainerView: NSView {
         static let resetTolerance: CGFloat = 0.01
         static let edgePaginationTolerance: CGFloat = 2
         static let horizontalIntentRatio: CGFloat = 1.15
-    }
-
-    nonisolated private enum WebMediaKind: Hashable, Sendable {
-        case image, video, html
     }
 
     private enum WebMediaFallback: Equatable {
@@ -52,29 +48,7 @@ final class MacPlayerMediaContainerView: NSView {
     }
 
     private typealias LocalMediaFileVersion = PlayerMediaMetadata.FileVersion
-
-    nonisolated private struct LocalWebPreparationIdentity: Hashable, Sendable {
-        let context: WebMediaContext
-        let fileURL: URL
-        let nextFileURL: URL?
-        let generation: UInt
-    }
-
-    private struct VideoSizeLoad {
-        let request: LocalMediaFileVersion
-        let task: Task<Void, Never>
-    }
-
-    private struct LocalWebPreparationLoad {
-        let identity: LocalWebPreparationIdentity
-        let task: Task<Void, Never>
-    }
-
-    nonisolated private struct WebMediaContext: Hashable, Sendable {
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor
-        let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-        let mediaKind: WebMediaKind
-    }
+    typealias FileVersionLoader = (URL, PlayerLocalMedia.Descriptor) async -> PlayerLocalMedia.Version
 
     private weak var playerMenuDelegate: PlayerMenuDelegate?
     private let mediaCache: DownloadableMediaCache
@@ -90,27 +64,18 @@ final class MacPlayerMediaContainerView: NSView {
     private var currentTokenContext: PlayerTokenContext?
     private var currentDownloadableMediaWindow: PlayerDownloadableMediaWindow?
     private var renderMode: MacPlayerMediaRenderMode?
-    private var representedImageDescriptor: CollectionCatalogDownloadableMediaDescriptor?
+    private var representedImage: PlayerMediaRequest?
     private var displayedImageVariant: DownloadableMediaImageDecodeVariant?
     private var activeImageLoadTask: Task<Void, Never>?
     private var staticImageRecovery: PlayerStaticImageRecovery?
     private var activeFileLoadId: UUID?
     private var activeFileLoadTask: Task<Void, Never>?
-    private var htmlDocumentRenderId: UUID?
-    private var htmlDocumentRenderTask: Task<Void, Never>?
-    private var localWebPreparationLoad: LocalWebPreparationLoad?
-    private var localWebGeneration: UInt = 0
-    private var webMediaContext: WebMediaContext?
+    private let localMedia: PlayerLocalMedia
+    private var webMediaContext: PlayerMediaRequest?
     private var webMediaFallback: WebMediaFallback?
     private var isDownloadableMediaCacheObserverInstalled = false
-    private var pendingLocalWebVersion: LocalMediaFileVersion?
-    private var renderedLocalWebVersion: LocalMediaFileVersion?
-    private var renderedNextLocalWebVersion: LocalMediaFileVersion?
-    private var pendingNextLocalWebVersion: LocalMediaFileVersion?
     private var webViewMayContainContent = false
     private var laidOutZoomViewportSize: CGSize = .zero
-    private var videoSizeLoad: VideoSizeLoad?
-    private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
     private var isNativeMagnifyGestureActive = false
     private var isContentSuspended = false
     private var activeZoomAnimationCount = 0
@@ -119,10 +84,22 @@ final class MacPlayerMediaContainerView: NSView {
     private var lastPlayerMenuEventNumber: Int?
     private var lastZoomToggleEventNumber: Int?
     private let downloadableMediaWindowOwnerId = UUID()
-    init(playerMenuDelegate: PlayerMenuDelegate?, mediaCache: DownloadableMediaCache = .shared) {
+    init(
+        playerMenuDelegate: PlayerMenuDelegate?,
+        mediaCache: DownloadableMediaCache = .shared,
+        fileVersion: @escaping FileVersionLoader = PlayerLocalMedia.Version.load
+    ) {
         self.playerMenuDelegate = playerMenuDelegate
         self.mediaCache = mediaCache
+        localMedia = PlayerLocalMedia(sources: .init(
+            knownFile: { mediaCache.knownLocalFileURL(for: $0) },
+            fileVersion: fileVersion,
+            videoSize: { await DownloadableMediaVideoLayout.displaySize(at: $0) },
+            downloadedSourceURL: { await mediaCache.downloadedSourceURL(for: $0) },
+            renderDocument: { await DownloadableTokenHTML.renderDocument(at: $0, baseURL: $1) }
+        ))
         super.init(frame: .zero)
+        localMedia.presenter = self
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = true
@@ -262,7 +239,9 @@ final class MacPlayerMediaContainerView: NSView {
         let tokenChanged = currentToken != token
         let modeChanged = renderMode != mode
         let mediaWindowChanged = currentDownloadableMediaWindow != downloadableMediaWindow
-        let previewChanged = !mode.managesDownloadWindow && webMediaContext?.adjacentDescriptor != adjacentDescriptor
+        let previewChanged = !mode.managesDownloadWindow && (webMediaContext ?? representedImage).map {
+            $0 != PlayerMediaRequest($0.descriptor, adjacent: adjacentDescriptor)
+        } == true
         guard tokenChanged || modeChanged || mediaWindowChanged || previewChanged else { return }
 
         if tokenChanged {
@@ -282,7 +261,7 @@ final class MacPlayerMediaContainerView: NSView {
         if tokenChanged || !mode.canDemandLoad {
             if isShowingStaticImageFallback {
                 hideWebView()
-                representedImageDescriptor = nil
+                representedImage = nil
             }
             activeFileLoadId = nil
             activeFileLoadTask?.cancel()
@@ -325,38 +304,28 @@ final class MacPlayerMediaContainerView: NSView {
             descriptor = media
         }
 
+        var adjacent = adjacentDescriptor
         if mode.managesDownloadWindow {
+            let ownership = DownloadableMediaCache.WindowOwnership.cooperative(.macPlayerPager)
             if let downloadableMediaWindow {
-                prepareDownloadableMediaWindow(downloadableMediaWindow)
+                mediaCache.prepareWindow(downloadableMediaWindow, ownerId: downloadableMediaWindowOwnerId, ownership: ownership)
             } else {
-                prepareDownloadableMediaWindow(context: tokenContext, direction: direction)
+                adjacent = mediaCache.prepareWindow(
+                    for: tokenContext, ownerId: downloadableMediaWindowOwnerId,
+                    direction: direction, ownership: ownership
+                )?.adjacentDescriptor
             }
         }
 
-        switch descriptor.media {
-        case .staticImage:
+        let request = PlayerMediaRequest(descriptor, adjacent: adjacent)
+        if descriptor.isStaticImage {
             clearWebMediaContext()
-            renderImage(descriptor, mode: mode)
-            if modeChanged, mode == .active, isShowingStaticImageFallback {
-                webView?.ensureImageFallback(descriptor.fallbackHTML) { [weak self] in
-                    guard let self, self.renderMode == .active, self.isShowingStaticImageFallback,
-                          self.representedImageDescriptor == descriptor else { return }
-                    self.webView?.retryFailedImageFallback(expectedURL: descriptor.url.absoluteString)
-                }
+            renderImage(request, mode: mode)
+            if isShowingStaticImageFallback {
+                webView?.showImageFallback(request, retryIfFailed: modeChanged && mode == .active)
             }
-        case .animatedImage:
-            renderDownloadableWebMedia(
-                descriptor,
-                adjacentDescriptor: mode.managesDownloadWindow && downloadableMediaWindow == nil
-                    ? DownloadableMediaCache.adjacentDescriptor(for: tokenContext, direction: direction)
-                    : adjacentDescriptor,
-                mediaKind: .image,
-                mode: mode
-            )
-        case .video:
-            renderDownloadableWebMedia(descriptor, mediaKind: .video, mode: mode)
-        case .html:
-            renderDownloadableWebMedia(descriptor, mediaKind: .html, mode: mode)
+        } else {
+            renderDownloadableWebMedia(request, mode: mode)
         }
     }
 
@@ -382,13 +351,25 @@ final class MacPlayerMediaContainerView: NSView {
         activeFileLoadTask?.cancel()
         activeFileLoadTask = nil
         activeFileLoadId = nil
-        cancelVideoSizeLoad()
         isNativeMagnifyGestureActive = false
         activeZoomAnimationCount = 0
+        let hasLocalImage = webMediaContext?.mediaKind == .image && localMedia.current != nil && webMediaFallback == nil
+        if hasLocalImage, localMedia.isDisplayed {
+            webView?.retireLocalImage()
+            webViewMayContainContent = false
+            webView?.isHidden = true
+        } else {
+            hideWebView()
+            if hasLocalImage {
+                // A blank navigation racing the next file load can leave WebKit without local image access.
+                webView?.removeFromSuperview()
+                webView = nil
+                webViewWidthConstraint = nil
+                webViewHeightConstraint = nil
+            }
+        }
         clearWebMediaContext()
         nativeMetalCardView?.stop(keepingSharedDownloads: keepingCardDownloads)
-        unloadWebContentIfNeeded()
-        webView?.isHidden = true
         clearZoomContentLayout()
         currentToken = nil
         renderMode = nil
@@ -453,26 +434,23 @@ final class MacPlayerMediaContainerView: NSView {
     }
 
     private var isShowingStaticImageFallback: Bool {
-        representedImageDescriptor != nil && webViewMayContainContent
+        representedImage != nil && webViewMayContainContent
     }
 
-    private func renderImage(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        mode: MacPlayerMediaRenderMode
-    ) {
-        if representedImageDescriptor != descriptor {
-            hideImageView()
-        }
+    private func renderImage(_ request: PlayerMediaRequest, mode: MacPlayerMediaRenderMode) {
+        let descriptor = request.descriptor
+        let sameImage = representedImage?.descriptor == descriptor
+        if !sameImage { hideImageView() }
+        representedImage = request
 
         let cache = mediaCache
         if displayedImageVariant != .full,
            let cached = cache.sharpestCachedDecodedImageEntry(for: descriptor),
            displayedImageVariant == nil || cached.variant == .full {
-            displayLoadedImage(cached, for: descriptor)
-        } else if representedImageDescriptor == nil {
+            displayLoadedImage(cached, preservingZoom: sameImage)
+        } else if !sameImage {
             hideWebView()
             hideNativeMetalCardView()
-            representedImageDescriptor = descriptor
             ensureImageView().isHidden = false
             let provisionalSize = PlayerCollectionBrowserSupport.fallbackImageSize(for: descriptor)
             if provisionalSize.width > 0,
@@ -497,37 +475,37 @@ final class MacPlayerMediaContainerView: NSView {
                 policy: mode == .active ? .foreground : .preservingPrefetch,
                 variant: variant
             ) { [weak self] preview in
-                guard let self, self.representedImageDescriptor == descriptor,
+                guard let self, self.representedImage?.descriptor == descriptor,
                       self.renderMode == .active, self.displayedImageVariant == nil else { return }
-                self.displayLoadedImage(preview, for: descriptor)
+                self.displayLoadedImage(preview)
             }
             guard !Task.isCancelled,
                   let self,
-                  self.representedImageDescriptor == descriptor,
+                  let current = self.representedImage, current.descriptor == descriptor,
                   self.renderMode == mode else {
                 return
             }
 
             self.activeImageLoadTask = nil
             if let entry {
-                self.displayLoadedImage(entry, for: descriptor)
+                self.displayLoadedImage(entry)
                 return
             }
 
             if self.displayedImageVariant == nil {
-                if self.isShowingStaticImageFallback {
-                    self.webView?.ensureImageFallback(descriptor.fallbackHTML)
-                } else {
-                    self.renderWebContent(.html(descriptor.fallbackHTML))
-                    self.representedImageDescriptor = descriptor
+                if !self.isShowingStaticImageFallback {
+                    self.setZoomContentLayout(.viewport)
+                    _ = self.prepareWebView(isEmpty: false)
+                    self.representedImage = current
                 }
+                self.webView?.showImageFallback(current, retryIfFailed: false)
             }
             guard mode == .active else { return }
             let recovery = PlayerStaticImageRecovery(cache: cache)
             self.staticImageRecovery = recovery
             recovery.start(for: descriptor) { [weak self, weak recovery] image in
                 guard let self, let recovery, self.staticImageRecovery === recovery else { return }
-                self.displayLoadedImage(.init(image: image, variant: .full), for: descriptor)
+                self.displayLoadedImage(.init(image: image, variant: .full))
                 self.staticImageRecovery = nil
             }
         }
@@ -540,12 +518,10 @@ final class MacPlayerMediaContainerView: NSView {
 
     private func displayLoadedImage(
         _ entry: DownloadableMediaImageEntry,
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+        preservingZoom: Bool = true
     ) {
-        let preservingZoom = representedImageDescriptor == descriptor
         hideWebView()
         hideNativeMetalCardView()
-        representedImageDescriptor = descriptor
         displayedImageVariant = entry.variant
         let imageView = ensureImageView()
         imageView.image = entry.image
@@ -554,23 +530,15 @@ final class MacPlayerMediaContainerView: NSView {
         setZoomContentLayout(.staticImage(imageView.imageSize ?? entry.image.size), preservingZoom: preservingZoom)
     }
 
-    private func renderDownloadableWebMedia(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor? = nil,
-        mediaKind: WebMediaKind,
-        mode: MacPlayerMediaRenderMode
-    ) {
-        let context = WebMediaContext(
-            descriptor: descriptor,
-            adjacentDescriptor: adjacentDescriptor,
-            mediaKind: mediaKind
-        )
-        if webMediaContext != context {
+    private func renderDownloadableWebMedia(_ context: PlayerMediaRequest, mode: MacPlayerMediaRenderMode) {
+        if webMediaContext?.descriptor != context.descriptor {
             activeFileLoadTask?.cancel()
             activeFileLoadTask = nil
             activeFileLoadId = nil
-            cancelVideoSizeLoad()
-            advanceLocalWebGeneration()
+            if localMedia.current != nil { webView?.invalidateRequestedContent() }
+            localMedia.reset()
+        } else if webMediaContext != context, webMediaFallback == .remote, context.mediaKind == .image {
+            webView?.updateImageFallbackPreload(context.adjacentImage?.url)
         }
         webMediaContext = context
         if mode.managesDownloadWindow {
@@ -580,13 +548,14 @@ final class MacPlayerMediaContainerView: NSView {
         }
         renderAvailableLocalWebContent()
         requestLocalWebContentIfNeeded()
+        localMedia.refreshPreload(context.adjacentImage)
     }
 
     private var presentedRemoteMediaSize: CGSize? {
         webMediaFallback == .remote ? webView?.presentedMediaSize : nil
     }
 
-    private func keepPlayingRemoteMedia(for context: WebMediaContext) -> Bool {
+    private func keepPlayingRemoteMedia(for context: PlayerMediaRequest) -> Bool {
         guard presentedRemoteMediaSize != nil else { return false }
         if context.mediaKind == .video {
             webView?.observeVideoFailure { [weak self] position in
@@ -600,14 +569,9 @@ final class MacPlayerMediaContainerView: NSView {
 
     private func renderAvailableLocalWebContent() {
         guard let context = webMediaContext else { return }
-
-        let imageCache = mediaCache
-        guard let localFileURL = imageCache.knownLocalFileURL(
-            for: context.descriptor
-        ) else {
+        guard let fileURL = mediaCache.knownLocalFileURL(for: context.descriptor) else {
             guard webMediaFallback != .remote else { return }
-            cancelVideoSizeLoad()
-            clearLocalWebLoadState()
+            localMedia.reset()
             clearVisibleContentForPendingDownload()
             return
         }
@@ -615,271 +579,78 @@ final class MacPlayerMediaContainerView: NSView {
         activeFileLoadTask = nil
         activeFileLoadId = nil
         if keepPlayingRemoteMedia(for: context) { return }
-
-        let nextLocalFileURL = context.adjacentDescriptor.flatMap {
-            imageCache.knownLocalFileURL(for: $0)
-        }
-        let identity = LocalWebPreparationIdentity(
-            context: context,
-            fileURL: localFileURL,
-            nextFileURL: nextLocalFileURL,
-            generation: localWebGeneration
-        )
-        guard localWebPreparationLoad?.identity != identity else { return }
-
-        localWebPreparationLoad?.task.cancel()
-        let task = Task { @MainActor [weak self] in
-            guard let self,
-                  self.localWebGeneration == identity.generation,
-                  self.localWebPreparationLoad?.identity == identity,
-                  self.webMediaContext == context else {
-                return
-            }
-            async let currentVersion = LocalMediaFileVersion.load(
-                fileURL: localFileURL,
-                descriptor: context.descriptor
-            )
-            async let nextVersion = Self.localMediaFileVersion(
-                fileURL: nextLocalFileURL,
-                descriptor: context.adjacentDescriptor
-            )
-            async let imageSize = context.mediaKind == .image
-                ? PlayerMediaMetadata.imageSize(at: localFileURL, allowSVGFallback: true)
-                : nil
-            let preparation = await (currentVersion, nextVersion, imageSize)
-            guard !Task.isCancelled,
-                  self.localWebGeneration == identity.generation,
-                  self.localWebPreparationLoad?.identity == identity else {
-                return
-            }
-            self.localWebPreparationLoad = nil
-            guard self.webMediaContext == context,
-                  imageCache.knownLocalFileURL(
-                    for: context.descriptor
-                  ) == localFileURL else {
-                self.renderAvailableLocalWebContent()
-                self.requestLocalWebContentIfNeeded()
-                return
-            }
-            if self.keepPlayingRemoteMedia(for: context) { return }
-
-            self.applyAvailableLocalWebContent(
-                context: context,
-                localContentVersion: preparation.0,
-                nextLocalContentVersion: preparation.1,
-                imageSize: preparation.2,
-                imageCache: imageCache
-            )
-        }
-        localWebPreparationLoad = LocalWebPreparationLoad(
-            identity: identity,
-            task: task
-        )
+        localMedia.prepare(context.descriptor, at: fileURL, measureImage: context.mediaKind == .image)
     }
 
-    private func applyAvailableLocalWebContent(
-        context: WebMediaContext,
-        localContentVersion: LocalMediaFileVersion,
-        nextLocalContentVersion: LocalMediaFileVersion?,
-        imageSize: CGSize?,
-        imageCache: DownloadableMediaCache
-    ) {
-        let localFileURL = localContentVersion.fileURL
-        let nextLocalFileURL = nextLocalContentVersion?.fileURL
+    func localMediaDidChange() {
+        if webMediaFallback != .remote { webView?.invalidateRequestedContent() }
+        renderAvailableLocalWebContent()
+        requestLocalWebContentIfNeeded()
+    }
 
-        if pendingLocalWebVersion == localContentVersion { return }
-
-        if renderedLocalWebVersion == localContentVersion {
-            guard let nextLocalContentVersion else {
-                pendingNextLocalWebVersion = nil
-                renderedNextLocalWebVersion = nil
-                return
-            }
-            guard renderedNextLocalWebVersion != nextLocalContentVersion else { return }
-            guard pendingNextLocalWebVersion != nextLocalContentVersion else { return }
-
-            let generation = localWebGeneration
-            pendingNextLocalWebVersion = nextLocalContentVersion
-            preloadWebImage(nextLocalContentVersion.fileURL) { [weak self] didPreload in
-                Task { @MainActor [weak self] in
-                    guard !Task.isCancelled,
-                          let self,
-                          self.localWebGeneration == generation,
-                          self.webMediaContext == context,
-                          self.renderedLocalWebVersion == localContentVersion,
-                          self.pendingNextLocalWebVersion == nextLocalContentVersion else {
-                        return
-                    }
-                    let currentNextVersion = await LocalMediaFileVersion.load(
-                        fileURL: nextLocalContentVersion.fileURL,
-                        descriptor: nextLocalContentVersion.descriptor
-                    )
-                    guard !Task.isCancelled,
-                          self.localWebGeneration == generation,
-                          self.webMediaContext == context,
-                          self.renderedLocalWebVersion == localContentVersion,
-                          self.pendingNextLocalWebVersion == nextLocalContentVersion else {
-                        return
-                    }
-
-                    self.pendingNextLocalWebVersion = nil
-                    guard currentNextVersion == nextLocalContentVersion else {
-                        self.renderAvailableLocalWebContent()
-                        return
-                    }
-                    guard didPreload else { return }
-
-                    self.renderedNextLocalWebVersion = nextLocalContentVersion
-                }
-            }
+    func presentLocalMedia(_ load: PlayerLocalMedia.Load) {
+        guard let context = webMediaContext, !keepPlayingRemoteMedia(for: context) else {
+            localMedia.reset()
             return
         }
-
-        if pendingLocalWebVersion != nil || renderedLocalWebVersion != nil {
-            clearLocalWebLoadState()
-            webView?.invalidateRequestedContent()
-        }
-
+        let fileURL = load.version.fileURL
         let html: String
         switch context.mediaKind {
         case .image:
-            if let imageSize {
-                setZoomContentLayout(.staticImage(imageSize))
-            } else {
-                setZoomContentLayout(.viewport)
-            }
-            html = DownloadableTokenHTML.createImageHTML(
-                imageURL: localFileURL.absoluteString,
-                nextImageURL: nextLocalFileURL?.absoluteString
-            )
+            setZoomContentLayout(load.imageSize.map(ZoomContentLayout.staticImage) ?? .viewport)
+            html = load.imageHTML
         case .video:
             let position = if case let .resumingVideo(time) = webMediaFallback { time } else { 0.0 }
-            html = DownloadableTokenHTML.createVideoHTML(videoURL: localFileURL.absoluteString, startTime: position)
-        case .html:
-            renderCachedHTMLDocument(
-                context: context,
-                imageCache: imageCache,
-                localContentVersion: localContentVersion
-            )
+            html = DownloadableTokenHTML.createVideoHTML(videoURL: fileURL.absoluteString, startTime: position)
+        case .htmlDocument:
+            clearVisibleContentForPendingDownload()
+            localMedia.renderDocument(load) { [weak self] document in
+                guard let self else { return }
+                guard let document else {
+                    showHTMLDownloadError(for: context, unreadableVersion: load.version)
+                    return
+                }
+                setZoomContentLayout(document.viewportSize.map(ZoomContentLayout.staticImage) ?? .viewport)
+                renderLocalWebContent(document.html, context: context, load: load)
+            }
             return
         }
-
-        renderLocalWebContent(
-            html,
-            context: context,
-            localContentVersion: localContentVersion
-        )
+        renderLocalWebContent(html, context: context, load: load)
     }
 
-    private func renderCachedHTMLDocument(
-        context: WebMediaContext,
-        imageCache: DownloadableMediaCache,
-        localContentVersion: LocalMediaFileVersion
-    ) {
-        let fileURL = localContentVersion.fileURL
-        clearVisibleContentForPendingDownload()
-        pendingLocalWebVersion = localContentVersion
-        cancelHTMLDocumentRender()
-        let generation = localWebGeneration
-        let renderId = UUID()
-        htmlDocumentRenderId = renderId
-        htmlDocumentRenderTask = Task { @MainActor [weak self] in
-            guard !Task.isCancelled,
-                  self?.localWebGeneration == generation,
-                  self?.htmlDocumentRenderId == renderId,
-                  self?.webMediaContext == context,
-                  self?.pendingLocalWebVersion == localContentVersion else {
-                return
-            }
-            let baseURL = await imageCache.downloadedSourceURL(
-                for: context.descriptor
-            ).absoluteString
-            guard !Task.isCancelled,
-                  self?.localWebGeneration == generation,
-                  self?.htmlDocumentRenderId == renderId,
-                  self?.webMediaContext == context,
-                  self?.pendingLocalWebVersion == localContentVersion else {
-                return
-            }
-            let renderedDocument = await DownloadableTokenHTML.renderDocument(
-                at: fileURL,
-                baseURL: baseURL
-            )
-            guard !Task.isCancelled,
-                  let self,
-                  self.localWebGeneration == generation,
-                  self.htmlDocumentRenderId == renderId,
-                  await self.validateLocalWebContentResult(
-                    localContentVersion,
-                    context: context,
-                    generation: generation
-                  ) else { return }
-
-            self.htmlDocumentRenderId = nil
-            self.htmlDocumentRenderTask = nil
-
-            guard let renderedDocument else {
-                self.showHTMLDownloadError(for: context, unreadableVersion: localContentVersion)
-                return
-            }
-
-            if let viewportSize = renderedDocument.viewportSize {
-                self.setZoomContentLayout(.staticImage(viewportSize))
-            } else {
-                self.setZoomContentLayout(.viewport)
-            }
-            self.renderLocalWebContent(
-                renderedDocument.html,
-                context: context,
-                localContentVersion: localContentVersion
-            )
-        }
-    }
-
-    private func renderLocalWebContent(
-        _ html: String,
-        context: WebMediaContext,
-        localContentVersion: LocalMediaFileVersion
-    ) {
+    private func renderLocalWebContent(_ html: String, context: PlayerMediaRequest, load: PlayerLocalMedia.Load) {
         webMediaFallback = nil
-        let generation = localWebGeneration
-        pendingLocalWebVersion = localContentVersion
         if context.mediaKind == .video {
-            loadVideoSizeIfNeeded(request: localContentVersion)
+            localMedia.loadVideoSize(load, priority: .utility) {
+                setZoomContentLayout(.viewport)
+            }
         }
         let webView = prepareWebView(isEmpty: html.isEmpty)
         let finish: (Bool) -> Void = { [weak self] succeeded in
             Task { @MainActor [weak self] in
-                guard let self,
-                      await self.validateLocalWebContentResult(
-                        localContentVersion,
-                        context: context,
-                        generation: generation
-                      ) else { return }
-
+                guard let self else { return }
                 if succeeded {
-                    self.clearLocalWebLoadState()
-                    self.renderedLocalWebVersion = localContentVersion
-                    self.renderAvailableLocalWebContent()
-                } else if context.mediaKind == .html {
-                    self.showHTMLDownloadError(for: context)
+                    guard await self.localMedia.didPresent(load) else { return }
+                    self.localMedia.refreshPreload(self.webMediaContext?.adjacentImage)
                 } else {
-                    self.clearLocalWebLoadState()
-                    self.showRemoteWebMedia(for: context)
+                    guard await self.localMedia.validate(load), let current = self.webMediaContext else { return }
+                    if current.mediaKind == .htmlDocument {
+                        self.showHTMLDownloadError(for: current)
+                    } else {
+                        self.localMedia.reset()
+                        self.showRemoteWebMedia(for: current)
+                    }
                 }
             }
         }
 
         let retry: () -> Void = { [weak self] in
-            guard let self, self.webMediaContext?.descriptor == localContentVersion.descriptor,
-                  self.pendingLocalWebVersion == localContentVersion
-                    || self.renderedLocalWebVersion == localContentVersion else { return }
-            self.cancelVideoSizeLoad()
-            self.clearLocalWebLoadState()
+            guard let self, self.localMedia.current == load else { return }
+            self.localMedia.reset()
             self.webMediaFallback = .waitingForFile
-            self.requestLocalWebContentIfNeeded(discarding: localContentVersion)
+            self.requestLocalWebContentIfNeeded(discarding: load.version)
         }
-        if context.mediaKind == .html {
+        if context.mediaKind == .htmlDocument {
             webView.loadInlineArtwork(
                 html,
                 onPresentationRetry: retry,
@@ -896,50 +667,6 @@ final class MacPlayerMediaContainerView: NSView {
                 onFailure: { finish(false) }
             )
         }
-    }
-
-    @concurrent
-    nonisolated private static func localMediaFileVersion(
-        fileURL: URL?,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor?
-    ) async -> LocalMediaFileVersion? {
-        guard let fileURL, let descriptor else { return nil }
-        return await LocalMediaFileVersion.load(
-            fileURL: fileURL,
-            descriptor: descriptor
-        )
-    }
-
-    private func validateLocalWebContentResult(
-        _ localContentVersion: LocalMediaFileVersion,
-        context: WebMediaContext,
-        generation: UInt
-    ) async -> Bool {
-        guard localWebGeneration == generation,
-              webMediaContext == context,
-              pendingLocalWebVersion == localContentVersion else {
-            return false
-        }
-
-        let currentVersion = await Self.localMediaFileVersion(
-            fileURL: mediaCache.knownLocalFileURL(
-                for: context.descriptor
-            ),
-            descriptor: context.descriptor
-        )
-        guard !Task.isCancelled,
-              localWebGeneration == generation,
-              webMediaContext == context,
-              pendingLocalWebVersion == localContentVersion else {
-            return false
-        }
-        guard currentVersion != localContentVersion else { return true }
-
-        clearLocalWebLoadState()
-        webView?.invalidateRequestedContent()
-        renderAvailableLocalWebContent()
-        requestLocalWebContentIfNeeded()
-        return false
     }
 
     private func requestLocalWebContentIfNeeded(discarding failedVersion: LocalMediaFileVersion? = nil) {
@@ -962,7 +689,7 @@ final class MacPlayerMediaContainerView: NSView {
                 for: context.descriptor
             )
             guard !Task.isCancelled,
-                  self?.webMediaContext == context,
+                  self?.webMediaContext?.descriptor == context.descriptor,
                   self?.activeFileLoadId == fileLoadId else {
                 return
             }
@@ -984,7 +711,7 @@ final class MacPlayerMediaContainerView: NSView {
             let fileURL = await mediaCache.file(for: context.descriptor)
             guard !Task.isCancelled,
                   let self,
-                  self.webMediaContext == context,
+                  let current = self.webMediaContext, current.descriptor == context.descriptor,
                   self.activeFileLoadId == fileLoadId else {
                 return
             }
@@ -992,7 +719,7 @@ final class MacPlayerMediaContainerView: NSView {
             self.activeFileLoadTask = nil
             self.activeFileLoadId = nil
             guard fileURL != nil else {
-                self.renderWebMediaFallback(for: context)
+                self.renderWebMediaFallback(for: current)
                 return
             }
 
@@ -1000,9 +727,9 @@ final class MacPlayerMediaContainerView: NSView {
         }
     }
 
-    private func renderWebMediaFallback(for context: WebMediaContext) {
+    private func renderWebMediaFallback(for context: PlayerMediaRequest) {
         guard webMediaContext == context else { return }
-        if context.mediaKind == .html {
+        if context.mediaKind == .htmlDocument {
             showHTMLDownloadError(for: context)
             return
         }
@@ -1013,15 +740,19 @@ final class MacPlayerMediaContainerView: NSView {
         showRemoteWebMedia(for: context)
     }
 
-    private func showRemoteWebMedia(for context: WebMediaContext) {
+    private func showRemoteWebMedia(for context: PlayerMediaRequest) {
         guard webMediaFallback != .remote else { return }
         webMediaFallback = .remote
         setZoomContentLayout(.viewport)
-        displayWebContent(.html(context.descriptor.fallbackHTML))
+        if context.mediaKind == .image {
+            prepareWebView(isEmpty: false).showImageFallback(context)
+        } else {
+            displayWebContent(.html(context.fallbackHTML))
+        }
     }
 
-    private func showHTMLDownloadError(for context: WebMediaContext, unreadableVersion: LocalMediaFileVersion? = nil) {
-        clearLocalWebLoadState()
+    private func showHTMLDownloadError(for context: PlayerMediaRequest, unreadableVersion: LocalMediaFileVersion? = nil) {
+        localMedia.reset()
         webMediaFallback = .waitingForFile
         setZoomContentLayout(.viewport)
         prepareWebView(isEmpty: true).showArtworkDownloadError { [weak self] in
@@ -1030,25 +761,12 @@ final class MacPlayerMediaContainerView: NSView {
         }
     }
 
-    private func preloadWebImage(_ imageURL: URL, completion: ((Bool) -> Void)? = nil) {
+    func preloadLocalImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
         guard let webView else {
-            completion?(false)
+            completion(false)
             return
         }
-
-        webView.callAsyncJavaScript(
-            DownloadableTokenHTML.preloadImageJavaScript(imageURL: imageURL),
-            arguments: [:],
-            in: nil,
-            in: .page
-        ) { result in
-            switch result {
-            case .success(let value):
-                completion?((value as? Bool) == true)
-            case .failure:
-                completion?(false)
-            }
-        }
+        webView.preloadPlayerImage(version.imageURL, completion: completion)
     }
 
     private func renderWebContent(_ source: ArtworkSource, layout: ZoomContentLayout = .viewport) {
@@ -1104,28 +822,6 @@ final class MacPlayerMediaContainerView: NSView {
         setZoomContentLayout(.viewport, allowedContent: .nativeMetalCard)
         cardView.display(tokenId: token.id, renderKind: renderKind, prefetch: renderMode == .active)
         waitForCardPresentation()
-    }
-
-    private func prepareDownloadableMediaWindow(
-        context: PlayerTokenContext?,
-        direction: DownloadableMediaCache.PrefetchDirection
-    ) {
-        guard let context else { return }
-
-        mediaCache.prepareWindow(
-            for: context,
-            ownerId: downloadableMediaWindowOwnerId,
-            direction: direction,
-            ownership: .cooperative(.macPlayerPager)
-        )
-    }
-
-    private func prepareDownloadableMediaWindow(_ window: PlayerDownloadableMediaWindow) {
-        mediaCache.prepareWindow(
-            window,
-            ownerId: downloadableMediaWindowOwnerId,
-            ownership: .cooperative(.macPlayerPager)
-        )
     }
 
     private func clearManagedDownloadableMediaWindow() {
@@ -1229,7 +925,7 @@ final class MacPlayerMediaContainerView: NSView {
 
     private func hideImageView() {
         cancelImageLoad()
-        representedImageDescriptor = nil
+        representedImage = nil
         displayedImageVariant = nil
         imageView?.isHidden = true
         imageView?.image = nil
@@ -1250,31 +946,9 @@ final class MacPlayerMediaContainerView: NSView {
         activeFileLoadTask?.cancel()
         activeFileLoadTask = nil
         activeFileLoadId = nil
-        cancelVideoSizeLoad()
         webMediaContext = nil
-        clearLocalWebLoadState()
+        localMedia.reset()
         removeDownloadableMediaCacheObserver()
-    }
-
-    private func clearLocalWebLoadState() {
-        advanceLocalWebGeneration()
-        cancelHTMLDocumentRender()
-        pendingLocalWebVersion = nil
-        renderedLocalWebVersion = nil
-        renderedNextLocalWebVersion = nil
-        pendingNextLocalWebVersion = nil
-    }
-
-    private func cancelHTMLDocumentRender() {
-        htmlDocumentRenderId = nil
-        htmlDocumentRenderTask?.cancel()
-        htmlDocumentRenderTask = nil
-    }
-
-    private func advanceLocalWebGeneration() {
-        localWebGeneration &+= 1
-        localWebPreparationLoad?.task.cancel()
-        localWebPreparationLoad = nil
     }
 
     private func clearVisibleContentForPendingDownload() {
@@ -1309,25 +983,19 @@ final class MacPlayerMediaContainerView: NSView {
     @objc private func downloadableMediaCacheFileAvailabilityDidChange(_ notification: Notification) {
         guard !isContentSuspended, renderMode?.managesDownloadWindow == true,
               let context = webMediaContext else { return }
+        let changes = context.changes(in: notification, cache: mediaCache)
         if webMediaFallback != nil {
             guard notification.object as? DownloadableMediaCacheFileAvailabilityChange == .becameAvailable,
-                  mediaCache.fileAvailabilityChange(notification, affects: context.descriptor),
-                  mediaCache.knownLocalFileURL(for: context.descriptor) != nil else { return }
+                  changes.current, mediaCache.knownLocalFileURL(for: context.descriptor) != nil else { return }
             renderAvailableLocalWebContent()
             return
         }
-        guard mediaCache.fileAvailabilityChange(
-            notification, affects: context.descriptor, or: context.adjacentDescriptor
-        ) else { return }
-        if pendingLocalWebVersion == nil,
-           pendingNextLocalWebVersion == nil {
-            advanceLocalWebGeneration()
-        } else {
-            localWebPreparationLoad?.task.cancel()
-            localWebPreparationLoad = nil
+        if changes.current {
+            localMedia.cancelPreparation()
+            renderAvailableLocalWebContent()
+            requestLocalWebContentIfNeeded()
         }
-        renderAvailableLocalWebContent()
-        requestLocalWebContentIfNeeded()
+        if changes.adjacent { localMedia.refreshPreload(context.adjacentImage) }
     }
 
     private func removeDownloadableMediaCacheObserver() {
@@ -1354,83 +1022,9 @@ final class MacPlayerMediaContainerView: NSView {
         return .backward
     }
 
-    private func loadVideoSizeIfNeeded(request: LocalMediaFileVersion) {
-        if let videoSizeLoad, videoSizeLoad.request != request {
-            cancelVideoSizeLoad()
-        }
-
-        if let cachedSize = cachedVideoSizes[request] {
-            applyVideoSizeIfCurrent(cachedSize, for: request)
-            return
-        }
-
-        setZoomContentLayout(.viewport)
-        guard videoSizeLoad == nil else { return }
-
-        let fileURL = request.fileURL
-        let task = Task(priority: .utility) { @MainActor [weak self, fileURL, request] in
-            let size = await DownloadableMediaVideoLayout.displaySize(at: fileURL)
-            guard !Task.isCancelled,
-                  let self,
-                  self.videoSizeLoad?.request == request else {
-                return
-            }
-
-            let currentVersion = await LocalMediaFileVersion.load(
-                fileURL: fileURL,
-                descriptor: request.descriptor
-            )
-            guard !Task.isCancelled,
-                  self.videoSizeLoad?.request == request else { return }
-            self.videoSizeLoad = nil
-            guard currentVersion == request else {
-                self.clearLocalWebLoadState()
-                self.webView?.invalidateRequestedContent()
-                self.renderAvailableLocalWebContent()
-                return
-            }
-            guard let size else { return }
-
-            self.cachedVideoSizes.insert(size, for: request)
-            self.applyVideoSizeIfCurrent(size, for: request)
-        }
-
-        videoSizeLoad = VideoSizeLoad(request: request, task: task)
-    }
-
-    private func applyCachedCurrentVideoSizeIfAvailable() {
-        guard let context = webMediaContext,
-              context.mediaKind == .video,
-              let request = renderedLocalWebVersion ?? pendingLocalWebVersion,
-              request.descriptor == context.descriptor else {
-            return
-        }
-
-        guard let cachedSize = cachedVideoSizes[request] else { return }
-
-        applyVideoSizeIfCurrent(cachedSize, for: request)
-    }
-
-    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: LocalMediaFileVersion) {
-        guard let context = webMediaContext,
-              context.mediaKind == .video,
-              context.descriptor == request.descriptor,
-              mediaCache.knownLocalFileURL(
-                for: request.descriptor
-              ) == request.fileURL,
-              (renderedLocalWebVersion == request || pendingLocalWebVersion == request),
-              !isZoomed,
-              !isNativeMagnifyGestureActive,
-              activeZoomAnimationCount == 0 else {
-            return
-        }
-
+    func applyVideoSize(_ size: CGSize) {
+        guard !isZoomed, !isNativeMagnifyGestureActive, activeZoomAnimationCount == 0 else { return }
         setZoomContentLayout(.staticImage(size))
-    }
-
-    private func cancelVideoSizeLoad() {
-        videoSizeLoad?.task.cancel()
-        videoSizeLoad = nil
     }
 
     private func shouldHandleCurrentMouseEvent(lastHandledEventNumber: inout Int?) -> Bool {
@@ -1550,7 +1144,7 @@ final class MacPlayerMediaContainerView: NSView {
             return
         }
 
-        applyCachedCurrentVideoSizeIfAvailable()
+        localMedia.reapplyVideoSize()
 
         let targetScale = min(ZoomTuning.doubleTapScale, ZoomTuning.maximumScale)
         let documentPoint = zoomContentView.convert(locationInContainer, from: self)

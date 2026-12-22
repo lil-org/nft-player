@@ -87,7 +87,10 @@ private final class ExternalDisplayIntegrationFixture {
     let webView: AutoReloadingWebView
     private let previousKeyWindow: UIWindow?
 
-    init(token: GeneratedToken, size: CGSize, mediaCache: DownloadableMediaCache = .shared) throws {
+    init(
+        token: GeneratedToken, size: CGSize, mediaCache: DownloadableMediaCache = .shared,
+        media: PlayerMediaRequest? = nil
+    ) throws {
         controller = ExternalDisplayViewController(
             artworkDependencyCache: JavaScriptLibraryFixtures.cache, mediaCache: mediaCache
         )
@@ -100,7 +103,7 @@ private final class ExternalDisplayIntegrationFixture {
         host.addChild(controller)
         host.view.addSubview(controller.view)
         controller.view.frame = .zero
-        updateExternalDisplayToken(token)
+        updateExternalDisplayToken(token, media: media)
         controller.beginAppearanceTransition(true, animated: false)
         controller.endAppearanceTransition()
         webView = try XCTUnwrap(Self.webViews(in: controller.view).first)
@@ -354,6 +357,56 @@ extension ArtBlocksExternalDisplayTests {
         XCTAssertTrue(requests.isEmpty)
     }
 #endif
+
+    func testImagePreloadFollowsBackwardAndWidgetOrderWithoutReloading() async throws {
+        let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+        let items = (0..<6).map { index in
+            let url = URL(string: "data:image/gif;name=\(index);base64,\(gif)")!
+            return DownloadableMediaDescriptor(
+                collectionId: "fixture", tokenId: String(index), tokenIndex: index,
+                media: .animatedImage(url: url, fileExtension: "gif")
+            )
+        }
+        let current = items[3]
+        let token = GeneratedToken(
+            fullCollectionId: current.collectionId, collectionName: "Fixture", address: "",
+            id: current.tokenId, tokenIndex: current.tokenIndex, content: .downloadable(current),
+            displayName: "", displayTokenId: "", url: nil
+        )
+        let context = PlayerTokenContext(collectionId: current.collectionId, tokenIndex: 3, tokenCount: items.count)
+        let builder = PlayerMediaWindowBuilder { _, index in items[index] }
+        let backward = try XCTUnwrap(builder.makeWindow(context: context, direction: .backward))
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: token, size: CGSize(width: 360, height: 480),
+            media: PlayerMediaRequest(current, adjacent: backward.adjacentDescriptor)
+        )
+        defer { fixture.close() }
+        func waitForPreload(_ item: DownloadableMediaDescriptor) async throws {
+            try await waitUntil {
+                let url = try await fixture.webView.evaluateJavaScript("""
+                    window.__downloadableTokenImagePreloads?.at(-1)?.didLoad &&
+                    window.__downloadableTokenImagePreloads.at(-1).url
+                    """)
+                return url as? String == item.url.absoluteString
+            }
+        }
+        try await waitForPreload(items[2])
+        _ = try await fixture.webView.evaluateJavaScript("window.original = tokenImage; true")
+
+        let insertion = PlayerWidgetTokenInsertion(
+            insertedToken: token, insertedTokenIndex: 3,
+            anchorProgress: .init(
+                collectionId: current.collectionId, collectionName: token.collectionName,
+                tokenId: items[5].tokenId, tokenIndex: 5, tokenCount: items.count, updatedAt: .distantPast
+            ),
+            isAnchorProgressResolved: true
+        )
+        let widget = try XCTUnwrap(builder.makeWindow(context: context, direction: .forward, insertion: insertion))
+        updateExternalDisplayToken(token, media: PlayerMediaRequest(current, adjacent: widget.adjacentDescriptor))
+        try await waitForPreload(items[5])
+        let same = try await fixture.webView.evaluateJavaScript("window.original === tokenImage")
+        XCTAssertEqual(same as? Bool, true)
+    }
 
     func testDuplicateTokenIDsDisplayEachRowsArtwork() async throws {
         func token(at index: Int) -> GeneratedToken {

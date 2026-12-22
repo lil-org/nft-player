@@ -22,6 +22,7 @@ final class PlayerWebContentLoadCoordinator {
         let content: Content
         var phase = Phase.waitingForSize(preparedFile: nil)
         var onHTMLCommit: (() -> Void)?
+        var onLoad: (key: URL?, action: () -> Void)?
         var onPresentationRetry: (() -> Void)?
         var successHandlers = [() -> Void]()
         var failureHandlers = [() -> Void]()
@@ -102,6 +103,13 @@ final class PlayerWebContentLoadCoordinator {
         }
     }
 
+    func whenCurrentContentLoads(key: URL? = nil, _ action: (() -> Void)?) {
+        guard let current else { return }
+        if let key, current.onLoad?.key == key { return }
+        current.onLoad = action.map { (key, $0) }
+        if case .loaded = current.phase { action?() }
+    }
+
     func loadLocalHTMLString(
         _ string: String,
         htmlDirectoryURL: URL,
@@ -172,6 +180,7 @@ final class PlayerWebContentLoadCoordinator {
         guard let request = current, request.matches(navigation) else { return }
         request.phase = .loaded
         onContentLoaded?()
+        if current === request { request.onLoad?.action() }
         request.deliverHTMLCommit()
         let handlers = request.successHandlers
         request.successHandlers = []
@@ -249,7 +258,10 @@ final class PlayerWebContentLoadCoordinator {
             localFile.reset()
             let navigation = performHTMLLoad(string, baseURL)
             request.phase = navigation.map { .navigating($0) } ?? .loaded
-            if navigation == nil { request.deliverHTMLCommit() }
+            if navigation == nil {
+                request.onLoad?.action()
+                request.deliverHTMLCommit()
+            }
             return navigation
         case let .localHTML(string, directory, readAccess):
             if case let .waitingForSize(url?) = request.phase {

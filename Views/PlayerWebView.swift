@@ -374,6 +374,27 @@ final class PlayerWebView: WebViewWithMenu {
         dependencyLoader.load(source, baseURL: nil)
     }
 
+    func showImageFallback(_ request: PlayerMediaRequest, retryIfFailed: Bool = false) {
+        let url = request.descriptor.url.absoluteString
+        dependencyLoader.ensureImageFallback(DownloadableTokenHTML.createImageHTML(imageURL: url))
+        if retryIfFailed {
+            contentLoadCoordinator.whenCurrentHTMLCommits { [weak self] in
+                self?.retryFailedImageFallback(expectedURL: url)
+            }
+        }
+        updateImageFallbackPreload(request.adjacentImage?.url)
+    }
+
+    func updateImageFallbackPreload(_ adjacent: URL?) {
+        guard let adjacent else {
+            contentLoadCoordinator.whenCurrentContentLoads(nil)
+            return
+        }
+        contentLoadCoordinator.whenCurrentContentLoads { [weak self] in
+            self?.preloadPlayerImage(adjacent)
+        }
+    }
+
     func ensureImageFallback(_ html: String, onCommit: (() -> Void)? = nil) {
         dependencyLoader.ensureImageFallback(html, onCommit: onCommit)
     }
@@ -433,6 +454,25 @@ final class PlayerWebView: WebViewWithMenu {
             onPresentationRetry: onPresentationRetry,
             onSuccess: onSuccess,
             onFailure: onFailure
+        )
+    }
+
+    func retireLocalImage() {
+        let document = url
+        invalidateRequestedContent()
+        guard let document, document.isFileURL else { return }
+        callAsyncJavaScript(
+            """
+            if (document.URL !== retiredDocument) return;
+            document.getElementById("\(DownloadableTokenHTML.imageElementId)")?.removeAttribute("src");
+            for (const entry of window.__downloadableTokenImagePreloads ?? []) {
+                entry.cancel?.();
+                entry.image.removeAttribute("src");
+            }
+            window.__downloadableTokenImagePreloads = [];
+            """,
+            arguments: ["retiredDocument": document.absoluteString],
+            in: nil, in: .page, completionHandler: nil
         )
     }
 

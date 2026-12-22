@@ -95,6 +95,18 @@ Overlapping prefetch windows reuse disk checks for neighboring files for up to t
 
 When the current artwork needs a download, the player gives it the next available slot and lowers the priority of useful prefetches. If all four slots are busy, it can interrupt one low-priority transfer to make room. Requests with active consumers and files held by a player are protected.
 
+The cache tracks image requests, file requests, leases, downloads and decodes together for each media key. The first user of a file protects it and its metadata from pruning. The last release ends that protection. A playback window can also protect files independently. Cancelling all downloads ends pending image requests but lets leased file requests finish. If decoding fails while a lease is active, cleanup waits for the last lease to end.
+
+The player picks the neighboring image from the playback window so preloads follow backward navigation and widget insertions. The iOS external display uses the focused page’s neighbor and skips preloading when there is no window. Videos and HTML documents never serve as image preloads.
+
+The player can display the current artwork before reading the neighbor’s metadata. Neighbor changes update the preload in place. Local WebKit images use the same versioned URL for preloading and display. The version comes from file size and modification time. File access, zoom measurements and video playback use the original path.
+
+On macOS, a remote fallback can keep loading while the player prepares a cached replacement. If that file disappears during preparation, the player keeps the remote page and retries the local request.
+
+On tvOS and visionOS, the player holds a cache lease on the current animated image through loading and display. Other windows can still evict neighboring files. Each replacement document gets its own web view. If WebKit cannot confirm whether the image loaded, the player checks again up to three times before reporting failure. Replacing the document cancels any remaining checks.
+
+Overlapping failure reports for the same page share one disk check. The player requests a missing file once. If the replacement disappears before WebKit loads the image, or the file is present but unreadable, the player falls back to the remote image. A successful image load or a new selection allows another recovery.
+
 On all four platforms, nearby static images use previews targeting 1,572,864 pixels and up to 2,560 pixels on the long edge. The selected page shows an available preview while requesting the original. A separate foreground decoder can start immediately while a different image is being prefetched. Requests for the same file share work. If a preview is already decoding when its page becomes active, the player can display it as soon as it arrives and then upgrade to full resolution.
 
 The iOS player and external display share one loading path. They show the widest decoded image available while requesting the original. If a preview is already visible, the standard thumbnail is read only from the local cache. Otherwise the player can download it. Sharper images replace the preview without resetting zoom.

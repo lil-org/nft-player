@@ -28,6 +28,11 @@ enum TvWebContent<Value: Equatable>: Equatable {
 
 struct TvGeneratedTokenView: UIViewRepresentable {
 
+    struct LocalImage {
+        let url: URL
+        let onPresented: () -> Void
+    }
+
     private struct WebViewContainer {
         let webView: UIView
         let target: UIView
@@ -51,17 +56,23 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     static let localMediaFailureURLString = "nft-player-tvos-media-failed://load"
 
     let webContent: TvWebContent<ArtworkSource>
+    let localImage: LocalImage?
+    let imagePreload: PlayerMediaLoader.ImagePreload?
     let fallbackURL: URL?
-    let onLocalLoadFailure: (() -> Void)?
+    let onLocalLoadFailure: (@MainActor () async -> Void)?
     let onDependencyFailureChange: ((Bool) -> Void)?
 
     init(
         webContent: TvWebContent<ArtworkSource>,
+        localImage: LocalImage? = nil,
+        imagePreload: PlayerMediaLoader.ImagePreload? = nil,
         fallbackURL: URL? = nil,
-        onLocalLoadFailure: (() -> Void)? = nil,
+        onLocalLoadFailure: (@MainActor () async -> Void)? = nil,
         onDependencyFailureChange: ((Bool) -> Void)? = nil
     ) {
         self.webContent = webContent
+        self.localImage = localImage
+        self.imagePreload = imagePreload
         self.fallbackURL = fallbackURL
         self.onLocalLoadFailure = onLocalLoadFailure
         self.onDependencyFailureChange = onDependencyFailureChange
@@ -226,14 +237,13 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         let request = LoadRequest(webContent: webContent, fallbackURL: fallbackURL)
-        guard let loadGeneration = context.coordinator.beginLoading(
-            request,
-            onLocalLoadFailure: deferred(onLocalLoadFailure)
-        ) else {
-            return
-        }
-
         let coordinator = context.coordinator
+        let generation = coordinator.beginLoading(
+            request, localImage: localImage, onLocalLoadFailure: deferred(onLocalLoadFailure)
+        )
+        coordinator.updatePreload(imagePreload)
+        guard let loadGeneration = generation else { return }
+
         coordinator.onDependencyFailureChange = { [weak coordinator] failed in
             Task { @MainActor [weak coordinator] in
                 guard coordinator?.isCurrentGeneration(loadGeneration) == true else { return }
@@ -350,10 +360,10 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
     }
 
-    private func deferred(_ callback: (() -> Void)?) -> (() -> Void)? {
+    private func deferred(_ callback: (@MainActor () async -> Void)?) -> (() -> Void)? {
         guard let callback else { return nil }
         return {
-            Task { @MainActor in callback() }
+            Task { @MainActor in await callback() }
         }
     }
     
@@ -384,6 +394,12 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject {
+        private struct Document {
+            let isLocal: Bool
+            let imageReadiness = PlayerImageReadiness()
+            var isReady = false
+        }
+
         var probeHost: UIView? {
             didSet { oldValue?.removeFromSuperview() }
         }
@@ -398,21 +414,24 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         private var currentFallbackImageTask: Task<Void, Never>?
         private weak var fallbackView: UIImageView?
         private var onLocalLoadFailure: (() -> Void)?
-        private var isLoadingLocalHTML = false
-        private var didHandleLocalLoadFailure = false
+        private var localImage: LocalImage?
+        private var imagePreload: PlayerMediaLoader.ImagePreload?
+        private var document: Document?
         private weak var delegatedWebView: UIView?
         let localFile = PlayerLocalHTMLFile()
 
         func beginLoading(
             _ request: LoadRequest<ArtworkSource>,
+            localImage: LocalImage? = nil,
             onLocalLoadFailure: (() -> Void)?
         ) -> Int? {
+            self.localImage = localImage
             self.onLocalLoadFailure = onLocalLoadFailure
             guard currentRequest != request else { return nil }
 
             probeHost = nil
             localFile.cancel()
-            isLoadingLocalHTML = false
+            document = nil
 
             dependencyLoadGate.cancel()
             retryDependencies = nil
@@ -423,6 +442,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
 
         func prepareForDependencies() {
+            document = nil
             clearFallbackView()
             unloadContent?()
             showDependencyStatus(failed: false)
@@ -483,6 +503,9 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
 
         func loadPreparedContent(_ request: LoadRequest<String>) {
+            if case let .web(html) = request.webContent {
+                document = html == unloadedHTML ? nil : Document(isLocal: false)
+            }
             loadContent?(request.webContent, needsImageFallback == false ? nil : request.fallbackURL)
         }
 
@@ -498,14 +521,49 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             setDelegate(self, on: webView)
         }
 
+        func updatePreload(_ preload: PlayerMediaLoader.ImagePreload?) {
+            guard preload != imagePreload else { return }
+            imagePreload = preload
+            preloadIfReady()
+        }
+
+        @objc(webViewDidFinishLoad:)
+        func webViewDidFinishLoad(_ view: UIView) {
+            guard delegatedWebView === view, let document else { return }
+            if document.isLocal, let localImage {
+                document.imageReadiness.check(localImage.url, evaluate: { [weak self] in
+                    self?.evaluate($0)
+                }) { [weak self] loaded in
+                    guard let self else { return }
+                    guard loaded else { return handleLocalLoadFailure() }
+                    self.document?.isReady = true
+                    self.localImage?.onPresented()
+                    preloadIfReady()
+                }
+                return
+            }
+            self.document?.isReady = true
+            preloadIfReady()
+        }
+
+        private func preloadIfReady() {
+            guard document?.isReady == true, let imagePreload else { return }
+            _ = evaluate(imagePreload.script)
+        }
+
+        private func evaluate(_ script: String) -> String? {
+            let selector = NSSelectorFromString("stringByEvaluatingJavaScriptFromString:")
+            guard let view = delegatedWebView, view.responds(to: selector) else { return nil }
+            return view.perform(selector, with: script)?.takeUnretainedValue() as? String
+        }
+
         func prepareForLocalLoad() {
-            isLoadingLocalHTML = true
-            didHandleLocalLoadFailure = false
+            document = Document(isLocal: true)
         }
 
         func handleLocalLoadFailure() {
-            guard isLoadingLocalHTML, !didHandleLocalLoadFailure else { return }
-            didHandleLocalLoadFailure = true
+            guard document?.isLocal == true else { return }
+            document = nil
             onLocalLoadFailure?()
         }
 
@@ -516,9 +574,10 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             clearDependencyStatus()
             loadGeneration += 1
             currentRequest = nil
+            localImage = nil
+            imagePreload = nil
             probeHost = nil
-            isLoadingLocalHTML = false
-            didHandleLocalLoadFailure = true
+            document = nil
             clearFallbackView()
             unloadContent?()
             loadContent = nil

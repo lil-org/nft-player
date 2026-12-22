@@ -5,9 +5,11 @@ import WebKit
 
 fileprivate weak var currentDisplay: ExternalDisplayViewController?
 fileprivate var currentToken = GeneratedToken.empty
+fileprivate var currentImagePreload: URL?
 
-func updateExternalDisplayToken(_ token: GeneratedToken) {
+func updateExternalDisplayToken(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
     currentToken = token
+    currentImagePreload = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage?.url : nil
     currentDisplay?.renderCurrentItem()
 }
 
@@ -26,6 +28,10 @@ class ExternalDisplayViewController: UIViewController {
     private var artworkResizeTask: Task<Void, Never>?
     private var htmlDocumentTask: Task<Void, Never>?
     private var imageCoordinator: PlayerPageMediaCoordinator?
+
+#if DEBUG
+    var imageFallbackPreloadForTesting: URL? { mediaRenderer.imageFallbackPreload }
+#endif
     
     init(
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
@@ -132,6 +138,7 @@ class ExternalDisplayViewController: UIViewController {
         ensurePlaceholder()
         
         let tokenKey = renderKey(for: currentToken)
+        mediaRenderer.setImageFallbackPreload(currentImagePreload, forCurrentPage: tokenKey == renderedTokenKey)
         guard tokenKey != renderedTokenKey else { return }
 
         artworkResizeTask?.cancel()
@@ -150,7 +157,7 @@ class ExternalDisplayViewController: UIViewController {
             case .html:
                 renderHTMLDocument(descriptor, tokenKey: tokenKey)
             case .animatedImage, .video:
-                renderWebContent(.html(descriptor.fallbackHTML))
+                renderWebContent(.html(PlayerMediaRequest(descriptor).fallbackHTML))
             }
         case let .web(source):
             renderWebContent(source)
@@ -158,7 +165,7 @@ class ExternalDisplayViewController: UIViewController {
     }
 
     private func renderHTMLDocument(_ descriptor: DownloadableMediaDescriptor, tokenKey: String) {
-        renderWebContent(.html(descriptor.fallbackHTML))
+        renderWebContent(.html(PlayerMediaRequest(descriptor).fallbackHTML))
         let mediaCache = mediaCache
         htmlDocumentTask = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
@@ -190,7 +197,7 @@ class ExternalDisplayViewController: UIViewController {
             hasActiveZoomTransform: { false }
         )
         imageCoordinator = coordinator
-        coordinator.render(.image(descriptor))
+        coordinator.render(.downloadable(PlayerMediaRequest(descriptor)))
     }
 
     private func renderWebContent(_ source: ArtworkSource) {

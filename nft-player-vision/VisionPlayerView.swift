@@ -442,24 +442,8 @@ struct VisionPlayerPageMedia {
     let direction: DownloadableMediaCache.PrefetchDirection
     let ownsWindow: Bool
 
-    var adjacentImage: CollectionCatalogDownloadableMediaDescriptor? {
-        guard let adjacent = window?.adjacentDescriptor else { return nil }
-        switch adjacent.media {
-        case .staticImage, .animatedImage: return adjacent
-        case .video, .html: return nil
-        }
-    }
-
-    func fallbackHTML(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> String {
-        switch descriptor.media {
-        case .staticImage, .animatedImage:
-            return DownloadableTokenHTML.createImageHTML(
-                imageURL: descriptor.url.absoluteString,
-                nextImageURL: adjacentImage?.url.absoluteString
-            )
-        case .video, .html:
-            return descriptor.fallbackHTML
-        }
+    var request: PlayerMediaRequest? {
+        descriptor.map { PlayerMediaRequest($0, adjacent: window?.adjacentDescriptor) }
     }
 }
 
@@ -2157,7 +2141,6 @@ private struct VisionPlayerMediaView: View {
     ) -> Void
 
     @State private var loader = PlayerMediaLoader()
-    @State private var fileAvailabilityGeneration = 0
 
     var body: some View {
         let request = zoomRequest
@@ -2169,14 +2152,7 @@ private struct VisionPlayerMediaView: View {
             .onChange(of: mediaRefreshGeneration) { _, _ in
                 renderCurrentContent()
             }
-            .task(id: renderKey) {
-                for await notification in NotificationCenter.default.notifications(
-                    named: .downloadableMediaCacheFileAvailabilityDidChange
-                ) {
-                    guard !Task.isCancelled else { return }
-                    handleFileAvailabilityChange(notification)
-                }
-            }
+            .task { await loader.observeFileAvailability() }
             .task(id: request) {
                 await updateZoom(for: request)
             }
@@ -2188,8 +2164,8 @@ private struct VisionPlayerMediaView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let descriptor = media.descriptor {
-            switch loader.content(for: descriptor) {
+        if let request = media.request {
+            switch loader.content(for: request.descriptor) {
             case let .image(entry):
                 Image(uiImage: entry.image)
                     .resizable()
@@ -2198,13 +2174,16 @@ private struct VisionPlayerMediaView: View {
                     .background(Color.black)
             case let .web(page):
                 VisionWebView(
-                    content: localWebContent(for: descriptor, page: page),
-                    onLocalLoadFailure: { loader.webPageDidFail(page.id) }
+                    content: localWebContent(for: request.descriptor, page: page),
+                    onLocalImagePresented: { loader.webPageDidPresent(page.id) },
+                    onLocalLoadFailure: { await loader.webPageDidFail(page.id) }
                 )
-            case .fallback:
+                .id(page.id)
+            case let .fallback(html, preload):
                 VisionWebView(
-                    source: .html(media.fallbackHTML(for: descriptor)),
-                    allowsDependencyDownloads: allowsDependencyDownloads
+                    source: .html(html),
+                    allowsDependencyDownloads: allowsDependencyDownloads,
+                    imagePreload: preload
                 )
             case .loading:
                 Color.black
@@ -2218,10 +2197,9 @@ private struct VisionPlayerMediaView: View {
         VisionPlayerRenderKey(
             collectionId: media.token.fullCollectionId,
             tokenId: media.token.id,
-            descriptor: media.descriptor,
+            request: media.request,
             ownsWindow: media.ownsWindow,
             generation: layoutGeneration,
-            adjacentDescriptor: media.adjacentImage,
             preferredPrefetchDirection: media.direction
         )
     }
@@ -2235,32 +2213,10 @@ private struct VisionPlayerMediaView: View {
                 cache.clearActiveWindow(ownerId: ownerId)
             }
         }
-        if let descriptor = media.descriptor {
-            loader.load(descriptor, adjacentImage: media.adjacentImage, ownsWindow: media.ownsWindow)
+        if let request = media.request {
+            loader.load(request, ownsWindow: media.ownsWindow)
         } else {
             loader.reset()
-        }
-    }
-
-    private func handleFileAvailabilityChange(_ notification: Notification) {
-        guard let descriptor = media.descriptor else { return }
-
-        let cache = DownloadableMediaCache.shared
-        let affectsCurrent = cache.fileAvailabilityChange(
-            notification,
-            affects: descriptor
-        )
-        let affectsAdjacent = media.adjacentImage.map {
-            cache.fileAvailabilityChange(notification, affects: $0)
-        } ?? false
-        guard affectsCurrent || affectsAdjacent else { return }
-
-        if affectsCurrent {
-            fileAvailabilityGeneration &+= 1
-            loader.load(descriptor, adjacentImage: media.adjacentImage, ownsWindow: media.ownsWindow)
-        }
-        if affectsAdjacent {
-            loader.refreshAdjacentImage()
         }
     }
 
@@ -2276,7 +2232,10 @@ private struct VisionPlayerMediaView: View {
         } else {
             readAccess = cache.webViewReadAccessURL
         }
-        return .localHTML(string: page.html, htmlDirectoryURL: directory, readAccessURL: readAccess)
+        return .localHTML(
+            string: page.html, htmlDirectoryURL: directory, readAccessURL: readAccess,
+            imageURL: page.imageURL, preload: page.preload
+        )
     }
 
     private enum ZoomRequest: Equatable {
@@ -2294,7 +2253,7 @@ private struct VisionPlayerMediaView: View {
                 let layout = page.viewportSize.map(VisionPlayerZoomContentLayout.intrinsicMediaSize) ?? .viewport
                 return .layout(layout, layoutGeneration)
             }
-            return .file(descriptor, page.fileURL, fileAvailabilityGeneration)
+            return .file(descriptor, page.fileURL, loader.fileAvailabilityGeneration)
         case .loading, .fallback:
             return .layout(.viewport, layoutGeneration)
         }
@@ -2329,10 +2288,9 @@ private struct VisionPlayerMediaView: View {
 private struct VisionPlayerRenderKey: Hashable {
     let collectionId: String
     let tokenId: String
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor?
+    let request: PlayerMediaRequest?
     let ownsWindow: Bool
     let generation: Int
-    let adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
 }
 

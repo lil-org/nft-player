@@ -118,10 +118,6 @@ enum FullscreenTokenMediaView {
     }
 }
 
-enum DownloadableWebMediaKind: Equatable {
-    case image, video, htmlDocument
-}
-
 final class FullscreenTokenMediaRenderer {
     private typealias ImageLoadCancellation = () -> Void
 
@@ -135,6 +131,7 @@ final class FullscreenTokenMediaRenderer {
     private var activeNativeMetalCardPresentationID: UUID?
     private var cancelNativeMetalCardProvisionalImageLoad: ImageLoadCancellation?
     private var webViewMayContainContent = false
+    private(set) var imageFallbackPreload: URL?
     private var activeLocalWebReadinessID: UUID?
     private var activeLocalWebReadinessTask: Task<Void, Never>?
     private var usesTransparentPlayerBackground = false
@@ -271,6 +268,11 @@ final class FullscreenTokenMediaRenderer {
         webView?.invalidateRequestedContent()
     }
 
+    func setImageFallbackPreload(_ url: URL?, forCurrentPage: Bool) {
+        imageFallbackPreload = url
+        if forCurrentPage { webView?.updateImageFallbackPreload(url) }
+    }
+
     func renderWebContent(
         _ source: ArtworkSource,
         hidesEmptyWebContent: Bool = false,
@@ -283,6 +285,7 @@ final class FullscreenTokenMediaRenderer {
             onBegin: onBegin
         )
         webView.loadArtwork(source, baseURL: nil)
+        if let imageFallbackPreload { webView.updateImageFallbackPreload(imageFallbackPreload) }
         if artworkIdentity != nil, source.isEmpty {
             if let artworkFailureHandler {
                 artworkFailureHandler("The artwork source or token hash is missing.")
@@ -387,25 +390,12 @@ final class FullscreenTokenMediaRenderer {
         )
     }
 
-    func preloadWebImage(_ imageURL: URL, completion: ((Bool) -> Void)? = nil) {
+    func preloadWebImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
         guard let webView else {
-            completion?(false)
+            completion(false)
             return
         }
-
-        webView.callAsyncJavaScript(
-            DownloadableTokenHTML.preloadImageJavaScript(imageURL: imageURL),
-            arguments: [:],
-            in: nil,
-            in: .page
-        ) { result in
-            switch result {
-            case .success(let value):
-                completion?((value as? Bool) == true)
-            case .failure:
-                completion?(false)
-            }
-        }
+        webView.preloadPlayerImage(version.imageURL, completion: completion)
     }
 
     func makePlayerBackgroundTransparent() {
@@ -952,6 +942,11 @@ private final class PlayerEdgeTapHighlightView: UIView {
     }
 }
 
+struct HorizontalPlayerFocus: Equatable {
+    let pagePosition: PlayerPagePosition
+    let media: PlayerMediaRequest?
+}
+
 struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
 
     final class Coordinator {
@@ -969,7 +964,7 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
     private let artworkDependencyCache: PersistentArtworkDependencyCache
     private let chrome: MobilePlayerChromeController
     private let webGenerativePresentationMode: MobileWebGenerativePresentationMode
-    private let onFocusedPagePositionUpdate: ((PlayerPagePosition) -> Void)
+    private let onFocusedPagePositionUpdate: (HorizontalPlayerFocus) -> Void
     private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
     private let onPaginationAttempt: (() -> Void)
     private let onUnavailableNavigation: (() -> Void)
@@ -981,7 +976,7 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
         chrome: MobilePlayerChromeController,
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
-        onFocusedPagePositionUpdate: @escaping (PlayerPagePosition) -> Void,
+        onFocusedPagePositionUpdate: @escaping (HorizontalPlayerFocus) -> Void,
         onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
         onPaginationAttempt: @escaping () -> Void,
         onUnavailableNavigation: @escaping () -> Void,
@@ -1036,7 +1031,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     let artworkDependencyCache: PersistentArtworkDependencyCache
     private let chrome: MobilePlayerChromeController
     private var webGenerativePresentationMode: MobileWebGenerativePresentationMode
-    private let onFocusedPagePositionUpdate: ((PlayerPagePosition) -> Void)
+    private let onFocusedPagePositionUpdate: (HorizontalPlayerFocus) -> Void
     private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
     private let onPaginationAttempt: (() -> Void)
     private let onUnavailableNavigation: (() -> Void)
@@ -1084,8 +1079,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         }
         return gesture
     }()
-    private var renderedPagePositionCounts = [PlayerPagePosition: Int]()
-    private var displayedPagePosition: PlayerPagePosition?
+    private var renderedPages = [PlayerPagePosition: (count: Int, media: PlayerMediaRequest?)]()
+    private var displayedFocus: HorizontalPlayerFocus?
     private var persistedPagePosition: PlayerPagePosition?
     private var pendingEdgeTapHighlightSide: PlayerEdgeTapSide?
     private var edgeTapHighlightTask: Task<Void, Never>?
@@ -1097,7 +1092,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         chrome: MobilePlayerChromeController,
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
-        onFocusedPagePositionUpdate: @escaping (PlayerPagePosition) -> Void,
+        onFocusedPagePositionUpdate: @escaping (HorizontalPlayerFocus) -> Void,
         onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
         onPaginationAttempt: @escaping () -> Void,
         onUnavailableNavigation: @escaping () -> Void,
@@ -1176,7 +1171,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     func activatePagerAfterModeSwitch(destination: PlayerPagePosition) {
         pagingVC.setActive(true)
-        displayedPagePosition = nil
+        displayedFocus = nil
         if !pagingVC.publishCurrentPagePosition(forceUpdate: true) {
             updateDisplayedPagePosition(destination, forceUpdate: true)
         }
@@ -1528,16 +1523,17 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         playbackSession.startPagePosition()
     }
 
-    fileprivate func didRenderPagePosition(_ pagePosition: PlayerPagePosition) {
-        renderedPagePositionCounts[pagePosition, default: 0] += 1
+    fileprivate func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaRequest?) {
+        let count = renderedPages[pagePosition]?.count ?? 0
+        renderedPages[pagePosition] = (count + 1, media)
         didUpdateRenderedPagePositions()
     }
 
     fileprivate func didCleanupPagePosition(_ pagePosition: PlayerPagePosition) {
-        if let count = renderedPagePositionCounts[pagePosition], count > 1 {
-            renderedPagePositionCounts[pagePosition] = count - 1
+        if let page = renderedPages[pagePosition], page.count > 1 {
+            renderedPages[pagePosition]?.count -= 1
         } else {
-            renderedPagePositionCounts.removeValue(forKey: pagePosition)
+            renderedPages.removeValue(forKey: pagePosition)
         }
         didUpdateRenderedPagePositions()
     }
@@ -1555,20 +1551,21 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     private func didUpdateRenderedPagePositions() {
-        if renderedPagePositionCounts.count == 1, let pagePosition = renderedPagePositionCounts.keys.first {
+        if renderedPages.count == 1, let pagePosition = renderedPages.keys.first {
             updateDisplayedPagePosition(pagePosition, forceUpdate: false)
         }
     }
 
     private func updateDisplayedPagePosition(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
         guard pagingVC.isActive else { return }
-        let shouldUpdateDisplay = forceUpdate || displayedPagePosition != pagePosition
+        let focus = HorizontalPlayerFocus(pagePosition: pagePosition, media: renderedPages[pagePosition]?.media)
+        let shouldUpdateDisplay = forceUpdate || displayedFocus != focus
         let shouldPersist = forceUpdate || persistedPagePosition != pagePosition
         guard shouldUpdateDisplay || shouldPersist else { return }
 
         if shouldUpdateDisplay {
-            displayedPagePosition = pagePosition
-            onFocusedPagePositionUpdate(pagePosition)
+            displayedFocus = focus
+            onFocusedPagePositionUpdate(focus)
         }
         if shouldPersist {
             _ = persistPagePositionIfNeeded(pagePosition, forceUpdate: forceUpdate)
@@ -1605,7 +1602,7 @@ private protocol HorizontalPlayerDataSource: AnyObject {
     ) -> AspectRatio?
     func canRenderPagePosition(_ pagePosition: PlayerPagePosition) -> Bool
     func startPagePosition() -> PlayerPagePosition
-    func didRenderPagePosition(_ pagePosition: PlayerPagePosition)
+    func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaRequest?)
     func didCleanupPagePosition(_ pagePosition: PlayerPagePosition)
     func didAttemptPagination()
     func didAttemptUnavailableHorizontalNavigation()
@@ -2135,10 +2132,11 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
         guard let token = playerDataSource?.getToken(pagePosition: pagePosition) else {
             playerDataSource?.clearDownloadableMediaWindow()
-            playerDataSource?.didRenderPagePosition(pagePosition)
+            playerDataSource?.didRenderPagePosition(pagePosition, media: nil)
             return
         }
 
+        var media: PlayerMediaRequest?
         switch token.content {
         case let .nativeCard(kind):
             playerDataSource?.clearDownloadableMediaWindow()
@@ -2148,23 +2146,14 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             renderWebContent(source)
         case let .downloadable(descriptor):
             guard let window = prepareCurrentDownloadableMediaWindow() else {
-                renderWebContent(.html(descriptor.fallbackHTML))
+                renderWebContent(.html(PlayerMediaRequest(descriptor, direction: preferredPrefetchDirection).fallbackHTML))
                 break
             }
-            switch descriptor.media {
-            case .staticImage:
-                pageMedia.render(.image(descriptor))
-            case .animatedImage:
-                pageMedia.render(.downloadableWebMedia(
-                    descriptor, adjacentDescriptor: window.adjacentDescriptor, kind: .image
-                ))
-            case .video:
-                pageMedia.render(.downloadableWebMedia(descriptor, adjacentDescriptor: nil, kind: .video))
-            case .html:
-                pageMedia.render(.downloadableWebMedia(descriptor, adjacentDescriptor: nil, kind: .htmlDocument))
-            }
+            let request = PlayerMediaRequest(descriptor, adjacent: window.adjacentDescriptor)
+            pageMedia.render(.downloadable(request))
+            media = request
         }
-        playerDataSource?.didRenderPagePosition(pagePosition)
+        playerDataSource?.didRenderPagePosition(pagePosition, media: media)
     }
 
     fileprivate func reloadRenderedWebGenerativeWebContentIfNeeded() {
@@ -2240,10 +2229,10 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         pagePosition: PlayerPagePosition,
         preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
     ) -> Bool {
-        guard playerDataSource?.prepareDownloadableMediaWindow(
+        guard let window = playerDataSource?.prepareDownloadableMediaWindow(
             for: pagePosition,
             direction: preferredPrefetchDirection
-        ) != nil else {
+        ) else {
             return false
         }
 
@@ -2251,8 +2240,9 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         self.pagePosition = pagePosition
         resetZoom(animated: false)
         beginRenderingPagePosition(pagePosition)
-        pageMedia.render(.image(descriptor, cached: cached))
-        playerDataSource?.didRenderPagePosition(pagePosition)
+        let request = PlayerMediaRequest(descriptor, adjacent: window.adjacentDescriptor)
+        pageMedia.render(.downloadable(request, cached: cached))
+        playerDataSource?.didRenderPagePosition(pagePosition, media: request)
         return true
     }
 

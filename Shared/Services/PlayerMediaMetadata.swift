@@ -9,6 +9,12 @@ nonisolated enum PlayerMediaMetadata {
         let fileSize: Int?
         let contentModificationDate: Date?
 
+        var imageURL: URL {
+            guard fileURL.isFileURL, fileSize != nil || contentModificationDate != nil else { return fileURL }
+            let time = contentModificationDate.map { String($0.timeIntervalSinceReferenceDate.bitPattern) } ?? "none"
+            return fileURL.appending(queryItems: [URLQueryItem(name: "v", value: "\(fileSize ?? -1)-\(time)")])
+        }
+
         @concurrent
         static func load(
             fileURL: URL,

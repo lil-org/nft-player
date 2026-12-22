@@ -63,6 +63,72 @@ extension PlayerWebContentLoadCoordinatorTests {
         coordinator.didFinish(third)
     }
 
+    func testOnlyLatestPreloadRunsAfterCurrentDocumentFinishes() throws {
+        let view = WKWebView()
+        let coordinator = PlayerWebContentLoadCoordinator(
+            hasVisibleSize: { true }, stopLoading: {},
+            loadHTMLString: { view.loadHTMLString($0, baseURL: $1) },
+            loadFileURL: { _, _ in nil }
+        )
+        let first = try XCTUnwrap(coordinator.loadHTMLString("first", baseURL: nil))
+        coordinator.whenCurrentContentLoads { XCTFail("Replaced page preloaded an image") }
+        let second = try XCTUnwrap(coordinator.loadHTMLString("second", baseURL: nil))
+        coordinator.whenCurrentContentLoads { XCTFail("Obsolete neighbor preloaded") }
+        var preloads = [String]()
+        coordinator.whenCurrentContentLoads { preloads.append("next") }
+        coordinator.didFinish(first)
+        coordinator.didCommit(second)
+        XCTAssertTrue(preloads.isEmpty)
+        coordinator.didFinish(second)
+        XCTAssertEqual(preloads, ["next"])
+        coordinator.whenCurrentContentLoads { preloads.append("previous") }
+        XCTAssertEqual(preloads, ["next", "previous"])
+    }
+
+    func testRetryUsesLatestPreloadUntilCleared() throws {
+        let coordinator = PlayerWebContentLoadCoordinator(
+            hasVisibleSize: { true }, stopLoading: {},
+            loadHTMLString: { _, _ in nil }, loadFileURL: { _, _ in nil }
+        )
+        coordinator.loadHTMLString("page", baseURL: nil)
+        let retry = try XCTUnwrap(coordinator.retryActionForCurrentContent())
+        var preloads = 0
+        coordinator.whenCurrentContentLoads { preloads += 1 }
+        XCTAssertEqual(preloads, 1)
+        retry()
+        XCTAssertEqual(preloads, 2)
+        coordinator.whenCurrentContentLoads(nil)
+        retry()
+        XCTAssertEqual(preloads, 2)
+    }
+
+    func testPreloadDeduplicationEndsWhenTheRequestStops() {
+        var visible = false
+        let coordinator = PlayerWebContentLoadCoordinator(
+            hasVisibleSize: { visible }, stopLoading: {},
+            loadHTMLString: { _, _ in nil }, loadFileURL: { _, _ in nil }
+        )
+        let neighbor = URL(fileURLWithPath: "/next.gif")
+        var preloads = 0
+        func load() {
+            coordinator.loadHTMLString("page", baseURL: nil)
+            coordinator.whenCurrentContentLoads(key: neighbor) { preloads += 1 }
+        }
+
+        load()
+        coordinator.prepareForStopLoading()
+        load()
+        XCTAssertEqual(preloads, 0)
+        visible = true
+        coordinator.loadPendingContentIfNeeded(wasVisible: false, isVisible: true)
+        XCTAssertEqual(preloads, 1)
+        load()
+        XCTAssertEqual(preloads, 1)
+        coordinator.whenCurrentContentLoads(nil)
+        load()
+        XCTAssertEqual(preloads, 2)
+    }
+
     func testLocalPageWaitsForSizeAndLoadsInWebKit() async throws {
         let root = try directory()
         let view = AutoReloadingWebView.new

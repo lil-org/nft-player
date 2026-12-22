@@ -4,26 +4,37 @@ import SwiftUI
 import WebKit
 
 enum VisionWebContent {
-    case artwork(ArtworkSource)
-    case localHTML(string: String, htmlDirectoryURL: URL, readAccessURL: URL)
+    case artwork(ArtworkSource, preload: PlayerMediaLoader.ImagePreload? = nil)
+    case localHTML(
+        string: String, htmlDirectoryURL: URL, readAccessURL: URL,
+        imageURL: URL? = nil, preload: PlayerMediaLoader.ImagePreload? = nil
+    )
 }
 
 struct VisionWebView: UIViewRepresentable {
     let content: VisionWebContent
-    let onLocalLoadFailure: (() -> Void)?
+    let onLocalImagePresented: (() -> Void)?
+    let onLocalLoadFailure: (@MainActor () async -> Void)?
     let allowsDependencyDownloads: Bool
 
-    init(source: ArtworkSource, allowsDependencyDownloads: Bool = true) {
-        self.content = .artwork(source)
+    init(
+        source: ArtworkSource,
+        allowsDependencyDownloads: Bool = true,
+        imagePreload: PlayerMediaLoader.ImagePreload? = nil
+    ) {
+        self.content = .artwork(source, preload: imagePreload)
+        self.onLocalImagePresented = nil
         self.onLocalLoadFailure = nil
         self.allowsDependencyDownloads = allowsDependencyDownloads
     }
 
     init(
         content: VisionWebContent,
-        onLocalLoadFailure: (() -> Void)? = nil
+        onLocalImagePresented: (() -> Void)? = nil,
+        onLocalLoadFailure: (@MainActor () async -> Void)? = nil
     ) {
         self.content = content
+        self.onLocalImagePresented = onLocalImagePresented
         self.onLocalLoadFailure = onLocalLoadFailure
         self.allowsDependencyDownloads = true
     }
@@ -36,6 +47,7 @@ struct VisionWebView: UIViewRepresentable {
         uiView.allowsDependencyDownloads = allowsDependencyDownloads
         uiView.load(
             content,
+            onLocalImagePresented: onLocalImagePresented,
             onLocalLoadFailure: deferred(onLocalLoadFailure)
         )
     }
@@ -44,10 +56,10 @@ struct VisionWebView: UIViewRepresentable {
         uiView.unloadContent()
     }
 
-    private func deferred(_ callback: (() -> Void)?) -> (() -> Void)? {
+    private func deferred(_ callback: (@MainActor () async -> Void)?) -> (() -> Void)? {
         guard let callback else { return nil }
         return {
-            Task { @MainActor in callback() }
+            Task { @MainActor in await callback() }
         }
     }
 }
@@ -73,6 +85,7 @@ final class VisionPlayerWebView: WKWebView {
         updateStatus: { [weak self] in self?.updateDependencyStatus($0) }
     )
     private var dependencyStatusView: UIView?
+    private var imageCheck: (url: URL, readiness: PlayerImageReadiness)?
 
     private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
         hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
@@ -174,18 +187,49 @@ final class VisionPlayerWebView: WKWebView {
 
     func load(
         _ content: VisionWebContent,
+        onLocalImagePresented: (() -> Void)? = nil,
         onLocalLoadFailure: (() -> Void)? = nil
     ) {
         switch content {
-        case let .artwork(source):
+        case let .artwork(source, preload):
+            imageCheck = nil
+            contentLoadCoordinator.onContentLoaded = nil
             dependencyLoader.load(source, baseURL: nil)
-        case let .localHTML(htmlString, htmlDirectoryURL, readAccessURL):
+            updatePreload(preload)
+        case let .localHTML(htmlString, htmlDirectoryURL, readAccessURL, imageURL, preload):
+            if imageCheck?.url != imageURL { imageCheck = nil }
+            contentLoadCoordinator.onContentLoaded = imageURL.map { url in
+                { [weak self] in
+                    self?.checkLocalImage(url, onPresented: onLocalImagePresented, onFailure: onLocalLoadFailure)
+                }
+            }
             loadLocalHTMLString(
                 htmlString,
                 htmlDirectoryURL: htmlDirectoryURL,
                 allowingReadAccessTo: readAccessURL,
                 onFailure: onLocalLoadFailure
             )
+            updatePreload(preload)
+        }
+    }
+
+    private func checkLocalImage(_ url: URL, onPresented: (() -> Void)?, onFailure: (() -> Void)?) {
+        let readiness = PlayerImageReadiness()
+        imageCheck = (url, readiness)
+        readiness.check(url, evaluate: { [weak self] script in
+            try? await self?.evaluateJavaScript(script) as? String
+        }) { loaded in
+            if loaded { onPresented?() } else { onFailure?() }
+        }
+    }
+
+    private func updatePreload(_ preload: PlayerMediaLoader.ImagePreload?) {
+        guard let preload else {
+            contentLoadCoordinator.whenCurrentContentLoads(nil)
+            return
+        }
+        contentLoadCoordinator.whenCurrentContentLoads(key: preload.next) { [weak self] in
+            self?.evaluateJavaScript(preload.script, completionHandler: nil)
         }
     }
 
@@ -197,6 +241,7 @@ final class VisionPlayerWebView: WKWebView {
         _ string: String,
         htmlDirectoryURL: URL,
         allowingReadAccessTo readAccessURL: URL,
+        onSuccess: (() -> Void)? = nil,
         onFailure: (() -> Void)? = nil
     ) {
         dependencyLoader.reset()
@@ -204,16 +249,19 @@ final class VisionPlayerWebView: WKWebView {
             string,
             htmlDirectoryURL: htmlDirectoryURL,
             allowingReadAccessTo: readAccessURL,
+            onSuccess: onSuccess,
             onFailure: onFailure
         )
     }
 
     func unloadContent() {
+        contentLoadCoordinator.onContentLoaded = nil
         dependencyLoader.reset()
         contentLoadCoordinator.unloadContent()
     }
 
     override func stopLoading() {
+        imageCheck = nil
         dependencyLoader.reset()
         contentLoadCoordinator.prepareForStopLoading()
         super.stopLoading()
@@ -253,14 +301,17 @@ final class VisionPlayerWebView: WKWebView {
     }
 
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        super.loadHTMLString(string, baseURL: baseURL)
+        imageCheck = nil
+        return super.loadHTMLString(string, baseURL: baseURL)
     }
 
     private func performSuperLoadFileURL(_ fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
-        super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
+        imageCheck = nil
+        return super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
     }
 
     private func performSuperStopLoading() {
+        imageCheck = nil
         super.stopLoading()
     }
 

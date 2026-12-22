@@ -23,7 +23,7 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testGridPreviewUpgradesThroughLatePreviewAndStopsObservingAfterOriginal() async {
-        let fixture = PageMediaFixture()
+        let fixture = PageMediaFixture.staticImage()
         let cache = DownloadableMediaCache.shared
         let gate = PageMediaGate()
         let original = testImage(width: 640)
@@ -43,7 +43,7 @@ extension PlayerPageMediaCoordinatorTests {
         fixture.onMetrics = { metrics, _ in
             if metrics == .staticImage(original.size) { done.fulfill() }
         }
-        coordinator.render(.image(fixture.descriptor, cached: .init(
+        coordinator.render(.downloadable(.init(fixture.descriptor), cached: .init(
             image: testImage(width: 140), variant: .downsampled(maxPixelWidth: 140)
         )))
         cache.installDecodedImageForTesting(preview, for: fixture.descriptor, variant: .playbackPreview)
@@ -63,7 +63,7 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testOriginalArrivingBeforeAnyPreviewPreservesActiveZoom() async {
-        let fixture = PageMediaFixture()
+        let fixture = PageMediaFixture.staticImage()
         let coordinator = fixture.makeCoordinator()
         let original = testImage(width: 640)
         let loaded = expectation(description: "Original displayed")
@@ -72,7 +72,7 @@ extension PlayerPageMediaCoordinatorTests {
         }
         fixture.onMetrics = { _, _ in loaded.fulfill() }
 
-        coordinator.render(.image(fixture.descriptor))
+        coordinator.render(fixture.request())
         fixture.isZooming = true
         await fulfillment(of: [loaded], timeout: 1)
 
@@ -82,7 +82,7 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testLateGridPreviewDoesNotCancelSharperThumbnailAfterOriginalFails() async {
-        let fixture = PageMediaFixture()
+        let fixture = PageMediaFixture.staticImage()
         let coordinator = fixture.makeCoordinator()
         let gate = PageMediaGate()
         let failed = expectation(description: "Original missing")
@@ -100,7 +100,7 @@ extension PlayerPageMediaCoordinatorTests {
         fixture.onMetrics = { metrics, _ in
             if metrics == .staticImage(thumbnail.size) { ready.fulfill() }
         }
-        coordinator.render(.image(fixture.descriptor))
+        coordinator.render(fixture.request())
         fixture.isZooming = true
         let cache = DownloadableMediaCache.shared
         cache.installDecodedImageForTesting(testImage(width: 140), for: fixture.descriptor, variant: .playbackPreview)
@@ -250,7 +250,7 @@ extension PlayerPageMediaCoordinatorTests {
             onContentMetrics: { _, policy in if policy == .preserveActiveZoom { upgraded.fulfill() } },
             hasActiveZoomTransform: { true }
         )
-        coordinator.render(.image(original))
+        coordinator.render(.downloadable(.init(original)))
         let imageView = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
         XCTAssertEqual(imageView.image?.cgImage?.width, onDisk ? 140 : 640)
         if !onDisk {
@@ -263,7 +263,7 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testNavigationCancelsBothRequestsAndRejectsStaleImages() async {
-        let fixture = PageMediaFixture()
+        let fixture = PageMediaFixture.staticImage()
         let coordinator = fixture.makeCoordinator()
         let original = PageMediaGate()
         let thumbnail = PageMediaGate()
@@ -278,9 +278,9 @@ extension PlayerPageMediaCoordinatorTests {
             cancelled.fulfill()
             return image
         }
-        coordinator.render(.image(fixture.descriptor))
+        coordinator.render(fixture.request())
         await fulfillment(of: [started], timeout: 1)
-        coordinator.render(.image(fixture.descriptor, cached: .init(
+        coordinator.render(.downloadable(.init(fixture.descriptor), cached: .init(
             image: testImage(width: 640), variant: .full
         )))
         await original.release()
@@ -334,6 +334,35 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.localContents.count, 2)
     }
 
+    func testReplacementDuringFailureValidationRendersInsteadOfFallingBack() async throws {
+        let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let initial = expectation(description: "First local version")
+        fixture.renderer.onLocalContent = { initial.fulfill() }
+        coordinator.render(fixture.request())
+        await fulfillment(of: [initial], timeout: 1)
+        let original = try XCTUnwrap(fixture.renderer.localContents.last)
+
+        let replaced = expectation(description: "Replacement rendered at the same path")
+        fixture.renderer.onLocalContent = { replaced.fulfill() }
+        fixture.versionLoader = { url, descriptor in
+            let snapshot = fixture.version(url: url, descriptor: descriptor)
+            fixture.versionLoader = nil
+            fixture.revision = 2
+            fixture.publishAvailability()
+            return snapshot
+        }
+        await original.failure?()
+        await fulfillment(of: [replaced], timeout: 1)
+
+        let replacement = try XCTUnwrap(fixture.renderer.localContents.last)
+        XCTAssertNotEqual(replacement.html, original.html)
+        let accepted = await replacement.success?()
+        XCTAssertEqual(accepted, true)
+        XCTAssertTrue(fixture.renderer.webContents.isEmpty)
+        XCTAssertEqual(fixture.renderer.localContents.count, 2)
+    }
+
     func testFailureKeepsThumbnailAndRetriesOnlyAfterFileVersionChanges() async throws {
         let fixture = PageMediaFixture()
         fixture.cachedThumbnail = fixture.thumbnailImage
@@ -373,9 +402,24 @@ extension PlayerPageMediaCoordinatorTests {
         let readsAfterFallback = fixture.localFileReadCount
         fixture.publishAvailability()
 
-        XCTAssertEqual(fixture.renderer.webContents, [.html(fixture.descriptor.fallbackHTML)])
+        XCTAssertEqual(fixture.renderer.webContents, [.html(PlayerMediaRequest(fixture.descriptor).fallbackHTML)])
         XCTAssertEqual(fixture.localFileReadCount, readsAfterFallback)
         XCTAssertEqual(fixture.metrics.last?.value, .viewport)
+    }
+
+    func testFallbackPreloadsTheSameNeighborAsLocalPlayback() async throws {
+        let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let rendered = expectation(description: "Local image loaded")
+        fixture.renderer.onLocalContent = { rendered.fulfill() }
+        coordinator.render(fixture.request(adjacentDescriptor: fixture.adjacent))
+        await fulfillment(of: [rendered], timeout: 1)
+        await fixture.renderer.localContents.last?.failure?()
+        let expected = DownloadableTokenHTML.createImageHTML(
+            imageURL: fixture.descriptor.url.absoluteString,
+            nextImageURL: fixture.adjacent.url.absoluteString
+        )
+        XCTAssertEqual(fixture.renderer.webContents, [.html(expected)])
     }
 
     func testLateThumbnailDoesNotCoverReadyMedia() async throws {
@@ -463,6 +507,86 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(acceptedNew, true)
     }
 
+    func testCachedNeighborMetadataDoesNotBlockCurrentImage() async {
+        let fixture = PageMediaFixture()
+        let adjacentURL = URL(fileURLWithPath: "/tmp/player-media-adjacent.gif")
+        fixture.files[fixture.adjacent] = adjacentURL
+        let gate = PageMediaGate()
+        let rendered = expectation(description: "Current image rendered")
+        let reading = expectation(description: "Neighbor metadata requested")
+        let preloaded = expectation(description: "Neighbor preloaded")
+        var neighborReads = 0
+        fixture.versionLoader = { [adjacent = fixture.adjacent] url, descriptor in
+            if descriptor == adjacent {
+                neighborReads += 1
+                if neighborReads == 1 {
+                    reading.fulfill()
+                    await gate.wait()
+                }
+            }
+            return .init(fileURL: url, descriptor: descriptor, fileSize: 1, contentModificationDate: nil)
+        }
+        fixture.renderer.onLocalContent = { rendered.fulfill() }
+        fixture.renderer.onPreload = { preloaded.fulfill() }
+        let coordinator = fixture.makeCoordinator()
+        coordinator.render(fixture.request(adjacentDescriptor: fixture.adjacent))
+        await fulfillment(of: [rendered], timeout: 1)
+        XCTAssertEqual(neighborReads, 0)
+        let accepted = await fixture.renderer.localContents.last?.success?()
+        XCTAssertEqual(accepted, true)
+        await fulfillment(of: [reading], timeout: 1)
+        XCTAssertTrue(fixture.renderer.preloads.isEmpty)
+
+        await gate.release()
+        await fulfillment(of: [preloaded], timeout: 1)
+        XCTAssertEqual(fixture.renderer.preloadedURLs, [adjacentURL])
+        XCTAssertEqual(fixture.renderer.localContents.count, 1)
+    }
+
+    func testNeighborArrivalDoesNotRestartCurrentMetadataRead() async {
+        let fixture = PageMediaFixture()
+        let gate = PageMediaGate()
+        let started = expectation(description: "Current metadata requested")
+        let rendered = expectation(description: "Current image rendered")
+        let preloaded = expectation(description: "New neighbor preloaded")
+        var currentReads = 0
+        fixture.versionLoader = { [current = fixture.descriptor] url, descriptor in
+            if descriptor == current {
+                currentReads += 1
+                if currentReads == 1 {
+                    started.fulfill()
+                    await gate.wait()
+                    XCTAssertFalse(Task.isCancelled)
+                }
+            }
+            return .init(fileURL: url, descriptor: descriptor, fileSize: 1, contentModificationDate: nil)
+        }
+        fixture.renderer.onLocalContent = { rendered.fulfill() }
+        fixture.renderer.onPreload = { preloaded.fulfill() }
+        let coordinator = fixture.makeCoordinator()
+        coordinator.render(fixture.request(adjacentDescriptor: fixture.adjacent))
+        await fulfillment(of: [started], timeout: 1)
+
+        let layout = DownloadableMediaCacheLayout.live
+        let url = layout.location(for: fixture.adjacent).mediaURL
+        fixture.files[fixture.adjacent] = url
+        let notification = XCTNSNotificationExpectation(
+            name: .downloadableMediaCacheFileAvailabilityDidChange,
+            object: nil, notificationCenter: fixture.notificationCenter
+        )
+        DownloadableMediaAvailabilityPublisher(layout: layout, notificationCenter: fixture.notificationCenter)
+            .post(.becameAvailable, scope: .file(url))
+        await fulfillment(of: [notification], timeout: 1)
+        await gate.release()
+        await fulfillment(of: [rendered], timeout: 1)
+        XCTAssertEqual(currentReads, 1)
+        let accepted = await fixture.renderer.localContents.last?.success?()
+        XCTAssertEqual(accepted, true)
+        await fulfillment(of: [preloaded], timeout: 1)
+        XCTAssertEqual(fixture.renderer.preloadedURLs, [url])
+        XCTAssertEqual(fixture.renderer.localContents.count, 1)
+    }
+
     func testAdjacentArrivalPreloadsWithoutRestartingCurrentMedia() async {
         let fixture = PageMediaFixture()
         let coordinator = fixture.makeCoordinator()
@@ -475,15 +599,115 @@ extension PlayerPageMediaCoordinatorTests {
 
         let adjacentURL = URL(fileURLWithPath: "/tmp/player-media-adjacent.gif")
         fixture.files[fixture.adjacent] = adjacentURL
+        let preloaded = expectation(description: "Adjacent image preloaded")
+        fixture.renderer.onPreload = { preloaded.fulfill() }
         fixture.publishAvailability()
         fixture.publishAvailability()
+        await fulfillment(of: [preloaded], timeout: 1)
 
         XCTAssertEqual(fixture.renderer.preloadedURLs, [adjacentURL])
         XCTAssertEqual(fixture.renderer.localContents.count, 1)
     }
 
-    func testVideoMetricsDeferWhileZoomingAndCanBeReappliedFromCache() async {
+    func testSameURLNeighborReplacementDoesNotRestartCurrentMedia() async throws {
         let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let layout = DownloadableMediaCacheLayout.live
+        let publisher = DownloadableMediaAvailabilityPublisher(
+            layout: layout, notificationCenter: fixture.notificationCenter
+        )
+        let adjacentURL = layout.location(for: fixture.adjacent).mediaURL
+        fixture.files[fixture.adjacent] = adjacentURL
+        let rendered = expectation(description: "Current image loaded")
+        fixture.renderer.onLocalContent = { rendered.fulfill() }
+        coordinator.render(fixture.request(adjacentDescriptor: fixture.adjacent))
+        await fulfillment(of: [rendered], timeout: 1)
+        let currentURL = try XCTUnwrap(fixture.files[fixture.descriptor])
+        let current = fixture.version(url: currentURL, descriptor: fixture.descriptor)
+        let initialNeighbor = fixture.version(url: adjacentURL, descriptor: fixture.adjacent)
+        XCTAssertEqual(fixture.renderer.localContents.last?.html,
+                       DownloadableTokenHTML.createImageHTML(imageURL: current.imageURL.absoluteString))
+        let first = expectation(description: "First neighbor checked after preload")
+        fixture.renderer.onPreload = { [weak fixture] in
+            fixture?.onVersionRead = { first.fulfill() }
+        }
+        let accepted = await fixture.renderer.localContents.last?.success?()
+        XCTAssertEqual(accepted, true)
+        await fulfillment(of: [first], timeout: 1)
+        fixture.onVersionRead = nil
+
+        let gate = PageMediaGate()
+        let suspended = expectation(description: "Reading original neighbor version")
+        let cancelled = expectation(description: "Obsolete neighbor read cancelled")
+        var neighborRevision = 1
+        fixture.versionLoader = { [adjacent = fixture.adjacent] url, descriptor in
+            let revision = descriptor == adjacent ? neighborRevision : 1
+            if descriptor == adjacent, revision == 1 {
+                suspended.fulfill()
+                await gate.wait()
+                XCTAssertTrue(Task.isCancelled)
+                cancelled.fulfill()
+            }
+            return .init(fileURL: url, descriptor: descriptor, fileSize: revision, contentModificationDate: nil)
+        }
+        publisher.post(.becameAvailable, scope: .file(adjacentURL))
+        await fulfillment(of: [suspended], timeout: 1)
+
+        let second = expectation(description: "Replacement neighbor preloaded")
+        fixture.renderer.onPreload = { second.fulfill() }
+        neighborRevision = 2
+        publisher.post(.becameAvailable, scope: .file(adjacentURL))
+        await fulfillment(of: [second], timeout: 1)
+        await gate.release()
+        await fulfillment(of: [cancelled], timeout: 1)
+        XCTAssertEqual(fixture.renderer.preloadedURLs, [adjacentURL, adjacentURL])
+        XCTAssertEqual(fixture.renderer.preloads.compactMap(\.fileSize), [1, 2])
+        XCTAssertEqual(fixture.renderer.preloads.first?.imageURL, initialNeighbor.imageURL)
+        XCTAssertNotEqual(fixture.renderer.preloads.last?.imageURL, initialNeighbor.imageURL)
+        XCTAssertEqual(fixture.renderer.localContents.count, 1)
+        XCTAssertEqual(fixture.renderer.invalidations, 0)
+    }
+
+    func testReplacingDisplayedFileInvalidatesOnlyTheOldPresentation() async throws {
+        let fixture = PageMediaFixture()
+        let file = try XCTUnwrap(fixture.files[fixture.descriptor])
+        func version(at time: TimeInterval) -> PlayerMediaMetadata.FileVersion {
+            .init(
+                fileURL: file, descriptor: fixture.descriptor, fileSize: 128,
+                contentModificationDate: Date(timeIntervalSinceReferenceDate: time)
+            )
+        }
+        let original = version(at: 1000)
+        let replacement = version(at: 1000.1)
+        XCTAssertNotEqual(original.imageURL, replacement.imageURL)
+        fixture.versionLoader = { _, _ in original }
+        let coordinator = fixture.makeCoordinator()
+        let rendered = expectation(description: "Initial render")
+        fixture.renderer.onLocalContent = { rendered.fulfill() }
+        coordinator.render(fixture.request())
+        await fulfillment(of: [rendered], timeout: 1)
+        let old = try XCTUnwrap(fixture.renderer.localContents.last)
+        XCTAssertEqual(old.html, DownloadableTokenHTML.createImageHTML(imageURL: original.imageURL.absoluteString))
+        let accepted = await old.success?()
+        XCTAssertEqual(accepted, true)
+
+        let replaced = expectation(description: "Replacement at the same URL")
+        fixture.renderer.onLocalContent = { replaced.fulfill() }
+        fixture.versionLoader = { _, _ in replacement }
+        fixture.publishAvailability()
+        await fulfillment(of: [replaced], timeout: 1)
+        await old.failure?()
+        let current = try XCTUnwrap(fixture.renderer.localContents.last)
+        XCTAssertEqual(current.html, DownloadableTokenHTML.createImageHTML(imageURL: replacement.imageURL.absoluteString))
+        let acceptedCurrent = await current.success?()
+        XCTAssertEqual(acceptedCurrent, true)
+        XCTAssertTrue(fixture.renderer.webContents.isEmpty)
+        XCTAssertEqual(fixture.renderer.invalidations, 1)
+        XCTAssertEqual(fixture.renderer.localContents.count, 2)
+    }
+
+    func testVideoMetricsDeferWhileZoomingAndCanBeReappliedFromCache() async {
+        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/0.mp4"), fileExtension: "mp4"))
         fixture.isZooming = true
         let size = CGSize(width: 1920, height: 1080)
         fixture.videoSize = size
@@ -494,7 +718,7 @@ extension PlayerPageMediaCoordinatorTests {
             }
         }
         let coordinator = fixture.makeCoordinator()
-        coordinator.render(fixture.request(kind: .video))
+        coordinator.render(fixture.request())
         await fulfillment(of: [measured], timeout: 1)
         fixture.onMetrics = nil
         fixture.isZooming = false
@@ -569,13 +793,13 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testHTMLDocumentUsesPreparedViewportAndRestrictedReadAccess() async throws {
-        let fixture = PageMediaFixture()
+        let fixture = PageMediaFixture(.html(url: URL(fileURLWithPath: "/0.html"), fileExtension: "html"))
         let size = CGSize(width: 600, height: 400)
         fixture.document = DownloadableTokenHTMLDocument(html: "prepared document", viewportSize: size)
         let coordinator = fixture.makeCoordinator()
         let rendered = expectation(description: "Prepared HTML rendered")
         fixture.renderer.onLocalContent = { rendered.fulfill() }
-        coordinator.render(fixture.request(kind: .htmlDocument))
+        coordinator.render(fixture.request())
         await fulfillment(of: [rendered], timeout: 1)
         let content = try XCTUnwrap(fixture.renderer.localContents.last)
 
@@ -586,14 +810,14 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testNativeCardAndCachedImageReportTheirContentBounds() {
-        let fixture = PageMediaFixture()
+        let fixture = PageMediaFixture.staticImage()
         let coordinator = fixture.makeCoordinator()
         coordinator.render(.nativeCard(tokenId: "42", kind: .cardNft2, descriptor: nil))
         XCTAssertEqual(fixture.metrics.last?.value, .nativeCard)
         XCTAssertEqual(fixture.renderer.nativeTokenIDs, ["42"])
 
-        coordinator.render(.image(
-            fixture.descriptor, cached: .init(image: fixture.thumbnailImage, variant: .full)
+        coordinator.render(.downloadable(
+            .init(fixture.descriptor), cached: .init(image: fixture.thumbnailImage, variant: .full)
         ))
         XCTAssertEqual(fixture.metrics.last?.value, .staticImage(fixture.thumbnailImage.size))
         XCTAssertEqual(fixture.metrics.last?.policy, .reset)
@@ -626,7 +850,7 @@ private final class PageMediaFixture {
 
     let renderer = PageMediaRendererSpy()
     let notificationCenter = NotificationCenter()
-    let descriptor = makeDescriptor(index: 0)
+    let descriptor: DownloadableMediaDescriptor
     let thumbnail = makeDescriptor(index: 10)
     let adjacent = makeDescriptor(index: 1)
     let htmlDirectoryURL = URL(fileURLWithPath: "/tmp/player-media-html")
@@ -645,8 +869,15 @@ private final class PageMediaFixture {
     var onVersionRead: (() -> Void)?
     var onMetrics: ((Coordinator.ContentMetrics, Coordinator.ReplacementPolicy) -> Void)?
 
-    init() {
-        files = [descriptor: URL(fileURLWithPath: "/tmp/player-media-current.gif")]
+    static func staticImage() -> PageMediaFixture {
+        PageMediaFixture(.staticImage(url: URL(fileURLWithPath: "/0.png"), fileExtension: "png"))
+    }
+
+    init(_ media: GeneratedTokenMedia? = nil) {
+        descriptor = media.map {
+            DownloadableMediaDescriptor(collectionId: "page-media-tests", tokenId: "0", tokenIndex: 0, media: $0)
+        } ?? Self.makeDescriptor(index: 0)
+        files = [descriptor: URL(fileURLWithPath: "/tmp/player-media-current.\(descriptor.fileExtension)")]
     }
 
     func makeCoordinator() -> Coordinator {
@@ -687,15 +918,8 @@ private final class PageMediaFixture {
         )
     }
 
-    func request(
-        adjacentDescriptor: DownloadableMediaDescriptor? = nil,
-        kind: DownloadableWebMediaKind = .image
-    ) -> Coordinator.Request {
-        .downloadableWebMedia(
-            descriptor,
-            adjacentDescriptor: adjacentDescriptor,
-            kind: kind
-        )
+    func request(adjacentDescriptor: DownloadableMediaDescriptor? = nil) -> Coordinator.Request {
+        .downloadable(.init(descriptor, adjacent: adjacentDescriptor))
     }
 
     func version(url: URL, descriptor: DownloadableMediaDescriptor) -> Coordinator.LocalMediaFileVersion {
@@ -732,12 +956,14 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
     var displayedImages = [UIImage]()
     var provisionalImages = [UIImage]()
     var webContents = [ArtworkSource]()
-    var preloadedURLs = [URL]()
+    var preloads = [PlayerLocalMedia.Version]()
+    var preloadedURLs: [URL] { preloads.map(\.fileURL) }
     var nativeTokenIDs = [String]()
     var clearCount = 0
     var invalidations = 0
     var animated = false
     var onLocalContent: (() -> Void)?
+    var onPreload: (() -> Void)?
     var onProvisionalImage: (() -> Void)?
 
     func clearContent() { clearCount += 1 }
@@ -781,8 +1007,9 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
     ) {
         nativeTokenIDs.append(tokenId)
     }
-    func preloadWebImage(_ imageURL: URL, completion: ((Bool) -> Void)?) {
-        preloadedURLs.append(imageURL)
-        completion?(true)
+    func preloadWebImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
+        preloads.append(version)
+        onPreload?()
+        completion(true)
     }
 }

@@ -20,18 +20,7 @@ struct TvPlayerMediaView: View {
             .onChange(of: renderKey) { _, _ in
                 renderCurrentContent()
             }
-            .task(id: renderKey) {
-                guard let descriptor = token.downloadableMediaDescriptor else { return }
-                for await notification in NotificationCenter.default.notifications(
-                    named: .downloadableMediaCacheFileAvailabilityDidChange
-                ) {
-                    guard !Task.isCancelled else { return }
-                    guard DownloadableMediaCache.shared.fileAvailabilityChange(
-                        notification, affects: descriptor
-                    ) else { continue }
-                    load(descriptor)
-                }
-            }
+            .task { await loader.observeFileAvailability() }
             .onDisappear {
                 loader.reset()
                 DownloadableMediaCache.shared.clearActiveWindow(ownerId: ownerId)
@@ -51,13 +40,19 @@ struct TvPlayerMediaView: View {
             case let .web(page):
                 TvGeneratedTokenView(
                     webContent: localWebContent(for: descriptor, page: page),
+                    localImage: page.imageURL.map { url in
+                        .init(url: url, onPresented: { loader.webPageDidPresent(page.id) })
+                    },
+                    imagePreload: page.preload,
                     fallbackURL: fallbackURL(for: token, descriptor: descriptor),
-                    onLocalLoadFailure: { loader.webPageDidFail(page.id) },
+                    onLocalLoadFailure: { await loader.webPageDidFail(page.id) },
                     onDependencyFailureChange: onDependencyFailureChange
                 )
-            case .fallback:
+                .id(page.id)
+            case let .fallback(html, preload):
                 TvGeneratedTokenView(
-                    webContent: .web(.html(descriptor.fallbackHTML)),
+                    webContent: .web(.html(html)),
+                    imagePreload: preload,
                     fallbackURL: fallbackURL(for: token, descriptor: descriptor),
                     onDependencyFailureChange: onDependencyFailureChange
                 )
@@ -90,26 +85,9 @@ struct TvPlayerMediaView: View {
             loader.reset()
             return
         }
-        if cache.prepareWindow(
-            for: context,
-            ownerId: ownerId,
-            direction: preferredPrefetchDirection
-        ) == nil {
-            cache.clearActiveWindow(ownerId: ownerId)
-        }
-        load(descriptor)
-    }
-
-    private func load(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) {
-        let adjacent: CollectionCatalogDownloadableMediaDescriptor?
-        if case .animatedImage = descriptor.media {
-            adjacent = DownloadableMediaCache.adjacentDescriptor(
-                for: context, direction: preferredPrefetchDirection
-            )
-        } else {
-            adjacent = nil
-        }
-        loader.load(descriptor, adjacentImage: adjacent)
+        let window = cache.prepareWindow(for: context, ownerId: ownerId, direction: preferredPrefetchDirection)
+        if window == nil { cache.clearActiveWindow(ownerId: ownerId) }
+        loader.load(PlayerMediaRequest(descriptor, adjacent: window?.adjacentDescriptor))
     }
 
     private func localWebContent(

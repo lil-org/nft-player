@@ -288,6 +288,16 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         loadArtwork(.html(string), baseURL: baseURL)
     }
 
+    func updateImageFallbackPreload(_ url: URL?) {
+        guard let url else {
+            contentLoadCoordinator.whenCurrentContentLoads(nil)
+            return
+        }
+        contentLoadCoordinator.whenCurrentContentLoads(key: url) { [weak self] in
+            self?.preloadPlayerImage(url)
+        }
+    }
+
     @discardableResult
     func loadArtwork(_ source: ArtworkSource, baseURL: URL?) -> WKNavigation? {
         let resolvedBaseURL = artworkCollectionId != nil

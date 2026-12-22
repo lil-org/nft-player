@@ -1349,24 +1349,6 @@ nonisolated extension CollectionTokens.Item {
     }
 }
 
-nonisolated extension CollectionCatalogDownloadableMediaDescriptor {
-    var fallbackHTML: String {
-        switch media {
-        case .staticImage, .animatedImage:
-            let next = CollectionCatalog.downloadableMediaDescriptor(
-                specificCollectionId: collectionId, tokenIndex: tokenIndex + 1
-            )
-            return DownloadableTokenHTML.createImageHTML(
-                imageURL: url.absoluteString, nextImageURL: next?.url.absoluteString
-            )
-        case .video:
-            return DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString)
-        case .html:
-            return DownloadableTokenHTML.createHTMLDocumentPlaceholder()
-        }
-    }
-}
-
 nonisolated struct DownloadableTokenHTMLDocument: Sendable {
     let html: String
     let viewportSize: CGSize?
@@ -1402,7 +1384,10 @@ nonisolated enum DownloadableTokenHTML {
         )
     }
 
-    static func createImageHTML(imageURL: String, nextImageURL: String? = nil) -> String {
+    static func createImageHTML(
+        imageURL: String,
+        nextImageURL: String? = nil
+    ) -> String {
         ArtworkAssetPolicy.protectHTML("""
         <!doctype html>
         <html>
@@ -1620,12 +1605,31 @@ nonisolated enum DownloadableTokenHTML {
         }
         """
 
-    static func preloadImageJavaScript(imageURL: URL) -> String {
+    static let preloadImageJavaScript = """
+        return typeof window.retainDownloadableTokenImagePreload === "function"
+            && await window.retainDownloadableTokenImagePreload(imageURL);
         """
-        \(retainedPreloadFunctionJavaScript)
-        return await retainDownloadableTokenImagePreload(\(javaScriptStringLiteral(imageURL.absoluteString)));
+
+#if os(tvOS) || os(visionOS)
+    static func imageLoadStatusScript(for url: URL) -> String {
+        """
+        (() => {
+            const image = document.getElementById('\(imageElementId)');
+            if (image && image.getAttribute('src') !== \(javaScriptStringLiteral(url.absoluteString))) return "stale";
+            if (!image?.complete) return "pending";
+            return image.naturalWidth || image.naturalHeight ? "loaded" : "failed";
+        })()
         """
     }
+
+    static func preloadImageScript(current: URL, next: URL) -> String {
+        """
+        if (document.getElementById('\(imageElementId)')?.getAttribute('src') === \(javaScriptStringLiteral(current.absoluteString))) {
+            void window.retainDownloadableTokenImagePreload?.(\(javaScriptStringLiteral(next.absoluteString)));
+        }
+        """
+    }
+#endif
 
     private static let retainedPreloadFunctionJavaScript =
         """
@@ -1656,8 +1660,9 @@ nonisolated enum DownloadableTokenHTML {
             };
 
             let existingPreloads = window.__downloadableTokenImagePreloads || [];
-            const existingPreload = existingPreloads.find((entry) => entry.url === url);
-            if (existingPreload) {
+            const key = url.startsWith("file:") ? url.split("?")[0] : url;
+            const existingPreload = existingPreloads.find((entry) => entry.key === key);
+            if (existingPreload && existingPreload.url === url) {
                 if (existingPreload.promise) {
                     return existingPreload.promise;
                 }
@@ -1670,7 +1675,8 @@ nonisolated enum DownloadableTokenHTML {
                     existingPreload.didLoad = true;
                     return Promise.resolve(true);
                 }
-
+            }
+            if (existingPreload) {
                 existingPreloads = existingPreloads.filter((entry) => entry !== existingPreload);
                 releasePreload(existingPreload);
             }
@@ -1678,6 +1684,7 @@ nonisolated enum DownloadableTokenHTML {
             const preloadImage = new Image();
             const preloadEntry = {
                 url,
+                key,
                 image: preloadImage,
                 didLoad: false,
                 promise: null,

@@ -2,7 +2,6 @@ import Foundation
 
 @MainActor
 protocol DownloadableMediaDownloadDelegate: AnyObject {
-    func hasDownloadDemand(forKey key: String) -> Bool
     func isDescriptorInActiveWindow(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Bool
     func didDownloadFile(at location: DownloadableMediaDiskLocation)
     func didStopDownload(forKey key: String)
@@ -23,6 +22,7 @@ final class DownloadableMediaDownloadCoordinator {
     }
 
     weak var delegate: (any DownloadableMediaDownloadDelegate)?
+    private let demand: DownloadableMediaDemand
     private let scheduler: DownloadableMediaDownloadScheduler
     private let planner: DownloadableMediaWindowPlanner
     private let store: DownloadableMediaDiskStore
@@ -38,11 +38,13 @@ final class DownloadableMediaDownloadCoordinator {
         planner: DownloadableMediaWindowPlanner,
         store: DownloadableMediaDiskStore,
         eviction: DownloadableMediaEviction,
+        demand: DownloadableMediaDemand,
         files: DownloadableMediaAvailabilityCoordinator,
         network: PlayerMediaNetwork?
     ) {
+        self.demand = demand
         scheduler = DownloadableMediaDownloadScheduler(
-            downloader: downloader, stagingRoot: store.layout.stagingRoot, eviction: eviction
+            downloader: downloader, stagingRoot: store.layout.stagingRoot, demand: demand
         )
         self.planner = planner
         self.store = store
@@ -125,7 +127,7 @@ final class DownloadableMediaDownloadCoordinator {
     }
 
     private func hasDemand(_ key: String) -> Bool {
-        delegate?.hasDownloadDemand(forKey: key) == true
+        demand[key]?.needsDownload == true
     }
 
     private func isNeeded(_ descriptor: Descriptor, key: String) -> Bool {

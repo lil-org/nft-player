@@ -127,14 +127,21 @@ extension MacPlayerPagingTests {
                 XCTAssertTrue(destination.isDescendant(of: selected.view))
                 XCTAssertTrue(outgoing.isHidden)
                 let descriptor = try XCTUnwrap(model.currentToken.downloadableMediaDescriptor)
-                try await waitUntil {
-                    guard let web = visibleWeb(in: destination), !web.isLoading,
-                          let url = cache.knownLocalFileURL(for: descriptor),
-                          descendants(destination, of: MacPlayerCardTransitionCanvas.self).isEmpty else { return false }
-                    let src = try? await web.evaluateJavaScript(
-                        "tokenImage.complete && tokenImage.naturalWidth === 1 && tokenImage.getAttribute('src')"
-                    )
-                    return src as? String == url.absoluteString
+                var state = "no visible web view"
+                try await waitUntil(message: "GIF at index \(index) timed out: \(state)") {
+                    guard let web = visibleWeb(in: destination) else { return false }
+                    guard let url = cache.knownLocalFileURL(for: descriptor) else {
+                        state = "missing local file"
+                        return false
+                    }
+                    let covered = !descendants(destination, of: MacPlayerCardTransitionCanvas.self).isEmpty
+                    let image = try? await web.evaluateJavaScript("""
+                        [tokenImage.complete, tokenImage.naturalWidth, tokenImage.getAttribute('src')]
+                        """) as? [Any]
+                    let version = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+                    state = "loading \(web.isLoading), covered \(covered), image \(String(describing: image)), expected \(version.imageURL)"
+                    return !web.isLoading && !covered && image?[0] as? Bool == true
+                        && image?[1] as? Int == 1 && image?[2] as? String == version.imageURL.absoluteString
                 }
                 if let stagedWeb { XCTAssertTrue(stagedWeb === visibleWeb(in: destination)) }
             }
@@ -175,6 +182,7 @@ extension MacPlayerPagingTests {
     }
 
     private func waitUntil(
+        message: @autoclosure () -> String = "Timed out waiting for the page",
         file: StaticString = #filePath, line: UInt = #line, _ ready: @MainActor () async -> Bool
     ) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -182,7 +190,7 @@ extension MacPlayerPagingTests {
             if await ready() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("Timed out waiting for the page", file: file, line: line)
+        XCTFail(message(), file: file, line: line)
     }
 
     private func descendants<T: NSView>(_ view: NSView, of type: T.Type) -> [T] {
