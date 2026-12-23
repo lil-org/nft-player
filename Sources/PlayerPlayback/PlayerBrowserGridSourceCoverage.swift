@@ -27,25 +27,26 @@ public nonisolated struct PlayerBrowserGridSourceCoveragePlan<ID: Hashable>: Equ
     }
 
     public init(
-        representations: [PlayerBrowserGridSourceRepresentation<ID>],
+        representations: some Sequence<PlayerBrowserGridSourceRepresentation<ID>>,
         selectedSourceItems: Set<Int>,
         preparedRepresentationIDs: Set<ID>,
+        lockedFallbackIDs: Set<ID> = [],
         destinationBySourceItem: (Int) -> Int?
     ) {
         var readyDestinationByRepresentation = [ID: Int]()
-        var fallbackRepresentationIDs = Set(representations.map(\.id))
+        var fallbackRepresentationIDs = Set<ID>()
         var coveredDestinationItems = Set<Int>()
 
-        for representation in representations where
-            selectedSourceItems.contains(representation.sourceItem)
-                && preparedRepresentationIDs.contains(representation.id) {
-            guard let destinationItem = destinationBySourceItem(
-                representation.sourceItem
-            ) else {
+        for representation in representations {
+            let id = representation.id
+            guard selectedSourceItems.contains(representation.sourceItem),
+                  preparedRepresentationIDs.contains(id), !lockedFallbackIDs.contains(id),
+                  let destinationItem = destinationBySourceItem(representation.sourceItem) else {
+                if readyDestinationByRepresentation[id] == nil { fallbackRepresentationIDs.insert(id) }
                 continue
             }
-            readyDestinationByRepresentation[representation.id] = destinationItem
-            fallbackRepresentationIDs.remove(representation.id)
+            readyDestinationByRepresentation[id] = destinationItem
+            fallbackRepresentationIDs.remove(id)
             coveredDestinationItems.insert(destinationItem)
         }
 

@@ -227,18 +227,6 @@ final class GridMaterializer: GridMaterializationWork {
         }
     }
 
-    private struct ForegroundDestinationEligibilityContext {
-        let currentViewportRect: CGRect
-        let currentPriorityRect: CGRect
-        let terminalViewportRect: CGRect
-        let destinationGeometry: MobilePlayerBrowserVisualLayoutGeometry
-    }
-
-    private enum ForegroundDestinationEligibility: Equatable {
-        case current
-        case terminal
-    }
-
     private struct SourceCellEntry {
         let indexPath: IndexPath
         let cell: MobilePlayerCollectionBrowserCell
@@ -562,7 +550,7 @@ final class GridMaterializer: GridMaterializationWork {
         if !reconfiguredPhantomCells.isEmpty {
             reconcilePhantomImageLoadEligibility(
                 session: session,
-                context: cachedForegroundDestinationEligibilityContext(
+                context: foregroundContext(
                     session: session,
                     plane: plane
                 ),
@@ -593,11 +581,7 @@ final class GridMaterializer: GridMaterializationWork {
         }
         let layout = session.plane?.transitionLayout.toLayout
             ?? session.sourceLayout
-        if let plane = session.plane,
-           let destinationViewport = destinationRects(
-               session: session,
-               plane: plane
-           )?.priority {
+        if let plane = session.plane, let destinationViewport = destinationViewport(session: session, plane: plane) {
             include(layout.candidateItemIndices(intersecting: destinationViewport))
             include(session.selectedDestinationRange)
         }
@@ -1063,47 +1047,20 @@ final class GridMaterializer: GridMaterializationWork {
         (viewportView?.bounds.height ?? 0) / 2
     }
 
-    private func priorityCoverageBuffer(for rect: CGRect) -> CGSize {
-        CGSize(width: rect.width / 4, height: rect.height / 4)
-    }
-
-    private func detailItemSet<Items: Sequence>(
-        _ candidateItemIndices: Items,
-        anchorItemIndex: Int?,
-        maximumCount: Int
-    ) -> Set<Int> where Items.Element == Int {
-        guard maximumCount > 0 else { return [] }
-        let candidates = Set(candidateItemIndices.filter { $0 >= 0 })
-        guard candidates.count > maximumCount else { return candidates }
-        return Set(PlayerBrowserGridDetailPlan(
-            candidateItemIndices: Array(candidates),
-            anchorItemIndex: anchorItemIndex,
-            maximumCount: maximumCount
-        ).itemIndices)
-    }
-
     func classifyDetailedSourceRepresentations(
         session: Session,
         plane: GridModePlaneContext
     ) {
         let sourceCells = viewportSourceCells(session: session)
-        let selectedItems = Set(PlayerBrowserGridDetailPlan(
-            candidateItemIndices: sourceCells.map { $0.indexPath.item },
-            anchorItemIndex: plane.anchorTokenIndex,
-            maximumCount:
-                PlayerBrowserGridRenderBudget.maximumVisualCellCount
-        ).itemIndices)
-        session.selectedSourceItems = selectedItems
-        session.viewportSelectedSourceItems = selectedItems
-        session.sourceRepresentations.retainPreparedRepresentations {
-            representationID in
-                sourceCells.contains {
-                    ObjectIdentifier($0.cell) == representationID
-                        && session.selectedSourceItems.contains(
-                            $0.indexPath.item
-                        )
-                }
-        }
+        let selection = PlayerBrowserGridDetailSelection(
+            visible: sourceCells.map { $0.indexPath.item }, anchor: plane.anchorTokenIndex
+        )
+        session.selectedSourceItems = selection.selected
+        session.viewportSelectedSourceItems = selection.viewport
+        let selectedIDs = Set(sourceCells.lazy.filter {
+            selection.selected.contains($0.indexPath.item)
+        }.map { ObjectIdentifier($0.cell) })
+        session.sourceRepresentations.retainPreparedRepresentations(where: selectedIDs.contains)
     }
 
     @discardableResult
@@ -1118,95 +1075,30 @@ final class GridMaterializer: GridMaterializationWork {
         )
         let replacementRect = session.viewportDetailCoverage.replacementRect(
             requiredRect: viewportRect,
-            buffer: priorityCoverageBuffer(for: viewportRect)
+            buffer: PlayerBrowserGridPlaneCoverage.priorityBuffer(for: viewportRect)
         )
-        let detailCells: [SourceCellEntry]?
-        let viewportCells: [SourceCellEntry]
-        if let replacementRect {
-            let replacementCells = sourceCells(
-                session: session,
-                intersecting: replacementRect
-            )
-            detailCells = replacementCells
-            viewportCells = registeredSourceCells(
-                session: session,
-                intersecting: viewportRect
-            )
-        } else {
-            detailCells = nil
-            viewportCells = registeredSourceCells(
-                session: session,
-                intersecting: viewportRect
-            )
-        }
-        let hasUniformLattice = latticeItemShift(
-            session: session,
-            plane: plane
-        ) != nil
-        let correctedSourceItems: [Int]
-        if hasUniformLattice {
-            correctedSourceItems = session.sourceRepresentations.cellFrameCorrections.keys.compactMap {
-                representationID in
-                session.sourceRepresentations.detailedSourceCellItems[representationID]
-                    ?? session.sourceRepresentations.records[representationID]?
-                        .itemIndex
-            }
-        } else {
-            correctedSourceItems = []
-        }
-        let retainedCorrectionItems = detailItemSet(
-            correctedSourceItems,
-            anchorItemIndex: plane.anchorTokenIndex,
-            maximumCount:
-                PlayerBrowserGridRenderBudget.maximumVisualCellCount
+        let detailCells = replacementRect.map { sourceCells(session: session, intersecting: $0) }
+        let viewportCells = registeredSourceCells(session: session, intersecting: viewportRect)
+        let uniform = latticeItemShift(session: session, plane: plane) != nil
+        let store = session.sourceRepresentations
+        let corrected: [Int] = uniform ? store.cellFrameCorrections.keys.compactMap { id in
+            store.detailedSourceCellItems[id] ?? store.records[id]?.itemIndex
+        } : []
+        let selection = PlayerBrowserGridDetailSelection(
+            corrected: corrected,
+            visible: viewportCells.map { $0.indexPath.item },
+            margin: detailCells?.map { $0.indexPath.item },
+            previous: session.selectedSourceItems,
+            anchor: plane.anchorTokenIndex
         )
-        let viewportItems = detailItemSet(
-            viewportCells.compactMap {
-                retainedCorrectionItems.contains($0.indexPath.item)
-                    ? nil
-                    : $0.indexPath.item
-            },
-            anchorItemIndex: plane.anchorTokenIndex,
-            maximumCount: max(
-                PlayerBrowserGridRenderBudget.maximumVisualCellCount
-                    - retainedCorrectionItems.count,
-                0
-            )
-        )
-        let viewportItemSet = retainedCorrectionItems.union(viewportItems)
-        let viewportSelectionChanged = viewportItemSet
-            != session.viewportSelectedSourceItems
-        if detailCells == nil,
-           hasUniformLattice,
-           viewportItemSet.isSubset(of: session.selectedSourceItems) {
-            guard viewportSelectionChanged else { return false }
-            session.viewportSelectedSourceItems = viewportItemSet
-            return true
-        }
-        let marginCandidateItems = detailCells?.compactMap {
-            viewportItemSet.contains($0.indexPath.item)
-                ? nil
-                : $0.indexPath.item
-        } ?? session.selectedSourceItems.filter {
-            !viewportItemSet.contains($0)
-        }
-        let marginItems = detailItemSet(
-            marginCandidateItems,
-            anchorItemIndex: plane.anchorTokenIndex,
-            maximumCount: max(
-                PlayerBrowserGridRenderBudget.maximumVisualCellCount
-                    - viewportItemSet.count,
-                0
-            )
-        )
-        let selectedItems = viewportItemSet.union(marginItems)
-        let selectionChanged = selectedItems != session.selectedSourceItems
-        guard selectionChanged || viewportSelectionChanged else { return false }
-        let removedItems = session.selectedSourceItems.subtracting(
-            selectedItems
-        )
-        session.selectedSourceItems = selectedItems
-        session.viewportSelectedSourceItems = viewportItemSet
+        let viewportChanged = selection.viewport != session.viewportSelectedSourceItems
+        let selectionChanged = selection.selected != session.selectedSourceItems
+        guard selectionChanged || viewportChanged else { return false }
+        session.viewportSelectedSourceItems = selection.viewport
+        if uniform, detailCells == nil, !selectionChanged { return true }
+
+        let removedItems = session.selectedSourceItems.subtracting(selection.selected)
+        session.selectedSourceItems = selection.selected
         let remappedItems = rebuildDegradedDestinationClaims(
             session: session,
             plane: plane
@@ -1433,30 +1325,14 @@ final class GridMaterializer: GridMaterializationWork {
                 ))
             }
         }
-        let representations = sourceCellEntries.map {
-            PlayerBrowserGridSourceRepresentation(
-                id: ObjectIdentifier($0.cell),
-                sourceItem: $0.indexPath.item
-            )
-        }
-        let makePlan = {
-            PlayerBrowserGridSourceCoveragePlan(
-                representations: representations,
-                selectedSourceItems: session.selectedSourceItems,
-                preparedRepresentationIDs: session.sourceRepresentations.preparedRepresentationIDs
-                    .subtracting(session.sourceRepresentations.lockedFallbackRepresentationIDs),
-                destinationBySourceItem: {
-                    [weak self, weak session] sourceItem in
-                    guard let self, let session else { return nil }
-                    return self.destinationItem(
-                        session: session,
-                        sourceItem: sourceItem,
-                        plane: plane
-                    )
-                }
-            )
-        }
-        var plan = makePlan()
+        let plan = PlayerBrowserGridSourceCoveragePlan(
+            representations: sourceCellEntries.lazy.map {
+                PlayerBrowserGridSourceRepresentation(id: ObjectIdentifier($0.cell), sourceItem: $0.indexPath.item)
+            },
+            selectedSourceItems: session.selectedSourceItems,
+            preparedRepresentationIDs: session.sourceRepresentations.preparedRepresentationIDs,
+            lockedFallbackIDs: session.sourceRepresentations.lockedFallbackRepresentationIDs
+        ) { destinationItem(session: session, sourceItem: $0, plane: plane) }
         if session.lastContentFadeAlpha > 0 {
             let newlyLockedRepresentationIDs = plan
                 .fallbackRepresentationIDs.subtracting(
@@ -1477,9 +1353,6 @@ final class GridMaterializer: GridMaterializationWork {
                 session: session,
                 for: newlyLockedRepresentationIDs
             )
-            if !newlyLockedRepresentationIDs.isEmpty {
-                plan = makePlan()
-            }
         }
         let lostCoveredDestinationItems = session.sourceCoverage
             .coveredDestinationItems.subtracting(plan.coveredDestinationItems)
@@ -1502,16 +1375,11 @@ final class GridMaterializer: GridMaterializationWork {
         if installedImmediateDestinationCoverage {
             refreshDestinationPlan(session: session, plane: plane)
         }
-        let representedCells = Dictionary(
-            uniqueKeysWithValues: sourceCellEntries.map {
-                (ObjectIdentifier($0.cell), $0.cell)
-            }
-        )
-        for (representationID, cell) in representedCells {
+        for entry in sourceCellEntries {
             applySourceContentFade(
                 session: session,
-                representationID: representationID,
-                cell: cell,
+                representationID: ObjectIdentifier(entry.cell),
+                cell: entry.cell,
                 alpha: session.lastContentFadeAlpha
             )
         }
@@ -1665,189 +1533,42 @@ final class GridMaterializer: GridMaterializationWork {
         }
     }
 
-    private func phantomCellBudget(
-        destinationGeometry: MobilePlayerBrowserVisualLayoutGeometry,
-        priorityRect: CGRect,
-        coveredDestinationItems: Set<Int>,
-        maximumCount: Int
-    ) -> Int {
-        guard maximumCount > 0 else { return 0 }
-        var count = 0
-        for itemIndex in destinationGeometry.layout.candidateItemIndices(
-            intersecting: priorityRect
-        ) where !coveredDestinationItems.contains(itemIndex) {
-            guard destinationGeometry.itemFrame(at: itemIndex)?
-                .intersects(priorityRect) == true else {
-                continue
-            }
-            count += 1
-            if count == maximumCount { return count }
-        }
-        return count
-    }
-
-    private func destinationRects(
-        session: Session,
-        plane: GridModePlaneContext
-    ) -> (requiredCoverage: CGRect, priority: CGRect)? {
+    private func destinationViewport(session: Session, plane: GridModePlaneContext) -> CGRect? {
         guard let viewportView else { return nil }
-        let terminalPlane = plane.terminalOutgoingPlane(
-            panDeltaY: session.lastPanDeltaY
-        )
-        let marginY = revealMarginY
-        return (
-            CGRect(
-                x: -viewportView.bounds.width / 4,
-                y: terminalPlane.incomingContentOffsetY - marginY,
-                width: viewportView.bounds.width * 1.5,
-                height: viewportView.bounds.height + marginY * 2
-            ),
-            CGRect(
-                x: 0,
-                y: terminalPlane.incomingContentOffsetY,
-                width: viewportView.bounds.width,
-                height: viewportView.bounds.height
-            )
-        )
+        let terminal = plane.terminalOutgoingPlane(panDeltaY: session.lastPanDeltaY)
+        return CGRect(origin: CGPoint(x: 0, y: terminal.incomingContentOffsetY), size: viewportView.bounds.size)
     }
 
-    private func foregroundDestinationEligibilityContext(
-        session: Session,
-        plane: GridModePlaneContext
-    ) -> ForegroundDestinationEligibilityContext? {
-        guard let collectionView,
-              let viewportView,
-              let terminalViewportRect = destinationRects(
-                  session: session,
-                  plane: plane
-              )?.priority else {
-            return nil
-        }
-        let currentViewportRect = collectionView.convert(
-            viewportView.bounds,
-            from: viewportView
-        )
-        return ForegroundDestinationEligibilityContext(
-            currentViewportRect: currentViewportRect,
-            currentPriorityRect: currentViewportRect,
-            terminalViewportRect: terminalViewportRect,
-            destinationGeometry: visualGeometry(
-                for: plane.transitionLayout.toLayout
-            )
-        )
-    }
-
-    private func replacementForegroundDestinationEligibilityContext(
-        session: Session,
-        plane: GridModePlaneContext
-    ) -> ForegroundDestinationEligibilityContext? {
-        guard let context = foregroundDestinationEligibilityContext(
-            session: session,
-            plane: plane
-        ) else {
-            return nil
-        }
-        let currentChanged = replaceForegroundCoverageIfNeeded(
-            &session.foregroundCurrentViewportCoverage,
-            requiredRect: context.currentViewportRect
-        )
-        let terminalChanged = replaceForegroundCoverageIfNeeded(
-            &session.foregroundTerminalViewportCoverage,
-            requiredRect: context.terminalViewportRect
-        )
-        guard currentChanged || terminalChanged,
-              let currentViewportRect = session
-                .foregroundCurrentViewportCoverage.installedRect,
-              let terminalViewportRect = session
-                .foregroundTerminalViewportCoverage.installedRect else {
-            return nil
-        }
-        return ForegroundDestinationEligibilityContext(
-            currentViewportRect: currentViewportRect,
-            currentPriorityRect: context.currentPriorityRect,
-            terminalViewportRect: terminalViewportRect,
-            destinationGeometry: context.destinationGeometry
-        )
-    }
-
-    private func replaceForegroundCoverageIfNeeded(
-        _ coverage: inout PlayerBrowserGridPhantomCoverage,
-        requiredRect: CGRect
-    ) -> Bool {
-        let buffer = priorityCoverageBuffer(for: requiredRect)
-        let targetCoverageRect = requiredRect.insetBy(
-            dx: -buffer.width,
-            dy: -buffer.height
-        )
-        if let installedRect = coverage.installedRect {
-            let exceedsWidth = installedRect.width
-                > targetCoverageRect.width + buffer.width
-            let exceedsHeight = installedRect.height
-                > targetCoverageRect.height + buffer.height
-            if exceedsWidth || exceedsHeight {
-                coverage.reset()
-            }
-        }
-        return coverage.replacementRect(
-            requiredRect: requiredRect,
-            buffer: buffer
-        ) != nil
-    }
-
-    private func cachedForegroundDestinationEligibilityContext(
-        session: Session,
-        plane: GridModePlaneContext
-    ) -> ForegroundDestinationEligibilityContext? {
-        guard let context = foregroundDestinationEligibilityContext(
-            session: session,
-            plane: plane
-        ) else {
-            return nil
-        }
-        return ForegroundDestinationEligibilityContext(
-            currentViewportRect: session.foregroundCurrentViewportCoverage
-                .installedRect ?? context.currentViewportRect,
-            currentPriorityRect: context.currentPriorityRect,
-            terminalViewportRect: session.foregroundTerminalViewportCoverage
-                .installedRect ?? context.terminalViewportRect,
-            destinationGeometry: context.destinationGeometry
+    private func foregroundContext(
+        session: Session, plane: GridModePlaneContext, refreshing: Bool = false
+    ) -> PlayerBrowserGridForeground? {
+        guard let collectionView, let viewportView,
+              let terminal = destinationViewport(session: session, plane: plane) else { return nil }
+        return PlayerBrowserGridForeground(
+            viewport: collectionView.convert(viewportView.bounds, from: viewportView),
+            terminalViewport: terminal,
+            destination: visualGeometry(for: plane.transitionLayout.toLayout),
+            current: &session.foregroundCurrentViewportCoverage,
+            terminal: &session.foregroundTerminalViewportCoverage,
+            refreshing: refreshing
         )
     }
 
     private func foregroundDestinationEligibility(
         destinationItem: Int,
         cell: MobilePlayerCollectionBrowserCell,
-        context: ForegroundDestinationEligibilityContext?
-    ) -> ForegroundDestinationEligibility? {
+        context: PlayerBrowserGridForeground?
+    ) -> PlayerBrowserGridForeground.Eligibility? {
         guard let context else { return nil }
-        if self.cell(cell, intersects: context.currentPriorityRect) {
-            return .current
-        }
-        if self.cell(cell, intersects: context.currentViewportRect) {
-            return .terminal
-        }
-        guard let destinationFrame = context.destinationGeometry.itemFrame(
-            at: destinationItem
-        ),
-        PlayerBrowserGridGeometry.visibleRect(
-            destinationFrame,
-            clippedTo: context.terminalViewportRect
-        ) != nil else {
-            return nil
-        }
-        return .terminal
+        let frame = cell.superview == nil ? nil : collectionView.map { cell.convert(cell.bounds, to: $0) }
+        return context.eligibility(for: destinationItem, cellFrame: frame)
     }
 
     func reconcileForegroundDestinationEligibility(
         session: Session,
         plane: GridModePlaneContext
     ) {
-        guard let context = replacementForegroundDestinationEligibilityContext(
-            session: session,
-            plane: plane
-        ) else {
-            return
-        }
+        guard let context = foregroundContext(session: session, plane: plane, refreshing: true) else { return }
         foregroundEligibilityReconciliationCount += 1
         reconcileTransitionImageLoadEligibility(
             session: session,
@@ -1863,7 +1584,7 @@ final class GridMaterializer: GridMaterializationWork {
     private func reconcileTransitionImageLoadEligibility(
         session: Session,
         plane: GridModePlaneContext,
-        context: ForegroundDestinationEligibilityContext?
+        context: PlayerBrowserGridForeground?
     ) {
         var eligibleRepresentationIDs = Set<ObjectIdentifier>()
         var currentRepresentationIDs = Set<ObjectIdentifier>()
@@ -1953,7 +1674,7 @@ final class GridMaterializer: GridMaterializationWork {
 
     private func reconcilePhantomImageLoadEligibility(
         session: Session,
-        context: ForegroundDestinationEligibilityContext?,
+        context: PlayerBrowserGridForeground?,
         cells: [Int: MobilePlayerCollectionBrowserCell]? = nil
     ) {
         for (destinationItem, cell) in cells ?? session.phantomCells {
@@ -2009,77 +1730,24 @@ final class GridMaterializer: GridMaterializationWork {
         session: Session,
         plane: GridModePlaneContext
     ) {
-        guard let rects = destinationRects(session: session, plane: plane)
-        else {
-            return
-        }
-        let replacementRect = session.phantomCoverage.replacementRect(
-            requiredRect: rects.requiredCoverage,
-            buffer: CGSize(width: 0, height: revealMarginY)
-        )
-        let priorityCoverageRect = session
-            .destinationPlanePriorityCoverage.replacementRect(
-                requiredRect: rects.priority,
-                buffer: priorityCoverageBuffer(for: rects.priority)
-            )
-        guard replacementRect != nil || priorityCoverageRect != nil else {
-            return
-        }
-        refreshDestinationPlan(
-            session: session,
-            plane: plane,
-            coverageRect: replacementRect
-                ?? session.phantomCoverage.installedRect
-                ?? rects.requiredCoverage,
-            priorityRect: rects.priority,
-            visualCellRect: priorityCoverageRect
-                ?? session.destinationPlanePriorityCoverage.installedRect
-                ?? rects.priority
-        )
+        refreshDestinationPlan(session: session, plane: plane, extendingCoverage: true)
     }
 
     private func refreshDestinationPlan(
-        session: Session,
-        plane: GridModePlaneContext
+        session: Session, plane: GridModePlaneContext, extendingCoverage: Bool = false
     ) {
-        guard let rects = destinationRects(session: session, plane: plane)
-        else {
-            return
+        guard let viewport = destinationViewport(session: session, plane: plane) else { return }
+        let window: PlayerBrowserGridPlaneCoverage.Window
+        if extendingCoverage {
+            guard let replacement = session.phantomCoverage.extend(viewport: viewport) else { return }
+            window = replacement
+        } else {
+            window = session.phantomCoverage.window(for: viewport)
         }
-        refreshDestinationPlan(
-            session: session,
-            plane: plane,
-            coverageRect: session.phantomCoverage.installedRect
-                ?? rects.requiredCoverage,
-            priorityRect: rects.priority,
-            visualCellRect: session.destinationPlanePriorityCoverage
-                .installedRect ?? rects.priority
-        )
-    }
-
-    private func refreshDestinationPlan(
-        session: Session,
-        plane: GridModePlaneContext,
-        coverageRect: CGRect,
-        priorityRect: CGRect,
-        visualCellRect: CGRect
-    ) {
-        let geometry = visualGeometry(for: plane.transitionLayout.toLayout)
-        let coveredItems = session.sourceCoverage.coveredDestinationItems
-        let maximumCellCount = phantomCellBudget(
-            destinationGeometry: geometry,
-            priorityRect: visualCellRect,
-            coveredDestinationItems: coveredItems,
-            maximumCount:
-                PlayerBrowserGridRenderBudget.maximumVisualCellCount
-        )
-        let plan = PlayerBrowserGridPhantomPlan(
-            destinationGeometry: geometry,
+        let plan = window.plan(
+            geometry: visualGeometry(for: plane.transitionLayout.toLayout),
             latticeMap: plane.latticeMap,
-            coverageRect: coverageRect,
-            priorityRect: priorityRect,
-            coveredDestinationItems: coveredItems,
-            maximumCellCount: maximumCellCount
+            coveredItems: session.sourceCoverage.coveredDestinationItems
         )
         advanceDestinationPlanGeneration(session: session)
         session.managedCellPlanRefreshIsPending = false
@@ -2088,9 +1756,7 @@ final class GridMaterializer: GridMaterializationWork {
         session.phantomShapeRefreshIsDirty = false
         destinationPlanBuildCount += 1
         let generation = session.destinationPlaneCellPlanGeneration
-        let retainedItems = Set(plan.cellCandidates.map(
-            \.destinationItemIndex
-        )).subtracting(coveredItems)
+        let retainedItems = Set(plan.cellCandidates.map(\.destinationItemIndex))
         recyclePhantomCells(session: session, retaining: retainedItems)
         planeRenderer.replacePhantomShapeCoverage(
             session: session,
@@ -2098,10 +1764,9 @@ final class GridMaterializer: GridMaterializationWork {
             installedItemIndices: Set(session.phantomCells.keys)
         )
         for candidate in plan.cellCandidates where
-            !coveredItems.contains(candidate.destinationItemIndex)
-                && session.phantomCells[candidate.destinationItemIndex] == nil {
+            session.phantomCells[candidate.destinationItemIndex] == nil {
             let priority: MaterializationPriority = candidate.destinationFrame
-                .intersects(priorityRect)
+                .intersects(window.viewport)
                 ? .destinationViewport
                 : .deferred
             enqueueMaterialization(
@@ -2133,35 +1798,15 @@ final class GridMaterializer: GridMaterializationWork {
             viewportView.bounds,
             from: viewportView
         )
-        let replacementRect = session.sourceOverscanCoverage.replacementRect(
-            requiredRect: requiredRect,
-            buffer: CGSize(
-                width: requiredRect.width / 2,
-                height: requiredRect.height / 2
-            )
-        )
-        let priorityCoverageRect = session
-            .sourcePlanePriorityCoverage.replacementRect(
-                requiredRect: requiredRect,
-                buffer: priorityCoverageBuffer(for: requiredRect)
-            )
-        guard replacementRect != nil || priorityCoverageRect != nil else {
-            return
-        }
-        let coverageRect = replacementRect
-            ?? session.sourceOverscanCoverage.installedRect
-            ?? requiredRect
-        let visualCellRect = priorityCoverageRect
-            ?? session.sourcePlanePriorityCoverage.installedRect
-            ?? requiredRect
+        guard let window = session.sourceOverscanCoverage.extend(viewport: requiredRect) else { return }
         let geometry = visualGeometry(for: layout)
         let managedItems = existingManagedSourceItemIndices(
-            intersecting: visualCellRect,
+            intersecting: window.visualCellRect,
             layout: layout
         )
         let retainedItems = Set(session.sourceOverscanCells.keys.filter {
             !managedItems.contains($0)
-                && geometry.itemFrame(at: $0)?.intersects(visualCellRect)
+                && geometry.itemFrame(at: $0)?.intersects(window.visualCellRect)
                     == true
         })
         let didRecycle = recycleSourceOverscanCells(
@@ -2177,26 +1822,14 @@ final class GridMaterializer: GridMaterializationWork {
             )
         }
         let coveredItems = existingManagedSourceItemIndices(
-            intersecting: coverageRect,
+            intersecting: window.coverageRect,
             layout: layout
         ).union(session.sourceOverscanCells.keys)
-        let maximumCellCount = phantomCellBudget(
-            destinationGeometry: geometry,
-            priorityRect: visualCellRect,
-            coveredDestinationItems: coveredItems,
-            maximumCount: max(
-                PlayerBrowserGridRenderBudget.maximumVisualCellCount
-                    - session.sourceOverscanCells.count,
-                0
-            )
-        )
-        let plan = PlayerBrowserGridPhantomPlan(
-            destinationGeometry: geometry,
+        let plan = window.plan(
+            geometry: geometry,
             latticeMap: .identity,
-            coverageRect: coverageRect,
-            priorityRect: requiredRect,
-            coveredDestinationItems: coveredItems,
-            maximumCellCount: maximumCellCount
+            coveredItems: coveredItems,
+            retainedCellCount: session.sourceOverscanCells.count
         )
         advanceSourcePlanGeneration(session: session)
         if session.plane == nil {
@@ -2399,7 +2032,7 @@ final class GridMaterializer: GridMaterializationWork {
         )
         reconcilePhantomImageLoadEligibility(
             session: session,
-            context: cachedForegroundDestinationEligibilityContext(
+            context: foregroundContext(
                 session: session,
                 plane: plane
             ),
@@ -2724,7 +2357,7 @@ final class GridMaterializer: GridMaterializationWork {
         )
         let promotionRect = session.viewportPromotionCoverage.replacementRect(
             requiredRect: viewportRect,
-            buffer: priorityCoverageBuffer(for: viewportRect)
+            buffer: PlayerBrowserGridPlaneCoverage.priorityBuffer(for: viewportRect)
         )
         if reconcilesDetails,
            let plane = session.plane,
@@ -2790,7 +2423,7 @@ final class GridMaterializer: GridMaterializationWork {
             viewportView.bounds,
             from: viewportView
         )
-        let buffer = priorityCoverageBuffer(for: viewportRect)
+        let buffer = PlayerBrowserGridPlaneCoverage.priorityBuffer(for: viewportRect)
         guard self.cell(
             cell,
             intersects: viewportRect.insetBy(
@@ -2937,14 +2570,14 @@ final class GridMaterializer: GridMaterializationWork {
         guard !session.managedCellPlanRefreshIsPending else { return }
         session.managedCellPlanRefreshIsPending = true
         if session.plane == nil {
-            session.sourcePlanePriorityCoverage.reset()
+            session.sourceOverscanCoverage.resetPriority()
             advanceSourcePlanGeneration(session: session)
             if session.currentPhantomPlan != nil {
                 scheduler.startIfNeeded()
             }
         } else {
-            session.sourcePlanePriorityCoverage.reset()
-            session.destinationPlanePriorityCoverage.reset()
+            session.sourceOverscanCoverage.resetPriority()
+            session.phantomCoverage.resetPriority()
             session.destinationPlanRefreshIsDirty = true
             scheduler.startIfNeeded()
         }
@@ -3260,7 +2893,7 @@ final class GridMaterializer: GridMaterializationWork {
         let loadEligibility = foregroundDestinationEligibility(
             destinationItem: toItem,
             cell: cell,
-            context: cachedForegroundDestinationEligibilityContext(
+            context: foregroundContext(
                 session: session,
                 plane: plane
             )
@@ -3307,7 +2940,7 @@ final class GridMaterializer: GridMaterializationWork {
                        destinationItem: request.destinationItem,
                        cell: activeCell,
                        context: self
-                           .cachedForegroundDestinationEligibilityContext(
+                           .foregroundContext(
                                session: activeSession,
                                plane: activePlane
                            )
@@ -3344,7 +2977,7 @@ final class GridMaterializer: GridMaterializationWork {
                   foregroundDestinationEligibility(
                       destinationItem: toItem,
                       cell: cell,
-                      context: cachedForegroundDestinationEligibilityContext(
+                      context: foregroundContext(
                           session: activeSession,
                           plane: activePlane
                       )
@@ -4222,7 +3855,7 @@ final class GridMaterializer: GridMaterializationWork {
                       foregroundDestinationEligibility(
                           destinationItem: tokenIndex,
                           cell: cell,
-                          context: cachedForegroundDestinationEligibilityContext(
+                          context: foregroundContext(
                               session: session,
                               plane: plane
                           )

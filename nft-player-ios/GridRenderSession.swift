@@ -551,10 +551,8 @@ final class GridRenderSession {
     var phantomShapeView: UIView?
     var defersPhantomShapeMaskCommits = false
     var phantomShapeMaskIsDirty = false
-    var phantomCoverage = PlayerBrowserGridPhantomCoverage()
-    var sourceOverscanCoverage = PlayerBrowserGridPhantomCoverage()
-    var sourcePlanePriorityCoverage = PlayerBrowserGridPhantomCoverage()
-    var destinationPlanePriorityCoverage = PlayerBrowserGridPhantomCoverage()
+    var phantomCoverage = PlayerBrowserGridPlaneCoverage(.destination)
+    var sourceOverscanCoverage = PlayerBrowserGridPlaneCoverage(.source)
     var sourcePlaneCellPlanGeneration: UInt = 0
     var destinationPlaneCellPlanGeneration: UInt = 0
     var transitionContentGeneration: UInt = 0
@@ -697,8 +695,6 @@ final class GridRenderSession {
         managedCellPlanRefreshIsPending = false
         phantomCoverage.reset()
         sourceOverscanCoverage.reset()
-        sourcePlanePriorityCoverage.reset()
-        destinationPlanePriorityCoverage.reset()
         viewportPromotionCoverage.reset()
         viewportDetailCoverage.reset()
         resetForegroundEligibilityCoverage()
