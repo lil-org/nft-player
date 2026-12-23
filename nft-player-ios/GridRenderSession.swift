@@ -291,10 +291,6 @@ final class GridSourceRepresentationStore {
         }
     }
 
-    func removeForegroundEligibility(for ids: Set<ObjectIdentifier>) {
-        for id in ids { removeForegroundEligibility(for: id) }
-    }
-
     func removeForegroundEligibility(for id: ObjectIdentifier) {
         mutate(id) {
             $0.foregroundEligibility = .none
@@ -598,16 +594,9 @@ final class GridRenderSession {
             ] != nil)
     }
 
-    func removeForegroundEligibility(
-        for representationIDs: Set<ObjectIdentifier>
-    ) {
-        sourceRepresentations.removeForegroundEligibility(for: representationIDs)
-    }
-
-    func removeForegroundEligibility(
-        for representationID: ObjectIdentifier
-    ) {
-        sourceRepresentations.removeForegroundEligibility(for: representationID)
+    func resetViewportCoverage() {
+        viewportPromotionCoverage.reset()
+        viewportDetailCoverage.reset()
     }
 
     func unregisterSourceRepresentation(
@@ -699,8 +688,7 @@ final class GridRenderSession {
         managedCellPlanRefreshIsPending = false
         phantomCoverage.reset()
         sourceOverscanCoverage.reset()
-        viewportPromotionCoverage.reset()
-        viewportDetailCoverage.reset()
+        resetViewportCoverage()
         resetForegroundEligibilityCoverage()
         sourcePlaneCellPlanGeneration &+= 1
         destinationPlaneCellPlanGeneration &+= 1

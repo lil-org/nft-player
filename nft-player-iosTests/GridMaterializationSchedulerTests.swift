@@ -76,6 +76,70 @@ extension GridMaterializationSchedulerTests {
 
     private typealias Driver = MobileCollectionBrowserGridModePresentationTests.ManualGridTransitionFrameDriver
 
+    func testGroupedInvalidationDetachesImageWorkAndPrunesJobsBeforeCancellation() throws {
+        let work = try Work()
+        let driver = Driver(now: 0)
+        let scheduler = GridMaterializationScheduler(clock: { driver.now }, frameDriver: driver)
+        scheduler.work = work
+        let session = work.session
+        let store = session.sourceRepresentations
+        let planeID = UUID()
+        let ids = (0..<3).map { item in
+            let cell = MobilePlayerCollectionBrowserCell(frame: .zero)
+            store.register(cell, itemIndex: item)
+            return ObjectIdentifier(cell)
+        }
+        func enqueueDetail(_ id: ObjectIdentifier, item: Int) {
+            scheduler.enqueue(
+                sessionID: session.id, priority: .deferred,
+                kind: .detail(planeID: planeID, contentGeneration: 0, representationID: id, sourceItem: item)
+            )
+        }
+
+        work.enqueue(7..<8, on: scheduler)
+        var cancelled = [Int]()
+        for (item, id) in ids.enumerated() {
+            enqueueDetail(id, item: item)
+            if item == 2 {
+                store.waitForImageSources(.init(sourceItem: item, destinationItem: item), for: id)
+                continue
+            }
+            let request = GridRenderTransitionImageRequest(
+                sourceItem: item, destinationItem: item, planeID: planeID, contentGeneration: 0,
+                contentIdentity: .init(collectionId: "collection", tokenIndex: item),
+                requiredImageQuality: .thumbnail, requiredImageDecodeVariant: .full,
+                descriptor: .init(
+                    collectionId: "collection", tokenId: String(item), tokenIndex: item,
+                    media: .staticImage(url: URL(fileURLWithPath: "/thumbnail.webp"), fileExtension: "webp"),
+                    purpose: .collectionBrowserThumbnail
+                )
+            )
+            let loadID = UUID()
+            store.installImageLoad(.init(id: loadID, request: request) {
+                XCTAssertTrue(store.transitionImageLoads.isEmpty)
+                XCTAssertTrue(store.transitionImageSourcesWaiters.isEmpty)
+                XCTAssertEqual(scheduler.queue.count, 1)
+                cancelled.append(item)
+            }, for: id)
+            scheduler.enqueue(
+                sessionID: session.id, priority: .deferred,
+                kind: .transitionImageCompletion(.init(
+                    loadID: loadID, representationID: id, request: request, loadedImage: nil
+                ))
+            )
+        }
+
+        enqueueDetail(ids[0], item: 1)
+        scheduler.invalidate(.details([.init(representationID: ids[0], sourceItem: 1)]), in: session)
+        XCTAssertEqual(scheduler.queue.pendingDetailRepresentationKeys().count, ids.count)
+        XCTAssertTrue(cancelled.isEmpty)
+
+        scheduler.invalidate(.representations(Set(ids)), in: session)
+        XCTAssertEqual(cancelled.sorted(), [0, 1])
+        driver.advance()
+        XCTAssertEqual(work.processed, [7])
+    }
+
     func testFrameHandoffPreservesPendingJobsAndRestartsIndependentDriver() throws {
         let work = try Work()
         let driver = Driver(now: 0)

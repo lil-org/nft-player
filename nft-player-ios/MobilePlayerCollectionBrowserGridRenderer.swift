@@ -239,8 +239,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
 
     typealias PromotionRepresentationKey =
         GridMaterializer.PromotionRepresentationKey
-    typealias PendingDetailRepresentationKey =
-        GridMaterializer.PendingDetailRepresentationKey
+    typealias PendingDetailRepresentationKey = GridDetailKey
 
     typealias GridModeCellFrameCorrection =
         GridPlaneRenderer.GridModeCellFrameCorrection
@@ -382,7 +381,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     var transitionWorkQueueFilterPassCount: UInt {
-        materializer.transitionWorkQueueFilterPassCount
+        materializer.scheduler.queue.transitionWorkFilterPassCount
     }
 
     var anchorTokenIndex: Int? {

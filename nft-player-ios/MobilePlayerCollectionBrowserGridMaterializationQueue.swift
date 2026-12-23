@@ -91,6 +91,7 @@ extension GridMaterializer {
             count: MaterializationPriority.allCases.count
         )
         private var sequence: UInt = 0
+        private(set) var transitionWorkFilterPassCount: UInt = 0
 
         var count: Int {
             jobsByKey.count
@@ -115,7 +116,7 @@ extension GridMaterializer {
         }
 
         func pendingDetailRepresentationKeys()
-            -> Set<PendingDetailRepresentationKey> {
+            -> Set<GridDetailKey> {
             Set(jobsByKey.values.compactMap { job in
                 guard case let .detail(
                     _,
@@ -125,7 +126,7 @@ extension GridMaterializer {
                 ) = job.kind else {
                     return nil
                 }
-                return PendingDetailRepresentationKey(
+                return GridDetailKey(
                     representationID: representationID,
                     sourceItem: sourceItem
                 )
@@ -200,6 +201,45 @@ extension GridMaterializer {
                 at: priority.rawValue
             )
             return true
+        }
+
+        mutating func removeTransitionWork(
+            sessionID: UUID,
+            planeID: UUID?,
+            contentGeneration: UInt,
+            details: GridTransitionScope?,
+            loads: [(id: ObjectIdentifier, load: GridRenderTransitionImageLoad)]
+        ) {
+            guard !isEmpty else { return }
+            if let details {
+                guard case let .details(keys) = details, let planeID else {
+                    let loadIDs = Set(loads.map(\.load.id))
+                    transitionWorkFilterPassCount &+= 1
+                    removeAll { job in
+                        guard job.sessionID == sessionID else { return false }
+                        switch job.kind {
+                        case let .transitionImageCompletion(completion):
+                            return loadIDs.contains(completion.loadID)
+                        case let .detail(_, _, id, item):
+                            return details.contains(id, sourceItem: item)
+                        default:
+                            return false
+                        }
+                    }
+                    return
+                }
+                for key in keys {
+                    removeDetail(
+                        sessionID: sessionID, planeID: planeID, contentGeneration: contentGeneration,
+                        representationID: key.representationID, sourceItem: key.sourceItem
+                    )
+                }
+            }
+            for entry in loads {
+                removeTransitionImageCompletion(
+                    sessionID: sessionID, loadID: entry.load.id, representationID: entry.id
+                )
+            }
         }
 
         @discardableResult

@@ -77,55 +77,6 @@ final class GridMaterializer: GridMaterializationWork {
         let tokenIndex: Int
     }
 
-    struct PendingDetailRepresentationKey: Hashable {
-        let representationID: ObjectIdentifier
-        let sourceItem: Int
-    }
-
-    private struct TransitionRepresentationKey: Hashable {
-        let representationID: ObjectIdentifier
-        let sourceItem: Int
-    }
-
-    private enum TransitionWorkScope {
-        case all
-        case anySourceForRepresentationIDs(Set<ObjectIdentifier>)
-        case sourceItems(Set<Int>)
-        case representationKeys(Set<TransitionRepresentationKey>)
-
-        var isEmpty: Bool {
-            switch self {
-            case .all:
-                false
-            case let .anySourceForRepresentationIDs(representationIDs):
-                representationIDs.isEmpty
-            case let .sourceItems(sourceItems):
-                sourceItems.isEmpty
-            case let .representationKeys(representationKeys):
-                representationKeys.isEmpty
-            }
-        }
-
-        func contains(
-            representationID: ObjectIdentifier,
-            sourceItem: Int
-        ) -> Bool {
-            switch self {
-            case .all:
-                true
-            case let .anySourceForRepresentationIDs(representationIDs):
-                representationIDs.contains(representationID)
-            case let .sourceItems(sourceItems):
-                sourceItems.contains(sourceItem)
-            case let .representationKeys(representationKeys):
-                representationKeys.contains(TransitionRepresentationKey(
-                    representationID: representationID,
-                    sourceItem: sourceItem
-                ))
-            }
-        }
-    }
-
     private struct SourceCellEntry {
         let indexPath: IndexPath
         let cell: MobilePlayerCollectionBrowserCell
@@ -157,7 +108,6 @@ final class GridMaterializer: GridMaterializationWork {
     private var contentAccess: ContentAccess { images.contentAccess }
     let scheduler: GridMaterializationScheduler
     private(set) var activeSession: Session?
-    private(set) var transitionWorkQueueFilterPassCount: UInt = 0
     private(set) var hasTransitionPlaceholderTones = false
     private(set) var destinationPlanBuildCount = 0
     private(set) var sourceCoverageBuildCount = 0
@@ -355,10 +305,8 @@ final class GridMaterializer: GridMaterializationWork {
             guard representation.cell.hasImageSources(
                 tokenIndex: itemIndex
             ) else { continue }
-            enqueuePublishedSourcePromotion(
-                session: session,
-                cell: representation.cell,
-                tokenIndex: itemIndex
+            enqueueSourcePromotion(
+                session: session, cell: representation.cell, tokenIndex: itemIndex, includingBuffer: true
             )
         }
 
@@ -557,7 +505,7 @@ final class GridMaterializer: GridMaterializationWork {
     }
 
     var pendingDetailRepresentationKeys:
-        Set<PendingDetailRepresentationKey> {
+        Set<GridDetailKey> {
         scheduler.queue.pendingDetailRepresentationKeys()
     }
 
@@ -1222,16 +1170,7 @@ final class GridMaterializer: GridMaterializationWork {
                     session.sourceRepresentations.lockedFallbackRepresentationIDs
                 )
             session.sourceRepresentations.lockFallbacks(newlyLockedRepresentationIDs)
-            session.removeForegroundEligibility(
-                for: newlyLockedRepresentationIDs
-            )
-            invalidateTransitionWork(
-                session: session,
-                scope: .anySourceForRepresentationIDs(
-                    newlyLockedRepresentationIDs
-                ),
-                removePendingDetails: true
-            )
+            scheduler.invalidate(.representations(newlyLockedRepresentationIDs), in: session)
             installDeferredBaseImages(
                 session: session,
                 for: newlyLockedRepresentationIDs
@@ -1397,11 +1336,7 @@ final class GridMaterializer: GridMaterializationWork {
             sourceItems: itemIndices,
             lockingFallback: session.lastContentFadeAlpha > 0
         )
-        invalidateTransitionWork(
-            session: session,
-            scope: .sourceItems(itemIndices),
-            removePendingDetails: true
-        )
+        scheduler.invalidate(.sourceItems(itemIndices), in: session)
         removeCellFrameCorrections(session: session, for: cells)
         for cell in cells {
             cell.finishTransitionContent(
@@ -1541,13 +1476,7 @@ final class GridMaterializer: GridMaterializationWork {
                     )
             }
         }
-        invalidateTransitionWork(
-            session: session,
-            scope: .anySourceForRepresentationIDs(
-                removedRepresentationIDs
-            ),
-            removePendingDetails: false
-        )
+        scheduler.invalidate(.representations(removedRepresentationIDs), in: session, removePendingDetails: false)
         enqueueDetailedSourceMaterialization(
             session: session,
             plane: plane,
@@ -1562,34 +1491,15 @@ final class GridMaterializer: GridMaterializationWork {
     ) {
         for (destinationItem, cell) in cells ?? session.phantomCells {
             let representationID = ObjectIdentifier(cell)
-            guard let eligibility = foregroundDestinationEligibility(
-                destinationItem: destinationItem,
-                cell: cell,
-                context: context
-            ) else {
-                scheduler.queue.removePromotion(
-                    sessionID: session.id,
-                    contentGeneration: session.transitionContentGeneration,
-                    representationID: representationID,
-                    tokenIndex: destinationItem
-                )
-                cell.demoteImageLoadToCachedOnlyIfNeeded(
-                    tokenIndex: destinationItem
-                )
+            let eligibility = foregroundDestinationEligibility(
+                destinationItem: destinationItem, cell: cell, context: context
+            )
+            guard let eligibility, !cell.usesForegroundImageLoading else {
+                scheduler.removePromotion(for: representationID, item: destinationItem, in: session)
+                if eligibility == nil { cell.demoteImageLoadToCachedOnlyIfNeeded(tokenIndex: destinationItem) }
                 continue
             }
-            if cell.usesForegroundImageLoading {
-                scheduler.queue.removePromotion(
-                    sessionID: session.id,
-                    contentGeneration: session.transitionContentGeneration,
-                    representationID: representationID,
-                    tokenIndex: destinationItem
-                )
-                continue
-            }
-            let priority: MaterializationPriority = eligibility == .current
-                ? .visibleRepresentation
-                : .deferred
+            let priority: MaterializationPriority = eligibility == .current ? .visibleRepresentation : .deferred
             scheduler.queue.reprioritizePromotion(
                 sessionID: session.id,
                 contentGeneration: session.transitionContentGeneration,
@@ -1597,15 +1507,7 @@ final class GridMaterializer: GridMaterializationWork {
                 tokenIndex: destinationItem,
                 priority: priority
             )
-            enqueueMaterialization(
-                session: session,
-                priority: priority,
-                kind: .promotion(
-                    contentGeneration: session.transitionContentGeneration,
-                    representationID: representationID,
-                    tokenIndex: destinationItem
-                )
-            )
+            enqueuePromotion(for: representationID, item: destinationItem, priority: priority, in: session)
         }
     }
 
@@ -1632,13 +1534,12 @@ final class GridMaterializer: GridMaterializationWork {
             latticeMap: plane.latticeMap,
             coveredItems: session.sourceCoverage.coveredDestinationItems
         )
-        advanceDestinationPlanGeneration(session: session)
+        let generation = scheduler.advancePlan(.destination, in: session)
         session.managedCellPlanRefreshIsPending = false
         session.destinationPlanRefreshIsDirty = false
         session.currentPhantomPlan = plan
         session.phantomShapeRefreshIsDirty = false
         destinationPlanBuildCount += 1
-        let generation = session.destinationPlaneCellPlanGeneration
         let retainedItems = Set(plan.cellCandidates.map(\.destinationItemIndex))
         recyclePhantomCells(session: session, retaining: retainedItems)
         planeRenderer.replacePhantomShapeCoverage(
@@ -1714,7 +1615,7 @@ final class GridMaterializer: GridMaterializationWork {
             coveredItems: coveredItems,
             retainedCellCount: session.sourceOverscanCells.count
         )
-        advanceSourcePlanGeneration(session: session)
+        let generation = scheduler.advancePlan(.source, in: session)
         if session.plane == nil {
             session.managedCellPlanRefreshIsPending = false
         }
@@ -1722,7 +1623,6 @@ final class GridMaterializer: GridMaterializationWork {
             session.currentPhantomPlan = plan
             session.phantomShapeRefreshIsDirty = false
         }
-        let generation = session.sourcePlaneCellPlanGeneration
         if installsStructuralCoverage {
             planeRenderer.replacePhantomShapeCoverage(
                 session: session,
@@ -1803,17 +1703,13 @@ final class GridMaterializer: GridMaterializationWork {
         if session.lastContentFadeAlpha > 0 {
             session.sourceRepresentations.lockFallback(ObjectIdentifier(cell))
         }
-        invalidateViewportPromotion(session: session)
+        session.resetViewportCoverage()
         if session.plane == nil {
             session.phantomShapeRefreshIsDirty = true
-            enqueueVisiblePromotion(
-                session: session,
-                cell: cell,
-                tokenIndex: itemIndex
-            )
+            enqueueSourcePromotion(session: session, cell: cell, tokenIndex: itemIndex, includingBuffer: false)
         }
         if session.plane != nil {
-            markSourceCoverageRefreshDirty(session: session)
+            scheduler.invalidateSourceCoverage(in: session)
         }
     }
 
@@ -1858,7 +1754,7 @@ final class GridMaterializer: GridMaterializationWork {
             reason: .overscanRecycle(batch: true)
         )
         if !recycledItems.isEmpty {
-            invalidateViewportPromotion(session: session)
+            session.resetViewportCoverage()
         }
         return !recycledItems.isEmpty
     }
@@ -1936,18 +1832,13 @@ final class GridMaterializer: GridMaterializationWork {
             ) else {
                 continue
             }
-            scheduler.queue.removePromotion(
-                sessionID: session.id,
-                contentGeneration: session.transitionContentGeneration,
-                representationID: ObjectIdentifier(phantom),
-                tokenIndex: itemIndex
-            )
+            scheduler.removePromotion(for: ObjectIdentifier(phantom), item: itemIndex, in: session)
             phantom.prepareForGridModePhantomReuse()
             phantom.removeFromSuperview()
             session.reusablePhantomCells.append(phantom)
         }
         if !recycledItems.isEmpty {
-            invalidateViewportBasePromotion(session: session)
+            session.viewportPromotionCoverage.reset()
         }
     }
 
@@ -2022,53 +1913,29 @@ final class GridMaterializer: GridMaterializationWork {
         reason: SourceRepresentationCleanupReason
     ) {
         func removePromotion(for representation: SourceCellEntry) {
-            scheduler.queue.removePromotion(
-                sessionID: session.id,
-                contentGeneration: session.transitionContentGeneration,
-                representationID: ObjectIdentifier(representation.cell),
-                tokenIndex: representation.indexPath.item
-            )
+            scheduler.removePromotion(for: ObjectIdentifier(representation.cell), item: representation.indexPath.item, in: session)
         }
 
         func invalidateWork(for representations: [SourceCellEntry]) {
-            invalidateTransitionWork(
-                session: session,
-                scope: .representationKeys(Set(representations.map {
-                    TransitionRepresentationKey(
-                        representationID: ObjectIdentifier($0.cell),
-                        sourceItem: $0.indexPath.item
-                    )
-                })),
-                removePendingDetails: true
-            )
+            let keys = Set(representations.map {
+                GridDetailKey(representationID: ObjectIdentifier($0.cell), sourceItem: $0.indexPath.item)
+            })
+            scheduler.invalidate(.details(keys), in: session)
         }
 
         let cells = representations.map(\.cell)
         switch reason {
-        case .replacement:
+        case .replacement, .endDisplay:
             representations.forEach { removePromotion(for: $0) }
             invalidateWork(for: representations)
             removeCellFrameCorrections(session: session, for: cells)
-            for representation in representations {
-                session.unregisterSourceRepresentation(
-                    ObjectIdentifier(representation.cell)
-                )
+            for cell in cells {
+                session.unregisterSourceRepresentation(ObjectIdentifier(cell))
             }
-        case .endDisplay:
-            representations.forEach { removePromotion(for: $0) }
-            invalidateWork(for: representations)
-            removeCellFrameCorrections(session: session, for: cells)
-            for representation in representations {
-                session.unregisterSourceRepresentation(
-                    ObjectIdentifier(representation.cell)
-                )
-            }
+            guard case .endDisplay = reason else { return }
             for cell in cells {
                 cell.finishTransitionContent()
-                planeRenderer.resetSourcePresentation(
-                    on: cell,
-                    removingOpacityAnimation: false
-                )
+                planeRenderer.resetSourcePresentation(on: cell, removingOpacityAnimation: false)
             }
         case let .overscanRecycle(batch):
             if batch {
@@ -2220,15 +2087,6 @@ final class GridMaterializer: GridMaterializationWork {
         } ?? []
     }
 
-    private func invalidateViewportPromotion(session: Session) {
-        invalidateViewportBasePromotion(session: session)
-        session.viewportDetailCoverage.reset()
-    }
-
-    private func invalidateViewportBasePromotion(session: Session) {
-        session.viewportPromotionCoverage.reset()
-    }
-
     func enqueueViewportPromotions(
         session: Session,
         reconcilesDetails: Bool = true
@@ -2248,7 +2106,7 @@ final class GridMaterializer: GridMaterializationWork {
                 session: session,
                 plane: plane
             ) {
-            markSourceCoverageRefreshDirty(session: session)
+            scheduler.invalidateSourceCoverage(in: session)
         }
         guard let promotionRect else { return }
         let sourceRepresentations = sourceCells(
@@ -2260,71 +2118,43 @@ final class GridMaterializer: GridMaterializationWork {
             intersecting: viewportRect
         ).map { ObjectIdentifier($0.cell) })
         for representation in sourceRepresentations {
-            enqueueMaterialization(
-                session: session,
-                priority: viewportRepresentationIDs.contains(
-                    ObjectIdentifier(representation.cell)
-                ) ? .visibleRepresentation : .deferred,
-                kind: .promotion(
-                    contentGeneration: session.transitionContentGeneration,
-                    representationID: ObjectIdentifier(representation.cell),
-                    tokenIndex: representation.indexPath.item
-                )
+            let id = ObjectIdentifier(representation.cell)
+            enqueuePromotion(
+                for: id,
+                item: representation.indexPath.item,
+                priority: viewportRepresentationIDs.contains(id) ? .visibleRepresentation : .deferred,
+                in: session
             )
         }
     }
 
-    private func enqueueVisiblePromotion(
-        session: Session,
-        cell: MobilePlayerCollectionBrowserCell,
-        tokenIndex: Int
+    private func enqueueSourcePromotion(
+        session: Session, cell: MobilePlayerCollectionBrowserCell, tokenIndex: Int, includingBuffer: Bool
     ) {
         guard let collectionView, let viewportView else { return }
-        let viewportRect = collectionView.convert(
-            viewportView.bounds,
-            from: viewportView
-        )
-        guard self.cell(cell, intersects: viewportRect) else { return }
-        enqueueMaterialization(
-            session: session,
-            priority: .visibleRepresentation,
-            kind: .promotion(
-                contentGeneration: session.transitionContentGeneration,
-                representationID: ObjectIdentifier(cell),
-                tokenIndex: tokenIndex
-            )
+        let viewport = collectionView.convert(viewportView.bounds, from: viewportView)
+        let visible = self.cell(cell, intersects: viewport)
+        if !visible {
+            guard includingBuffer else { return }
+            let buffer = PlayerBrowserGridPlaneCoverage.priorityBuffer(for: viewport)
+            guard self.cell(cell, intersects: viewport.insetBy(dx: -buffer.width, dy: -buffer.height)) else { return }
+        }
+        enqueuePromotion(
+            for: ObjectIdentifier(cell), item: tokenIndex,
+            priority: visible ? .visibleRepresentation : .deferred, in: session
         )
     }
 
-    private func enqueuePublishedSourcePromotion(
-        session: Session,
-        cell: MobilePlayerCollectionBrowserCell,
-        tokenIndex: Int
+    private func enqueuePromotion(
+        for id: ObjectIdentifier, item: Int, priority: MaterializationPriority, in session: Session
     ) {
-        guard let collectionView, let viewportView else { return }
-        let viewportRect = collectionView.convert(
-            viewportView.bounds,
-            from: viewportView
-        )
-        let buffer = PlayerBrowserGridPlaneCoverage.priorityBuffer(for: viewportRect)
-        guard self.cell(
-            cell,
-            intersects: viewportRect.insetBy(
-                dx: -buffer.width,
-                dy: -buffer.height
-            )
-        ) else {
-            return
-        }
         enqueueMaterialization(
             session: session,
-            priority: self.cell(cell, intersects: viewportRect)
-                ? .visibleRepresentation
-                : .deferred,
+            priority: priority,
             kind: .promotion(
                 contentGeneration: session.transitionContentGeneration,
-                representationID: ObjectIdentifier(cell),
-                tokenIndex: tokenIndex
+                representationID: id,
+                tokenIndex: item
             )
         )
     }
@@ -2340,7 +2170,7 @@ final class GridMaterializer: GridMaterializationWork {
             cell: cell,
             itemIndex: indexPath.item
         )
-        invalidateManagedCellPlans(session: session)
+        scheduler.invalidateManagedCellPlans(in: session)
         guard let plane = session.plane else {
             applyNoPlaneSourceSeamCompensation(session: session, to: cell)
             refreshPhantomShapeExclusionMask(session: session)
@@ -2366,7 +2196,7 @@ final class GridMaterializer: GridMaterializationWork {
         at indexPath: IndexPath
     ) {
         guard let session = activeSession else { return }
-        invalidateManagedCellPlans(session: session)
+        scheduler.invalidateManagedCellPlans(in: session)
         guard let browserCell = cell as? MobilePlayerCollectionBrowserCell else {
             removeCellFrameCorrection(session: session, for: cell)
             return
@@ -2390,14 +2220,8 @@ final class GridMaterializer: GridMaterializationWork {
             )
             refreshPhantomShapeExclusionMask(session: session)
         }
-        enqueueMaterialization(
-            session: session,
-            priority: .visibleRepresentation,
-            kind: .promotion(
-                contentGeneration: session.transitionContentGeneration,
-                representationID: ObjectIdentifier(browserCell),
-                tokenIndex: indexPath.item
-            )
+        enqueuePromotion(
+            for: ObjectIdentifier(browserCell), item: indexPath.item, priority: .visibleRepresentation, in: session
         )
     }
 
@@ -2410,23 +2234,13 @@ final class GridMaterializer: GridMaterializationWork {
         if let registeredItem = session.sourceRepresentations.records[
             representationID
         ]?.itemIndex, registeredItem != indexPath.item {
-            scheduler.queue.removePromotion(
-                sessionID: session.id,
-                contentGeneration: session.transitionContentGeneration,
-                representationID: representationID,
-                tokenIndex: indexPath.item
-            )
-            invalidateTransitionWork(
-                session: session,
-                scope: .representationKeys([TransitionRepresentationKey(
-                    representationID: representationID,
-                    sourceItem: indexPath.item
-                )]),
-                removePendingDetails: true
+            scheduler.removePromotion(for: representationID, item: indexPath.item, in: session)
+            scheduler.invalidate(
+                .details([GridDetailKey(representationID: representationID, sourceItem: indexPath.item)]), in: session
             )
             return
         }
-        invalidateManagedCellPlans(session: session)
+        scheduler.invalidateManagedCellPlans(in: session)
         guard let browserCell = cell as? MobilePlayerCollectionBrowserCell else {
             removeCellFrameCorrection(session: session, for: cell)
             session.unregisterSourceRepresentation(ObjectIdentifier(cell))
@@ -2440,31 +2254,7 @@ final class GridMaterializer: GridMaterializationWork {
             )],
             reason: .endDisplay
         )
-        markSourceCoverageRefreshDirty(session: session)
-    }
-
-    private func markSourceCoverageRefreshDirty(session: Session) {
-        guard session.plane != nil else { return }
-        session.sourceCoverageRefreshIsDirty = true
-            scheduler.startIfNeeded()
-    }
-
-    private func invalidateManagedCellPlans(session: Session) {
-        guard !session.managedCellPlanRefreshIsPending else { return }
-        session.managedCellPlanRefreshIsPending = true
-        if session.plane == nil {
-            session.sourceOverscanCoverage.resetPriority()
-            advanceSourcePlanGeneration(session: session)
-            if session.currentPhantomPlan != nil {
-                scheduler.startIfNeeded()
-            }
-        } else {
-            session.sourceOverscanCoverage.resetPriority()
-            session.phantomCoverage.resetPriority()
-            session.destinationPlanRefreshIsDirty = true
-            scheduler.startIfNeeded()
-        }
-        invalidateViewportPromotion(session: session)
+        scheduler.invalidateSourceCoverage(in: session)
     }
 
     private func configureDetailedSourceRepresentation(
@@ -2499,19 +2289,14 @@ final class GridMaterializer: GridMaterializationWork {
                 alpha: session.lastContentFadeAlpha
             )
             if changesSourceCoverage {
-                markSourceCoverageRefreshDirty(session: session)
+                scheduler.invalidateSourceCoverage(in: session)
             }
             return
         }
         if let previousItem = session.sourceRepresentations.detailedSourceCellItems[cellID],
            previousItem != sourceItem {
-            invalidateTransitionWork(
-                session: session,
-                scope: .representationKeys([TransitionRepresentationKey(
-                    representationID: cellID,
-                    sourceItem: previousItem
-                )]),
-                removePendingDetails: true
+            scheduler.invalidate(
+                .details([GridDetailKey(representationID: cellID, sourceItem: previousItem)]), in: session
             )
             removeCellFrameCorrection(session: session, for: cell)
             changesSourceCoverage = session.sourceRepresentations.markUnprepared(cellID) || changesSourceCoverage
@@ -2537,7 +2322,7 @@ final class GridMaterializer: GridMaterializationWork {
                 alpha: session.lastContentFadeAlpha
             )
             if changesSourceCoverage {
-                markSourceCoverageRefreshDirty(session: session)
+                scheduler.invalidateSourceCoverage(in: session)
             }
             return
         }
@@ -2555,7 +2340,7 @@ final class GridMaterializer: GridMaterializationWork {
                     context: foregroundContext(session: session, plane: plane)
                 ) != nil
             },
-            cancel: { cancelTransitionImageLoad(session: session, for: cell) },
+            cancel: { scheduler.cancelImage(for: cellID, in: session) },
             enqueue: { [weak self, sessionID = session.id] completion in
                 self?.enqueueImageCompletion(completion, sessionID: sessionID)
             }
@@ -2587,7 +2372,7 @@ final class GridMaterializer: GridMaterializationWork {
             )
         }
         if changesSourceCoverage {
-            markSourceCoverageRefreshDirty(session: session)
+            scheduler.invalidateSourceCoverage(in: session)
         }
     }
 
@@ -2773,13 +2558,7 @@ final class GridMaterializer: GridMaterializationWork {
         }
         if !rearmedRepresentationIDs.isEmpty {
             session.sourceRepresentations.rearm(rearmedRepresentationIDs)
-            invalidateTransitionWork(
-                session: session,
-                scope: .anySourceForRepresentationIDs(
-                    rearmedRepresentationIDs
-                ),
-                removePendingDetails: true
-            )
+            scheduler.invalidate(.representations(rearmedRepresentationIDs), in: session)
             for cell in rearmedCells {
                 cell.finishTransitionContent()
             }
@@ -2806,7 +2585,7 @@ final class GridMaterializer: GridMaterializationWork {
         }
         if !rearmedRepresentationIDs.isEmpty
             || !droppedGeometryRepresentationIDs.isEmpty {
-            markSourceCoverageRefreshDirty(session: session)
+            scheduler.invalidateSourceCoverage(in: session)
         }
     }
 
@@ -2891,15 +2670,8 @@ final class GridMaterializer: GridMaterializationWork {
             let fallbackRepresentationIDs = session.sourceCoverage
                 .fallbackRepresentationIDs
             session.sourceRepresentations.lockFallbacks(fallbackRepresentationIDs)
-            session.removeForegroundEligibility(
-                for: session.sourceRepresentations.lockedFallbackRepresentationIDs
-            )
-            invalidateTransitionWork(
-                session: session,
-                scope: .anySourceForRepresentationIDs(
-                    session.sourceRepresentations.lockedFallbackRepresentationIDs
-                ),
-                removePendingDetails: true
+            scheduler.invalidate(
+                .representations(session.sourceRepresentations.lockedFallbackRepresentationIDs), in: session
             )
             installDeferredBaseImages(
                 session: session,
@@ -2955,163 +2727,13 @@ final class GridMaterializer: GridMaterializationWork {
         }
     }
 
-    private func cancelTransitionImageLoad(
-        session: Session,
-        for cell: MobilePlayerCollectionBrowserCell,
-        ifRepresenting sourceItem: Int? = nil
-    ) {
-        let cellID = ObjectIdentifier(cell)
-        if let waiter = session.sourceRepresentations.transitionImageSourcesWaiters[cellID],
-           sourceItem == nil || waiter.sourceItem == sourceItem {
-            session.sourceRepresentations.clearImageSourcesWaiter(for: cellID)
-        }
-        guard let load = session.sourceRepresentations.transitionImageLoads[cellID],
-              sourceItem == nil || load.request.sourceItem == sourceItem else {
-            return
-        }
-        invalidateTransitionWork(
-            session: session,
-            scope: .representationKeys([TransitionRepresentationKey(
-                representationID: cellID,
-                sourceItem: load.request.sourceItem
-            )]),
-            removePendingDetails: false
-        )
-    }
-
-    private func cancelTransitionImageLoads(session: Session) {
-        invalidateTransitionWork(
-            session: session,
-            scope: .all,
-            removePendingDetails: false
-        )
-    }
-
-    private func invalidateTransitionWork(
-        session: Session,
-        scope: TransitionWorkScope,
-        removePendingDetails: Bool
-    ) {
-        guard !scope.isEmpty else { return }
-        let waiterRepresentationIDs = session.sourceRepresentations.transitionImageSourcesWaiters
-            .compactMap { representationID, waiter in
-                scope.contains(
-                    representationID: representationID,
-                    sourceItem: waiter.sourceItem
-                ) ? representationID : nil
-            }
-        for representationID in waiterRepresentationIDs {
-            session.sourceRepresentations.clearImageSourcesWaiter(for: representationID)
-        }
-        var loads = [(
-            representationID: ObjectIdentifier,
-            load: GridRenderTransitionImageLoad
-        )]()
-        switch scope {
-        case .all:
-            loads.reserveCapacity(session.sourceRepresentations.transitionImageLoads.count)
-            for (representationID, load) in session.sourceRepresentations.transitionImageLoads {
-                loads.append((representationID, load))
-            }
-        case let .anySourceForRepresentationIDs(representationIDs):
-            loads.reserveCapacity(representationIDs.count)
-            for representationID in representationIDs {
-                if let load = session.sourceRepresentations.transitionImageLoads[representationID] {
-                    loads.append((representationID, load))
-                }
-            }
-        case let .sourceItems(sourceItems):
-            for (representationID, load) in session.sourceRepresentations.transitionImageLoads
-            where sourceItems.contains(load.request.sourceItem) {
-                loads.append((representationID, load))
-            }
-        case let .representationKeys(representationKeys):
-            loads.reserveCapacity(representationKeys.count)
-            for representationKey in representationKeys {
-                guard let load = session.sourceRepresentations.transitionImageLoads[
-                    representationKey.representationID
-                ],
-                load.request.sourceItem == representationKey.sourceItem else {
-                    continue
-                }
-                loads.append((representationKey.representationID, load))
-            }
-        }
-        for entry in loads {
-            session.sourceRepresentations.takeImageLoad(for: entry.representationID)
-        }
-        let loadIDs = Set(loads.map(\.load.id))
-        var handledQueueInvalidationDirectly = false
-        if !scheduler.queue.isEmpty,
-           case let .representationKeys(representationKeys) = scope,
-           let plane = session.plane {
-            handledQueueInvalidationDirectly = true
-            for entry in loads {
-                scheduler.queue.removeTransitionImageCompletion(
-                    sessionID: session.id,
-                    loadID: entry.load.id,
-                    representationID: entry.representationID
-                )
-            }
-            if removePendingDetails {
-                for representationKey in representationKeys {
-                    scheduler.queue.removeDetail(
-                        sessionID: session.id,
-                        planeID: plane.id,
-                        contentGeneration:
-                            session.transitionContentGeneration,
-                        representationID:
-                            representationKey.representationID,
-                        sourceItem: representationKey.sourceItem
-                    )
-                }
-            }
-        } else if !scheduler.queue.isEmpty, !removePendingDetails {
-            handledQueueInvalidationDirectly = true
-            for entry in loads {
-                scheduler.queue.removeTransitionImageCompletion(
-                    sessionID: session.id,
-                    loadID: entry.load.id,
-                    representationID: entry.representationID
-                )
-            }
-        }
-        if !handledQueueInvalidationDirectly,
-           !scheduler.queue.isEmpty,
-           removePendingDetails || !loadIDs.isEmpty {
-            transitionWorkQueueFilterPassCount &+= 1
-            scheduler.queue.removeAll { job in
-                guard job.sessionID == session.id else { return false }
-                switch job.kind {
-                case let .transitionImageCompletion(completion):
-                    return loadIDs.contains(completion.loadID)
-                case let .detail(
-                    _,
-                    _,
-                    representationID,
-                    sourceItem
-                ):
-                    return removePendingDetails && scope.contains(
-                        representationID: representationID,
-                        sourceItem: sourceItem
-                    )
-                default:
-                    return false
-                }
-            }
-        }
-        for entry in loads {
-            entry.load.cancellation()
-        }
-    }
-
     func clearTransitionContent(
         session: Session,
         carryoverRetention: CarryoverRetention = .none,
         installsDeferredBaseImages: Bool = false
     ) {
         session.transitionContentGeneration &+= 1
-        cancelTransitionImageLoads(session: session)
+        scheduler.invalidate(.all, in: session, removePendingDetails: false)
         planeRenderer.removePhantomShape(session: session)
         session.resetTransitionState()
         let sourceCells = visibleBrowserCells
@@ -3291,28 +2913,6 @@ final class GridMaterializer: GridMaterializationWork {
         )
     }
 
-    private func advanceDestinationPlanGeneration(session: Session) {
-        session.destinationPlaneCellPlanGeneration &+= 1
-        scheduler.queue.removeAll { job in
-            guard job.sessionID == session.id else { return false }
-            if case .destination = job.kind {
-                return true
-            }
-            return false
-        }
-    }
-
-    private func advanceSourcePlanGeneration(session: Session) {
-        session.sourcePlaneCellPlanGeneration &+= 1
-        scheduler.queue.removeAll { job in
-            guard job.sessionID == session.id else { return false }
-            if case .source = job.kind {
-                return true
-            }
-            return false
-        }
-    }
-
     func paintDeferredClassification(
         _ representationID: ObjectIdentifier,
         session: Session
@@ -3470,14 +3070,14 @@ final class GridMaterializer: GridMaterializationWork {
             return
         case .lockFallback:
             if session.sourceRepresentations.lockFallback(id) {
-                markSourceCoverageRefreshDirty(session: session)
+                scheduler.invalidateSourceCoverage(in: session)
             }
         case let .prepared(cell, plane):
             let changed = session.sourceRepresentations.markPrepared(id)
             registerCellFrameCorrection(
                 session: session, cell: cell, destinationItem: request.destinationItem, plane: plane
             )
-            if changed { markSourceCoverageRefreshDirty(session: session) }
+            if changed { scheduler.invalidateSourceCoverage(in: session) }
         }
     }
 
