@@ -237,11 +237,6 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         var snapshotDrainResult: MaterializationDrainResult?
     }
 
-    typealias GridModeTransitionImageLoad =
-        GridMaterializer.GridModeTransitionImageLoad
-    typealias GridModeTransitionImageCompletion =
-        GridMaterializer.GridModeTransitionImageCompletion
-
     typealias PromotionRepresentationKey =
         GridMaterializer.PromotionRepresentationKey
     typealias PendingDetailRepresentationKey =

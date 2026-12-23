@@ -69,109 +69,8 @@ final class GridMaterializer: GridMaterializationWork {
         let imageSources: (Int) -> CollectionBrowseImageSources?
     }
 
-    struct ImageAccess {
-        typealias DecodeSelection =
-            CollectionBrowseCachedImageDecodeSelection
-        typealias CachedImage = (
-            descriptor: DownloadableMediaDescriptor,
-            quality: CollectionBrowseImageQuality,
-            image: UIImage,
-            variant: DownloadableMediaImageDecodeVariant
-        )
-        typealias LoadedImage = DownloadableMediaImageEntry
-
-        private let cachedImageProvider: (
-            CollectionBrowseImageSources,
-            CachedImageSelectionPolicy,
-            DecodeSelection
-        ) -> CachedImage?
-        private let imageLoader: (
-            DownloadableMediaDescriptor,
-            DownloadableMediaImageDecodeVariant,
-            @escaping @MainActor @Sendable (LoadedImage?) -> Void
-        ) -> (@MainActor @Sendable () -> Void)?
-
-        init(
-            cachedImage: @escaping (
-                CollectionBrowseImageSources,
-                CachedImageSelectionPolicy,
-                DecodeSelection
-            ) -> CachedImage?,
-            loadImage: @escaping (
-                DownloadableMediaDescriptor,
-                DownloadableMediaImageDecodeVariant,
-                @escaping @MainActor @Sendable (LoadedImage?) -> Void
-            ) -> (@MainActor @Sendable () -> Void)?
-        ) {
-            cachedImageProvider = cachedImage
-            imageLoader = loadImage
-        }
-
-        func cachedImage(
-            _ imageSources: CollectionBrowseImageSources,
-            _ selectionPolicy: CachedImageSelectionPolicy,
-            variant: DownloadableMediaImageDecodeVariant
-        ) -> CachedImage? {
-            cachedImageProvider(
-                imageSources,
-                selectionPolicy,
-                .satisfying(variant.normalized)
-            )
-        }
-
-        func bestAvailableCachedImage(
-            _ imageSources: CollectionBrowseImageSources,
-            _ selectionPolicy: CachedImageSelectionPolicy,
-            preferredVariants: [DownloadableMediaImageDecodeVariant]
-        ) -> CachedImage? {
-            cachedImageProvider(
-                imageSources,
-                selectionPolicy,
-                .bestAvailable(
-                    preferredVariants: preferredVariants
-                ).normalized
-            )
-        }
-
-        func loadImage(
-            _ descriptor: DownloadableMediaDescriptor,
-            variant: DownloadableMediaImageDecodeVariant,
-            completion: @escaping @MainActor @Sendable (LoadedImage?) -> Void
-        ) -> (@MainActor @Sendable () -> Void)? {
-            imageLoader(descriptor, variant.normalized, completion)
-        }
-
-        static let live = Self(
-            cachedImage: { imageSources, selectionPolicy, decodeSelection in
-                imageSources.cachedImageEntry(
-                    in: DownloadableMediaCache.shared,
-                    selectionPolicy: selectionPolicy,
-                    decodeSelection: decodeSelection
-                )
-            },
-            loadImage: { descriptor, variant, completion in
-                let task = Task { @MainActor in
-                    guard !Task.isCancelled else { return }
-                    let entry = await DownloadableMediaCache.shared.imageEntry(
-                        for: descriptor,
-                        variant: variant
-                    )
-                    guard !Task.isCancelled else { return }
-                    completion(entry)
-                }
-                return { task.cancel() }
-            }
-        )
-    }
-
-    typealias GridModeTransitionImageLoad = GridRenderTransitionImageLoad
-
-    struct GridModeTransitionImageCompletion {
-        let loadID: UUID
-        let representationID: ObjectIdentifier
-        let request: GridRenderTransitionImageRequest
-        let loadedImage: ImageAccess.LoadedImage?
-    }
+    typealias ImageAccess = GridTransitionImages.ImageAccess
+    typealias GridModeTransitionImageCompletion = GridTransitionImages.Completion
 
     struct PromotionRepresentationKey: Hashable {
         let representationID: ObjectIdentifier
@@ -238,21 +137,6 @@ final class GridMaterializer: GridMaterializationWork {
         case overscanRecycle(batch: Bool)
     }
 
-    private struct ResolvedTransitionContent {
-        let destinationItem: Int
-        let contentIdentity: MobilePlayerBrowserContentIdentity
-        let imageSources: CollectionBrowseImageSources
-        let imageDecodeVariant: DownloadableMediaImageDecodeVariant
-        let cachedImage: ImageAccess.CachedImage?
-    }
-
-    private enum TransitionContentPreparation {
-        case ready
-        case pending
-        case waitingForImageSources
-        case unavailable
-    }
-
     private enum DetailedSourceMaterializationCandidates {
         case unpreparedSourceCells([SourceCellEntry])
         case eligibleRepresentationIDs(Set<ObjectIdentifier>)
@@ -269,8 +153,8 @@ final class GridMaterializer: GridMaterializationWork {
         MobilePlayerCollectionBrowserCollectionView?
     private(set) weak var viewportView: UIView?
     private let planeRenderer: GridPlaneRenderer
-    private let contentAccess: ContentAccess
-    private let imageAccess: ImageAccess
+    private let images: GridTransitionImages
+    private var contentAccess: ContentAccess { images.contentAccess }
     let scheduler: GridMaterializationScheduler
     private(set) var activeSession: Session?
     private(set) var transitionWorkQueueFilterPassCount: UInt = 0
@@ -306,8 +190,7 @@ final class GridMaterializer: GridMaterializationWork {
             collectionView: collectionView,
             viewportView: viewportView
         )
-        self.contentAccess = contentAccess
-        self.imageAccess = imageAccess
+        images = GridTransitionImages(contentAccess: contentAccess, imageAccess: imageAccess)
         self.scheduler = GridMaterializationScheduler(clock: clock)
         scheduler.work = self
     }
@@ -2589,7 +2472,7 @@ final class GridMaterializer: GridMaterializationWork {
         cell: MobilePlayerCollectionBrowserCell,
         sourceItem: Int,
         plane: GridModePlaneContext,
-        resolvedContent: ResolvedTransitionContent? = nil
+        resolvedContent: GridTransitionImages.Content? = nil
     ) {
         guard session.selectedSourceItems.contains(sourceItem),
               cell.represents(tokenIndex: sourceItem) else {
@@ -2658,14 +2541,24 @@ final class GridMaterializer: GridMaterializationWork {
             }
             return
         }
-        let preparation = loadTransitionContent(
+        let preparation = images.prepare(
             session: session,
-            fromItem: sourceItem,
-            toItem: destinationItem,
-            requiredQuality: plane.toMode.requiredImageQuality,
-            into: cell,
             plane: plane,
-            resolvedContent: resolvedContent
+            cell: cell,
+            sourceItem: sourceItem,
+            destinationItem: destinationItem,
+            reusing: resolvedContent,
+            isEligible: {
+                activeSession === session && foregroundDestinationEligibility(
+                    destinationItem: destinationItem,
+                    cell: cell,
+                    context: foregroundContext(session: session, plane: plane)
+                ) != nil
+            },
+            cancel: { cancelTransitionImageLoad(session: session, for: cell) },
+            enqueue: { [weak self, sessionID = session.id] completion in
+                self?.enqueueImageCompletion(completion, sessionID: sessionID)
+            }
         )
         switch preparation {
         case .ready:
@@ -2677,13 +2570,8 @@ final class GridMaterializer: GridMaterializationWork {
                 destinationItem: destinationItem,
                 plane: plane
             )
-        case .pending, .waitingForImageSources, .unavailable:
-            switch preparation {
-            case .waitingForImageSources, .unavailable:
-                cell.installDeferredBaseImageIfNoIncomingOverlay()
-            case .ready, .pending:
-                break
-            }
+        case .pending, .unavailable:
+            if preparation == .unavailable { cell.installDeferredBaseImageIfNoIncomingOverlay() }
             changesSourceCoverage = session.sourceRepresentations.markUnprepared(cellID) || changesSourceCoverage
             changesSourceCoverage = classifyUnpreparedSourceRepresentation(
                 session: session,
@@ -2749,280 +2637,24 @@ final class GridMaterializer: GridMaterializationWork {
         return inserted
     }
 
-    @discardableResult
-    private func loadTransitionContent(
-        session: Session,
-        fromItem: Int,
-        toItem: Int,
-        requiredQuality: CollectionBrowseImageQuality,
-        into cell: MobilePlayerCollectionBrowserCell,
-        plane: GridModePlaneContext,
-        resolvedContent: ResolvedTransitionContent? = nil
-    ) -> TransitionContentPreparation {
-        let cellID = ObjectIdentifier(cell)
-        guard cell.represents(tokenIndex: fromItem) else {
-            if session.sourceRepresentations.transitionImageSourcesWaiters[cellID]?.sourceItem
-                == fromItem {
-                session.sourceRepresentations.clearImageSourcesWaiter(for: cellID)
-            }
-            return .unavailable
-        }
-        let requiredImageDecodeVariant = plane.imageDecodeVariant
-        guard !session.sourceRepresentations.lockedFallbackRepresentationIDs.contains(cellID)
-        else {
-            cancelTransitionImageLoad(session: session, for: cell)
-            session.sourceRepresentations.clearImageSourcesWaiter(for: cellID)
-            return .unavailable
-        }
-        let transitionContent: ResolvedTransitionContent
-        if let preparedContent = resolvedContent,
-           preparedContent.destinationItem == toItem,
-           preparedContent.imageDecodeVariant == requiredImageDecodeVariant {
-            transitionContent = preparedContent
+    private func enqueueImageCompletion(_ completion: GridModeTransitionImageCompletion, sessionID: UUID) {
+        let id = completion.representationID
+        let request = completion.request
+        guard let session = activeSession, session.id == sessionID,
+              session.sourceRepresentations.transitionImageLoads[id]?.id == completion.loadID else { return }
+        let priority: MaterializationPriority
+        if let plane = session.plane, plane.id == request.planeID,
+           let cell = sourceRepresentation(session: session, id: id, itemIndex: request.sourceItem),
+           foregroundDestinationEligibility(
+               destinationItem: request.destinationItem,
+               cell: cell,
+               context: foregroundContext(session: session, plane: plane)
+           ) == .current {
+            priority = .visibleRepresentation
         } else {
-            guard let contentIdentity = contentAccess.contentIdentity(toItem)
-            else {
-                cancelTransitionImageLoad(session: session, for: cell)
-                session.sourceRepresentations.clearImageSourcesWaiter(for: cellID)
-                return .unavailable
-            }
-            guard let imageSources = contentAccess.imageSources(toItem) else {
-                cancelTransitionImageLoad(session: session, for: cell)
-                session.sourceRepresentations.waitForImageSources(
-                    GridRenderTransitionImageSourcesWaiter(
-                        sourceItem: fromItem,
-                        destinationItem: toItem
-                    ),
-                    for: cellID
-                )
-                return .waitingForImageSources
-            }
-            transitionContent = ResolvedTransitionContent(
-                destinationItem: toItem,
-                contentIdentity: contentIdentity,
-                imageSources: imageSources,
-                imageDecodeVariant: requiredImageDecodeVariant.normalized,
-                cachedImage: imageAccess.cachedImage(
-                    imageSources,
-                    .highestAvailable,
-                    variant: requiredImageDecodeVariant
-                )
-            )
+            priority = .deferred
         }
-        session.sourceRepresentations.clearImageSourcesWaiter(for: cellID)
-        let contentIdentity = transitionContent.contentIdentity
-        let imageSources = transitionContent.imageSources
-        let retainedTransitionContentQuality = session
-            .sourceRepresentations.preparedRepresentationIDs.contains(cellID)
-            && session.sourceRepresentations.detailedSourceCellItems[cellID] == fromItem
-            ? cell.incomingTransitionContentQuality(
-                representing: contentIdentity,
-                from: imageSources
-            )
-            : nil
-        let retainedTransitionContentDecodeVariant =
-            retainedTransitionContentQuality == nil
-            ? nil
-            : cell.incomingTransitionContentDecodeVariant(
-                representing: contentIdentity
-            )
-        let retainedTransitionContentSatisfiesVariant =
-            retainedTransitionContentDecodeVariant?.satisfies(
-                requiredImageDecodeVariant
-            ) == true
-        var installedCachedContent = false
-        if let cachedImage = transitionContent.cachedImage {
-            let satisfiesRequiredQuality = cachedImage.quality.canReplace(
-                requiredQuality
-            )
-            let preservesRetainedDecodeVariant =
-                retainedTransitionContentDecodeVariant.map {
-                    cachedImage.variant.satisfies($0)
-                } ?? true
-            let replacesRetainedContent = cachedImage.quality.canReplace(
-                retainedTransitionContentQuality
-            ) || (!retainedTransitionContentSatisfiesVariant
-                && satisfiesRequiredQuality)
-            if replacesRetainedContent
-                && (cachedImage.quality != retainedTransitionContentQuality
-                    || preservesRetainedDecodeVariant) {
-                cell.installTransitionContent(
-                    image: cachedImage.image,
-                    descriptor: cachedImage.descriptor,
-                    imageDecodeVariant: cachedImage.variant,
-                    usesNativeMetalCardCornerMask:
-                        cachedImage.descriptor
-                            .usesNativeMetalCardPresentation,
-                    targetAlpha: session.lastContentFadeAlpha,
-                    animated: false,
-                    identity: contentIdentity
-                )
-                installedCachedContent = true
-            }
-            if satisfiesRequiredQuality {
-                cancelTransitionImageLoad(session: session, for: cell)
-                return .ready
-            }
-        }
-        if let retainedTransitionContentQuality,
-           retainedTransitionContentQuality.canReplace(requiredQuality),
-           retainedTransitionContentSatisfiesVariant {
-            cancelTransitionImageLoad(session: session, for: cell)
-            return .ready
-        }
-        let sessionID = session.id
-        guard let descriptor = imageSources.descriptor(
-            for: requiredQuality
-        ) else {
-            cancelTransitionImageLoad(session: session, for: cell)
-            return installedCachedContent
-                || retainedTransitionContentQuality != nil
-                ? .ready
-                : .unavailable
-        }
-        let request = GridRenderTransitionImageRequest(
-            sourceItem: fromItem,
-            destinationItem: toItem,
-            planeID: plane.id,
-            contentGeneration: session.transitionContentGeneration,
-            contentIdentity: contentIdentity,
-            requiredImageQuality: requiredQuality,
-            requiredImageDecodeVariant: requiredImageDecodeVariant,
-            descriptor: descriptor
-        )
-        let loadEligibility = foregroundDestinationEligibility(
-            destinationItem: toItem,
-            cell: cell,
-            context: foregroundContext(
-                session: session,
-                plane: plane
-            )
-        )
-        if let load = session.sourceRepresentations.transitionImageLoads[cellID] {
-            if load.request == request, loadEligibility != nil {
-                return installedCachedContent
-                    || retainedTransitionContentQuality != nil
-                    ? .ready
-                    : .pending
-            }
-            cancelTransitionImageLoad(session: session, for: cell)
-        }
-        guard loadEligibility != nil,
-              session.lastContentFadeAlpha <= 0 else {
-            return installedCachedContent
-                || retainedTransitionContentQuality != nil
-                ? .ready
-                : .unavailable
-        }
-        let loadID = UUID()
-        let cancellation = imageAccess.loadImage(
-            descriptor,
-            variant: requiredImageDecodeVariant
-        ) {
-            [weak self] loadedImage in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      let activeSession = self.activeSession,
-                      activeSession.id == sessionID,
-                      let load = activeSession.sourceRepresentations.transitionImageLoads[cellID],
-                      load.id == loadID else {
-                    return
-                }
-                let completionPriority: MaterializationPriority
-                if let activePlane = activeSession.plane,
-                   activePlane.id == request.planeID,
-                   let activeCell = self.sourceRepresentation(
-                       session: activeSession,
-                       id: cellID,
-                       itemIndex: request.sourceItem
-                   ),
-                   self.foregroundDestinationEligibility(
-                       destinationItem: request.destinationItem,
-                       cell: activeCell,
-                       context: self
-                           .foregroundContext(
-                               session: activeSession,
-                               plane: activePlane
-                           )
-                   ) == .current {
-                    completionPriority = .visibleRepresentation
-                } else {
-                    completionPriority = .deferred
-                }
-                self.enqueueMaterialization(
-                    session: activeSession,
-                    priority: completionPriority,
-                    kind: .transitionImageCompletion(
-                        GridModeTransitionImageCompletion(
-                            loadID: loadID,
-                            representationID: cellID,
-                            request: request,
-                            loadedImage: loadedImage
-                        )
-                    )
-                )
-            }
-        }
-        if let cancellation {
-            guard let activeSession,
-                  activeSession.id == sessionID,
-                  let activePlane = activeSession.plane,
-                  activePlane.id == request.planeID,
-                  activeSession.transitionContentGeneration == request.contentGeneration,
-                  cell.represents(tokenIndex: fromItem),
-                  contentAccess.contentIdentity(toItem) == contentIdentity,
-                  contentAccess.imageSources(toItem)?.descriptor(
-                      for: requiredQuality
-                  ) == descriptor,
-                  foregroundDestinationEligibility(
-                      destinationItem: toItem,
-                      cell: cell,
-                      context: foregroundContext(
-                          session: activeSession,
-                          plane: activePlane
-                      )
-                  ) != nil else {
-                cancellation()
-                return installedCachedContent
-                    || retainedTransitionContentQuality != nil
-                    ? .ready
-                    : .unavailable
-            }
-            session.sourceRepresentations.installImageLoad(GridModeTransitionImageLoad(
-                id: loadID,
-                request: request,
-                cancellation: cancellation
-            ), for: cellID)
-            return installedCachedContent
-                || retainedTransitionContentQuality != nil
-                ? .ready
-                : .pending
-        }
-        return installedCachedContent
-            || retainedTransitionContentQuality != nil
-            ? .ready
-            : .unavailable
-    }
-
-    private func resolveTransitionContent(
-        destinationItem: Int,
-        imageDecodeVariant: DownloadableMediaImageDecodeVariant
-    ) -> ResolvedTransitionContent? {
-        guard let contentIdentity = contentAccess.contentIdentity(destinationItem),
-              let imageSources = contentAccess.imageSources(destinationItem) else {
-            return nil
-        }
-        return ResolvedTransitionContent(
-            destinationItem: destinationItem,
-            contentIdentity: contentIdentity,
-            imageSources: imageSources,
-            imageDecodeVariant: imageDecodeVariant.normalized,
-            cachedImage: imageAccess.cachedImage(
-                imageSources,
-                .highestAvailable,
-                variant: imageDecodeVariant
-            )
-        )
+        enqueueMaterialization(session: session, priority: priority, kind: .transitionImageCompletion(completion))
     }
 
     private func applySourceContentFade(
@@ -3032,11 +2664,7 @@ final class GridMaterializer: GridMaterializationWork {
         alpha: CGFloat,
         interruptingAnimation: Bool = false
     ) {
-        let visibleAlpha = sourceTransitionContentTargetAlpha(
-            session: session,
-            representationID: representationID,
-            alpha: alpha
-        )
+        let visibleAlpha = session.transitionContentAlpha(for: representationID, alpha: alpha)
         let role: GridPlaneRenderer.SourcePresentationRole
         if session.sourceRepresentations.marginCoverageRepresentationIDs.contains(representationID) {
             role = .marginCoverage
@@ -3053,23 +2681,6 @@ final class GridMaterializer: GridMaterializationWork {
             visibleAlpha: visibleAlpha,
             interruptingAnimation: interruptingAnimation
         )
-    }
-
-    private func sourceTransitionContentTargetAlpha(
-        session: Session,
-        representationID: ObjectIdentifier,
-        alpha: CGFloat
-    ) -> CGFloat {
-        // Photos fades the whole outgoing plane uniformly. Scaling the
-        // incoming overlay down by edge visibility left a ring of half-faded
-        // cells at the viewport margins — old art ghosting through new — for
-        // the entire flight.
-        guard !session.sourceRepresentations.marginCoverageRepresentationIDs.contains(
-            representationID
-        ) else {
-            return 0
-        }
-        return alpha
     }
 
     private func installDeferredBaseImages(
@@ -3209,7 +2820,7 @@ final class GridMaterializer: GridMaterializationWork {
                 ObjectIdentifier,
                 Int,
                 MobilePlayerCollectionBrowserCell,
-                ResolvedTransitionContent
+                GridTransitionImages.Content
             )? in
             guard session.sourceRepresentations.lockedFallbackRepresentationIDs.contains(
                 representationID
@@ -3222,7 +2833,7 @@ final class GridMaterializer: GridMaterializationWork {
                 session: session,
                 sourceItem: representation.itemIndex,
                 plane: plane
-            ), let resolvedContent = resolveTransitionContent(
+            ), case let .resolved(resolvedContent) = images.resolve(
                 destinationItem: destinationItem,
                 imageDecodeVariant: plane.imageDecodeVariant
             ), resolvedContent.cachedImage != nil else {
@@ -3394,7 +3005,7 @@ final class GridMaterializer: GridMaterializationWork {
         }
         var loads = [(
             representationID: ObjectIdentifier,
-            load: GridModeTransitionImageLoad
+            load: GridRenderTransitionImageLoad
         )]()
         switch scope {
         case .all:
@@ -3647,7 +3258,7 @@ final class GridMaterializer: GridMaterializationWork {
                     contentAccess.imageSources(itemIndex) != nil
                 },
                 fallbackContent: { itemIndex, cell in
-                    fallbackCarryoverSource(
+                    images.fallbackCarryoverSource(
                         destinationItem: itemIndex,
                         isNeeded: cell.needsCarryoverContent,
                         destinationImageDecodeVariant:
@@ -3662,39 +3273,6 @@ final class GridMaterializer: GridMaterializationWork {
         hasTransitionPlaceholderTones = hasTransitionPlaceholderTones
             || holdsPlaceholderTone
         session.sourceCoverage = .empty
-    }
-
-    private func fallbackCarryoverSource(
-        destinationItem: Int,
-        isNeeded: Bool,
-        destinationImageDecodeVariant: DownloadableMediaImageDecodeVariant,
-        sourceImageDecodeVariant: DownloadableMediaImageDecodeVariant,
-        sourceItemByDestinationItem: [Int: Int]
-    ) -> MobilePlayerBrowserCarryoverContent? {
-        guard isNeeded,
-              let sourceItem = sourceItemByDestinationItem[destinationItem],
-              let contentIdentity = contentAccess.contentIdentity(sourceItem),
-              let imageSources = contentAccess.imageSources(sourceItem) else {
-            return nil
-        }
-        var preferredVariants = [destinationImageDecodeVariant.normalized]
-        if !sourceImageDecodeVariant.satisfies(
-            destinationImageDecodeVariant
-        ) {
-            preferredVariants.append(sourceImageDecodeVariant.normalized)
-        }
-        let cachedImage = imageAccess.bestAvailableCachedImage(
-            imageSources,
-            .highestAvailable,
-            preferredVariants: preferredVariants
-        )
-        guard let cachedImage else { return nil }
-        return MobilePlayerBrowserCarryoverContent(
-            identity: contentIdentity,
-            image: cachedImage.image,
-            usesNativeMetalCardCornerMask:
-                cachedImage.descriptor.usesNativeMetalCardPresentation
-        )
     }
 
     private func enqueueMaterialization(
@@ -3880,113 +3458,27 @@ final class GridMaterializer: GridMaterializationWork {
         _ completion: GridModeTransitionImageCompletion,
         session: Session
     ) {
+        let id = completion.representationID
         let request = completion.request
-        guard session.transitionContentGeneration == request.contentGeneration,
-              let plane = session.plane,
-              plane.id == request.planeID,
-              plane.imageDecodeVariant == request.requiredImageDecodeVariant,
-              let load = session.sourceRepresentations.transitionImageLoads[
-                  completion.representationID
-              ],
-              load.id == completion.loadID,
-              load.request == request else {
-            return
-        }
-        session.sourceRepresentations.takeImageLoad(for: completion.representationID)
-        guard session.selectedSourceItems.contains(request.sourceItem),
-              let cell = sourceRepresentation(
-                  session: session,
-                  id: completion.representationID,
-                  itemIndex: request.sourceItem
-              ),
-              contentAccess.contentIdentity(request.destinationItem) == request.contentIdentity,
-              contentAccess.imageSources(request.destinationItem)?
-                .descriptor(for: request.requiredImageQuality) == request.descriptor else {
-            return
-        }
-        guard let loadedImage = completion.loadedImage,
-              loadedImage.variant.satisfies(request.requiredImageDecodeVariant) else {
-            cell.installDeferredBaseImageIfNoIncomingOverlay()
-            return
-        }
-        guard !cell.hasCarryoverContent else {
-            lockSourceFallbackRepresentation(
-                session: session,
-                representationID: completion.representationID
-            )
-            return
-        }
-        if session.lastContentFadeAlpha > 0 {
-            let isReady = session.sourceRepresentations.preparedRepresentationIDs.contains(
-                completion.representationID
-            ) && session.sourceCoverage.readyDestinationByRepresentation[
-                completion.representationID
-            ] == request.destinationItem
-                && !session.sourceRepresentations.lockedFallbackRepresentationIDs.contains(
-                    completion.representationID
-                )
-            guard isReady else {
-                cell.installDeferredBaseImageIfNoIncomingOverlay()
-                lockSourceFallbackRepresentation(
-                    session: session,
-                    representationID: completion.representationID
-                )
-                return
-            }
-            cell.installTransitionContent(
-                image: loadedImage.image,
-                descriptor: request.descriptor,
-                imageDecodeVariant: loadedImage.variant,
-                usesNativeMetalCardCornerMask:
-                    request.descriptor.usesNativeMetalCardPresentation,
-                targetAlpha: sourceTransitionContentTargetAlpha(
-                    session: session,
-                    representationID: completion.representationID,
-                    alpha: session.lastContentFadeAlpha
-                ),
-                animated: true,
-                identity: request.contentIdentity
-            )
-            return
-        }
-        guard !session.sourceRepresentations.lockedFallbackRepresentationIDs.contains(
-            completion.representationID
-        ) else {
-            return
-        }
-        cell.installTransitionContent(
-            image: loadedImage.image,
-            descriptor: request.descriptor,
-            imageDecodeVariant: loadedImage.variant,
-            usesNativeMetalCardCornerMask:
-                request.descriptor.usesNativeMetalCardPresentation,
-            targetAlpha: session.lastContentFadeAlpha,
-            animated: false,
-            identity: request.contentIdentity
-        )
-        let changesSourceCoverage = session.sourceRepresentations.markPrepared(
-            completion.representationID
-        )
-        registerCellFrameCorrection(
+        let update = images.apply(
+            completion,
             session: session,
-            cell: cell,
-            destinationItem: request.destinationItem,
-            plane: plane
+            cell: sourceRepresentation(session: session, id: id, itemIndex: request.sourceItem)
         )
-        if changesSourceCoverage {
-            markSourceCoverageRefreshDirty(session: session)
-        }
-    }
-
-    private func lockSourceFallbackRepresentation(
-        session: Session,
-        representationID: ObjectIdentifier
-    ) {
-        guard session.sourceRepresentations.lockFallback(representationID) else {
+        switch update {
+        case .none:
             return
+        case .lockFallback:
+            if session.sourceRepresentations.lockFallback(id) {
+                markSourceCoverageRefreshDirty(session: session)
+            }
+        case let .prepared(cell, plane):
+            let changed = session.sourceRepresentations.markPrepared(id)
+            registerCellFrameCorrection(
+                session: session, cell: cell, destinationItem: request.destinationItem, plane: plane
+            )
+            if changed { markSourceCoverageRefreshDirty(session: session) }
         }
-        session.removeForegroundEligibility(for: representationID)
-        markSourceCoverageRefreshDirty(session: session)
     }
 
     func flushDeferredRenderRefresh() -> Bool {

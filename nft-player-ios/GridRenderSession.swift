@@ -580,6 +580,10 @@ final class GridRenderSession {
         return lhs < rhs
     }
 
+    func transitionContentAlpha(for id: ObjectIdentifier, alpha: CGFloat) -> CGFloat {
+        sourceRepresentations.marginCoverageRepresentationIDs.contains(id) ? 0 : alpha
+    }
+
     func sourceRepresentationOwnsTransitionVisual(
         _ representationID: ObjectIdentifier
     ) -> Bool {
