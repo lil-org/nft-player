@@ -261,6 +261,58 @@ extension MacHTMLDownloadRetryTests {
         }
     }
 
+    func testLocalGIFWaitsForPresentationBeforePreloadingItsNeighbor() async throws {
+        let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let (media, cache, cleanup) = makeFixture(downloader: ArtworkFixtureDownloader(failures: [], artwork: gif))
+        defer { cleanup() }
+        media.render(.empty, mode: .preview, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        let web = try XCTUnwrap(descendants(media).compactMap { $0 as? PlayerWebView }.first)
+        web.configuration.userContentController.addUserScript(WKUserScript(source: """
+            const decode = HTMLImageElement.prototype.decode;
+            HTMLImageElement.prototype.decode = async function() {
+                await decode.call(this);
+                if (this.id === "tokenImage") await new Promise(resolve => window.resumeDecode = resolve);
+            };
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+
+        func item(_ index: Int) -> CollectionCatalogDownloadableMediaDescriptor {
+            .init(
+                collectionId: "decode", tokenId: String(index), tokenIndex: index,
+                media: .animatedImage(url: URL(string: "https://example.invalid/\(index).gif")!, fileExtension: "gif")
+            )
+        }
+        let current = item(0)
+        let adjacent = item(1)
+        for descriptor in [current, adjacent] {
+            let file = await cache.file(for: descriptor)
+            XCTAssertNotNil(file)
+        }
+        let token = GeneratedToken(
+            fullCollectionId: "", collectionName: "", address: "", id: "0",
+            content: .downloadable(current), displayName: "0", displayTokenId: "0", url: nil
+        )
+        media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: adjacent)
+        media.layoutSubtreeIfNeeded()
+        let preview = try XCTUnwrap(descendants(media).compactMap { $0 as? MacPlayerCardTransitionCanvas }.first)
+        try await waitUntil {
+            (try? await web.evaluateJavaScript("typeof window.resumeDecode === 'function'")) as? Bool == true
+        }
+        let preloaded = try await web.callAsyncJavaScript("""
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return !!window.__downloadableTokenImagePreloads?.length;
+            """, contentWorld: .page)
+        XCTAssertEqual(preloaded as? Bool, false)
+        XCTAssertNotNil(preview.superview)
+        XCTAssertNil(web.presentedMediaSize)
+
+        _ = try await web.evaluateJavaScript("window.resumeDecode(); true")
+        try await waitUntil {
+            guard preview.superview == nil else { return false }
+            return (try? await web.evaluateJavaScript("window.__downloadableTokenImagePreloads?.[0]?.didLoad")) as? Bool == true
+        }
+        XCTAssertEqual(web.presentedMediaSize, CGSize(width: 1, height: 1))
+    }
+
     func testLateNeighborPreloadsWithoutRestartingCurrentGIF() async throws {
         let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         let downloader = ArtworkFixtureDownloader(failures: [], artwork: gif)

@@ -59,6 +59,56 @@ extension ArtworkAssetHTMLTests {
         case beforeParsing, whilePending, afterFailure
     }
 
+    func testImageWithDimensionsStillRequiresSuccessfulDecode() async throws {
+        let view = webView()
+        defer { view.stopLoading() }
+        let source = try XCTUnwrap(URL(string: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        view.loadHTMLString(DownloadableTokenHTML.createImageHTML(imageURL: source.absoluteString), baseURL: nil)
+        try await waitUntil {
+            try await view.evaluateJavaScript("tokenImage.complete && tokenImage.naturalWidth === 1") as? Bool == true
+        }
+        _ = try await view.evaluateJavaScript("tokenImage.decode = async () => { throw new Error('decode failed') }; true")
+        let direct = await PlayerMediaPresentation.probe(view, kind: .image)
+        let polled = await PlayerMediaPresentation.poll(kind: .image, expectedURL: source) { script in
+            try? await view.evaluateJavaScript(script) as? String
+        }
+        XCTAssertEqual(direct, .failed)
+        XCTAssertEqual(polled, .failed)
+    }
+
+    func testPollingDistinguishesFrameReadinessVideoFailureAndStaleImages() async throws {
+        let view = webView()
+        defer { view.stopLoading() }
+        let document = DownloadableTokenHTML.createInlineHTMLDocumentHTML(
+            documentHTML: "<body>Artwork</body>", baseURL: nil
+        )
+        view.loadHTMLString(document, baseURL: nil)
+        try await waitUntil {
+            try await view.evaluateJavaScript("document.querySelector('iframe')?.contentDocument?.body?.textContent") as? String == "Artwork"
+        }
+        func poll(_ kind: DownloadableWebMediaKind, _ url: URL? = nil) async -> PlayerMediaPresentation.Outcome {
+            await PlayerMediaPresentation.poll(kind: kind, expectedURL: url) { script in
+                try? await view.evaluateJavaScript(script) as? String
+            }
+        }
+        let ready = await poll(.htmlDocument)
+        XCTAssertTrue(ready.isPresented)
+        _ = try await view.evaluateJavaScript("""
+            const video = document.createElement('video');
+            video.id = "\(DownloadableTokenHTML.videoElementId)";
+            Object.defineProperty(video, 'error', { value: { code: 3 } });
+            const image = document.createElement('img');
+            image.id = "\(DownloadableTokenHTML.imageElementId)";
+            image.src = "data:image/gif;base64,broken";
+            document.body.append(video, image);
+            true
+            """)
+        let failed = await poll(.video)
+        XCTAssertEqual(failed, .failed)
+        let stale = await poll(.image, URL(fileURLWithPath: "/previous.gif"))
+        XCTAssertEqual(stale, .stale)
+    }
+
     func testStaticFallbackRetriesOnlyTheMatchingFailedImage() async throws {
         try await checkFallbackRetry(.beforeParsing)
         try await checkFallbackRetry(.whilePending)

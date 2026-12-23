@@ -87,6 +87,48 @@ extension MacArtworkPresentationTests {
         try await verifyImageFallbackRetry(afterFailure: false)
     }
 
+    func testActivationRetriesRejectedDecodeWithValidDimensionsOnceInPlace() async throws {
+        let fixture = ArtworkFixture()
+        defer { fixture.close() }
+        let web = try fixture.render("empty", html: "")
+        let url = try XCTUnwrap(URL(string: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let request = PlayerMediaRequest(.init(
+            collectionId: "fallback", tokenId: "0", tokenIndex: 0,
+            media: .staticImage(url: url, fileExtension: "gif")
+        ))
+        web.configuration.userContentController.addUserScript(WKUserScript(source: """
+            (() => {
+                const image = document.getElementById("tokenImage");
+                if (!image) return;
+                window.originalImage = image;
+                window.reloads = 0;
+                new MutationObserver(records => {
+                    window.reloads += records.filter(record => record.oldValue === null).length;
+                }).observe(image, { attributeFilter: ["src"], attributeOldValue: true });
+                const decode = image.decode.bind(image);
+                image.decode = async () => {
+                    await decode();
+                    if (!window.reloads) throw new Error("Decode failed until source reload");
+                };
+            })();
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        web.showImageFallback(request)
+        try await waitFor { fixture.retry != nil }
+        let failed = try await web.evaluateJavaScript("""
+            tokenImage.complete && tokenImage.naturalWidth === 1 && tokenImage.naturalHeight === 1 && !window.reloads
+            """)
+        XCTAssertEqual(failed as? Bool, true)
+
+        web.showImageFallback(request, retryIfFailed: true)
+        try await waitFor { fixture.retry == nil && fixture.preview == nil }
+        web.showImageFallback(request, retryIfFailed: true)
+        let recovered = try await web.evaluateJavaScript("""
+            window.originalImage === tokenImage && window.reloads === 1 && tokenImage.naturalWidth === 1
+            """)
+        XCTAssertEqual(recovered as? Bool, true)
+        XCTAssertEqual(web.presentedMediaSize, CGSize(width: 1, height: 1))
+    }
+
     private func verifyImageFallbackRetry(afterFailure: Bool) async throws {
         let fixture = ArtworkFixture()
         defer { fixture.close() }
@@ -269,6 +311,36 @@ extension MacArtworkPresentationTests {
             """)
         fixture.assertWaiting()
         try await fixture.draw(in: web)
+    }
+
+    func testReplacementCancelsLocalConfirmationBeforeRevealingArtwork() async throws {
+        let fixture = ArtworkFixture()
+        defer { fixture.close() }
+        let web = try fixture.render("empty", html: "")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var confirming = false
+        var cancelled = false
+        web.loadLocalArtwork(
+            DownloadableTokenHTML.createImageHTML(
+                imageURL: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+            ),
+            fileAccess: nil,
+            onPresentationRetry: { XCTFail("Unexpected retry") },
+            confirmPresentation: { _ in
+                confirming = true
+                for await _ in gate {}
+                cancelled = Task.isCancelled
+                return true
+            },
+            onNavigationFailure: { XCTFail("Unexpected navigation failure") }
+        )
+        try await waitFor { confirming }
+        fixture.assertWaiting()
+        let replacement = try await fixture.open("replacement")
+        try await waitFor { cancelled }
+        fixture.assertWaiting()
+        try await fixture.draw(in: replacement)
     }
 
     func testInlineDocumentWaitsForDrawingInsideFrame() async throws {

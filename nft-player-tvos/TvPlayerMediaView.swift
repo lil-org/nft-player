@@ -42,9 +42,11 @@ struct TvPlayerMediaView: View {
             case let .web(page):
                 TvGeneratedTokenView(
                     webContent: localWebContent(for: descriptor, page: page),
-                    localImage: page.imageURL.map { url in
-                        .init(url: url, onPresented: { loader.webPageDidPresent(page.id) })
-                    },
+                    localMedia: .init(
+                        kind: descriptor.webMediaKind,
+                        expectedURL: descriptor.webMediaKind == .video ? page.fileURL : page.imageURL,
+                        onPresented: { loader.webPageDidPresent(page.id) }
+                    ),
                     imagePreload: page.preload,
                     fallbackURL: fallbackURL(for: token, descriptor: descriptor),
                     onLocalLoadFailure: { await loader.webPageDidFail(page.id) },

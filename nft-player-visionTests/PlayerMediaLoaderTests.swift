@@ -1,4 +1,5 @@
 import Observation
+import PlayerMedia
 import UIKit
 import WebKit
 import XCTest
@@ -753,9 +754,9 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let failed = expectation(description: "WebKit detected a broken image in a loaded document")
         web.load(.localHTML(
-            string: page.html, htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
-            readAccessURL: cache.webViewReadAccessURL, imageURL: page.imageURL
-        ), onLocalImagePresented: {
+            page: page, kind: .image, htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
+            readAccessURL: cache.webViewReadAccessURL
+        ), onLocalMediaPresented: {
             XCTFail("A broken image cannot confirm presentation")
         }, onLocalLoadFailure: {
             Task { @MainActor in
@@ -806,9 +807,9 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let ready = expectation(description: "WebKit displayed the replacement image")
         web.load(.localHTML(
-            string: presented.html, htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
-            readAccessURL: cache.webViewReadAccessURL, imageURL: presented.imageURL
-        ), onLocalImagePresented: {
+            page: presented, kind: .image, htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
+            readAccessURL: cache.webViewReadAccessURL
+        ), onLocalMediaPresented: {
             loader.webPageDidPresent(presented.id)
             ready.fulfill()
         }, onLocalLoadFailure: {
@@ -843,17 +844,40 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(requests, 2)
     }
 
+    func testImageCanFinishDecodingAfterThreeInconclusiveStatusReads() async throws {
+        let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+        let source = try XCTUnwrap(URL(string: "data:image/gif;base64,\(gif)"))
+        let web = VisionPlayerWebView.make()
+        defer { web.unloadContent() }
+        web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
+        web.load(.artwork(.html(DownloadableTokenHTML.createImageHTML(imageURL: source.absoluteString))))
+        try await waitForScript(in: web, "tokenImage.complete && tokenImage.naturalWidth === 1")
+
+        var reads = 0
+        let outcome = await PlayerMediaPresentation.poll(kind: .image, expectedURL: source) { script in
+            reads += 1
+            guard reads > 3 else { return nil }
+            return try? await web.evaluateJavaScript(script) as? String
+        }
+        XCTAssertTrue(outcome.isPresented)
+        XCTAssertGreaterThan(reads, 4)
+    }
+
     func testImageReadinessRecoversFromScriptErrorAndIncompleteImage() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("current.gif")
         try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")).write(to: file)
+        let neighbor = root.appendingPathComponent("neighbor.gif")
+        try FileManager.default.copyItem(at: file, to: neighbor)
         let html = DownloadableTokenHTML.createImageHTML(imageURL: file.absoluteString).replacingOccurrences(
             of: "</body>", with: """
             <script>
             window.checks = 0;
+            window.earlyPreload = false;
             Object.defineProperty(tokenImage, "complete", { get() {
+                if (window.__downloadableTokenImagePreloads?.length) window.earlyPreload = true;
                 if (++window.checks === 1) throw new Error("Transient status error");
                 return window.checks > 2;
             } });
@@ -865,47 +889,80 @@ extension PlayerMediaLoaderTests {
         defer { web.unloadContent() }
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let presented = expectation(description: "Image confirmed on the third check")
-        web.load(.localHTML(string: html, htmlDirectoryURL: root, readAccessURL: root, imageURL: file),
-                 onLocalImagePresented: { presented.fulfill() },
+        let page = PlayerMediaLoader.WebPage(
+            html: html, fileURL: file, viewportSize: nil, imageURL: file, nextImageURL: neighbor
+        )
+        web.load(.localHTML(page: page, kind: .image, htmlDirectoryURL: root, readAccessURL: root),
+                 onLocalMediaPresented: { presented.fulfill() },
                  onLocalLoadFailure: { XCTFail("Premature fallback") })
         await fulfillment(of: [presented], timeout: 30)
+        try await waitForScript(in: web, "window.__downloadableTokenImagePreloads?.[0]?.didLoad")
+        let early = try await web.evaluateJavaScript("window.earlyPreload")
+        XCTAssertEqual(early as? Bool, false)
         let checks = try await web.evaluateJavaScript("window.checks")
         XCTAssertEqual(checks as? Int, 3)
     }
 
-    func testInconclusiveImageChecksAreBoundedAndShared() async {
-        let readiness = PlayerImageReadiness()
-        let failed = expectation(description: "Readiness exhausted")
-        var checks = 0
-        for _ in 0..<2 {
-            readiness.check(URL(fileURLWithPath: "/current.gif"), evaluate: { _ in
-                checks += 1
-                return nil
-            }) { loaded in
-                XCTAssertFalse(loaded)
-                failed.fulfill()
-            }
-        }
-        await fulfillment(of: [failed], timeout: 5)
-        withExtendedLifetime(readiness) { XCTAssertEqual(checks, 4) }
+    private func attachToWindow(_ web: VisionPlayerWebView) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        host.view.addSubview(web)
+        web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
+        window.layoutIfNeeded()
+        return window
     }
 
-    func testReplacingDocumentDiscardsSuspendedImageCheck() async throws {
-        var readiness: PlayerImageReadiness? = PlayerImageReadiness()
-        var result: CheckedContinuation<String?, Never>?
-        let checking = expectation(description: "Checking the old document")
-        let returned = expectation(description: "Old evaluation returned")
-        readiness?.check(URL(fileURLWithPath: "/old.gif"), evaluate: { _ in
-            defer { returned.fulfill() }
-            return await withCheckedContinuation {
-                result = $0
-                checking.fulfill()
-            }
-        }) { _ in XCTFail("Retired document reported readiness") }
-        await fulfillment(of: [checking], timeout: 2)
-        readiness = nil
-        try XCTUnwrap(result).resume(returning: "loaded")
-        await fulfillment(of: [returned], timeout: 2)
+    func testBrokenVideoFailsEvenWhenTheLocalDocumentLoads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("broken.mp4")
+        try Data("unsupported media".utf8).write(to: file)
+        let page = PlayerMediaLoader.WebPage(
+            html: DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString),
+            fileURL: file, viewportSize: nil
+        )
+        let web = VisionPlayerWebView.make()
+        let window = try attachToWindow(web)
+        defer {
+            web.unloadContent()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let failed = expectation(description: "Local video failed to decode")
+        web.load(.localHTML(page: page, kind: .video, htmlDirectoryURL: root, readAccessURL: root),
+                 onLocalMediaPresented: { XCTFail("Broken video was presented") },
+                 onLocalLoadFailure: { failed.fulfill() })
+        await fulfillment(of: [failed], timeout: 30)
+        let documentLoaded = try await web.evaluateJavaScript("document.readyState === 'complete' && !!tokenVideo.error")
+        XCTAssertEqual(documentLoaded as? Bool, true)
+    }
+
+    func testInlineArtworkPresentsAfterItsFrameLoads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let html = DownloadableTokenHTML.createInlineHTMLDocumentHTML(
+            documentHTML: "<html><body>Artwork</body></html>", baseURL: nil
+        )
+        let page = PlayerMediaLoader.WebPage(html: html, fileURL: root.appendingPathComponent("art.html"), viewportSize: nil)
+        let web = VisionPlayerWebView.make()
+        let window = try attachToWindow(web)
+        defer {
+            web.unloadContent()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let presented = expectation(description: "Inline artwork loaded")
+        web.load(.localHTML(page: page, kind: .htmlDocument, htmlDirectoryURL: root, readAccessURL: root),
+                 onLocalMediaPresented: { presented.fulfill() },
+                 onLocalLoadFailure: { XCTFail("Inline artwork failed") })
+        await fulfillment(of: [presented], timeout: 30)
+        let text = try await web.evaluateJavaScript("document.querySelector('iframe').contentDocument.body.textContent")
+        XCTAssertEqual(text as? String, "Artwork")
     }
 
     func testLateImagePreloadPreservesLiveWebKitDocument() async throws {
@@ -921,21 +978,15 @@ extension PlayerMediaLoaderTests {
         defer { web.unloadContent() }
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let html = DownloadableTokenHTML.createImageHTML(imageURL: current.absoluteString)
-        func load(_ nextImage: URL?) {
-            web.load(.localHTML(
-                string: html, htmlDirectoryURL: root, readAccessURL: root,
-                preload: nextImage.map { .init(current: current, next: $0) }
-            ))
-        }
+        var page = PlayerMediaLoader.WebPage(html: html, fileURL: current, viewportSize: nil, imageURL: current)
         let ready = expectation(description: "WebKit finished loading the local image document")
-        web.loadLocalHTMLString(
-            html, htmlDirectoryURL: root, allowingReadAccessTo: root,
-            onSuccess: { ready.fulfill() },
-            onFailure: {
-                XCTFail("Local image navigation failed")
-                ready.fulfill()
-            }
-        )
+        func load(_ nextImage: URL?) {
+            page.nextImageURL = nextImage
+            web.load(.localHTML(page: page, kind: .image, htmlDirectoryURL: root, readAccessURL: root),
+                     onLocalMediaPresented: { ready.fulfill() },
+                     onLocalLoadFailure: { XCTFail("Local image navigation failed") })
+        }
+        load(nil)
         await fulfillment(of: [ready], timeout: 60)
         let original = try await web.evaluateJavaScript("window.original = tokenImage; tokenImage.naturalWidth")
         XCTAssertEqual(original as? Int, 1)

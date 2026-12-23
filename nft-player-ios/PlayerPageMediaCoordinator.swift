@@ -24,7 +24,7 @@ protocol PlayerPageMediaRendering: AnyObject {
         contentKind: DownloadableWebMediaKind,
         location: PlayerMediaHTMLLocation,
         provisionalImage: UIImage?,
-        complete: @escaping (Bool) async -> Bool
+        complete: @escaping (PlayerMediaPresentation.Outcome) async -> Bool
     )
     func renderNativeMetalCard(
         tokenId: String,
@@ -453,13 +453,12 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         localMedia.cancel()
         let id = UUID()
         item.source = .fallback(id)
-        guard item.kind != .htmlDocument else { return onMediaUnavailable() }
-        let html = item.kind == .video ? item.videoHTML(item.descriptor.url)
-            : PlayerMediaRequest(item.descriptor).fallbackHTML
-        renderer.renderWebMedia(html, contentKind: item.kind, location: .inline, provisionalImage: item.preview) {
-            [weak self, weak item] ready in
+        let fallback = PlayerMediaPresentation.Fallback(.init(item.descriptor), startTime: item.startTime)
+        guard fallback != .unavailable else { return onMediaUnavailable() }
+        renderer.renderWebMedia(fallback.html, contentKind: item.kind, location: .inline, provisionalImage: item.preview) {
+            [weak self, weak item] outcome in
             guard let self, let item, playback === item, item.source == .fallback(id) else { return false }
-            guard ready else {
+            guard outcome.isPresented else {
                 if item.preview == nil { onMediaUnavailable() }
                 if item.failedVersion != nil { resolveMedia(item) }
                 return false
@@ -572,9 +571,9 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
             ? .inline
             : .file(directory: directory, readAccess: item.kind == .htmlDocument ? directory : cache.webViewReadAccessURL)
         renderer.renderWebMedia(html, contentKind: item.kind, location: location, provisionalImage: item.preview) {
-            [weak self, weak item] ready in
-            guard let self, let item, await localMedia.validate(load, presented: ready) else { return false }
-            guard ready else {
+            [weak self, weak item] outcome in
+            guard let self, let item, await localMedia.validate(load, outcome: outcome) else { return false }
+            guard outcome.isPresented else {
                 localFailure(load, for: item)
                 return false
             }

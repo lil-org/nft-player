@@ -1,6 +1,9 @@
 import Foundation
 import PlayerMedia
 
+typealias DownloadableTokenHTML = PlayerMediaHTML
+typealias DownloadableTokenHTMLDocument = PlayerMediaHTML.Document
+typealias DownloadableTokenHTMLLayout = PlayerMediaHTML
 typealias DownloadableWebMediaKind = PlayerMediaDescriptor.WebMediaKind
 typealias PlayerMediaRequest = PlayerMediaSelection
 
@@ -20,18 +23,5 @@ nonisolated extension PlayerMediaSelection {
             cache.fileAvailabilityChange(notification, affects: descriptor),
             adjacentImage.map { cache.fileAvailabilityChange(notification, affects: $0) } ?? false
         )
-    }
-
-    var fallbackHTML: String {
-        switch mediaKind {
-        case .image:
-            DownloadableTokenHTML.createImageHTML(
-                imageURL: descriptor.url.absoluteString, nextImageURL: adjacentImage?.url.absoluteString
-            )
-        case .video:
-            DownloadableTokenHTML.createVideoHTML(videoURL: descriptor.url.absoluteString)
-        case .htmlDocument:
-            DownloadableTokenHTML.createHTMLDocumentPlaceholder()
-        }
     }
 }

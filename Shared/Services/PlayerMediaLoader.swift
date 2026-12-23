@@ -3,48 +3,6 @@ import Observation
 import PlayerMedia
 import UIKit
 
-@MainActor
-final class PlayerImageReadiness {
-    private var task: Task<Void, Never>?
-
-    isolated deinit {
-        task?.cancel()
-    }
-
-    func check(
-        _ url: URL,
-        evaluate: @escaping @MainActor (String) async -> String?,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) {
-        guard task == nil else { return }
-        let script = DownloadableTokenHTML.imageLoadStatusScript(for: url)
-        task = Task { [weak self] in
-            for delay in [Duration.zero, .milliseconds(50), .milliseconds(200), .milliseconds(750)] {
-                if delay > .zero {
-                    do { try await Task.sleep(for: delay) } catch { return }
-                }
-                guard !Task.isCancelled else { return }
-                let status = await evaluate(script)
-                guard !Task.isCancelled else { return }
-                switch status {
-                case "loaded":
-                    completion(true)
-                    return
-                case "failed":
-                    completion(false)
-                    return
-                case "stale":
-                    self?.task = nil
-                    return
-                default:
-                    continue
-                }
-            }
-            completion(false)
-        }
-    }
-}
-
 @MainActor @Observable
 final class PlayerMediaLoader {
     typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
@@ -279,8 +237,8 @@ final class PlayerMediaLoader {
     }
 
     func webPageDidPresent(_ id: UUID) {
-        guard case let .web(page) = content, page.id == id, page.imageURL != nil else { return }
-        files.didPresent()
+        guard case let .web(page) = content, page.id == id, let request else { return }
+        files.finishPresentation(.presented(nil), for: request.descriptor)
     }
 
     func webPageDidFail(_ id: UUID) async {

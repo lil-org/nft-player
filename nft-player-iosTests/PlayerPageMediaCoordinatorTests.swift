@@ -1,4 +1,6 @@
 import UIKit
+import WebKit
+import PlayerMedia
 import XCTest
 @testable import nft_player_ios
 
@@ -290,6 +292,50 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertTrue(fixture.renderer.webContents.isEmpty)
     }
 #endif
+
+    func testRendererKeepsReplacementImageWhenOldValidationFinishes() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        let renderer = FullscreenTokenMediaRenderer(containerView: host.view)
+        defer {
+            renderer.clearContent()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let images = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 30))
+        let preview = images.image { _ in }
+        let replacement = images.image { _ in }
+        let source = "data:image/png;base64," + (try XCTUnwrap(preview.pngData())).base64EncodedString()
+        let validating = expectation(description: "Decoded image awaiting validation")
+        let finished = expectation(description: "Validation completed after replacement")
+        let gate = PageMediaGate()
+        renderer.renderWebMedia(
+            DownloadableTokenHTML.createImageHTML(imageURL: source), contentKind: .image,
+            location: .inline, provisionalImage: preview
+        ) { outcome in
+            XCTAssertTrue(outcome.isPresented)
+            validating.fulfill()
+            await gate.wait()
+            XCTAssertTrue(Task.isCancelled)
+            finished.fulfill()
+            return true
+        }
+        window.layoutIfNeeded()
+        await fulfillment(of: [validating], timeout: 10)
+        let imageView = host.view.subviews.compactMap { $0 as? UIImageView }.first
+        XCTAssertTrue(imageView?.image === preview)
+        renderer.displayLoadedImage(replacement, key: 1)
+        await gate.release()
+        await fulfillment(of: [finished], timeout: 1)
+        XCTAssertTrue(imageView?.image === replacement)
+        XCTAssertEqual(imageView?.isHidden, false)
+        XCTAssertEqual(host.view.subviews.compactMap { $0 as? WKWebView }.first?.isHidden, true)
+    }
 
     func testClearRejectsOldReadinessAndRemovesCacheObservation() async throws {
         let fixture = PageMediaFixture()
@@ -1316,10 +1362,10 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
     struct MediaContent {
         let html: String
         let location: PlayerMediaHTMLLocation
-        let complete: (Bool) async -> Bool
+        let complete: (PlayerMediaPresentation.Outcome) async -> Bool
 
-        func succeed() async -> Bool { await complete(true) }
-        func fail() async { _ = await complete(false) }
+        func succeed() async -> Bool { await complete(.presented(nil)) }
+        func fail() async { _ = await complete(.failed) }
     }
 
     var localContents = [MediaContent]()
@@ -1366,7 +1412,7 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
         contentKind: DownloadableWebMediaKind,
         location: PlayerMediaHTMLLocation,
         provisionalImage: UIImage?,
-        complete: @escaping (Bool) async -> Bool
+        complete: @escaping (PlayerMediaPresentation.Outcome) async -> Bool
     ) {
         let content = MediaContent(html: html, location: location, complete: complete)
         switch location {

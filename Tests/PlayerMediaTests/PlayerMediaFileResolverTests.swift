@@ -207,7 +207,7 @@ final class PlayerMediaFileResolverTests: XCTestCase {
         await expectFile(local)
         await expectFile(nil)
         XCTAssertEqual(downloads, 2)
-        resolver.didPresent()
+        resolver.finishPresentation(.presented(nil), for: item)
         await expectFile(local)
         XCTAssertEqual(downloads, 3)
     }

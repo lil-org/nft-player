@@ -26,12 +26,6 @@ public final class PlayerMediaFileResolver {
         case download
     }
 
-    private enum Recovery {
-        case awaitingFile
-        case eligible
-        case attempted
-    }
-
     public typealias Lookup = @MainActor (PlayerMediaDescriptor) async -> URL?
     private let knownFile: @MainActor (PlayerMediaDescriptor) -> URL?
     private let existingFile: Lookup
@@ -40,7 +34,7 @@ public final class PlayerMediaFileResolver {
     private var lease: PlayerMediaFileLease?
     private var descriptor: PlayerMediaDescriptor?
     private var pending: (policy: Policy, discarding: Bool, task: Task<Void, Never>)?
-    private var recovery = Recovery.awaitingFile
+    private var recovery = PlayerMediaPresentation.Recovery.awaitingFile
 
     public init(
         knownFile: @escaping @MainActor (PlayerMediaDescriptor) -> URL?,
@@ -71,9 +65,8 @@ public final class PlayerMediaFileResolver {
         let cached = recheckingDisk || discard != nil ? nil : knownFile(item)
         guard cached != nil || pending?.policy != policy else { return }
         pending?.task.cancel()
-        if cached == nil, policy == .download, case .animatedImage = item.media {
-            guard recovery != .attempted else { return finish(nil, completion) }
-            if recovery == .eligible { recovery = .attempted }
+        if cached == nil, policy == .download, !recovery.beginDownload(for: item) {
+            return finish(nil, completion)
         }
         if discard == nil, lease == nil { lease = retainFile(item) }
         if let cached { return finish(cached, completion) }
@@ -96,11 +89,14 @@ public final class PlayerMediaFileResolver {
     private func finish(_ url: URL?, _ completion: (URL?) -> Void) {
         pending = nil
         if url == nil { lease = nil }
-        else if recovery == .awaitingFile { recovery = .eligible }
+        else { recovery.receivedFile() }
         completion(url)
     }
 
-    public func didPresent() { recovery = .eligible }
+    public func finishPresentation(_ outcome: PlayerMediaPresentation.Outcome, for item: PlayerMediaDescriptor) {
+        guard item == descriptor else { return }
+        recovery.finish(outcome)
+    }
 
     public func cancel() {
         pending?.task.cancel()

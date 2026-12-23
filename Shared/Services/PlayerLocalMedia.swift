@@ -293,15 +293,15 @@ final class PlayerLocalMedia {
         presenter?.localMediaDidChange()
     }
 
-    func validate(_ load: Load, presented: Bool = false) async -> Bool {
-        guard !isDisplayed, current == load else { return false }
+    func validate(_ load: Load, outcome: PlayerMediaPresentation.Outcome? = nil) async -> Bool {
+        guard outcome != .stale, !isDisplayed, current == load else { return false }
         let valid = await versions.isCurrent(load.version)
         guard !Task.isCancelled, !isDisplayed, current == load else { return false }
         if !valid {
             invalidate()
-        } else if presented {
-            state = .displayed(load)
-            files.didPresent()
+        } else if let outcome {
+            files.finishPresentation(outcome, for: load.version.descriptor)
+            if outcome.isPresented { state = .displayed(load) }
         }
         return valid
     }

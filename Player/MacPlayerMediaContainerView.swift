@@ -596,45 +596,30 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
                 setZoomContentLayout(.viewport)
             }
         }
-        let webView = prepareWebView(isEmpty: html.isEmpty)
-        let finish: (Bool) -> Void = { [weak self] succeeded in
-            Task { @MainActor [weak self] in
-                guard let self, await localMedia.validate(load, presented: succeeded),
-                      let current = webMediaContext else { return }
-                if succeeded {
-                    localMedia.refreshPreload(current.adjacentImage)
-                } else if current.mediaKind == .htmlDocument {
-                    showHTMLDownloadError(for: current)
-                } else {
+        prepareWebView(isEmpty: html.isEmpty).loadLocalArtwork(
+            html,
+            fileAccess: context.mediaKind == .htmlDocument ? nil
+                : (mediaCache.webViewHTMLDirectoryURL, mediaCache.webViewReadAccessURL),
+            onPresentationRetry: { [weak self] in
+                guard let self, self.localMedia.current == load else { return }
+                self.localMedia.reset()
+                self.webMediaFallback = .waitingForFile
+                self.requestLocalWebContentIfNeeded(discarding: load.version)
+            },
+            confirmPresentation: { [weak self] outcome in
+                guard let self, await localMedia.validate(load, outcome: outcome),
+                      let current = webMediaContext else { return false }
+                if outcome.isPresented { localMedia.refreshPreload(current.adjacentImage) }
+                return true
+            },
+            onNavigationFailure: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, await localMedia.validate(load, outcome: .failed), let current = webMediaContext else { return }
                     localMedia.clearPresentation()
-                    showRemoteWebMedia(for: current)
+                    showWebMediaFallback(for: current)
                 }
             }
-        }
-
-        let retry: () -> Void = { [weak self] in
-            guard let self, self.localMedia.current == load else { return }
-            self.localMedia.reset()
-            self.webMediaFallback = .waitingForFile
-            self.requestLocalWebContentIfNeeded(discarding: load.version)
-        }
-        if context.mediaKind == .htmlDocument {
-            webView.loadInlineArtwork(
-                html,
-                onPresentationRetry: retry,
-                onSuccess: { finish(true) },
-                onFailure: { finish(false) }
-            )
-        } else {
-            webView.loadLocalHTMLString(
-                html,
-                htmlDirectoryURL: mediaCache.webViewHTMLDirectoryURL,
-                allowingReadAccessTo: mediaCache.webViewReadAccessURL,
-                onPresentationRetry: retry,
-                onSuccess: { finish(true) },
-                onFailure: { finish(false) }
-            )
-        }
+        )
     }
 
     private func requestLocalWebContentIfNeeded(discarding failedVersion: LocalMediaFileVersion? = nil) {
@@ -660,23 +645,21 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
                 guard !self.keepPlayingRemoteMedia(for: current) else { return }
                 self.localMedia.prepare(descriptor, at: fileURL, measureImage: current.mediaKind == .image)
             } else if renderMode.canDemandLoad {
-                if current.mediaKind == .htmlDocument {
-                    self.showHTMLDownloadError(for: current)
-                } else {
-                    self.showRemoteWebMedia(for: current)
-                }
+                self.showWebMediaFallback(for: current)
             }
         }
     }
 
-    private func showRemoteWebMedia(for context: PlayerMediaRequest) {
+    private func showWebMediaFallback(for context: PlayerMediaRequest) {
         guard webMediaFallback != .remote else { return }
+        let fallback = PlayerMediaPresentation.Fallback(context)
+        guard fallback != .unavailable else { return showHTMLDownloadError(for: context) }
         webMediaFallback = .remote
         setZoomContentLayout(.viewport)
-        if context.mediaKind == .image {
+        if case .image = fallback {
             prepareWebView(isEmpty: false).showImageFallback(context)
         } else {
-            displayWebContent(.html(context.fallbackHTML))
+            displayWebContent(.html(fallback.html))
         }
     }
 

@@ -2118,7 +2118,7 @@ private struct VisionPlayerMediaView: View {
             case let .web(page):
                 VisionWebView(
                     content: localWebContent(for: request.descriptor, page: page),
-                    onLocalImagePresented: { loader.webPageDidPresent(page.id) },
+                    onLocalMediaPresented: { loader.webPageDidPresent(page.id) },
                     onLocalLoadFailure: { await loader.webPageDidFail(page.id) }
                 )
                 .id(page.id)
@@ -2176,8 +2176,7 @@ private struct VisionPlayerMediaView: View {
             readAccess = cache.webViewReadAccessURL
         }
         return .localHTML(
-            string: page.html, htmlDirectoryURL: directory, readAccessURL: readAccess,
-            imageURL: page.imageURL, preload: page.preload
+            page: page, kind: descriptor.webMediaKind, htmlDirectoryURL: directory, readAccessURL: readAccess
         )
     }
 

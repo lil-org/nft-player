@@ -20,7 +20,7 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | Module | Owns | Project dependencies |
 | --- | --- | --- |
 | [PlayerCatalog](Sources/PlayerCatalog) | Compact manifests, token indexes, media URLs, platform availability and widget data | None |
-| [PlayerMedia](Sources/PlayerMedia) | Media selection, file recovery, adjacent preloads, persistent dependencies, covers and web content loading | PlayerCatalog |
+| [PlayerMedia](Sources/PlayerMedia) | Media selection, artwork HTML, presentation, recovery, adjacent preloads, persistent dependencies and covers | PlayerCatalog |
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
@@ -28,9 +28,11 @@ The app targets supply views, renderers and adapters that need application resou
 
 All four apps use [PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) for downloadable web media. The iOS pager relies on its playback window for downloads, and Mac previews only check the cache.
 
-If a cached animated image disappears, the resolver allows one automatic recovery attempt. Displaying the image resets that limit. On macOS, the limit resets when WebKit finishes loading the HTML wrapper, even if the image later fails to decode. HTML and video can retry on a later refresh.
+[PlayerMediaPresentation](Sources/PlayerMedia/PlayerMediaPresentation.swift) checks the artwork after its HTML wrapper loads. Each document gets one check at a time. Replacing a document cancels the old check. Local images must load successfully before the player preloads a neighbor or resets the limit of one automatic recovery attempt for a missing animated image. HTML and video can retry on a later refresh.
 
-External displays request missing files directly. They show a cached preview or a loading indicator while waiting for playback. A pause during startup keeps the preview in place until the same video resumes and advances. If a download fails, the preview stays visible until WebKit decodes the remote image or the video starts advancing. Playing animations and videos continue uninterrupted when the cached copy arrives.
+[PlayerMediaHTML](Sources/PlayerMedia/PlayerMediaHTML.swift) generates the image, video and protected document wrappers. If local playback fails, images and videos can use the remote source. HTML artwork stays inside the protected document viewer.
+
+External displays request missing files directly. They show a cached preview or a loading indicator while waiting for playback. A pause or brief buffering interruption during startup keeps the preview in place until the same video resumes and advances. If a download fails, the preview stays visible until WebKit decodes the remote image or the video starts advancing. Playing animations and videos continue uninterrupted when the cached copy arrives.
 
 If a local video fails during playback, the external display tries the stream at the same position and skips the failed file until it changes. If neither source works, the display keeps the preview or shows “Artwork unavailable.”
 

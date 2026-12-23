@@ -496,6 +496,45 @@ extension ArtBlocksExternalDisplayTests {
         }
     }
 
+    func testExternalVideoKeepsPreviewThroughBufferingDuringFirstPaint() async throws {
+        try await withVideoPreview { video in
+            video.installRemoteVideo()
+            video.installScript("""
+            const frame = window.requestAnimationFrame.bind(window);
+            window.requestAnimationFrame = callback => frame(time => {
+                window.requestAnimationFrame = frame;
+                window.bufferingVideo = tokenVideo;
+                window.bufferingAt = tokenVideo.currentTime;
+                Object.defineProperties(tokenVideo, {
+                    currentTime: { configurable: true, value: window.bufferingAt },
+                    readyState: { configurable: true, value: HTMLMediaElement.HAVE_METADATA }
+                });
+                tokenVideo.dispatchEvent(new Event("waiting"));
+                callback(time);
+                frame(() => setTimeout(() => window.canResume = true, 300));
+            });
+            """)
+            await video.downloader.fail(0)
+            try await waitUntil {
+                try await video.web.evaluateJavaScript("""
+                    window.canResume && !tokenVideo.error && tokenVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
+                    """) as? Bool == true
+            }
+            video.assertPreview()
+            _ = try await video.web.evaluateJavaScript("""
+                delete tokenVideo.readyState;
+                delete tokenVideo.currentTime;
+                for (const event of ["canplay", "playing", "timeupdate"]) tokenVideo.dispatchEvent(new Event(event));
+                true
+                """)
+            try await waitForPlayback(video)
+            let resumed = try await video.web.evaluateJavaScript("""
+                window.bufferingVideo === tokenVideo && tokenVideo.currentTime > window.bufferingAt
+                """)
+            XCTAssertEqual(resumed as? Bool, true)
+        }
+    }
+
     func testExternalVideoRevealsResumedStreamAfterInterruptedPlayRejects() async throws {
         try await withVideoPreview { video in
             video.installRemoteVideo()

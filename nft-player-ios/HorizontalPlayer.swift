@@ -135,8 +135,7 @@ final class FullscreenTokenMediaRenderer {
     private var cancelNativeMetalCardProvisionalImageLoad: ImageLoadCancellation?
     private var webViewMayContainContent = false
     private(set) var imageFallbackPreload: URL?
-    private var activeWebMediaReadinessID: UUID?
-    private var activeWebMediaReadinessTask: Task<Void, Never>?
+    private var webMediaPresentation: PlayerMediaPresentation?
     private var usesTransparentPlayerBackground = false
     private var artworkIdentity: (collectionId: String, tokenId: String)?
     private var artworkErrorView: UIView?
@@ -323,30 +322,24 @@ final class FullscreenTokenMediaRenderer {
         contentKind: DownloadableWebMediaKind,
         location: PlayerMediaHTMLLocation,
         provisionalImage: UIImage?,
-        complete: @escaping (Bool) async -> Bool
+        complete: @escaping (PlayerMediaPresentation.Outcome) async -> Bool
     ) {
         prepareWebContent(isEmpty: html.isEmpty, hidesEmptyWebContent: false, provisionalImage: provisionalImage)
-        let id = UUID()
-        activeWebMediaReadinessID = id
-        webView.loadMediaHTML(html, location: location) { [weak self] loaded in
-            guard let self, activeWebMediaReadinessID == id else { return }
+        let presentation = PlayerMediaPresentation()
+        webMediaPresentation = presentation
+        webView.loadMediaHTML(html, location: location) { [weak self, weak presentation] loaded in
+            guard let self, let presentation, webMediaPresentation === presentation, let webView else { return }
             if loaded {
                 webView.isHidden = false
                 if let imageView, !imageView.isHidden { containerView.bringSubviewToFront(imageView) }
             }
-            activeWebMediaReadinessTask = Task { [weak self] in
-                guard !Task.isCancelled, let webView = self?.webView else { return }
-                let ready = if loaded {
-                    (try? await webView.callAsyncJavaScript(
-                        Self.webMediaReadinessJavaScript(for: contentKind), contentWorld: .page
-                    )) as? Bool == true
-                } else { false }
-                guard !Task.isCancelled, self?.activeWebMediaReadinessID == id else { return }
-                if !ready { webView.invalidateRequestedContent() }
-                let reveal = await complete(ready)
-                guard !Task.isCancelled, let self, activeWebMediaReadinessID == id else { return }
-                activeWebMediaReadinessTask = nil
-                activeWebMediaReadinessID = nil
+            presentation.check(loaded: loaded) {
+                await PlayerMediaPresentation.probe(webView, kind: contentKind, requiresVideoProgress: true)
+            } completion: { [weak self, weak presentation] outcome in
+                if !outcome.isPresented { webView.invalidateRequestedContent() }
+                let reveal = await complete(outcome)
+                guard !Task.isCancelled, let self, let presentation, webMediaPresentation === presentation else { return }
+                webMediaPresentation = nil
                 if reveal { revealLoadedWebContent() }
             }
         }
@@ -426,63 +419,6 @@ final class FullscreenTokenMediaRenderer {
         if let nativeMetalCardView = nativeMetalCardView {
             nativeMetalCardView.makeBackgroundTransparent()
         }
-    }
-
-    private static func webMediaReadinessJavaScript(for kind: DownloadableWebMediaKind) -> String {
-        let id = switch kind {
-        case .image: DownloadableTokenHTML.imageElementId
-        case .video: DownloadableTokenHTML.videoElementId
-        case .htmlDocument: DownloadableTokenHTML.htmlDocumentElementId
-        }
-
-        return """
-        const element = document.getElementById("\(id)");
-        if (!element || element.error) return false;
-
-        function waitFor(...events) {
-            return new Promise((resolve, reject) => {
-                const listeners = new AbortController();
-                const options = { signal: listeners.signal };
-                function finish(done) {
-                    listeners.abort();
-                    done();
-                }
-                for (const name of events) element.addEventListener(name, () => finish(resolve), options);
-                for (const name of ["error", "emptied"]) element.addEventListener(name, () => finish(reject), options);
-                window.addEventListener("pagehide", () => finish(reject), options);
-            });
-        }
-
-        const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        if (element instanceof HTMLVideoElement) {
-            if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) await waitFor("loadeddata", "canplay");
-            if (element.error || !element.videoWidth || !element.videoHeight) return false;
-            try {
-                await element.play();
-            } catch (error) {
-                if (error.name !== "AbortError" || element.error) return false;
-            }
-            do {
-                const start = element.currentTime;
-                while (element.paused || element.seeking || element.currentTime === start) {
-                    if (element.error || element.ended) return false;
-                    await waitFor("playing", "timeupdate");
-                }
-                await painted();
-            } while (element.paused && !element.error && !element.ended);
-            return !element.error && !element.ended;
-        }
-
-        if (element instanceof HTMLImageElement) {
-            if (!element.complete) await waitFor("load");
-            if (element.decode) await element.decode().catch(() => {});
-            if (!element.naturalWidth || !element.naturalHeight) return false;
-        } else if (element.contentDocument?.readyState !== "complete") {
-            await waitFor("load");
-        }
-        await painted();
-        return true;
-        """
     }
 
     private func prepareWebContent(
@@ -639,9 +575,8 @@ final class FullscreenTokenMediaRenderer {
     }
 
     private func cancelWebMediaReadiness() {
-        activeWebMediaReadinessID = nil
-        activeWebMediaReadinessTask?.cancel()
-        activeWebMediaReadinessTask = nil
+        webMediaPresentation?.cancel()
+        webMediaPresentation = nil
     }
 
 }
