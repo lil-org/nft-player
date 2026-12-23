@@ -1,21 +1,11 @@
 import Foundation
+import PlayerMedia
 
-nonisolated enum DownloadableWebMediaKind: Hashable, Sendable {
-    case image, video, htmlDocument
-}
+typealias DownloadableWebMediaKind = PlayerMediaDescriptor.WebMediaKind
+typealias PlayerMediaRequest = PlayerMediaSelection
 
-nonisolated struct PlayerMediaRequest: Hashable, Sendable {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
-
-    let descriptor: Descriptor
-    let adjacentImage: Descriptor?
-
-    init(_ descriptor: Descriptor, adjacent: Descriptor? = nil) {
-        self.descriptor = descriptor
-        adjacentImage = descriptor.webMediaKind == .image && adjacent?.webMediaKind == .image ? adjacent : nil
-    }
-
-    init(_ descriptor: Descriptor, direction: PlayerMediaPrefetchDirection) {
+nonisolated extension PlayerMediaSelection {
+    init(_ descriptor: PlayerMediaDescriptor, direction: PlayerMediaPrefetchDirection) {
         let (index, overflow) = descriptor.tokenIndex.addingReportingOverflow(direction.adjacentOffset)
         let adjacent = descriptor.webMediaKind == .image && !overflow && index >= 0
             ? CollectionCatalog.downloadableMediaDescriptor(
@@ -24,8 +14,6 @@ nonisolated struct PlayerMediaRequest: Hashable, Sendable {
             : nil
         self.init(descriptor, adjacent: adjacent)
     }
-
-    var mediaKind: DownloadableWebMediaKind { descriptor.webMediaKind }
 
     func changes(in notification: Notification, cache: DownloadableMediaCache) -> (current: Bool, adjacent: Bool) {
         (
@@ -44,16 +32,6 @@ nonisolated struct PlayerMediaRequest: Hashable, Sendable {
             DownloadableTokenHTML.createVideoHTML(videoURL: descriptor.url.absoluteString)
         case .htmlDocument:
             DownloadableTokenHTML.createHTMLDocumentPlaceholder()
-        }
-    }
-}
-
-nonisolated extension CollectionCatalogDownloadableMediaDescriptor {
-    fileprivate var webMediaKind: DownloadableWebMediaKind {
-        switch media {
-        case .staticImage, .animatedImage: .image
-        case .video: .video
-        case .html: .htmlDocument
         }
     }
 }

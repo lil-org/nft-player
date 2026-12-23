@@ -554,55 +554,12 @@ final class PlayerWebView: WebViewWithMenu {
         guard videoFailureObservation == nil else { return }
         let id = UUID()
         videoFailureObservation = id
-        callAsyncJavaScript(
-            """
-            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
-            if (!(video instanceof HTMLVideoElement)) return 0;
-            if (video.error) return video.currentTime;
-            return await new Promise(resolve => {
-                const listeners = new AbortController();
-                const options = { signal: listeners.signal };
-                let timer, position;
-                function finish(failed) {
-                    clearTimeout(timer);
-                    listeners.abort();
-                    resolve(failed ? video.currentTime : null);
-                }
-                function isBuffering() {
-                    return !document.hidden && !video.paused && !video.ended && video.playbackRate !== 0
-                        && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
-                }
-                function checkProgress() {
-                    const buffering = isBuffering();
-                    if (buffering && timer != null && video.currentTime === position) return;
-                    clearTimeout(timer);
-                    timer = null;
-                    if (!buffering) return;
-                    position = video.currentTime;
-                    timer = setTimeout(() => {
-                        timer = null;
-                        if (isBuffering() && video.currentTime === position) finish(true);
-                        else checkProgress();
-                    }, 2000);
-                }
-                video.addEventListener("error", () => finish(true), options);
-                window.addEventListener("pagehide", () => finish(false), options);
-                document.addEventListener("visibilitychange", checkProgress, options);
-                for (const name of ["waiting", "stalled", "timeupdate", "playing", "pause", "ratechange", "canplay"]) {
-                    video.addEventListener(name, checkProgress, options);
-                }
-                checkProgress();
-            });
-            """,
-            arguments: [:],
-            in: nil,
-            in: .page
-        ) { [weak self] result in
+        observePlayerVideoFailure { [weak self] interruption in
             guard let self, self.videoFailureObservation == id else { return }
             self.videoFailureObservation = nil
-            guard case .success(let value) = result, let position = value as? Double else { return }
+            guard let interruption else { return }
             self.presentedMediaSize = nil
-            onFailure(position)
+            onFailure(interruption.position)
         }
     }
 

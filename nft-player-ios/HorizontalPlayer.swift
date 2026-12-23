@@ -135,8 +135,8 @@ final class FullscreenTokenMediaRenderer {
     private var cancelNativeMetalCardProvisionalImageLoad: ImageLoadCancellation?
     private var webViewMayContainContent = false
     private(set) var imageFallbackPreload: URL?
-    private var activeLocalWebReadinessID: UUID?
-    private var activeLocalWebReadinessTask: Task<Void, Never>?
+    private var activeWebMediaReadinessID: UUID?
+    private var activeWebMediaReadinessTask: Task<Void, Never>?
     private var usesTransparentPlayerBackground = false
     private var artworkIdentity: (collectionId: String, tokenId: String)?
     private var artworkErrorView: UIView?
@@ -150,19 +150,25 @@ final class FullscreenTokenMediaRenderer {
     }
 
     isolated deinit {
-        cancelLocalWebReadiness()
+        cancelWebMediaReadiness()
         cancelNativeMetalCardProvisionalImageLoad?()
         nativeMetalCardView?.stop()
     }
 
     func clearContent() {
         clearArtBlocksRendering()
-        cancelLocalWebReadiness()
+        cancelWebMediaReadiness()
         hideNativeMetalCardView()
         representedImageKey = nil
         unloadWebContentIfNeeded()
         imageView?.layer.removeAllAnimations()
         imageView?.image = nil
+    }
+
+    func prepareDownloadableWebView() {
+        clearContent()
+        ensureWebView()
+        webView.isHidden = true
     }
 
     func configureArtBlocksRendering(collectionId: String, tokenId: String, onError: ((String) -> Void)? = nil) {
@@ -266,9 +272,23 @@ final class FullscreenTokenMediaRenderer {
         displayMainImage(image, bringsToFront: true)
     }
 
-    func invalidateLocalWebContentLoad() {
-        cancelLocalWebReadiness()
+    func invalidateWebMediaLoad() {
+        cancelWebMediaReadiness()
         webView?.invalidateRequestedContent()
+    }
+
+    func observeVideoFailure(includingStalls: Bool, _ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void) {
+        webView?.observePlayerVideoFailure(includingStalls: includingStalls) { interruption in
+            if let interruption { onFailure(interruption) }
+        }
+    }
+
+    func checkVideoStall(at position: TimeInterval, completion: @escaping @MainActor (TimeInterval?) -> Void) {
+        guard let webView else {
+            completion(position)
+            return
+        }
+        webView.checkPlayerVideoStall(at: position, completion: completion)
     }
 
     func setImageFallbackPreload(_ url: URL?, forCurrentPage: Bool) {
@@ -298,46 +318,41 @@ final class FullscreenTokenMediaRenderer {
         }
     }
 
-    func renderLocalWebContent(
+    func renderWebMedia(
         _ html: String,
         contentKind: DownloadableWebMediaKind,
-        htmlDirectoryURL: URL,
-        readAccessURL: URL,
-        hidesEmptyWebContent: Bool = false,
-        provisionalImage: UIImage? = nil,
-        onBegin: (() -> Void)? = nil,
-        onLoadSuccess: (() async -> Bool)? = nil,
-        onLoadFailure: (() async -> Void)? = nil
+        location: PlayerMediaHTMLLocation,
+        provisionalImage: UIImage?,
+        complete: @escaping (Bool) async -> Bool
     ) {
-        prepareWebContent(
-            isEmpty: html.isEmpty,
-            hidesEmptyWebContent: hidesEmptyWebContent,
-            provisionalImage: provisionalImage,
-            onBegin: onBegin
-        )
-        let readinessID = UUID()
-        activeLocalWebReadinessID = readinessID
-        webView.loadLocalHTMLString(
-            html,
-            htmlDirectoryURL: htmlDirectoryURL,
-            allowingReadAccessTo: readAccessURL,
-            onSuccess: { [weak self] in
-                self?.revealLocalWebContentWhenReady(
-                    html,
-                    contentKind: contentKind,
-                    hidesEmptyWebContent: hidesEmptyWebContent,
-                    readinessID: readinessID,
-                    onLoadSuccess: onLoadSuccess,
-                    onLoadFailure: onLoadFailure
-                )
-            },
-            onFailure: { [weak self] in
-                self?.handleLocalWebContentLoadFailure(
-                    readinessID: readinessID,
-                    onLoadFailure: onLoadFailure
-                )
+        prepareWebContent(isEmpty: html.isEmpty, hidesEmptyWebContent: false, provisionalImage: provisionalImage)
+        let id = UUID()
+        activeWebMediaReadinessID = id
+        webView.loadMediaHTML(html, location: location) { [weak self] loaded in
+            guard let self, activeWebMediaReadinessID == id else { return }
+            if loaded {
+                webView.isHidden = false
+                if let imageView, !imageView.isHidden { containerView.bringSubviewToFront(imageView) }
             }
-        )
+            activeWebMediaReadinessTask = Task { [weak self] in
+                guard !Task.isCancelled, let webView = self?.webView else { return }
+                let ready = if loaded {
+                    (try? await webView.callAsyncJavaScript(
+                        Self.webMediaReadinessJavaScript(for: contentKind), contentWorld: .page
+                    )) as? Bool == true
+                } else { false }
+                guard !Task.isCancelled, self?.activeWebMediaReadinessID == id else { return }
+                if !ready { webView.invalidateRequestedContent() }
+                let reveal = await complete(ready)
+                guard !Task.isCancelled, let self, activeWebMediaReadinessID == id else { return }
+                activeWebMediaReadinessTask = nil
+                activeWebMediaReadinessID = nil
+                if reveal { revealLoadedWebContent() }
+            }
+        }
+        if location == .inline, contentKind == .image, let imageFallbackPreload {
+            webView.updateImageFallbackPreload(imageFallbackPreload)
+        }
     }
 
     func renderNativeMetalCard(
@@ -413,195 +428,59 @@ final class FullscreenTokenMediaRenderer {
         }
     }
 
-    private func revealLocalWebContentWhenReady(
-        _ html: String,
-        contentKind: DownloadableWebMediaKind,
-        hidesEmptyWebContent: Bool,
-        readinessID: UUID,
-        onLoadSuccess: (() async -> Bool)?,
-        onLoadFailure: (() async -> Void)?
-    ) {
-        guard activeLocalWebReadinessID == readinessID else { return }
-
-        webView.isHidden = hidesEmptyWebContent && html.isEmpty
-        if let imageView, !imageView.isHidden {
-            containerView.bringSubviewToFront(imageView)
-        }
-        webView.callAsyncJavaScript(
-            Self.localWebMediaReadinessJavaScript(for: contentKind),
-            arguments: [:],
-            in: nil,
-            in: .page
-        ) { [weak self] result in
-            guard let self,
-                  self.activeLocalWebReadinessID == readinessID else {
-                return
-            }
-
-            guard case .success(let value) = result,
-                  (value as? Bool) == true else {
-                self.webView?.invalidateRequestedContent()
-                self.handleLocalWebContentLoadFailure(
-                    readinessID: readinessID,
-                    onLoadFailure: onLoadFailure
-                )
-                return
-            }
-
-            self.activeLocalWebReadinessTask?.cancel()
-            let task = Task { @MainActor [weak self] in
-                await Task.yield()
-                guard !Task.isCancelled,
-                      let self,
-                      self.activeLocalWebReadinessID == readinessID else {
-                    return
-                }
-
-                let didValidate = await onLoadSuccess?() ?? true
-                guard !Task.isCancelled,
-                      self.activeLocalWebReadinessID == readinessID else {
-                    return
-                }
-
-                self.activeLocalWebReadinessTask = nil
-                self.activeLocalWebReadinessID = nil
-                guard didValidate else { return }
-
-                self.revealLoadedWebContent(
-                    html,
-                    hidesEmptyWebContent: hidesEmptyWebContent
-                )
-            }
-            self.activeLocalWebReadinessTask = task
-        }
-    }
-
-    private func handleLocalWebContentLoadFailure(
-        readinessID: UUID,
-        onLoadFailure: (() async -> Void)?
-    ) {
-        guard activeLocalWebReadinessID == readinessID else { return }
-
-        activeLocalWebReadinessTask?.cancel()
-        let task = Task { @MainActor [weak self] in
-            guard !Task.isCancelled,
-                  let self,
-                  self.activeLocalWebReadinessID == readinessID else {
-                return
-            }
-
-            await onLoadFailure?()
-            guard !Task.isCancelled,
-                  self.activeLocalWebReadinessID == readinessID else {
-                return
-            }
-
-            self.activeLocalWebReadinessTask = nil
-            self.activeLocalWebReadinessID = nil
-        }
-        activeLocalWebReadinessTask = task
-    }
-
-    private static func localWebMediaReadinessJavaScript(
-        for contentKind: DownloadableWebMediaKind
-    ) -> String {
-        let kind: String
-        let elementID: String
-        switch contentKind {
-        case .image:
-            kind = "image"
-            elementID = DownloadableTokenHTML.imageElementId
-        case .video:
-            kind = "video"
-            elementID = DownloadableTokenHTML.videoElementId
-        case .htmlDocument:
-            kind = "iframe"
-            elementID = DownloadableTokenHTML.htmlDocumentElementId
+    private static func webMediaReadinessJavaScript(for kind: DownloadableWebMediaKind) -> String {
+        let id = switch kind {
+        case .image: DownloadableTokenHTML.imageElementId
+        case .video: DownloadableTokenHTML.videoElementId
+        case .htmlDocument: DownloadableTokenHTML.htmlDocumentElementId
         }
 
         return """
-        const kind = "\(kind)";
-        const element = document.getElementById("\(elementID)");
+        const element = document.getElementById("\(id)");
+        if (!element || element.error) return false;
 
-        if (!element) {
-            return false;
-        }
-
-        function waitForTerminalEvent(successEventNames) {
-            return new Promise((resolve) => {
-                let isSettled = false;
-                const settle = (didLoad) => {
-                    if (!isSettled) {
-                        isSettled = true;
-                        resolve(didLoad);
-                    }
-                };
-                for (const eventName of successEventNames) {
-                    element.addEventListener(eventName, () => settle(true), { once: true });
+        function waitFor(...events) {
+            return new Promise((resolve, reject) => {
+                const listeners = new AbortController();
+                const options = { signal: listeners.signal };
+                function finish(done) {
+                    listeners.abort();
+                    done();
                 }
-                element.addEventListener("error", () => settle(false), { once: true });
+                for (const name of events) element.addEventListener(name, () => finish(resolve), options);
+                for (const name of ["error", "emptied"]) element.addEventListener(name, () => finish(reject), options);
+                window.addEventListener("pagehide", () => finish(reject), options);
             });
         }
 
-        async function waitForMedia() {
-            if (kind === "image") {
-                if (!element.complete && !(await waitForTerminalEvent(["load"]))) {
-                    return false;
-                }
-                if (typeof element.decode === "function") {
-                    try {
-                        await element.decode();
-                    } catch (_) {}
-                }
-                return element.complete
-                    && element.naturalWidth > 0
-                    && element.naturalHeight > 0;
-            }
-
-            if (kind === "video") {
-                if (element.error) {
-                    return false;
-                }
-                if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
-                    && !(await waitForTerminalEvent(["loadeddata", "canplay"]))) {
-                    return false;
-                }
-                if (element.error
-                    || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
-                    || element.videoWidth <= 0
-                    || element.videoHeight <= 0) {
-                    return false;
-                }
-                try {
-                    const playPromise = element.play();
-                    if (playPromise && typeof playPromise.catch === "function") {
-                        playPromise.catch(() => {});
-                    }
-                } catch (_) {}
-                if (typeof element.requestVideoFrameCallback === "function") {
-                    await Promise.race([
-                        new Promise((resolve) => element.requestVideoFrameCallback(resolve)),
-                        new Promise((resolve) => setTimeout(resolve, 250)),
-                    ]);
-                }
-                return true;
-            }
-
+        const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (element instanceof HTMLVideoElement) {
+            if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) await waitFor("loadeddata", "canplay");
+            if (element.error || !element.videoWidth || !element.videoHeight) return false;
             try {
-                if (element.contentDocument?.readyState === "complete") {
-                    return true;
+                await element.play();
+            } catch (error) {
+                if (error.name !== "AbortError" || element.error) return false;
+            }
+            do {
+                const start = element.currentTime;
+                while (element.paused || element.seeking || element.currentTime === start) {
+                    if (element.error || element.ended) return false;
+                    await waitFor("playing", "timeupdate");
                 }
-            } catch (_) {}
-            return await waitForTerminalEvent(["load"]);
+                await painted();
+            } while (element.paused && !element.error && !element.ended);
+            return !element.error && !element.ended;
         }
 
-        const didBecomeReady = await waitForMedia();
-        if (!didBecomeReady) {
-            return false;
+        if (element instanceof HTMLImageElement) {
+            if (!element.complete) await waitFor("load");
+            if (element.decode) await element.decode().catch(() => {});
+            if (!element.naturalWidth || !element.naturalHeight) return false;
+        } else if (element.contentDocument?.readyState !== "complete") {
+            await waitFor("load");
         }
-        await new Promise((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(resolve));
-        });
+        await painted();
         return true;
         """
     }
@@ -610,9 +489,9 @@ final class FullscreenTokenMediaRenderer {
         isEmpty: Bool,
         hidesEmptyWebContent: Bool,
         provisionalImage: UIImage?,
-        onBegin: (() -> Void)?
+        onBegin: (() -> Void)? = nil
     ) {
-        cancelLocalWebReadiness()
+        cancelWebMediaReadiness()
         artworkErrorView?.isHidden = true
         representedImageKey = nil
         ensureWebView()
@@ -629,14 +508,11 @@ final class FullscreenTokenMediaRenderer {
         onBegin?()
     }
 
-    private func revealLoadedWebContent(
-        _ html: String,
-        hidesEmptyWebContent: Bool
-    ) {
+    private func revealLoadedWebContent() {
         imageView?.layer.removeAllAnimations()
         imageView?.isHidden = true
         imageView?.image = nil
-        webView.isHidden = hidesEmptyWebContent && html.isEmpty
+        webView.isHidden = false
     }
 
     private func displayMainImage(_ image: UIImage, bringsToFront: Bool = false) {
@@ -719,7 +595,7 @@ final class FullscreenTokenMediaRenderer {
 
     private func hideWebContent() {
         artworkErrorView?.isHidden = true
-        invalidateLocalWebContentLoad()
+        invalidateWebMediaLoad()
         webView?.isHidden = true
     }
 
@@ -737,7 +613,7 @@ final class FullscreenTokenMediaRenderer {
     }
 
     private func unloadWebContentAfterImageDisplay(imageKey: AnyHashable) {
-        invalidateLocalWebContentLoad()
+        invalidateWebMediaLoad()
         guard webViewMayContainContent else { return }
 
         Task { @MainActor [weak self] in
@@ -752,7 +628,7 @@ final class FullscreenTokenMediaRenderer {
     }
 
     private func unloadWebContentIfNeeded() {
-        cancelLocalWebReadiness()
+        cancelWebMediaReadiness()
         guard webViewMayContainContent else {
             webView?.invalidateRequestedContent()
             return
@@ -762,10 +638,10 @@ final class FullscreenTokenMediaRenderer {
         webViewMayContainContent = false
     }
 
-    private func cancelLocalWebReadiness() {
-        activeLocalWebReadinessID = nil
-        activeLocalWebReadinessTask?.cancel()
-        activeLocalWebReadinessTask = nil
+    private func cancelWebMediaReadiness() {
+        activeWebMediaReadinessID = nil
+        activeWebMediaReadinessTask?.cancel()
+        activeWebMediaReadinessTask = nil
     }
 
 }

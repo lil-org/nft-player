@@ -1,36 +1,10 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PlayerMedia
 
 nonisolated enum PlayerMediaMetadata {
-    nonisolated struct FileVersion: Hashable, Sendable {
-        let fileURL: URL
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor
-        let fileSize: Int?
-        let contentModificationDate: Date?
-
-        var imageURL: URL {
-            guard fileURL.isFileURL, fileSize != nil || contentModificationDate != nil else { return fileURL }
-            let time = contentModificationDate.map { String($0.timeIntervalSinceReferenceDate.bitPattern) } ?? "none"
-            return fileURL.appending(queryItems: [URLQueryItem(name: "v", value: "\(fileSize ?? -1)-\(time)")])
-        }
-
-        @concurrent
-        static func load(
-            fileURL: URL,
-            descriptor: CollectionCatalogDownloadableMediaDescriptor
-        ) async -> Self {
-            var fileURL = fileURL
-            fileURL.removeAllCachedResourceValues()
-            let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            return Self(
-                fileURL: fileURL,
-                descriptor: descriptor,
-                fileSize: values?.fileSize,
-                contentModificationDate: values?.contentModificationDate
-            )
-        }
-    }
+    typealias FileVersion = PlayerMediaFileVersion
 
     @concurrent
     static func imageSize(at fileURL: URL, allowSVGFallback: Bool) async -> CGSize? {

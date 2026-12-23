@@ -365,24 +365,22 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         contentLoadCoordinator.loadHTMLString(document.html, baseURL: resolvedBaseURL)
     }
 
-    func loadLocalHTMLString(
-        _ string: String,
-        htmlDirectoryURL: URL,
-        allowingReadAccessTo readAccessURL: URL,
-        onSuccess: (() -> Void)? = nil,
-        onFailure: (() -> Void)? = nil
-    ) {
+    func loadMediaHTML(_ html: String, location: PlayerMediaHTMLLocation, completion: @escaping (Bool) -> Void) {
         dependencyLoadGate.reset()
         dependencyRequest = nil
         dependencyNavigation = nil
         removeArtworkDependencyCover()
-        contentLoadCoordinator.loadLocalHTMLString(
-            string,
-            htmlDirectoryURL: htmlDirectoryURL,
-            allowingReadAccessTo: readAccessURL,
-            onSuccess: onSuccess,
-            onFailure: onFailure
-        )
+        let success = { completion(true) }
+        let failure = { completion(false) }
+        switch location {
+        case .inline:
+            contentLoadCoordinator.loadHTMLString(html, baseURL: nil, onSuccess: success, onFailure: failure)
+        case let .file(directory, readAccess):
+            contentLoadCoordinator.loadLocalHTMLString(
+                html, htmlDirectoryURL: directory, allowingReadAccessTo: readAccess,
+                onSuccess: success, onFailure: failure
+            )
+        }
     }
 
     func invalidateRequestedContent() {

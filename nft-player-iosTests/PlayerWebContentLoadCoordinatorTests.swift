@@ -135,13 +135,13 @@ extension PlayerWebContentLoadCoordinatorTests {
         let view = AutoReloadingWebView.new
         defer { view.unloadContent() }
         let ready = expectation(description: "WebKit finished loading the file")
-        view.loadLocalHTMLString(
+        view.loadMediaHTML(
             #"<html><head><meta charset="utf-8"></head><body>sample ✓</body></html>"#,
-            htmlDirectoryURL: root,
-            allowingReadAccessTo: root,
-            onSuccess: { ready.fulfill() },
-            onFailure: { XCTFail("Local navigation failed") }
-        )
+            location: .file(directory: root, readAccess: root)
+        ) { loaded in
+            XCTAssertTrue(loaded, "Local navigation failed")
+            ready.fulfill()
+        }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
         view.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
         await fulfillment(of: [ready], timeout: 10)

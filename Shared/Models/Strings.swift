@@ -43,6 +43,7 @@ nonisolated struct Strings: Sendable {
     static let rateOnTheAppStore = loc("Rate on the App Store")
     static let changeAppIcon = loc("Change App Icon")
     static let selectSomethingInTheApp = loc("Select something in the app.")
+    static let artworkUnavailable = loc("Artwork unavailable.")
     static let x = "𝕏"
     static let github = "GitHub"
     static let lilOrgLinkWithEmojis = "🌐 lil.org 👈"

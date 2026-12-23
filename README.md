@@ -20,11 +20,23 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | Module | Owns | Project dependencies |
 | --- | --- | --- |
 | [PlayerCatalog](Sources/PlayerCatalog) | Compact manifests, token indexes, media URLs, platform availability and widget data | None |
-| [PlayerMedia](Sources/PlayerMedia) | Persistent dependencies, library references, covers and web content loading | PlayerCatalog |
+| [PlayerMedia](Sources/PlayerMedia) | Media selection, file recovery, adjacent preloads, persistent dependencies, covers and web content loading | PlayerCatalog |
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid and native cards use folder-level target membership under `Features`.
+
+All four apps use [PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) for downloadable web media. The iOS pager relies on its playback window for downloads, and Mac previews only check the cache.
+
+If a cached animated image disappears, the resolver allows one automatic recovery attempt. Displaying the image resets that limit. On macOS, the limit resets when WebKit finishes loading the HTML wrapper, even if the image later fails to decode. HTML and video can retry on a later refresh.
+
+External displays request missing files directly. They show a cached preview or a loading indicator while waiting for playback. A pause during startup keeps the preview in place until the same video resumes and advances. If a download fails, the preview stays visible until WebKit decodes the remote image or the video starts advancing. Playing animations and videos continue uninterrupted when the cached copy arrives.
+
+If a local video fails during playback, the external display tries the stream at the same position and skips the failed file until it changes. If neither source works, the display keeps the preview or shows “Artwork unavailable.”
+
+If a stream fails, the external display saves the playback position until a local copy starts playing. A two-second buffering stall can also trigger a switch when a local copy is available. If buffering resolves before the file arrives, the stream keeps playing. Protected HTML artwork loads directly from memory without a temporary copy of the document.
+
+[PlayerMediaFileVersions](Sources/PlayerMedia/PlayerMediaFileVersions.swift) tracks the current file separately from the adjacent image so a direction change can update the preload without restarting playback. On iOS and macOS, if neither the size nor the modification date of the current file is available, the player checks that the file still exists on disk. Adjacent image preloads rely on the cache index when that metadata is missing.
 
 ### One-time setup
 

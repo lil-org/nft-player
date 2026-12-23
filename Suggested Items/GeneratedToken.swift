@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMedia
 
 nonisolated enum ArtworkSource: Hashable, Sendable {
     case html(String)
@@ -35,34 +36,7 @@ nonisolated extension NativeMetalCardRenderKind {
     }
 }
 
-nonisolated enum GeneratedTokenMedia: Hashable, Sendable {
-    case staticImage(url: URL, fileExtension: String)
-    case animatedImage(url: URL, fileExtension: String)
-    case video(url: URL, fileExtension: String)
-    case html(url: URL, fileExtension: String)
-
-    var url: URL {
-        switch self {
-        case let .staticImage(url, _), let .animatedImage(url, _), let .video(url, _), let .html(url, _):
-            return url
-        }
-    }
-
-    var fileExtension: String {
-        switch self {
-        case let .staticImage(_, fileExtension), let .animatedImage(_, fileExtension), let .video(_, fileExtension), let .html(_, fileExtension):
-            return fileExtension
-        }
-    }
-
-    var isStaticImage: Bool {
-        if case .staticImage = self {
-            return true
-        }
-        return false
-    }
-
-}
+typealias GeneratedTokenMedia = PlayerMediaDescriptor.Media
 
 nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
     enum Content: Hashable, Sendable {

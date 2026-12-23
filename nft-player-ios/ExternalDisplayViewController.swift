@@ -1,16 +1,15 @@
 // ∅ 2026 lil org
 
 import UIKit
-import WebKit
 import PlayerMedia
 
 fileprivate weak var currentDisplay: ExternalDisplayViewController?
 fileprivate var currentToken = GeneratedToken.empty
-fileprivate var currentImagePreload: URL?
+fileprivate var currentAdjacentImage: DownloadableMediaDescriptor?
 
 func updateExternalDisplayToken(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
     currentToken = token
-    currentImagePreload = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage?.url : nil
+    currentAdjacentImage = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage : nil
     currentDisplay?.renderCurrentItem()
 }
 
@@ -22,13 +21,37 @@ class ExternalDisplayViewController: UIViewController {
         containerView: view,
         artworkDependencyCache: artworkDependencyCache
     )
+    private lazy var pageMedia = PlayerPageMediaCoordinator(
+        renderer: mediaRenderer,
+        dependencies: .live(cache: mediaCache, fitsHTMLToViewport: true),
+        surface: .externalDisplay,
+        onWaitingForFile: { [weak self] in
+            guard let self else { return }
+            placeholderStack.isHidden = true
+            view.bringSubviewToFront(loadingIndicator)
+            loadingIndicator.startAnimating()
+        },
+        onMediaUnavailable: { [weak self] in
+            guard let self else { return }
+            loadingIndicator.stopAnimating()
+            mediaRenderer.clearContent()
+            placeholderLabel.text = Strings.artworkUnavailable
+            placeholderStack.isHidden = false
+            view.bringSubviewToFront(placeholderStack)
+        },
+        onContentMetrics: { [weak self] _, _ in
+            self?.placeholderStack.isHidden = true
+            self?.loadingIndicator.stopAnimating()
+        },
+        hasActiveZoomTransform: { false }
+    )
     private var placeholderStack: UIStackView!
-    private var renderedTokenKey = ""
+    private let placeholderLabel = UILabel()
+    private let loadingIndicator = UIActivityIndicatorView(style: .large)
+    private var renderedToken: GeneratedToken?
     private var willOrDidAppear = false
     private var laidOutArtworkSize: CGSize = .zero
     private var artworkResizeTask: Task<Void, Never>?
-    private var htmlDocumentTask: Task<Void, Never>?
-    private var imageCoordinator: PlayerPageMediaCoordinator?
 
 #if DEBUG
     var imageFallbackPreloadForTesting: URL? { mediaRenderer.imageFallbackPreload }
@@ -51,12 +74,18 @@ class ExternalDisplayViewController: UIViewController {
 
     isolated deinit {
         artworkResizeTask?.cancel()
-        htmlDocumentTask?.cancel()
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .darkGray
+        loadingIndicator.color = .white
+        loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingIndicator)
+        NSLayoutConstraint.activate([
+            loadingIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            loadingIndicator.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
     }
     
     override func viewWillAppear(_ animated: Bool) {
@@ -68,15 +97,11 @@ class ExternalDisplayViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         willOrDidAppear = false
+        loadingIndicator.stopAnimating()
         artworkResizeTask?.cancel()
-        if imageCoordinator != nil {
-            imageCoordinator = nil
-            renderedTokenKey = ""
-        }
-        if htmlDocumentTask != nil {
-            htmlDocumentTask?.cancel()
-            htmlDocumentTask = nil
-            renderedTokenKey = ""
+        if renderedToken?.downloadableMediaDescriptor != nil {
+            pageMedia.clear()
+            renderedToken = nil
         }
     }
 
@@ -89,10 +114,10 @@ class ExternalDisplayViewController: UIViewController {
         artworkResizeTask?.cancel()
         artworkResizeTask = nil
         guard hadLayout, willOrDidAppear, view.window != nil else { return }
-        let tokenKey = renderedTokenKey
+        let token = renderedToken
         artworkResizeTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            guard let self, self.renderedTokenKey == tokenKey, self.viewIfLoaded?.window != nil else { return }
+            guard let self, self.renderedToken == token, self.viewIfLoaded?.window != nil else { return }
             self.artworkResizeTask = nil
             _ = self.mediaRenderer.reloadStableArtworkAfterResize()
         }
@@ -106,10 +131,9 @@ class ExternalDisplayViewController: UIViewController {
         imageView.clipsToBounds = true
         imageView.layer.cornerRadius = 27
         imageView.image = Images.appIcon
-        let label = UILabel()
+        let label = placeholderLabel
         label.textColor = .white
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = Strings.selectSomethingInTheApp
         label.font = .preferredFont(forTextStyle: .largeTitle)
         label.textAlignment = .center
         label.numberOfLines = 1
@@ -138,71 +162,39 @@ class ExternalDisplayViewController: UIViewController {
         
         ensurePlaceholder()
         
-        let tokenKey = renderKey(for: currentToken)
-        mediaRenderer.setImageFallbackPreload(currentImagePreload, forCurrentPage: tokenKey == renderedTokenKey)
-        guard tokenKey != renderedTokenKey else { return }
+        let sameToken = currentToken == renderedToken
+        mediaRenderer.setImageFallbackPreload(
+            currentAdjacentImage?.url,
+            forCurrentPage: sameToken && currentToken.downloadableMediaDescriptor != nil && !pageMedia.isShowingLocalMedia
+        )
+        if sameToken {
+            if currentToken.downloadableMediaDescriptor != nil {
+                pageMedia.updateAdjacentImage(currentAdjacentImage)
+            }
+            return
+        }
 
         artworkResizeTask?.cancel()
         artworkResizeTask = nil
-        htmlDocumentTask?.cancel()
-        htmlDocumentTask = nil
-        imageCoordinator = nil
-        renderedTokenKey = tokenKey
+        loadingIndicator.stopAnimating()
+        placeholderLabel.text = Strings.selectSomethingInTheApp
+        if renderedToken?.downloadableMediaDescriptor != nil, currentToken.downloadableMediaDescriptor == nil {
+            pageMedia.clear()
+        }
+        renderedToken = currentToken
         switch currentToken.content {
         case let .nativeCard(kind):
             renderNativeMetalCard(currentToken, renderKind: kind)
         case let .downloadable(descriptor):
-            switch descriptor.media {
-            case .staticImage:
-                renderImage(descriptor)
-            case .html:
-                renderHTMLDocument(descriptor, tokenKey: tokenKey)
-            case .animatedImage, .video:
-                renderWebContent(.html(PlayerMediaRequest(descriptor).fallbackHTML))
-            }
+            placeholderStack.isHidden = !descriptor.isStaticImage
+            if !descriptor.isStaticImage { mediaRenderer.prepareDownloadableWebView() }
+            pageMedia.render(.downloadable(PlayerMediaRequest(descriptor, adjacent: currentAdjacentImage)))
         case let .web(source):
             renderWebContent(source)
         }
     }
 
-    private func renderHTMLDocument(_ descriptor: DownloadableMediaDescriptor, tokenKey: String) {
-        renderWebContent(.html(PlayerMediaRequest(descriptor).fallbackHTML))
-        let mediaCache = mediaCache
-        htmlDocumentTask = Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
-            let lease = mediaCache.fileLease(for: descriptor)
-            defer {
-                lease.release()
-                if !Task.isCancelled, self?.renderedTokenKey == tokenKey {
-                    self?.htmlDocumentTask = nil
-                }
-            }
-            guard let fileURL = await mediaCache.file(for: descriptor), !Task.isCancelled else { return }
-            let sourceURL = await mediaCache.downloadedSourceURL(for: descriptor)
-            guard !Task.isCancelled,
-                  let document = await DownloadableTokenHTML.renderDocument(
-                    at: fileURL, baseURL: sourceURL.absoluteString
-                  ),
-                  !Task.isCancelled,
-                  let self, self.renderedTokenKey == tokenKey else { return }
-            self.renderWebContent(.html(document.html))
-        }
-    }
-
-    private func renderImage(_ descriptor: DownloadableMediaDescriptor) {
-        placeholderStack.isHidden = false
-        let coordinator = PlayerPageMediaCoordinator(
-            renderer: mediaRenderer,
-            dependencies: .live(cache: mediaCache),
-            onContentMetrics: { [weak self] _, _ in self?.placeholderStack.isHidden = true },
-            hasActiveZoomTransform: { false }
-        )
-        imageCoordinator = coordinator
-        coordinator.render(.downloadable(PlayerMediaRequest(descriptor)))
-    }
-
     private func renderWebContent(_ source: ArtworkSource) {
-        ensurePlaceholder()
         mediaRenderer.configureArtBlocksRendering(
             collectionId: currentToken.fullCollectionId,
             tokenId: currentToken.id
@@ -217,13 +209,8 @@ class ExternalDisplayViewController: UIViewController {
     }
 
     private func renderNativeMetalCard(_ token: GeneratedToken, renderKind: NativeMetalCardRenderKind) {
-        ensurePlaceholder()
         placeholderStack.isHidden = true
         mediaRenderer.renderNativeMetalCard(tokenId: token.id, renderKind: renderKind)
     }
 
-    private func renderKey(for token: GeneratedToken) -> String {
-        "\(token.fullCollectionId)|\(token.tokenIndex ?? -1)|\(token.id)"
-    }
-    
 }

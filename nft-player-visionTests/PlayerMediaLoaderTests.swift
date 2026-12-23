@@ -399,6 +399,60 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(source.leasedDescriptors, [item])
     }
 
+    func testEvictionWhilePreparingFallbackReplacementReleasesLease() async {
+        let item = descriptor(.animatedImage(url: URL(fileURLWithPath: "/art.gif"), fileExtension: "gif"))
+        let source = Source()
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected fallback") }
+        XCTAssertNil(source.leasedFile)
+
+        source.files[item] = item.url
+        loader.handleFileAvailabilityChange(Notification(
+            name: .downloadableMediaCacheFileAvailabilityDidChange,
+            object: DownloadableMediaCacheFileAvailabilityChange.becameAvailable
+        ), cache: .shared)
+        XCTAssertNotNil(source.leasedFile)
+        source.files[item] = nil
+        loader.handleFileAvailabilityChange(Notification(
+            name: .downloadableMediaCacheFileAvailabilityDidChange,
+            object: DownloadableMediaCacheFileAvailabilityChange.becameUnavailable
+        ), cache: .shared)
+        XCTAssertNil(source.leasedFile)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Lost fallback") }
+    }
+
+    func testEvictionWhileDownloadingFallbackReplacementKeepsRequestAndLease() async throws {
+        let item = descriptor(.animatedImage(url: URL(fileURLWithPath: "/art.gif"), fileExtension: "gif"))
+        let source = Source()
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected fallback") }
+
+        let started = expectation(description: "Replacement download started")
+        var pending: CheckedContinuation<URL?, Never>?
+        source.file = { _ in
+            await withCheckedContinuation {
+                pending = $0
+                started.fulfill()
+            }
+        }
+        loader.load(.init(item))
+        await fulfillment(of: [started], timeout: 2)
+        weak var lease = source.leasedFile
+        await publish(.becameUnavailable, for: item, to: loader)
+        XCTAssertNotNil(lease)
+        XCTAssertTrue(lease === source.leasedFile)
+        let rendered = nextChange(loader, for: item)
+        source.files[item] = item.url
+        try XCTUnwrap(pending).resume(returning: item.url)
+        await fulfillment(of: [rendered], timeout: 2)
+        guard case .web = loader.content(for: item) else { return XCTFail("Lost replacement") }
+        XCTAssertEqual(source.leasedDescriptors, [item, item])
+    }
+
     func testEvictionNotificationReacquiresImageOnceAndRejectsLateFailure() async throws {
         try await verifyImageRecovery { loader, item, _ in
             await self.publish(.becameUnavailable, for: item, to: loader)
@@ -445,6 +499,18 @@ extension PlayerMediaLoaderTests {
     func testRefreshBeforeEvictionNotificationReacquiresOnce() async throws {
         try await verifyImageRecovery { loader, item, _ in
             loader.load(.init(item))
+        }
+    }
+
+    func testEvictionDuringImageRevalidationRejectsLatePresentation() async throws {
+        let source = Source()
+        try await verifyImageRecovery(source: source) { loader, item, _ in
+            source.files[item] = item.url
+            loader.handleFileAvailabilityChange(Notification(
+                name: .downloadableMediaCacheFileAvailabilityDidChange,
+                object: DownloadableMediaCacheFileAvailabilityChange.becameAvailable
+            ), cache: .shared)
+            source.files[item] = nil
         }
     }
 
@@ -503,6 +569,8 @@ extension PlayerMediaLoaderTests {
         source.files[item] = nil
         await trigger(loader, item, first.id)
         await fulfillment(of: [fetching], timeout: 2)
+        if case .web = loader.content(for: item) { XCTFail("Evicted image still active during recovery") }
+        loader.webPageDidPresent(first.id)
         await publish(.becameUnavailable, for: item, to: loader)
         guard case .loading = loader.content(for: item) else { return XCTFail("Stale image still published") }
 
@@ -517,6 +585,9 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(requests, 1)
         XCTAssertEqual(source.leasedDescriptors, [item])
         XCTAssertNotNil(source.leasedFile)
+        source.files[item] = nil
+        loader.load(.init(item))
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Late presentation allowed another retry") }
         loader.reset()
         XCTAssertNil(source.leasedFile)
     }
@@ -1014,6 +1085,77 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(requests, 1)
         guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected HTML") }
         XCTAssertEqual(page.html, "replacement")
+    }
+
+    func testHTMLRefreshRetriesAfterEvictionAndFailedReacquisition() async throws {
+        let item = descriptor(.html(url: URL(fileURLWithPath: "/art.html"), fileExtension: "html"))
+        let source = Source()
+        source.files[item] = item.url
+        let rendering = expectation(description: "Initial HTML render started")
+        var original: CheckedContinuation<Void, Never>?
+        source.render = { _, _ in
+            await withCheckedContinuation {
+                original = $0
+                rendering.fulfill()
+            }
+            return nil
+        }
+        let loader = source.makeLoader()
+        loader.load(.init(item), ownsWindow: false)
+        await fulfillment(of: [rendering], timeout: 2)
+        source.files[item] = nil
+        var requests = 0
+        source.file = { descriptor in
+            requests += 1
+            return requests == 1 ? nil : descriptor.url
+        }
+        loader.load(.init(item), ownsWindow: false)
+        try XCTUnwrap(original).resume()
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        XCTAssertEqual(requests, 1)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected offline fallback") }
+
+        let rendered = expectation(description: "HTML rendered after reconnecting")
+        source.render = { _, _ in
+            rendered.fulfill()
+            return DownloadableTokenHTMLDocument(html: "replacement", viewportSize: nil)
+        }
+        loader.load(.init(item), ownsWindow: false)
+        await fulfillment(of: [rendered], timeout: 2)
+        XCTAssertEqual(requests, 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected recovered HTML") }
+        XCTAssertEqual(page.html, "replacement")
+    }
+
+    func testVideoRefreshRetriesAfterEvictionAndFailedReacquisition() async {
+        let item = descriptor(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
+        let source = Source()
+        source.files[item] = item.url
+        let loader = source.makeLoader()
+        loader.load(.init(item), ownsWindow: false)
+        guard case let .web(first) = loader.content(for: item) else { return XCTFail("Expected cached video") }
+        source.files[item] = nil
+        await loader.webPageDidFail(first.id)
+        let offline = expectation(description: "First video download failed")
+        var requests = 0
+        source.file = { descriptor in
+            requests += 1
+            if requests == 1 {
+                offline.fulfill()
+                return nil
+            }
+            return descriptor.url
+        }
+        loader.load(.init(item), ownsWindow: false)
+        await fulfillment(of: [offline], timeout: 2)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected offline fallback") }
+
+        loader.load(.init(item), ownsWindow: false)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        XCTAssertEqual(requests, 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected recovered video") }
+        XCTAssertNotEqual(page.id, first.id)
+        XCTAssertEqual(page.fileURL, item.url)
     }
 
     func testAsyncImageRetryAndSwitchToDownloadedVideo() async {

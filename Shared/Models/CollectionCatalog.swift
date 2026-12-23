@@ -5,6 +5,7 @@ import CoreGraphics
 import Foundation
 import os
 import PlayerCatalog
+import PlayerMedia
 import PlayerPlayback
 import PlayerSync
 
@@ -69,61 +70,10 @@ nonisolated struct CollectionCatalogItem: Hashable, Identifiable, Sendable {
     }
 }
 
-nonisolated enum CollectionCatalogDownloadableMediaPurpose: Hashable, Sendable {
-    case primary
-    case collectionBrowserThumbnail
-    case collectionBrowserMid
-}
+typealias CollectionCatalogDownloadableMediaPurpose = PlayerMediaDescriptor.Purpose
+typealias CollectionCatalogDownloadableMediaDescriptor = PlayerMediaDescriptor
 
-nonisolated struct CollectionCatalogDownloadableMediaDescriptor: Hashable, Sendable {
-    let collectionId: String
-    let tokenId: String
-    let tokenIndex: Int
-    let media: GeneratedTokenMedia
-    let purpose: CollectionCatalogDownloadableMediaPurpose
-    let aspectRatio: AspectRatio?
-
-    init(
-        collectionId: String,
-        tokenId: String,
-        tokenIndex: Int,
-        media: GeneratedTokenMedia,
-        purpose: CollectionCatalogDownloadableMediaPurpose = .primary,
-        aspectRatio: AspectRatio? = nil
-    ) {
-        self.collectionId = collectionId
-        self.tokenId = tokenId
-        self.tokenIndex = tokenIndex
-        self.media = media
-        self.purpose = purpose
-        self.aspectRatio = aspectRatio
-    }
-
-    var url: URL {
-        media.url
-    }
-
-    var fileExtension: String {
-        media.fileExtension
-    }
-
-    var isStaticImage: Bool {
-        media.isStaticImage
-    }
-
-    var isCollectionBrowserThumbnail: Bool {
-        purpose == .collectionBrowserThumbnail
-    }
-
-    var isCollectionBrowserImage: Bool {
-        switch purpose {
-        case .collectionBrowserThumbnail, .collectionBrowserMid:
-            return true
-        case .primary:
-            return false
-        }
-    }
-
+nonisolated extension PlayerMediaDescriptor {
     var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
         guard purpose == .primary else { return nil }
         return NativeMetalCardRenderKind(collectionId: collectionId)

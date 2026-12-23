@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import WebKit
 import XCTest
@@ -170,6 +171,27 @@ private final class ExternalDisplayIntegrationFixture {
         controller.view.layoutIfNeeded()
     }
 
+    func pauseVideoOnStartup() {
+        webView.configuration.userContentController.addUserScript(WKUserScript(source: """
+        let startup;
+        HTMLVideoElement.prototype.play = function() {
+            return startup ??= HTMLMediaElement.prototype.play.call(this).then(() => {
+                this.pause();
+                window.pausedVideo = this;
+                window.pausedAt = this.currentTime;
+            });
+        };
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    func blockRemoteRequests() async throws {
+        let rules = try await WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "ExternalDisplayOfflineMedia",
+            encodedContentRuleList: #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
+        )
+        webView.configuration.userContentController.add(try XCTUnwrap(rules))
+    }
+
     func snapshot() async throws -> [String: Any] {
         let json = try await evaluate("""
         JSON.stringify((() => {
@@ -195,6 +217,15 @@ private final class ExternalDisplayIntegrationFixture {
         })())
         """)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    }
+
+    func loadingIndicator() throws -> UIActivityIndicatorView {
+        try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+    }
+
+    func isShowingHTML(_ tokenID: String) async throws -> Bool {
+        guard try loadingIndicator().isHidden else { return false }
+        return try await htmlSnapshot()["tokenId"] as? String == tokenID
     }
 
     func htmlSnapshot() async throws -> [String: Any] {
@@ -261,6 +292,28 @@ private final class ExternalDisplayIntegrationFixture {
 
 @MainActor
 extension ArtBlocksExternalDisplayTests {
+    func testExternalStaticImageShowsUnavailableUntilCacheRecovery() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "offline", tokenId: "0", tokenIndex: 0,
+            media: .staticImage(url: URL(string: "https://example.invalid/art.png")!, fileExtension: "png")
+        )
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: .empty, size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await fixture.blockRemoteRequests()
+        updateExternalDisplayToken(downloadableToken(item))
+        try await waitUntil { await downloader.requests.count == 1 }
+        await downloader.fail(0)
+        let stack = try await waitForUnavailable(fixture)
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { _ in }
+        _ = try await cacheFile(XCTUnwrap(image.pngData()), for: item, cache: cache, downloader: downloader)
+        let view = try XCTUnwrap(fixture.controller.view.subviews.compactMap { $0 as? UIImageView }.first)
+        try await waitUntil { stack.isHidden && !view.isHidden && view.image != nil }
+    }
+
 #if DEBUG
     private enum DisplayPreview {
         case cached, late, sharperThumbnail, originalFailed
@@ -357,7 +410,594 @@ extension ArtBlocksExternalDisplayTests {
         let requests = await downloader.requests
         XCTAssertTrue(requests.isEmpty)
     }
+
+    func testExternalVideoShowsCachedPreviewUntilPlaybackStarts() async throws {
+        try await withVideoPreview { video in
+            try await video.downloader.complete(0, data: video.data)
+            try await waitForPlayback(video)
+        }
+    }
+
+    func testExternalVideoResumesSameLocalVideoAfterStartupPause() async throws {
+        try await withVideoPreview { video in
+            video.display.pauseVideoOnStartup()
+            try await video.downloader.complete(0, data: video.data)
+            try await resumeAfterStartupPause(video.web) { video.assertPreview() }
+            try await waitForPlayback(video)
+            let resumed = try await video.web.evaluateJavaScript("""
+                window.pausedVideo === tokenVideo && tokenVideo.src.startsWith("file:") &&
+                tokenVideo.currentTime > window.pausedAt
+                """)
+            XCTAssertEqual(resumed as? Bool, true)
+        }
+    }
+
+    func testExternalVideoKeepsPreviewWhenDownloadAndFallbackFail() async throws {
+        try await withVideoPreview { video in
+            await video.downloader.fail(0)
+            try await waitUntil {
+                try await video.web.evaluateJavaScript("!!document.querySelector('video')?.error") as? Bool == true
+            }
+            video.assertPreview()
+        }
+    }
+
+    func testExternalVideoShowsLateThumbnailThroughFallbackFailure() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = try videoWithThumbnail()
+        let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: item)
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: downloadableToken(item), size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await fixture.blockRemoteRequests()
+        try await waitUntil { await downloader.requests.count == 1 }
+        try await waitUntil { cache.imageDemandCountForTesting(for: thumbnail) == 0 }
+        let indicator = try fixture.loadingIndicator()
+        XCTAssertTrue(indicator.isAnimating)
+
+        let phone = Task { await cache.image(for: thumbnail, policy: .preservingPrefetch) }
+        defer { phone.cancel() }
+        try await waitUntil { await downloader.requests.count == 2 }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { _ in }
+        try await downloader.complete(1, data: XCTUnwrap(image.pngData()))
+        let decoded = await phone.value
+        let preview = try XCTUnwrap(decoded)
+        try await waitUntil { indicator.isHidden }
+        let view = try XCTUnwrap(fixture.controller.view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertTrue(view.image === preview && !view.isHidden)
+        await downloader.fail(0)
+        try await waitUntil {
+            try await fixture.webView.evaluateJavaScript("!!document.querySelector('video')?.error") as? Bool == true
+        }
+        XCTAssertTrue(view.image === preview && !view.isHidden)
+    }
+
+    func testExternalVideoRestoresPreviewOnlyAfterStreamFails() async throws {
+        try await withVideoPreview { video in
+            try await startFallback(video)
+            video.cache.notificationCenter.post(
+                name: .downloadableMediaCacheDecodedImageDidBecomeAvailable,
+                object: DownloadableMediaCacheDecodedImageAvailability(
+                    collectionId: video.item.collectionId, tokenIndex: video.item.tokenIndex
+                )
+            )
+            try await assertUninterruptedStream(video.web)
+            XCTAssertTrue(video.image.isHidden)
+            _ = try await video.web.evaluateJavaScript("tokenVideo.src = 'data:video/mp4;base64,AAAA'; true")
+            try await waitUntil { !video.image.isHidden }
+            video.assertPreview()
+        }
+    }
+
+    func testExternalVideoRevealsPlayingFallbackAfterDownloadFails() async throws {
+        try await withVideoPreview { video in
+            try await startFallback(video)
+        }
+    }
+
+    func testExternalVideoRevealsResumedStreamAfterInterruptedPlayRejects() async throws {
+        try await withVideoPreview { video in
+            video.installRemoteVideo()
+            video.installScript("""
+            let startup;
+            HTMLVideoElement.prototype.play = function() {
+                return startup ??= HTMLMediaElement.prototype.play.call(this).then(async () => {
+                    this.pause();
+                    await HTMLMediaElement.prototype.play.call(this);
+                    throw new DOMException("Interrupted by pause", "AbortError");
+                });
+            };
+            """)
+            await video.downloader.fail(0)
+            try await waitForPlayback(video)
+        }
+    }
+
+    func testExternalVideoRetainsPreviewAndUsesCacheWhenPlayIsRejected() async throws {
+        try await withVideoPreview { video in
+            video.installRemoteVideo(rejectPlay: true)
+            await video.downloader.fail(0)
+            try await waitUntil {
+                try await video.web.evaluateJavaScript(
+                    "window.playRejected && tokenVideo.paused && tokenVideo.readyState >= 2"
+                ) as? Bool == true
+            }
+            try await Task.sleep(for: .milliseconds(500))
+            video.assertPreview()
+            let file = try await cacheVideo(video)
+            try await waitForPlayback(video, downloads: 2)
+            let url = try await video.web.evaluateJavaScript("tokenVideo.getAttribute('src')")
+            XCTAssertEqual(url as? String, file.absoluteString)
+        }
+    }
+
+    func testExternalVideoResumesRemotelyAfterLocalPlaybackFails() async throws {
+        try await withVideoPreview { video in
+            video.installRemoteVideo()
+            try await video.downloader.complete(0, data: video.data)
+            try await waitForPlayback(video)
+            try await waitUntil {
+                try await video.web.evaluateJavaScript(
+                    "tokenVideo.src.startsWith('file:') && tokenVideo.currentTime > 1"
+                ) as? Bool == true
+            }
+            let position = try await interruptVideo(video.web)
+            try await checkPlayback(in: video.web, source: video.remoteSource, startingAt: position)
+            try await waitUntil { video.image.isHidden && !video.web.isHidden }
+            let downloads = await video.downloader.requests.count
+            XCTAssertEqual(downloads, 1)
+        }
+    }
+
+    func testExternalVideoKeepsPlayingAfterDownloadAndResumesFromCacheOnError() async throws {
+        try await withVideoPreview { video in
+            try await startFallback(video)
+            let file = try await cacheVideo(video)
+            try await assertUninterruptedStream(video.web)
+            let position = try await interruptVideo(video.web)
+            try await checkPlayback(in: video.web, source: file.absoluteString, startingAt: position)
+            let downloads = await video.downloader.requests.count
+            XCTAssertEqual(downloads, 2)
+        }
+    }
+
+    func testExternalVideoKeepsRecoveredStreamWhenCacheArrivesAfterStall() async throws {
+        try await withVideoPreview { video in
+            try await startFallback(video)
+            _ = try await simulateStall(in: video.web, recovers: true)
+            _ = try await cacheVideo(video)
+            try await assertUninterruptedStream(video.web)
+            XCTAssertTrue(video.image.isHidden)
+        }
+    }
+
+    func testExternalVideoResumesFromCacheWhenStreamIsStillStalled() async throws {
+        try await withVideoPreview { video in
+            try await startFallback(video)
+            let stalledAt = try await simulateStall(in: video.web, recovers: false)
+            video.display.pauseVideoOnStartup()
+            let file = try await cacheVideo(video)
+            try await resumeAfterStartupPause(video.web) { video.assertPreview() }
+            try await checkPlayback(in: video.web, source: file.absoluteString, startingAt: stalledAt)
+            try await waitForPlayback(video, downloads: 2)
+        }
+    }
+
+    func testExternalVideoKeepsPreviewWhenStalledStreamAndReplacementFail() async throws {
+        try await withVideoPreview { video in
+            try await startFallback(video)
+            _ = try await simulateStall(in: video.web, recovers: false)
+            video.web.configuration.userContentController.removeAllUserScripts()
+            _ = try await cacheFile(
+                Data("unreadable mp4".utf8), for: video.item, cache: video.cache, downloader: video.downloader
+            )
+            try await waitUntil {
+                try await video.web.evaluateJavaScript("""
+                    !!tokenVideo.error && tokenVideo.src === "\(video.item.url.absoluteString)"
+                    """) as? Bool == true
+            }
+            video.assertPreview()
+        }
+    }
+
+    @MainActor
+    private struct VideoPreview {
+        let display: ExternalDisplayIntegrationFixture
+        let item: DownloadableMediaDescriptor
+        let cache: DownloadableMediaCache
+        let downloader: ExternalDisplayHTMLDownloader
+        let image: UIImageView
+        let preview: UIImage
+        let data: Data
+        var web: WKWebView { display.webView }
+        var remoteSource: String { "data:video/mp4;base64,\(data.base64EncodedString())" }
+
+        func assertPreview(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(image.image === preview, file: file, line: line)
+            XCTAssertFalse(image.isHidden, file: file, line: line)
+        }
+
+        func installScript(_ source: String) {
+            web.configuration.userContentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            )
+        }
+
+        func installRemoteVideo(rejectPlay: Bool = false) {
+            installScript("""
+            document.addEventListener("playing", event => {
+              window.firstPlaybackTime = event.target.currentTime;
+            }, { capture: true, once: true });
+            const mediaSource = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+            Object.defineProperty(HTMLVideoElement.prototype, "src", {
+              get: mediaSource.get,
+              set(url) {
+                const remote = url === "\(item.url.absoluteString)";
+                if (remote && \(rejectPlay)) {
+                  this.addEventListener("loadeddata", () => {
+                    this.autoplay = false;
+                    this.pause();
+                    this.play = () => {
+                      window.playRejected = true;
+                      return Promise.reject(new DOMException("Not allowed", "NotAllowedError"));
+                    };
+                  }, { once: true });
+                }
+                const fixture = "\(remoteSource)";
+                mediaSource.set.call(this, remote ? fixture : url);
+              }
+            });
+            """)
+        }
+    }
+
+    private func videoWithThumbnail() throws -> DownloadableMediaDescriptor {
+        let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "super_metal_mons_2"))
+        return DownloadableMediaDescriptor(
+            collectionId: collection.id, tokenId: "2", tokenIndex: 1,
+            media: .video(url: URL(string: "https://cdn.lil.org/nft/smm2/002.mp4")!, fileExtension: "mp4")
+        )
+    }
+
+    private func withVideoPreview(_ run: @MainActor (VideoPreview) async throws -> Void) async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = try videoWithThumbnail()
+        let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: item)
+        XCTAssertNotEqual(thumbnail, item)
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { _ in }
+        cache.installDecodedImageForTesting(preview, for: thumbnail, variant: .downsampled(maxPixelWidth: 256))
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: downloadableToken(item), size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { await downloader.requests.count == 1 }
+        try await fixture.blockRemoteRequests()
+        let image = try XCTUnwrap(fixture.controller.view.subviews.compactMap { $0 as? UIImageView }.first)
+        let video = VideoPreview(
+            display: fixture, item: item, cache: cache, downloader: downloader, image: image,
+            preview: preview, data: try await Self.makeVideo(frameCount: 90)
+        )
+        video.assertPreview()
+        try await run(video)
+    }
+
+    private func cacheVideo(_ video: VideoPreview) async throws -> URL {
+        try await cacheFile(video.data, for: video.item, cache: video.cache, downloader: video.downloader).fileURL
+    }
+
+    private func waitForPlayback(_ video: VideoPreview, downloads: Int = 1) async throws {
+        try await waitUntil {
+            guard video.image.isHidden else { return false }
+            return try await video.web.evaluateJavaScript(
+                "tokenVideo.readyState >= 2 && !tokenVideo.paused && tokenVideo.currentTime > 0"
+            ) as? Bool == true
+        }
+        video.display.assertNoFallback()
+        let requests = await video.downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), Array(repeating: video.item.url, count: downloads))
+    }
+
+    private func startFallback(_ video: VideoPreview) async throws {
+        video.installRemoteVideo()
+        await video.downloader.fail(0)
+        try await waitForPlayback(video)
+        _ = try await video.web.evaluateJavaScript("window.originalVideo = tokenVideo; true")
+    }
+
+    private func assertUninterruptedStream(_ web: WKWebView) async throws {
+        let arrival = try await web.evaluateJavaScript("tokenVideo.currentTime")
+        let position = try XCTUnwrap(arrival as? Double)
+        try await waitUntil {
+            try await web.evaluateJavaScript("""
+                !tokenVideo.paused && tokenVideo.currentTime > \(max(1, position + 0.5))
+                """) as? Bool == true
+        }
+        let retained = try await web.evaluateJavaScript("window.originalVideo === tokenVideo")
+        XCTAssertEqual(retained as? Bool, true)
+    }
+
+    private func interruptVideo(_ web: WKWebView) async throws -> Double {
+        let position = try await web.evaluateJavaScript("""
+            const interruptedAt = tokenVideo.currentTime;
+            tokenVideo.dispatchEvent(new Event("error"));
+            interruptedAt
+            """)
+        return try XCTUnwrap(position as? Double)
+    }
+
+    private func checkPlayback(in web: WKWebView, source: String, startingAt position: Double) async throws {
+        try await waitUntil {
+            let url = try await web.evaluateJavaScript("""
+                window.firstPlaybackTime !== undefined && !tokenVideo.paused &&
+                tokenVideo.currentTime > window.firstPlaybackTime && tokenVideo.getAttribute("src")
+                """)
+            return url as? String == source
+        }
+        let resumed = try await web.evaluateJavaScript("window.firstPlaybackTime")
+        XCTAssertEqual(try XCTUnwrap(resumed as? Double), position, accuracy: 0.25)
+    }
+
+    private func simulateStall(in web: WKWebView, recovers: Bool) async throws -> Double {
+        try await waitUntil { try await web.evaluateJavaScript("tokenVideo.currentTime > 1") as? Bool == true }
+        let stalled = try await web.callAsyncJavaScript("""
+            tokenVideo.pause();
+            Object.defineProperties(tokenVideo, {
+                paused: { configurable: true, value: false },
+                readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA }
+            });
+            tokenVideo.dispatchEvent(new Event("waiting"));
+            return tokenVideo.currentTime;
+            """, contentWorld: .page)
+        let position = try XCTUnwrap(stalled as? Double)
+        try await Task.sleep(for: .milliseconds(2500))
+        guard recovers else { return position }
+        _ = try await web.callAsyncJavaScript("""
+            delete tokenVideo.paused;
+            delete tokenVideo.readyState;
+            await tokenVideo.play();
+            return true;
+            """, contentWorld: .page)
+        try await waitUntil {
+            try await web.evaluateJavaScript("""
+                window.originalVideo === tokenVideo && !tokenVideo.paused && tokenVideo.currentTime > \(position + 1)
+                """) as? Bool == true
+        }
+        return position
+    }
 #endif
+
+    private func resumeAfterStartupPause(_ web: WKWebView, check: () -> Void) async throws {
+        try await waitUntil {
+            try await web.evaluateJavaScript("""
+                !document.hidden && document.readyState === "complete" &&
+                window.pausedVideo === tokenVideo && tokenVideo.paused
+                """) as? Bool == true
+        }
+        check()
+        _ = try await web.evaluateJavaScript("""
+            delete HTMLVideoElement.prototype.play;
+            document.dispatchEvent(new Event('visibilitychange'))
+            """)
+    }
+
+    func testExternalVideoWithoutThumbnailShowsLoadingIndicatorUntilPlayback() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "offline", tokenId: "0", tokenIndex: 0,
+            media: .video(url: URL(string: "https://example.invalid/0.mp4")!, fileExtension: "mp4")
+        )
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: downloadableToken(item), size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { await downloader.requests.count == 1 }
+        let indicator = try fixture.loadingIndicator()
+        XCTAssertTrue(indicator.isAnimating)
+        XCTAssertFalse(indicator.isHidden)
+        let video = try await Self.makeVideo()
+        try await downloader.complete(0, data: video)
+        try await waitUntil {
+            guard !indicator.isAnimating else { return false }
+            return try await fixture.webView.evaluateJavaScript("tokenVideo.currentTime > 0") as? Bool == true
+        }
+        XCTAssertTrue(indicator.isHidden)
+        fixture.assertNoFallback()
+    }
+
+    func testExternalVideoWithoutThumbnailShowsUnavailableUntilCacheRecovery() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "offline", tokenId: "0", tokenIndex: 0,
+            media: .video(url: URL(string: "https://example.invalid/0.mp4")!, fileExtension: "mp4")
+        )
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: downloadableToken(item), size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { await downloader.requests.count == 1 }
+        try await fixture.blockRemoteRequests()
+        await downloader.fail(0)
+        let stack = try await waitForUnavailable(fixture)
+
+        let video = try await Self.makeVideo()
+        _ = try await cacheFile(video, for: item, cache: cache, downloader: downloader)
+        try await waitUntil {
+            guard stack.isHidden else { return false }
+            return try await fixture.webView.evaluateJavaScript("tokenVideo.currentTime > 0") as? Bool == true
+        }
+    }
+
+    private func waitForUnavailable(_ fixture: ExternalDisplayIntegrationFixture) async throws -> UIStackView {
+        let indicator = try fixture.loadingIndicator()
+        let stack = try XCTUnwrap(fixture.controller.view.subviews.compactMap { $0 as? UIStackView }.first)
+        let message = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        try await waitUntil { !stack.isHidden && message.text == Strings.artworkUnavailable }
+        XCTAssertFalse(message.isHidden)
+        XCTAssertFalse(indicator.isAnimating)
+        XCTAssertTrue(indicator.isHidden)
+        return stack
+    }
+
+    private static let animatedGIF =
+        "R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkwBACH5BAAKAAAALAAAAAABAAEAAAICRAEAOw=="
+
+    func testExternalGIFKeepsPlayingWhenLocalFileArrives() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "offline", tokenId: "0", tokenIndex: 0,
+            media: .animatedImage(url: URL(string: "https://cdn.lil.org/nft/demo/0.gif")!, fileExtension: "gif")
+        )
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: downloadableToken(item), size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { await downloader.requests.count == 1 }
+        try await fixture.blockRemoteRequests()
+        let web = fixture.webView
+        web.configuration.userContentController.addUserScript(WKUserScript(source: """
+            const source = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+            Object.defineProperty(HTMLImageElement.prototype, "src", {
+                get: source.get,
+                set(url) {
+                    const fixture = "data:image/gif;base64,\(Self.animatedGIF)";
+                    source.set.call(this, url === "\(item.url.absoluteString)" ? fixture : url);
+                }
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        await downloader.fail(0)
+        let indicator = try fixture.loadingIndicator()
+        try await waitUntil {
+            guard !indicator.isAnimating else { return false }
+            return try await web.evaluateJavaScript("""
+                tokenImage.complete && tokenImage.naturalWidth === 1 && tokenImage.src.startsWith("data:")
+                """) as? Bool == true
+        }
+        _ = try await web.evaluateJavaScript("window.originalImage = tokenImage; true")
+        let gif = try XCTUnwrap(Data(base64Encoded: Self.animatedGIF))
+        let file = try await cacheFile(gif, for: item, cache: cache, downloader: downloader)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(cache.knownLocalFileURL(for: item), file.fileURL)
+        let retained = try await web.evaluateJavaScript("window.originalImage === tokenImage")
+        XCTAssertEqual(retained as? Bool, true)
+        fixture.assertNoFallback()
+    }
+
+    func testCachedGIFPreloadsLocalNeighborWithoutRestarting() async throws {
+        let (cache, downloader) = try htmlCache()
+        let gif = try XCTUnwrap(Data(base64Encoded: Self.animatedGIF))
+        let items = (0...1).map { index in
+            DownloadableMediaDescriptor(
+                collectionId: "offline", tokenId: String(index), tokenIndex: index,
+                media: .animatedImage(url: URL(string: "https://example.invalid/\(index).gif")!, fileExtension: "gif")
+            )
+        }
+        let current = try await cacheFile(gif, for: items[0], cache: cache, downloader: downloader)
+        let next = try await cacheFile(gif, for: items[1], cache: cache, downloader: downloader)
+        let token = downloadableToken(items[0])
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: token, size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil {
+            let source = try await fixture.webView.evaluateJavaScript("""
+                tokenImage.complete && tokenImage.naturalWidth === 1 && tokenImage.getAttribute('src')
+                """)
+            return source as? String == current.imageURL.absoluteString
+        }
+        _ = try await fixture.webView.evaluateJavaScript("window.original = tokenImage; true")
+        updateExternalDisplayToken(token, media: PlayerMediaRequest(items[0], adjacent: items[1]))
+        try await waitUntil {
+            let preload = try await fixture.webView.evaluateJavaScript("""
+                window.__downloadableTokenImagePreloads?.at(-1)?.didLoad &&
+                window.__downloadableTokenImagePreloads.at(-1).url
+                """)
+            return preload as? String == next.imageURL.absoluteString
+        }
+        let same = try await fixture.webView.evaluateJavaScript("window.original === tokenImage")
+        XCTAssertEqual(same as? Bool, true)
+        fixture.assertNoFallback()
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), items.map(\.url))
+    }
+
+    func testCachedVideoPlaysFromDiskWithoutAnotherDownload() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "offline", tokenId: "0", tokenIndex: 0,
+            media: .video(url: URL(string: "https://example.invalid/0.mp4")!, fileExtension: "mp4")
+        )
+        let video = try await Self.makeVideo()
+        let file = try await cacheFile(video, for: item, cache: cache, downloader: downloader)
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: downloadableToken(item), size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        fixture.pauseVideoOnStartup()
+        let indicator = try fixture.loadingIndicator()
+        XCTAssertTrue(indicator.isAnimating)
+        try await resumeAfterStartupPause(fixture.webView) { XCTAssertFalse(indicator.isHidden) }
+        try await waitUntil {
+            guard indicator.isHidden else { return false }
+            let source = try await fixture.webView.evaluateJavaScript("""
+                tokenVideo.readyState >= 2 && !tokenVideo.paused && tokenVideo.currentTime > 0 &&
+                tokenVideo.getAttribute('src')
+                """)
+            return source as? String == file.fileURL.absoluteString
+        }
+        fixture.assertNoFallback()
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), [item.url])
+    }
+
+    private func downloadableToken(_ descriptor: DownloadableMediaDescriptor) -> GeneratedToken {
+        GeneratedToken(
+            fullCollectionId: descriptor.collectionId, collectionName: "Fixture", address: "",
+            id: descriptor.tokenId, tokenIndex: descriptor.tokenIndex, content: .downloadable(descriptor),
+            displayName: "", displayTokenId: "", url: nil
+        )
+    }
+
+    private func cacheFile(
+        _ data: Data, for item: DownloadableMediaDescriptor,
+        cache: DownloadableMediaCache, downloader: ExternalDisplayHTMLDownloader
+    ) async throws -> PlayerMediaMetadata.FileVersion {
+        let index = await downloader.requests.count
+        let load = Task { await cache.file(for: item) }
+        defer { load.cancel() }
+        try await waitUntil { await downloader.requests.count > index }
+        try await downloader.complete(index, data: data)
+        let file = await load.value
+        return try await .load(fileURL: XCTUnwrap(file), descriptor: item)
+    }
+
+    @concurrent
+    nonisolated private static func makeVideo(frameCount: Int = 12) async throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64
+        ])
+        let attributes = CVPixelBufferCreationAttributes(
+            pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA), size: .init(width: 64, height: 64)
+        )
+        let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attributes)
+        try writer.start()
+        writer.startSession(atSourceTime: .zero)
+        for index in 0..<frameCount {
+            var frame = try CVMutablePixelBuffer(attributes)
+            frame.accessUnsafeMutableRawPlaneBytes { planes in
+                let color: UInt32 = index < 6 ? 0xff357fbd : 0xffe56525
+                _ = planes[0].bytes.initializeMemory(as: UInt32.self, repeating: color)
+            }
+            try await receiver.append(CVReadOnlyPixelBuffer(frame), with: CMTime(value: Int64(index), timescale: 6))
+        }
+        receiver.finish()
+        await writer.finishWriting()
+        if let error = writer.error { throw error }
+        return try Data(contentsOf: url)
+    }
 
     func testImagePreloadFollowsBackwardAndWidgetOrderWithoutReloading() async throws {
         let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
@@ -438,7 +1078,7 @@ extension ArtBlocksExternalDisplayTests {
         let urls = await downloader.requests.map(\.sourceURL.absoluteString)
         XCTAssertEqual(urls, ["https://tokens.mathcastles.xyz/terraforms/token-html/\(token.id)?ext=html"])
         try await downloader.complete(0)
-        try await waitUntil { try await fixture.htmlSnapshot()["tokenId"] as? String == token.id }
+        try await waitUntil { try await fixture.isShowingHTML(token.id) }
         let initial = try await fixture.htmlSnapshot()
         assertProtectedHTML(initial)
         fixture.resize(to: CGSize(width: 640, height: 400))
@@ -455,6 +1095,75 @@ extension ArtBlocksExternalDisplayTests {
         XCTAssertEqual(requestCount, 1)
     }
 
+    func testTerraformsShowsUnavailableUntilCachedHTMLArrives() async throws {
+        let (cache, downloader) = try htmlCache()
+        let token = try terraformsToken(index: 0)
+        let item = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: token, size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { await downloader.requests.count == 1 }
+        await downloader.fail(0)
+        let stack = try await waitForUnavailable(fixture)
+        let html = "<html><body data-token='recovered'></body></html>"
+        _ = try await cacheFile(Data(html.utf8), for: item, cache: cache, downloader: downloader)
+        try await waitUntil {
+            guard stack.isHidden else { return false }
+            return try await fixture.isShowingHTML("recovered")
+        }
+    }
+
+    func testTerraformsKeepsProtectedCachedHTMLWhenTemporaryFileCannotBeWritten() async throws {
+        updateExternalDisplayToken(.empty)
+        let (cache, downloader) = try htmlCache()
+        let token = try terraformsToken(index: 0)
+        let item = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let html = "<html><body data-token='stored'><script>window.fixtureRuns = 1</script></body></html>"
+        let file = try await cacheFile(Data(html.utf8), for: item, cache: cache, downloader: downloader)
+        let directory = cache.webViewHTMLDirectoryURL
+        let blocker = directory.deletingLastPathComponent()
+            .appendingPathComponent(directory.lastPathComponent, isDirectory: false)
+        try Data([0]).write(to: blocker)
+
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: token, size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { try await fixture.isShowingHTML("stored") }
+        let snapshot = try await fixture.htmlSnapshot()
+        assertProtectedHTML(snapshot)
+        fixture.assertNoFallback()
+        XCTAssertEqual(try String(contentsOf: file.fileURL, encoding: .utf8), html)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), [item.url])
+    }
+
+    func testTerraformsRedownloadsMissingHTMLWithStaleCacheIndex() async throws {
+        updateExternalDisplayToken(.empty)
+        let (cache, downloader) = try htmlCache()
+        let token = try terraformsToken(index: 0)
+        let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let file = try await cacheFile(
+            Data("<html><body>original</body></html>".utf8), for: descriptor, cache: cache, downloader: downloader
+        )
+        try FileManager.default.removeItem(at: file.fileURL)
+        XCTAssertEqual(cache.knownLocalFileURL(for: descriptor), file.fileURL)
+
+        let fixture = try ExternalDisplayIntegrationFixture(
+            token: token, size: CGSize(width: 360, height: 480), mediaCache: cache
+        )
+        defer { fixture.close() }
+        try await waitUntil { await downloader.requests.count == 2 }
+        try await downloader.complete(1)
+        try await waitUntil { try await fixture.isShowingHTML(token.id) }
+        let snapshot = try await fixture.htmlSnapshot()
+        assertProtectedHTML(snapshot)
+        fixture.assertNoFallback()
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), [descriptor.url, descriptor.url])
+    }
+
     func testLateHTMLDownloadCannotReplaceNewExternalDisplayToken() async throws {
         updateExternalDisplayToken(.empty)
         let (cache, downloader) = try htmlCache()
@@ -468,7 +1177,7 @@ extension ArtBlocksExternalDisplayTests {
         updateExternalDisplayToken(second)
         try await waitUntil { await downloader.requests.count == 2 }
         try await downloader.complete(1)
-        try await waitUntil { try await fixture.htmlSnapshot()["tokenId"] as? String == second.id }
+        try await waitUntil { try await fixture.isShowingHTML(second.id) }
         try await downloader.complete(0)
         try await Task.sleep(for: .milliseconds(250))
         let current = try await fixture.htmlSnapshot()
@@ -497,13 +1206,24 @@ extension ArtBlocksExternalDisplayTests {
         return try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: index))
     }
 
-    private func waitUntil(_ condition: () async throws -> Bool) async throws {
+    private func waitUntil(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () async throws -> Bool
+    ) async throws {
         let deadline = Date().addingTimeInterval(10)
+        var lastError: Error?
         while Date() < deadline {
-            if (try? await condition()) == true { return }
+            do {
+                if try await condition() { return }
+                lastError = nil
+            } catch {
+                lastError = error
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTFail("External-display HTML did not reach the expected state")
+        let detail = lastError.map { " (\($0))" } ?? ""
+        XCTFail("External display did not reach the expected state\(detail)", file: file, line: line)
         throw URLError(.timedOut)
     }
 

@@ -111,7 +111,9 @@ extension MacHTMLDownloadRetryTests {
             var size = 1
             var afterRead: (() -> Void)?
             let media = PlayerLocalMedia(sources: .init(
+                cache: .shared,
                 knownFile: { _ in file },
+                existingFile: { _ in file },
                 fileVersion: { url, descriptor in
                     let version = PlayerLocalMedia.Version(
                         fileURL: url, descriptor: descriptor, fileSize: size, contentModificationDate: nil
@@ -121,8 +123,7 @@ extension MacHTMLDownloadRetryTests {
                     return version
                 },
                 videoSize: { _ in nil },
-                downloadedSourceURL: { $0.url },
-                renderDocument: { _, _ in nil }
+                document: { _, _ in nil }
             ))
             media.prepare(descriptor, at: file)
             try await waitUntil { media.current != nil }

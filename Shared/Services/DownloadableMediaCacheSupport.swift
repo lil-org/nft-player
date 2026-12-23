@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMedia
 
 #if os(macOS)
 import AppKit
@@ -441,27 +442,7 @@ nonisolated struct DownloadableMediaCacheDecodedImageAvailability:
     let tokenIndex: Int
 }
 
-nonisolated final class DownloadableMediaFileLease: @unchecked Sendable {
-    private let lock = NSLock()
-    private var releaseAction: (@Sendable () -> Void)?
-
-    init(release: @escaping @Sendable () -> Void) {
-        releaseAction = release
-    }
-
-    func release() {
-        let action = lock.withLock {
-            let action = releaseAction
-            releaseAction = nil
-            return action
-        }
-        action?()
-    }
-
-    deinit {
-        release()
-    }
-}
+typealias DownloadableMediaFileLease = PlayerMediaFileLease
 
 nonisolated final class DownloadableMediaAsyncRequest<Value: Sendable>:
     @unchecked Sendable {
