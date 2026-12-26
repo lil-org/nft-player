@@ -8,32 +8,25 @@ nonisolated struct DownloadableMediaDiskPreparation: Sendable {
     let fileRemovalTombstoneDirectoryURL: URL?
 }
 
-nonisolated struct DownloadableMediaDiskUnavailablePathClaim:
-    Hashable, Sendable {
-
-    let path: String
-    let generation: UInt64
-}
-
 nonisolated struct DownloadableMediaDiskAvailabilitySnapshot: Sendable {
     let availability: DownloadableMediaFileAvailability
-    let unavailablePathClaims: Set<DownloadableMediaDiskUnavailablePathClaim>
+    let missingPaths: Set<String>
     let mutationGeneration: UInt64
 }
 
 nonisolated struct DownloadableMediaDiskURLAvailabilitySnapshot: Sendable {
-    let checkedURLs: Set<URL>
     let availableURLs: Set<URL>
-    let unavailablePathClaims: Set<DownloadableMediaDiskUnavailablePathClaim>
     let mutationGeneration: UInt64
 }
 
 nonisolated struct DownloadableMediaDiskFinalization: Sendable {
-    let succeeded: Bool
+    let fileGeneration: UInt64?
     let didRemoveExistingItem: Bool
     let cacheBytes: Int64
     let mediaURL: URL
     let mutationGeneration: UInt64
+
+    var succeeded: Bool { fileGeneration != nil }
 }
 
 nonisolated struct DownloadableMediaDiskRemoval: Sendable {
@@ -166,58 +159,38 @@ nonisolated private struct DownloadableMediaDiskCacheSnapshot: Sendable {
 
 nonisolated private struct DownloadableMediaDiskMediaPairRemoval: Sendable {
     let result: DownloadableMediaFileRemovalToken.PairRemovalResult
-    let unavailablePathClaim: DownloadableMediaDiskUnavailablePathClaim?
+    let mediaURLIsUnavailable: Bool
 }
 
 nonisolated private final class DownloadableMediaDiskAvailabilityGate:
     @unchecked Sendable {
 
     private let lock = NSLock()
-    private var unavailableGenerations = [String: UInt64]()
+    private var generations = [String: UInt64]()
     private var nextGeneration: UInt64 = 0
 
-    func markUnavailable(
-        _ path: String
-    ) -> DownloadableMediaDiskUnavailablePathClaim {
-        lock.withLock {
-            nextGeneration &+= 1
-            unavailableGenerations[path] = nextGeneration
-            return DownloadableMediaDiskUnavailablePathClaim(
-                path: path,
-                generation: nextGeneration
-            )
-        }
+    func generation(for path: String) -> UInt64? {
+        lock.withLock { generations[path] }
     }
 
-    func markAvailable(_ path: String) {
-        lock.withLock {
-            _ = unavailableGenerations.removeValue(forKey: path)
-        }
+    @discardableResult
+    func markUnavailable(_ path: String) -> UInt64? {
+        lock.withLock { generations.removeValue(forKey: path) }
     }
 
-    func restoreAvailable(
-        for claim: DownloadableMediaDiskUnavailablePathClaim
-    ) {
+    @discardableResult
+    func markAvailable(_ path: String, restoring previous: UInt64? = nil) -> UInt64 {
         lock.withLock {
-            guard unavailableGenerations[claim.path] == claim.generation else {
-                return
+            if let generation = generations[path] { return generation }
+            let generation: UInt64
+            if let previous {
+                generation = previous
+            } else {
+                nextGeneration &+= 1
+                generation = nextGeneration
             }
-            _ = unavailableGenerations.removeValue(forKey: claim.path)
-        }
-    }
-
-    func isUnavailable(_ path: String) -> Bool {
-        lock.withLock { unavailableGenerations[path] != nil }
-    }
-
-    func acknowledge(
-        _ claims: Set<DownloadableMediaDiskUnavailablePathClaim>
-    ) {
-        lock.withLock {
-            for claim in claims
-            where unavailableGenerations[claim.path] == claim.generation {
-                _ = unavailableGenerations.removeValue(forKey: claim.path)
-            }
+            generations[path] = generation
+            return generation
         }
     }
 }
@@ -354,7 +327,7 @@ actor DownloadableMediaDiskStore {
     private var tombstoneRecovery: Task<Void, Never>?
     private var pendingTombstones = Set<URL>()
     private var preparation: DownloadableMediaDiskPreparation?
-    private var windowProbes = [URL: WindowProbe]()
+    private var windowProbes = [String: WindowProbe]()
 #if DEBUG && os(iOS)
     private(set) var windowProbesForTesting = 0
 #endif
@@ -399,26 +372,22 @@ actor DownloadableMediaDiskStore {
         prepareIfNeeded()
     }
 
-    nonisolated func isMediaURLUnavailable(_ mediaURL: URL) -> Bool {
-        availabilityGate.isUnavailable(mediaURL.standardizedFileURL.path)
+    nonisolated func fileGeneration(for url: URL) -> UInt64? {
+        availabilityGate.generation(for: layout.diskPath(for: url))
     }
 
-    nonisolated func acknowledgeUnavailablePaths(
-        _ claims: Set<DownloadableMediaDiskUnavailablePathClaim>
-    ) {
-        availabilityGate.acknowledge(claims)
-    }
-
-    func availability(
-        for locations: [DownloadableMediaDiskLocation]
-    ) -> DownloadableMediaFileAvailability {
-        availabilitySnapshot(for: locations).availability
-    }
-
-    private func probeFile(at url: URL) -> Bool {
-        let available = FileManager.default.fileExists(atPath: url.path)
-        if let previous = windowProbes[url], previous.available != available {
-            windowProbes.removeValue(forKey: url)
+    private func probeFile(at path: String) -> Bool {
+        let available = FileManager.default.fileExists(atPath: path)
+        if let previous = windowProbes[path], previous.available != available {
+            windowProbes.removeValue(forKey: path)
+        }
+        if available != (availabilityGate.generation(for: path) != nil) {
+            fileStateRevision.invalidate()
+        }
+        if available {
+            availabilityGate.markAvailable(path)
+        } else {
+            availabilityGate.markUnavailable(path)
         }
         return available
     }
@@ -431,37 +400,40 @@ actor DownloadableMediaDiskStore {
         _ = prepareIfNeeded()
         var checkedKeys = Set<String>()
         var availableKeys = Set<String>()
-        var unavailablePathClaims =
-            Set<DownloadableMediaDiskUnavailablePathClaim>()
-        var nextWindow = [URL: WindowProbe]()
+        var missingPaths = Set<String>()
+        let foregroundPath = windowForegroundKey.flatMap { key in
+            locations.first { $0.key == key }.map { layout.diskPath(for: $0.mediaURL) }
+        }
+        var nextWindow = [String: WindowProbe]()
         if windowForegroundKey != nil { nextWindow.reserveCapacity(locations.count) }
         for location in locations {
             guard !Task.isCancelled else { break }
             checkedKeys.insert(location.key)
-            if let windowForegroundKey, location.key != windowForegroundKey,
-               let probe = windowProbes[location.mediaURL], now < probe.expiresAt {
+            let path = layout.diskPath(for: location.mediaURL)
+            if let probe = nextWindow[path] {
                 if probe.available { availableKeys.insert(location.key) }
-                nextWindow[location.mediaURL] = probe
+                continue
+            }
+            if windowForegroundKey != nil, path != foregroundPath,
+               let probe = windowProbes[path], now < probe.expiresAt {
+                if probe.available { availableKeys.insert(location.key) }
+                nextWindow[path] = probe
                 continue
             }
 #if DEBUG && os(iOS)
             if windowForegroundKey != nil { windowProbesForTesting += 1 }
 #endif
-            let path = layout.diskPath(for: location.mediaURL)
-            let available = probeFile(at: location.mediaURL)
+            let available = probeFile(at: path)
             if windowForegroundKey != nil {
-                nextWindow[location.mediaURL] = WindowProbe(
+                nextWindow[path] = WindowProbe(
                     available: available,
                     expiresAt: now + (available ? 10 : 1)
                 )
             }
             if available {
                 availableKeys.insert(location.key)
-                availabilityGate.markAvailable(path)
             } else {
-                unavailablePathClaims.insert(
-                    availabilityGate.markUnavailable(path)
-                )
+                missingPaths.insert(path)
             }
         }
         if windowForegroundKey != nil, !Task.isCancelled { windowProbes = nextWindow }
@@ -470,7 +442,7 @@ actor DownloadableMediaDiskStore {
                 checkedKeys: checkedKeys,
                 availableKeys: availableKeys
             ),
-            unavailablePathClaims: unavailablePathClaims,
+            missingPaths: missingPaths,
             mutationGeneration: fileStateRevision.snapshot()
         )
     }
@@ -479,29 +451,15 @@ actor DownloadableMediaDiskStore {
         forMediaURLs mediaURLs: Set<URL>
     ) -> DownloadableMediaDiskURLAvailabilitySnapshot {
         _ = prepareIfNeeded()
-        let fileManager = FileManager.default
-        var checkedURLs = Set<URL>()
         var availableURLs = Set<URL>()
-        var unavailablePathClaims =
-            Set<DownloadableMediaDiskUnavailablePathClaim>()
         for mediaURL in mediaURLs {
-            windowProbes.removeValue(forKey: mediaURL)
             let standardizedURL = mediaURL.standardizedFileURL
-            let path = layout.diskPath(for: standardizedURL)
-            checkedURLs.insert(standardizedURL)
-            if fileManager.fileExists(atPath: standardizedURL.path) {
-                availableURLs.insert(standardizedURL)
-                availabilityGate.markAvailable(path)
-            } else {
-                unavailablePathClaims.insert(
-                    availabilityGate.markUnavailable(path)
-                )
-            }
+            let path = standardizedURL.path
+            windowProbes.removeValue(forKey: path)
+            if probeFile(at: path) { availableURLs.insert(standardizedURL) }
         }
         return DownloadableMediaDiskURLAvailabilitySnapshot(
-            checkedURLs: checkedURLs,
             availableURLs: availableURLs,
-            unavailablePathClaims: unavailablePathClaims,
             mutationGeneration: fileStateRevision.snapshot()
         )
     }
@@ -514,25 +472,6 @@ actor DownloadableMediaDiskStore {
 
     func currentMutationGeneration() -> UInt64 {
         mutationGeneration
-    }
-
-    func existingFileURL(
-        at location: DownloadableMediaDiskLocation,
-        recordsAccess: Bool = true
-    ) -> URL? {
-        _ = prepareIfNeeded()
-        let path = layout.diskPath(for: location.mediaURL)
-        guard probeFile(at: location.mediaURL) else {
-            _ = availabilityGate.markUnavailable(path)
-            return nil
-        }
-        availabilityGate.markAvailable(path)
-#if os(iOS) || os(macOS)
-        if recordsAccess {
-            scheduleCachedFileTouch(at: location.mediaURL)
-        }
-#endif
-        return location.mediaURL
     }
 
     func sourceURL(at location: DownloadableMediaDiskLocation) -> URL? {
@@ -554,20 +493,19 @@ actor DownloadableMediaDiskStore {
     ) -> DownloadableMediaDiskFinalization {
         _ = prepareIfNeeded()
         beginForegroundMutation()
-        windowProbes.removeValue(forKey: location.mediaURL)
         let fileManager = FileManager.default
         let mediaPath = layout.diskPath(for: location.mediaURL)
+        windowProbes.removeValue(forKey: mediaPath)
         var didRemoveExistingItem = false
         var didClearMediaPath = false
-        var unavailablePathClaim:
-            DownloadableMediaDiskUnavailablePathClaim?
+        var previousGeneration: UInt64?
 
         do {
             try fileManager.createDirectory(
                 at: location.collectionDirectoryURL,
                 withIntermediateDirectories: true
             )
-            unavailablePathClaim = availabilityGate.markUnavailable(mediaPath)
+            previousGeneration = availabilityGate.markUnavailable(mediaPath)
             do {
                 try fileManager.removeItem(at: location.mediaURL)
                 didRemoveExistingItem = true
@@ -587,9 +525,9 @@ actor DownloadableMediaDiskStore {
             }
 
             try fileManager.moveItem(at: stagedURL, to: location.mediaURL)
-            availabilityGate.markAvailable(mediaPath)
+            let fileGeneration = availabilityGate.markAvailable(mediaPath)
             return DownloadableMediaDiskFinalization(
-                succeeded: true,
+                fileGeneration: fileGeneration,
                 didRemoveExistingItem: didRemoveExistingItem,
                 cacheBytes: fileSize(at: location.mediaURL) + metadataBytes,
                 mediaURL: location.mediaURL,
@@ -597,18 +535,16 @@ actor DownloadableMediaDiskStore {
             )
         } catch {
             if fileManager.fileExists(atPath: location.mediaURL.path) {
-                availabilityGate.markAvailable(mediaPath)
-            } else if unavailablePathClaim == nil {
-                unavailablePathClaim = availabilityGate.markUnavailable(
-                    mediaPath
-                )
+                availabilityGate.markAvailable(mediaPath, restoring: didClearMediaPath ? nil : previousGeneration)
+            } else {
+                availabilityGate.markUnavailable(mediaPath)
             }
             if didClearMediaPath {
                 try? fileManager.removeItem(at: location.metadataURL)
             }
             try? fileManager.removeItem(at: stagedURL)
             return DownloadableMediaDiskFinalization(
-                succeeded: false,
+                fileGeneration: nil,
                 didRemoveExistingItem: didRemoveExistingItem,
                 cacheBytes: 0,
                 mediaURL: location.mediaURL,
@@ -617,11 +553,13 @@ actor DownloadableMediaDiskStore {
         }
     }
 
-    func removeCorruptFile(
+    func removePair(
         at location: DownloadableMediaDiskLocation,
-        token requestedToken: DownloadableMediaFileRemovalToken? = nil
-    ) -> DownloadableMediaDiskRemoval {
-        removePair(at: location, token: requestedToken)
+        ifGeneration generation: UInt64,
+        token: DownloadableMediaFileRemovalToken
+    ) -> DownloadableMediaDiskRemoval? {
+        guard fileGeneration(for: location.mediaURL) == generation else { return nil }
+        return removePair(at: location, token: token)
     }
 
     func removePair(
@@ -639,8 +577,7 @@ actor DownloadableMediaDiskStore {
         return DownloadableMediaDiskRemoval(
             mediaURL: location.mediaURL,
             result: removal.result,
-            mediaURLIsUnavailable:
-                removal.unavailablePathClaim != nil,
+            mediaURLIsUnavailable: removal.mediaURLIsUnavailable,
             mutationGeneration: fileStateRevision.snapshot()
         )
     }
@@ -753,7 +690,7 @@ actor DownloadableMediaDiskStore {
             if cancelled { break }
             if let mediaURL = pair.media {
                 let removal = removeMediaPair(mediaURL: mediaURL, metadataURL: pair.metadata, token: token)
-                if removal.unavailablePathClaim != nil {
+                if removal.mediaURLIsUnavailable {
                     removedMediaURLs.insert(mediaURL.standardizedFileURL)
                 }
                 if removal.result.primary.removedFromCache { didRemoveItem = true }
@@ -864,25 +801,16 @@ actor DownloadableMediaDiskStore {
         token: DownloadableMediaFileRemovalToken
     ) -> DownloadableMediaDiskMediaPairRemoval {
         let mediaPath = layout.diskPath(for: mediaURL)
-        windowProbes.removeValue(forKey: mediaURL)
-        let claim = availabilityGate.markUnavailable(mediaPath)
+        windowProbes.removeValue(forKey: mediaPath)
+        let previous = availabilityGate.markUnavailable(mediaPath)
         let result = token.removePairIfActive(
             primaryURL: mediaURL,
             sidecarURL: metadataURL,
             onCleanupFailure: recordTombstone
         )
-        if result.primary.removedFromCache
-            || !FileManager.default.fileExists(atPath: mediaURL.path) {
-            return DownloadableMediaDiskMediaPairRemoval(
-                result: result,
-                unavailablePathClaim: claim
-            )
-        }
-        availabilityGate.restoreAvailable(for: claim)
-        return DownloadableMediaDiskMediaPairRemoval(
-            result: result,
-            unavailablePathClaim: nil
-        )
+        let missing = result.primary.removedFromCache || !FileManager.default.fileExists(atPath: mediaPath)
+        if !missing { availabilityGate.markAvailable(mediaPath, restoring: previous) }
+        return DownloadableMediaDiskMediaPairRemoval(result: result, mediaURLIsUnavailable: missing)
     }
 
     private func removeStaleTrash(at directoryURL: URL, keeping keptURL: URL?) {
@@ -1052,7 +980,7 @@ actor DownloadableMediaDiskStore {
                     token: context.token
                 )
                 removal = mediaRemoval.result
-                if mediaRemoval.unavailablePathClaim != nil {
+                if mediaRemoval.mediaURLIsUnavailable {
                     removedMediaURLs.insert(mediaURL.standardizedFileURL)
                 }
             } else {

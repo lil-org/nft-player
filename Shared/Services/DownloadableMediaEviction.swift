@@ -91,7 +91,7 @@ final class DownloadableMediaEviction {
     func release(_: Descriptor) {}
     func touch(_: Descriptor) {}
 
-    func removeFinalizedFile(_ descriptor: Descriptor) {
+    func removeFinalizedFile(_ descriptor: Descriptor, generation: UInt64) {
         let id = UUID()
         let token = DownloadableMediaFileRemovalToken()
         pending[id] = PendingRemoval(
@@ -101,8 +101,8 @@ final class DownloadableMediaEviction {
         )
         let location = planner.location(for: descriptor)
         Task {
-            let removal = await store.removePair(at: location, token: token)
-            if removal.mediaURLIsUnavailable { await didRemove([location.mediaURL]) }
+            let removal = await store.removePair(at: location, ifGeneration: generation, token: token)
+            if removal?.mediaURLIsUnavailable == true { await didRemove([location.mediaURL]) }
             pending.removeValue(forKey: id)
         }
     }

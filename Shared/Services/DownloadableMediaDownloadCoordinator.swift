@@ -2,8 +2,9 @@ import Foundation
 
 @MainActor
 protocol DownloadableMediaDownloadDelegate: AnyObject {
+    func fileState(forKey key: String) -> DownloadableMediaFileState
     func isDescriptorInActiveWindow(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Bool
-    func didDownloadFile(at location: DownloadableMediaDiskLocation)
+    func didResolveFile(at location: DownloadableMediaDiskLocation, origin: DownloadableMediaFileOrigin)
     func didStopDownload(forKey key: String)
 }
 
@@ -82,14 +83,15 @@ final class DownloadableMediaDownloadCoordinator {
         windowFailures[key] = failure
     }
 
-    func enqueueWindow(_ descriptors: [Descriptor], availability: DownloadableMediaFileAvailability) {
+    func enqueueWindow(_ descriptors: [Descriptor]) {
         let keys = descriptors.map(planner.key(for:))
         for (key, descriptor) in zip(keys, descriptors) where allowsWindowDownload(forKey: key) {
-            let hasFile = availability.hasFile(forKey: key) ?? files.hasFile(forKey: key)
-            scheduler.enqueue(descriptor, key: key, foreground: false, hasFile: hasFile)
+            if delegate?.fileState(forKey: key) == .missing {
+                scheduler.enqueue(descriptor, key: key, foreground: false)
+            }
         }
         scheduler.reorder(preferredKeys: keys, hasDemand: hasDemand)
-        startIfNeeded(availability: availability)
+        startIfNeeded()
     }
 
     func resetForeground() {
@@ -109,21 +111,20 @@ final class DownloadableMediaDownloadCoordinator {
         updatePriorities()
     }
 
-    func beginForegroundWork(_ descriptor: Descriptor, key: String, hasFile: Bool) {
+    func beginForegroundWork(forKey key: String) {
         foregroundWorkKeys.insert(key)
         updatePriorities()
-        if !hasFile { enqueueDemand(descriptor, key: key, hasFile: false) }
     }
 
     func finishForegroundWork(forKey key: String) {
         if foregroundWorkKeys.remove(key) != nil { updatePriorities() }
     }
 
-    func enqueueDemand(_ descriptor: Descriptor, key: String, hasFile: Bool) {
+    func enqueueDemand(_ descriptor: Descriptor, key: String) {
         if scheduler.ongoing[key] != nil {
             scheduler.updatePriority(priority(forKey: key), for: key, newDemand: true)
         }
-        scheduler.enqueue(descriptor, key: key, foreground: true, hasFile: hasFile)
+        scheduler.enqueue(descriptor, key: key, foreground: true)
     }
 
     private func hasDemand(_ key: String) -> Bool {
@@ -145,7 +146,7 @@ final class DownloadableMediaDownloadCoordinator {
         }
     }
 
-    func startIfNeeded(availability: DownloadableMediaFileAvailability? = nil) {
+    func startIfNeeded() {
         if scheduler.needsSlot(for: foregroundWorkKeys),
            let descriptors = planner.work?.downloadDescriptors {
             for descriptor in descriptors.reversed() {
@@ -162,13 +163,36 @@ final class DownloadableMediaDownloadCoordinator {
                 let demanded = hasDemand(key)
                 guard demanded || delegate?.isDescriptorInActiveWindow(descriptor) == true else { return .discard }
                 if !foregroundWorkKeys.isEmpty && key != foregroundKey && !demanded { return .wait }
-                let available = availability?.hasFile(forKey: key) ?? files.hasFile(forKey: key)
-                return available ? .discard : .start
+                return delegate?.fileState(forKey: key) == .blocked ? .wait : .start
             },
-            priority: priority(forKey:)
+            priority: priority(forKey:),
+            prepare: { [weak self] descriptor, id in
+                await self?.prepareDownload(descriptor, id: id) == true
+            }
         ) { [weak self] descriptor, id, result, seconds in
             await self?.finish(descriptor, id: id, result: result, seconds: seconds)
         }
+    }
+
+    private func prepareDownload(_ descriptor: Descriptor, id: UUID) async -> Bool {
+        let location = planner.location(for: descriptor)
+        let key = location.key
+        if store.fileGeneration(for: location.mediaURL) != nil {
+            await files.refreshAvailability(at: location, publishDiscovery: true)
+        }
+        guard !Task.isCancelled, let delegate else { return false }
+        switch delegate.fileState(forKey: key) {
+        case .missing:
+            return true
+        case .blocked:
+            scheduler.requeue(key, foreground: hasDemand(key))
+        case .available:
+            guard scheduler.finish(key: key, id: id) else { return false }
+            eviction.touch(descriptor)
+            delegate.didResolveFile(at: location, origin: .cachedFile)
+        }
+        startIfNeeded()
+        return false
     }
 
     private func finish(
@@ -228,7 +252,9 @@ final class DownloadableMediaDownloadCoordinator {
             && Set(planner.fileNames(for: descriptor)).isSubset(of: window?.fileNames ?? [])
         guard isProtected || hasDemand(key) else {
             files.forgetFile(forKey: key)
-            eviction.removeFinalizedFile(descriptor)
+            if let generation = finalization.fileGeneration {
+                eviction.removeFinalizedFile(descriptor, generation: generation)
+            }
             stop(key: key, id: id)
             return
         }
@@ -236,7 +262,7 @@ final class DownloadableMediaDownloadCoordinator {
         guard scheduler.finish(key: key, id: id) else { return }
         windowFailures.removeValue(forKey: key)
         files.publisher.post(.becameAvailable, scope: .file(location.mediaURL))
-        delegate?.didDownloadFile(at: location)
+        delegate?.didResolveFile(at: location, origin: .freshDownload)
         startIfNeeded()
     }
 
@@ -246,6 +272,11 @@ final class DownloadableMediaDownloadCoordinator {
         delegate?.didStopDownload(forKey: key)
         finishForegroundWork(forKey: key)
         startIfNeeded()
+    }
+
+    func discardPending(forKey key: String) {
+        scheduler.removePending(key)
+        finishForegroundWork(forKey: key)
     }
 
     func cancelPrefetches(where matches: (String, Descriptor) -> Bool) {
@@ -282,7 +313,7 @@ final class DownloadableMediaDownloadCoordinator {
         scheduler.cancel(key) { [weak self] descriptor in
             guard let self else { return }
             if self.isNeeded(descriptor, key: key) {
-                self.scheduler.enqueue(descriptor, key: key, foreground: self.hasDemand(key), hasFile: false)
+                self.scheduler.enqueue(descriptor, key: key, foreground: self.hasDemand(key))
             }
             self.startIfNeeded()
         }

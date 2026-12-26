@@ -142,7 +142,7 @@ extension MacHTMLDownloadRetryTests {
     }
 
     func testSuspendingPendingGIFUnloadsPreviousVideo() async throws {
-        let video = try await Self.makeSquareVideo()
+        let video = try await PlayerVideoFixture.make()
         let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         let (media, cache, cleanup) = makeFixture(
             downloader: ArtworkFixtureDownloader(failures: [video], artwork: gif)
@@ -443,6 +443,8 @@ extension MacHTMLDownloadRetryTests {
         let before = try await web.evaluateJavaScript(playing)
         XCTAssertEqual(before as? Bool, !remoteFails)
 
+        let scrollView = try XCTUnwrap(media.subviews.compactMap { $0 as? NSScrollView }.first)
+        if remoteFails { scrollView.magnification = 2 }
         release.finish()
         try await waitUntil { cache.knownLocalFileURL(for: descriptor) != nil }
         let file = try XCTUnwrap(cache.knownLocalFileURL(for: descriptor))
@@ -467,6 +469,7 @@ extension MacHTMLDownloadRetryTests {
             )
             return local as? String == version.imageURL.absoluteString && !web.isHiddenOrHasHiddenAncestor
         }
+        XCTAssertEqual(scrollView.magnification, remoteFails ? 2 : 1)
         XCTAssertNil(preview.superview)
         XCTAssertFalse(descendants(media).contains { ($0 as? NSButton)?.title == Strings.retry })
     }
@@ -552,6 +555,7 @@ extension MacHTMLDownloadRetryTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let web = try XCTUnwrap(webView())
+        let scrollView = try XCTUnwrap(media.subviews.compactMap { $0 as? NSScrollView }.first)
 #if DEBUG
         web.presentationTimeoutForTesting = .seconds(1)
 #endif
@@ -564,6 +568,7 @@ extension MacHTMLDownloadRetryTests {
             let button = try XCTUnwrap(retryButton(), "Expected Retry after response \(attempt), received \(requests) responses")
             XCTAssertEqual(requests, attempt)
             if let preview { XCTAssertTrue(preview.isHidden) }
+            if attempt == failures.count { scrollView.magnification = 2 }
 #if DEBUG
             if attempt == failures.count { web.presentationTimeoutForTesting = nil }
 #endif
@@ -586,6 +591,7 @@ extension MacHTMLDownloadRetryTests {
         }
         let requests = await downloader.requests
         XCTAssertEqual(requests, failures.count + 1)
+        XCTAssertEqual(scrollView.magnification, 2)
         XCTAssertNil(retryButton())
         let url = try XCTUnwrap(cache.knownLocalFileURL(for: descriptor))
         XCTAssertEqual(try Data(contentsOf: url), artwork)

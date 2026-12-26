@@ -175,27 +175,14 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     }
 
     private final class WebPlayback {
-        enum Source: Equatable {
-            case local
-            case fallback(UUID)
-            case remote(UUID)
-            case interrupted(PlayerVideoInterruption)
-        }
-
         var request: PlayerMediaRequest
-        var source = Source.local
+        var state = PlayerMediaPlayback<PlayerMediaFileVersion>()
         var preview: UIImage?
-        var failedVersion: PlayerLocalMedia.Version?
-        var startTime: TimeInterval = 0
 
         var descriptor: DownloadableMediaDescriptor { request.descriptor }
         var kind: DownloadableWebMediaKind { request.mediaKind }
 
         init(_ request: PlayerMediaRequest) { self.request = request }
-
-        func videoHTML(_ url: URL) -> String {
-            DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString, startTime: startTime)
-        }
     }
 
     private var playback: WebPlayback?
@@ -412,7 +399,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     private func displayLatePreview(_ image: UIImage, for item: WebPlayback) {
         if surface == .externalDisplay { cancelThumbnailLoad() }
         item.preview = image
-        if item.source == .local, dependencies.media.knownFile(item.descriptor) == nil {
+        if item.state.source == .local, dependencies.media.knownFile(item.descriptor) == nil {
             publishContentMetrics(.staticImage(image.size), policy: .preserveActiveZoom)
             renderer.displayLoadedImage(image, key: item.descriptor, animated: false)
         } else {
@@ -430,15 +417,15 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     }
 
     private func resolveMedia(_ item: WebPlayback) {
-        if case .remote = item.source { return }
+        if item.state.isPlayingRemote { return }
         if dependencies.media.knownFile(item.descriptor) == nil {
-            guard item.source == .local else { return cancelReplacement(for: item) }
+            guard item.state.source == .local else { return cancelReplacement(for: item) }
             localMedia.clearPresentation()
-            item.failedVersion = nil
+            item.state.invalidateFailedVersion()
             if let image = item.preview { publishContentMetrics(.staticImage(image.size)) }
             showPreview(item)
         }
-        if item.source == .local, item.preview == nil, localMedia.current == nil {
+        if item.state.source == .local, item.preview == nil, localMedia.current == nil {
             onWaitingForFile()
         }
         let policy: PlayerMediaFileResolver.Policy = surface == .player ? .cacheOnly : .download
@@ -451,18 +438,18 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
 
     private func showExternalFallback(_ item: WebPlayback) {
         localMedia.cancel()
-        let id = UUID()
-        item.source = .fallback(id)
-        let fallback = PlayerMediaPresentation.Fallback(.init(item.descriptor), startTime: item.startTime)
-        guard fallback != .unavailable else { return onMediaUnavailable() }
+        let fallback = item.state.beginFallback(.init(item.descriptor))
+        guard let id = item.state.remoteID else { return onMediaUnavailable() }
         renderer.renderWebMedia(fallback.html, contentKind: item.kind, location: .inline, provisionalImage: item.preview) {
             [weak self, weak item] outcome in
-            guard let self, let item, playback === item, item.source == .fallback(id) else { return false }
+            guard let self, let item, playback === item, item.state.source == .fallback(id) else { return false }
             guard outcome.isPresented else {
+                item.state.waitForFile()
                 if item.preview == nil { onMediaUnavailable() }
-                if item.failedVersion != nil { resolveMedia(item) }
+                if item.state.failedVersion != nil { resolveMedia(item) }
                 return false
             }
+            item.state.fallbackPresented(id)
             keepRemoteMedia(item)
             publishContentMetrics(.viewport)
             return true
@@ -472,15 +459,13 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     private func keepRemoteMedia(_ item: WebPlayback) {
         localMedia.cancel()
         finishPresentation(item)
-        item.source = .remote(UUID())
         if item.kind == .video { observeStream(item, includingStalls: true) }
     }
 
     private func observeStream(_ item: WebPlayback, includingStalls: Bool) {
-        let source = item.source
+        guard let id = item.state.remoteID else { return }
         renderer.observeVideoFailure(includingStalls: includingStalls) { [weak self, weak item] interruption in
-            guard let self, let item, playback === item, item.source == source else { return }
-            item.source = .interrupted(interruption)
+            guard let self, let item, playback === item, item.state.interrupt(interruption, for: id) else { return }
             if interruption.isStall {
                 observeStream(item, includingStalls: false)
             } else {
@@ -492,22 +477,21 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
 
     private func cancelReplacement(for item: WebPlayback) {
         localMedia.cancel()
-        if case let .interrupted(interruption) = item.source, !interruption.isStall {
+        if case let .interrupted(_, interruption) = item.state.source, !interruption.isStall {
             if item.preview == nil { onMediaUnavailable() }
             else { showPreview(item) }
         }
     }
 
     private func finishPresentation(_ item: WebPlayback) {
-        item.startTime = 0
         item.preview = nil
         cancelThumbnailLoad()
     }
 
     func localMediaDidChange() {
         guard let playback else { return }
-        playback.failedVersion = nil
-        if playback.source == .local { renderer.invalidateWebMediaLoad() }
+        playback.state.invalidateFailedVersion()
+        if playback.state.source == .local { renderer.invalidateWebMediaLoad() }
         resolveMedia(playback)
     }
 
@@ -517,37 +501,36 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
 
     func presentLocalMedia(_ load: PlayerLocalMedia.Load) {
         guard let item = playback else { return localMedia.cancel() }
-        guard item.failedVersion != load.version else { return cancelReplacement(for: item) }
-        if case let .interrupted(interruption) = item.source {
-            if interruption.isStall {
-                renderer.checkVideoStall(at: interruption.position) { [weak self, weak item] position in
-                    guard let self, let item, localMedia.current == load,
-                          case let .interrupted(latest) = item.source else { return }
-                    guard let resumeAt = latest.isStall ? position : latest.position else { return keepRemoteMedia(item) }
-                    item.startTime = resumeAt
-                    presentFile(load, for: item)
-                }
-                return
+        let previous = item.state.source
+        switch item.state.beginLocal(load.version) {
+        case .keepRemote, .skipFailedVersion:
+            cancelReplacement(for: item)
+        case let .checkStall(position):
+            renderer.checkVideoStall(at: position) { [weak self, weak item] position in
+                guard let self, let item, localMedia.current == load,
+                      case let .interrupted(_, latest) = item.state.source else { return }
+                guard item.state.resolveStall(at: position) == .play else { return keepRemoteMedia(item) }
+                if latest.isStall { preparePreview(for: item) }
+                if item.preview == nil { onWaitingForFile() }
+                presentFile(load, for: item)
             }
-            item.startTime = interruption.position
+        case .play:
+            if case .interrupted = previous, item.preview == nil { onWaitingForFile() }
+            presentFile(load, for: item)
         }
-        presentFile(load, for: item)
     }
 
     private func presentFile(_ load: PlayerLocalMedia.Load, for item: WebPlayback) {
-        if case let .interrupted(interruption) = item.source {
-            if interruption.isStall { preparePreview(for: item) }
-            if item.preview == nil { onWaitingForFile() }
-        }
-        item.source = .local
-        item.failedVersion = nil
         switch item.kind {
         case .image:
             if surface == .player { loadImageSizeIfNeeded(for: load) }
             renderLocal(load.imageHTML, load: load, for: item)
         case .video:
             if surface == .player { localMedia.loadVideoSize(load) }
-            renderLocal(item.videoHTML(load.version.fileURL), load: load, for: item)
+            let html = DownloadableTokenHTML.createVideoHTML(
+                videoURL: load.version.fileURL.absoluteString, startTime: item.state.startTime
+            )
+            renderLocal(html, load: load, for: item)
         case .htmlDocument:
             showPreview(item)
             localMedia.renderDocument(load) { [weak self] document in
@@ -577,24 +560,24 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
                 localFailure(load, for: item)
                 return false
             }
+            item.state.localPresented()
             finishPresentation(item)
             if surface == .externalDisplay { publishContentMetrics(.viewport) }
             localMedia.refreshPreload(item.request.adjacentImage)
             if surface == .externalDisplay, item.kind == .video {
                 renderer.observeVideoFailure(includingStalls: false) { [weak self, weak item] interruption in
                     guard let self, let item, localMedia.current == load else { return }
-                    item.startTime = interruption.position
                     preparePreview(for: item)
                     if item.preview == nil { onWaitingForFile() }
-                    localFailure(load, for: item)
+                    localFailure(load, for: item, at: interruption.position)
                 }
             }
             return true
         }
     }
 
-    private func localFailure(_ load: PlayerLocalMedia.Load, for item: WebPlayback) {
-        item.failedVersion = load.version
+    private func localFailure(_ load: PlayerLocalMedia.Load, for item: WebPlayback, at position: TimeInterval? = nil) {
+        item.state.localFailed(load.version, at: position)
         if surface == .externalDisplay {
             showExternalFallback(item)
         } else if let image = item.preview {

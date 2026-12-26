@@ -6,6 +6,7 @@ import PlayerMedia
 
 enum VisionWebContent {
     case artwork(ArtworkSource, preload: PlayerMediaLoader.ImagePreload? = nil)
+    case fallback(String, media: PlayerMediaLoader.Fallback, preload: PlayerMediaLoader.ImagePreload?)
     case localHTML(
         page: PlayerMediaLoader.WebPage, kind: DownloadableWebMediaKind,
         htmlDirectoryURL: URL, readAccessURL: URL
@@ -14,8 +15,8 @@ enum VisionWebContent {
 
 struct VisionWebView: UIViewRepresentable {
     let content: VisionWebContent
-    let onLocalMediaPresented: (() -> Void)?
-    let onLocalLoadFailure: (@MainActor () async -> Void)?
+    let onLocalMediaPresented: (@MainActor () -> Void)?
+    let onLocalFailure: (@MainActor (PlayerMediaLoader.Failure) -> Void)?
     let allowsDependencyDownloads: Bool
 
     init(
@@ -25,18 +26,18 @@ struct VisionWebView: UIViewRepresentable {
     ) {
         self.content = .artwork(source, preload: imagePreload)
         self.onLocalMediaPresented = nil
-        self.onLocalLoadFailure = nil
+        self.onLocalFailure = nil
         self.allowsDependencyDownloads = allowsDependencyDownloads
     }
 
     init(
         content: VisionWebContent,
-        onLocalMediaPresented: (() -> Void)? = nil,
-        onLocalLoadFailure: (@MainActor () async -> Void)? = nil
+        onLocalMediaPresented: (@MainActor () -> Void)? = nil,
+        onLocalFailure: (@MainActor (PlayerMediaLoader.Failure) -> Void)? = nil
     ) {
         self.content = content
         self.onLocalMediaPresented = onLocalMediaPresented
-        self.onLocalLoadFailure = onLocalLoadFailure
+        self.onLocalFailure = onLocalFailure
         self.allowsDependencyDownloads = true
     }
 
@@ -49,19 +50,12 @@ struct VisionWebView: UIViewRepresentable {
         uiView.load(
             content,
             onLocalMediaPresented: onLocalMediaPresented,
-            onLocalLoadFailure: deferred(onLocalLoadFailure)
+            onLocalFailure: onLocalFailure
         )
     }
 
     static func dismantleUIView(_ uiView: VisionPlayerWebView, coordinator: ()) {
         uiView.unloadContent()
-    }
-
-    private func deferred(_ callback: (@MainActor () async -> Void)?) -> (() -> Void)? {
-        guard let callback else { return nil }
-        return {
-            Task { @MainActor in await callback() }
-        }
     }
 }
 
@@ -86,13 +80,13 @@ final class VisionPlayerWebView: WKWebView {
         updateStatus: { [weak self] in self?.updateDependencyStatus($0) }
     )
     private var dependencyStatusView: UIView?
-    private struct LocalDocument {
+    private struct MediaDocument {
         let id: UUID
         let presentation = PlayerMediaPresentation()
         var preload: PlayerMediaLoader.ImagePreload?
     }
 
-    private var localDocument: LocalDocument?
+    private var mediaDocument: MediaDocument?
 
     private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
         hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
@@ -194,52 +188,149 @@ final class VisionPlayerWebView: WKWebView {
 
     func load(
         _ content: VisionWebContent,
-        onLocalMediaPresented: (() -> Void)? = nil,
-        onLocalLoadFailure: (() -> Void)? = nil
+        onLocalMediaPresented: (@MainActor () -> Void)? = nil,
+        onLocalFailure: (@MainActor (PlayerMediaLoader.Failure) -> Void)? = nil
     ) {
         switch content {
         case let .artwork(source, preload):
-            localDocument = nil
+            mediaDocument = nil
             contentLoadCoordinator.onContentLoaded = nil
             dependencyLoader.load(source, baseURL: nil)
             updatePreload(preload)
+        case let .fallback(html, media, preload):
+            if let mediaDocument, mediaDocument.id != media.id {
+                contentLoadCoordinator.invalidateRequestedContent()
+            }
+            let check: () -> Void = { [weak self] in
+                self?.checkMedia(
+                    id: media.id, kind: media.kind, expectedURL: media.kind == .video ? media.url : nil,
+                    preload: preload, onPresented: media.onPresented, fallback: media
+                )
+            }
+            contentLoadCoordinator.onContentLoaded = media.kind == .video ? nil : check
+            if !contentLoadCoordinator.hasHTMLRequest(html, baseURL: nil) {
+                dependencyLoader.reset()
+                contentLoadCoordinator.loadHTMLString(html, baseURL: nil, onFailure: { [weak self] in
+                    self?.mediaDocument = nil
+                    media.onFailure(0)
+                })
+                if media.kind == .video { contentLoadCoordinator.whenCurrentHTMLCommits(check) }
+            }
+            mediaDocument?.preload = preload
+            if mediaDocument?.presentation.isPresented == true { updatePreload(preload) }
         case let .localHTML(page, kind, htmlDirectoryURL, readAccessURL):
-            if localDocument?.id != page.id { localDocument = nil }
+            if let mediaDocument, mediaDocument.id != page.id {
+                contentLoadCoordinator.invalidateRequestedContent()
+            }
             contentLoadCoordinator.onContentLoaded = { [weak self] in
-                self?.checkLocalMedia(page, kind: kind, onPresented: onLocalMediaPresented, onFailure: onLocalLoadFailure)
+                self?.checkMedia(
+                    id: page.id, kind: kind, expectedURL: kind == .video ? page.fileURL : page.imageURL,
+                    preload: page.preload, onPresented: onLocalMediaPresented, onLocalFailure: onLocalFailure
+                )
             }
             dependencyLoader.reset()
             contentLoadCoordinator.loadLocalHTMLString(
                 page.html,
                 htmlDirectoryURL: htmlDirectoryURL,
                 allowingReadAccessTo: readAccessURL,
-                onFailure: onLocalLoadFailure
+                onFailure: { onLocalFailure?(.navigation) }
             )
-            localDocument?.preload = page.preload
-            if localDocument?.presentation.isPresented == true { updatePreload(page.preload) }
+            mediaDocument?.preload = page.preload
+            if mediaDocument?.presentation.isPresented == true { updatePreload(page.preload) }
         }
     }
 
-    private func checkLocalMedia(
-        _ page: PlayerMediaLoader.WebPage,
+    private func checkMedia(
+        id: UUID,
         kind: DownloadableWebMediaKind,
-        onPresented: (() -> Void)?,
-        onFailure: (() -> Void)?
+        expectedURL: URL?,
+        preload: PlayerMediaLoader.ImagePreload?,
+        onPresented: (@MainActor () -> Void)?,
+        onLocalFailure: (@MainActor (PlayerMediaLoader.Failure) -> Void)? = nil,
+        fallback: PlayerMediaLoader.Fallback? = nil
     ) {
-        let document = LocalDocument(id: page.id, preload: page.preload)
-        localDocument = document
-        let url = kind == .video ? page.fileURL : page.imageURL
-        document.presentation.check { [weak self] in
+        let document = MediaDocument(id: id, preload: preload)
+        mediaDocument = document
+        let onMediaFailure: @MainActor (TimeInterval) -> Void = { [weak self] position in
+            if let fallback {
+                self?.mediaDocument = nil
+                fallback.onFailure(position)
+            } else {
+                onLocalFailure?(.media(position: position))
+            }
+        }
+        document.presentation.check { [weak self, weak presentation = document.presentation] in
             guard let self else { return .stale }
-            return await PlayerMediaPresentation.probe(self, kind: kind, expectedURL: url)
-        } completion: { [weak self] outcome in
-            guard let self else { return }
+            if kind == .video, let fallback {
+                _ = try? await callAsyncJavaScript("""
+                    if (document.readyState === "loading") {
+                        await new Promise(resolve => document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }));
+                    }
+                    """, contentWorld: .page)
+                guard !Task.isCancelled, let presentation, mediaDocument?.presentation === presentation else { return .stale }
+                observeVideo(presentation, onFailure: onMediaFailure, onStall: fallback.onStall)
+            }
+            return await PlayerMediaPresentation.probe(
+                self, kind: kind, expectedURL: expectedURL, requiresVideoProgress: kind == .video && fallback != nil
+            )
+        } completion: { [weak self, weak presentation = document.presentation] outcome in
+            guard let self, let presentation, mediaDocument?.presentation === presentation else { return }
             guard outcome.isPresented else {
-                onFailure?()
+                guard kind == .video else {
+                    onMediaFailure(0)
+                    return
+                }
+                let failure = await videoFailure()
+                guard mediaDocument?.presentation === presentation else { return }
+                if fallback == nil, !failure.isMediaError {
+                    onLocalFailure?(.navigation)
+                } else {
+                    onMediaFailure(failure.position)
+                }
                 return
             }
-            updatePreload(localDocument?.preload)
+            if kind == .video, fallback == nil {
+                observeVideo(presentation, onFailure: onMediaFailure, onStall: nil)
+            }
+            updatePreload(mediaDocument?.preload)
             onPresented?()
+        }
+    }
+
+    private func videoFailure() async -> (position: TimeInterval, isMediaError: Bool) {
+        let result = try? await evaluateJavaScript("""
+            (() => {
+                const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+                if (!(video instanceof HTMLVideoElement)) return null;
+                const invalidSize = video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+                    && (!video.videoWidth || !video.videoHeight);
+                return { position: video.currentTime, isMediaError: !!video.error || invalidSize };
+            })()
+            """) as? [String: Any]
+        return (result?["position"] as? TimeInterval ?? 0, result?["isMediaError"] as? Bool ?? false)
+    }
+
+    private func observeVideo(
+        _ presentation: PlayerMediaPresentation,
+        onFailure: @escaping @MainActor (TimeInterval) -> Void,
+        onStall: (@MainActor (TimeInterval, @escaping PlayerMediaLoader.StallCheck) -> Void)?
+    ) {
+        guard mediaDocument?.presentation === presentation else { return }
+        observePlayerVideoFailure(includingStalls: onStall != nil) { [weak self, weak presentation] interruption in
+            guard let self, let presentation, let interruption, mediaDocument?.presentation === presentation else { return }
+            guard interruption.isStall, let onStall else {
+                presentation.cancel()
+                onFailure(interruption.position)
+                return
+            }
+            observeVideo(presentation, onFailure: onFailure, onStall: onStall)
+            onStall(interruption.position) { [weak self, weak presentation] completion in
+                guard let self, let presentation, mediaDocument?.presentation === presentation else { return completion(nil) }
+                checkPlayerVideoStall(at: interruption.position) { [weak self] position in
+                    guard let self, mediaDocument?.presentation === presentation else { return completion(nil) }
+                    completion(position)
+                }
+            }
         }
     }
 
@@ -254,7 +345,9 @@ final class VisionPlayerWebView: WKWebView {
     }
 
     @discardableResult override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        dependencyLoader.loadHTMLString(string, baseURL: baseURL)
+        mediaDocument = nil
+        contentLoadCoordinator.onContentLoaded = nil
+        return dependencyLoader.loadHTMLString(string, baseURL: baseURL)
     }
 
     func unloadContent() {
@@ -264,7 +357,7 @@ final class VisionPlayerWebView: WKWebView {
     }
 
     override func stopLoading() {
-        localDocument = nil
+        mediaDocument = nil
         dependencyLoader.reset()
         contentLoadCoordinator.prepareForStopLoading()
         super.stopLoading()
@@ -304,17 +397,17 @@ final class VisionPlayerWebView: WKWebView {
     }
 
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        localDocument = nil
+        mediaDocument = nil
         return super.loadHTMLString(string, baseURL: baseURL)
     }
 
     private func performSuperLoadFileURL(_ fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
-        localDocument = nil
+        mediaDocument = nil
         return super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
     }
 
     private func performSuperStopLoading() {
-        localDocument = nil
+        mediaDocument = nil
         super.stopLoading()
     }
 

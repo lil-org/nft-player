@@ -1,13 +1,8 @@
-#if os(iOS) || os(macOS)
+#if os(iOS) || os(macOS) || os(visionOS)
 import CoreGraphics
 import Foundation
 import PlayerMedia
 import WebKit
-
-nonisolated struct PlayerVideoInterruption: Equatable, Sendable {
-    let position: TimeInterval
-    let isStall: Bool
-}
 
 @MainActor
 extension WKWebView {
@@ -21,25 +16,10 @@ extension WKWebView {
         }
     }
 
-    private static var bufferingCheck: String {
-        """
-        function isBuffering() {
-            return !document.hidden && !video.paused && !video.ended && video.playbackRate !== 0
-                && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
-        }
-        """
-    }
-
     func checkPlayerVideoStall(at position: TimeInterval, completion: @escaping @MainActor (TimeInterval?) -> Void) {
         callAsyncJavaScript(
-            """
-            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
-            if (!(video instanceof HTMLVideoElement)) return position;
-            if (video.error) return video.currentTime;
-            \(Self.bufferingCheck)
-            return isBuffering() && video.currentTime === position ? position : null;
-            """,
-            arguments: ["position": position], in: nil, in: .page
+            "return \(PlayerVideoSignals.stallCheck(at: position));",
+            arguments: [:], in: nil, in: .page
         ) { result in
             switch result {
             case let .success(value): completion(value as? TimeInterval)
@@ -62,36 +42,16 @@ extension WKWebView {
             return await new Promise(resolve => {
                 const listeners = new AbortController();
                 const options = { signal: listeners.signal };
-                let timer, position;
                 function finish(result) {
-                    clearTimeout(timer);
                     listeners.abort();
                     delete video.cancelFailureObservation;
                     resolve(result);
                 }
                 video.cancelFailureObservation = () => finish(null);
-                \(Self.bufferingCheck)
-                function checkProgress() {
-                    const buffering = isBuffering();
-                    if (buffering && timer != null && video.currentTime === position) return;
-                    clearTimeout(timer);
-                    timer = null;
-                    if (!buffering) return;
-                    position = video.currentTime;
-                    timer = setTimeout(() => {
-                        timer = null;
-                        if (isBuffering() && video.currentTime === position) finish(interruption(true));
-                        else checkProgress();
-                    }, 2000);
-                }
+                \(PlayerVideoSignals.stallObserver)
                 video.addEventListener("error", () => finish(interruption(false)), options);
                 window.addEventListener("pagehide", () => finish(null), options);
-                if (!includingStalls) return;
-                document.addEventListener("visibilitychange", checkProgress, options);
-                for (const name of ["waiting", "stalled", "timeupdate", "playing", "pause", "ratechange", "canplay"]) {
-                    video.addEventListener(name, checkProgress, options);
-                }
-                checkProgress();
+                if (includingStalls) observeStalls(() => finish(interruption(true)), options);
             });
             """,
             arguments: ["includingStalls": includingStalls],
@@ -109,6 +69,9 @@ extension WKWebView {
     }
 }
 
+#endif
+
+#if os(iOS) || os(macOS)
 @MainActor
 protocol PlayerLocalMediaPresenter: AnyObject {
     func presentLocalMedia(_ load: PlayerLocalMedia.Load)

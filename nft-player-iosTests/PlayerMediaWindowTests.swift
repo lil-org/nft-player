@@ -310,7 +310,6 @@ extension PlayerMediaWindowTests {
             for: Array(files.dropLast()), windowForegroundKey: files[8].key, now: 1
         )
         XCTAssertTrue(first.availability.availableKeys.isEmpty)
-        store.acknowledgeUnavailablePaths(first.unavailablePathClaims)
 
         try FileManager.default.createDirectory(at: files[0].collectionDirectoryURL, withIntermediateDirectories: true)
         for index in [9, 10, 69] { try Data([1]).write(to: files[index].mediaURL) }
@@ -332,8 +331,7 @@ extension PlayerMediaWindowTests {
         let layout = DownloadableMediaCacheLayout(cacheRoot: directory, stagingRoot: directory)
         let store = DownloadableMediaDiskStore(layout: layout)
         let files = (0..<4).map { layout.location(for: descriptor("photos", $0)) }
-        let first = await store.availabilitySnapshot(for: files, windowForegroundKey: files[0].key, now: 1)
-        store.acknowledgeUnavailablePaths(first.unavailablePathClaims)
+        _ = await store.availabilitySnapshot(for: files, windowForegroundKey: files[0].key, now: 1)
 
         let staged = directory.appendingPathComponent("staged")
         try Data([1]).write(to: staged)
@@ -342,10 +340,8 @@ extension PlayerMediaWindowTests {
         )
         XCTAssertTrue(result.succeeded)
         for file in files.suffix(2) { try Data([1]).write(to: file.mediaURL) }
-        let direct = await store.existingFileURL(at: files[2], recordsAccess: false)
-        let standalone = await store.availability(for: [files[3]])
-        XCTAssertEqual(direct, files[2].mediaURL)
-        XCTAssertEqual(standalone.availableKeys, [files[3].key])
+        let standalone = await store.availabilitySnapshot(for: Array(files.suffix(2)))
+        XCTAssertEqual(standalone.availability.availableKeys, [files[2].key, files[3].key])
 
         let next = await store.availabilitySnapshot(for: files, windowForegroundKey: files[0].key, now: 1.1)
         XCTAssertEqual(next.availability.availableKeys, Set(files.dropFirst().map(\.key)))

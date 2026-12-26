@@ -7,7 +7,7 @@ final class DownloadableMediaAvailabilityCoordinator {
     private let store: DownloadableMediaDiskStore
     private let eviction: DownloadableMediaEviction
     private var knownFiles: DownloadableMediaFileIndex
-    private var corruptRemovals = [String: DownloadableMediaFileRemovalToken]()
+    private var corruptRemovals = [String: (path: String, generation: UInt64, token: DownloadableMediaFileRemovalToken)]()
     private var windowTask: Task<Void, Never>?
     private var windowGeneration: UInt64 = 0
 
@@ -38,31 +38,21 @@ final class DownloadableMediaAvailabilityCoordinator {
         )
     }
 
-    func hasFile(forKey key: String) -> Bool {
-        knownFiles[key] != nil
-    }
-
-    func knownURL(forKey key: String) -> URL? {
+    func knownFile(forKey key: String) -> (url: URL, generation: UInt64)? {
         guard corruptRemovals[key] == nil,
               let url = knownFiles[key],
-              !store.isMediaURLUnavailable(url) else { return nil }
-        return url
+              let generation = store.fileGeneration(for: url) else { return nil }
+        return (url, generation)
     }
 
-    func existingURL(at location: DownloadableMediaDiskLocation) async -> URL? {
-        guard corruptRemovals[location.key] == nil else { return nil }
-        let availability = await currentFileAvailability(for: location)
-        guard availability.hasFile(forKey: location.key) == true else { return nil }
-        return knownURL(forKey: location.key)
-    }
-
-    func currentFileAvailability(
-        for location: DownloadableMediaDiskLocation
-    ) async -> DownloadableMediaFileAvailability {
+    @discardableResult
+    func refreshAvailability(at location: DownloadableMediaDiskLocation, publishDiscovery: Bool = false) async -> Bool {
         let locations = [location]
         while true {
             let snapshot = await store.availabilitySnapshot(for: locations)
-            if applySnapshot(snapshot, to: locations) { return snapshot.availability }
+            if applySnapshot(snapshot, to: locations, publishDiscoveries: publishDiscovery) {
+                return snapshot.availability.availableKeys.contains(location.key)
+            }
         }
     }
 
@@ -70,7 +60,7 @@ final class DownloadableMediaAvailabilityCoordinator {
         _ plan: DownloadableMediaWindowPlanner.WorkPlan,
         foregroundKey: String,
         prepare: @escaping @MainActor () -> Void,
-        apply: @escaping @MainActor (DownloadableMediaFileAvailability) -> Void
+        apply: @escaping @MainActor () -> Void
     ) {
         cancelScheduledWindowWork()
         let generation = windowGeneration
@@ -93,12 +83,9 @@ final class DownloadableMediaAvailabilityCoordinator {
                     await discardWindowSnapshot(snapshot)
                     return
                 }
-                let applied = applySnapshot(snapshot, to: locations) { [self] discovered in
+                let applied = applySnapshot(snapshot, to: locations, publishDiscoveries: true) { [self] in
                     windowTask = nil
-                    if !discovered.keys.isEmpty {
-                        publisher.post(.becameAvailable, scope: .files(discovered))
-                    }
-                    apply(snapshot.availability)
+                    apply()
                 }
                 if applied { return }
                 await discardWindowSnapshot(snapshot)
@@ -117,33 +104,32 @@ final class DownloadableMediaAvailabilityCoordinator {
     private func applySnapshot(
         _ snapshot: DownloadableMediaDiskAvailabilitySnapshot,
         to locations: [DownloadableMediaDiskLocation],
-        onCommit: ((DownloadableMediaAvailabilityPublisher.FileBatch) -> Void)? = nil
+        publishDiscoveries: Bool,
+        onCommit: (() -> Void)? = nil
     ) -> Bool {
         store.fileStateRevision.withCurrent(snapshot.mutationGeneration) {
             var discovered = DownloadableMediaAvailabilityPublisher.FileBatch()
+            for path in snapshot.missingPaths { knownFiles.removeAll(forPath: path) }
             for location in locations {
                 guard let available = snapshot.availability.hasFile(forKey: location.key) else { continue }
-                if onCommit != nil, available, knownFiles[location.key] == nil {
+                if publishDiscoveries, available, knownFiles[location.key] == nil {
                     discovered.insert(location)
                 }
                 knownFiles[location.key] = available ? location.mediaURL : nil
             }
-            onCommit?(discovered)
-            store.acknowledgeUnavailablePaths(snapshot.unavailablePathClaims)
+            if !discovered.keys.isEmpty {
+                publisher.post(.becameAvailable, scope: .files(discovered))
+            }
+            onCommit?()
         }
     }
 
     private func discardWindowSnapshot(_ snapshot: DownloadableMediaDiskAvailabilitySnapshot) async {
-        let claims = snapshot.unavailablePathClaims
-        guard !claims.isEmpty else { return }
-        let knownURLs = Set(claims.compactMap { knownFiles.url(forPath: $0.path)?.standardizedFileURL })
-        let applied = store.fileStateRevision.withCurrent(snapshot.mutationGeneration) {
-            invalidate(knownURLs)
-            store.acknowledgeUnavailablePaths(claims)
+        let knownURLs = Set(snapshot.missingPaths.compactMap { knownFiles.url(forPath: $0)?.standardizedFileURL })
+        guard !knownURLs.isEmpty else { return }
+        if !store.fileStateRevision.withCurrent(snapshot.mutationGeneration, perform: { invalidate(knownURLs) }) {
+            await applyRemovedMediaURLs(knownURLs)
         }
-        guard !applied else { return }
-        store.acknowledgeUnavailablePaths(claims.filter { knownFiles.url(forPath: $0.path) == nil })
-        await applyRemovedMediaURLs(knownURLs)
     }
 
     func applyRemovedMediaURLs(_ urls: Set<URL>) async {
@@ -151,10 +137,9 @@ final class DownloadableMediaAvailabilityCoordinator {
         let mediaURLs = Set(urls.map(\.standardizedFileURL))
         while true {
             let snapshot = await store.availabilitySnapshot(forMediaURLs: mediaURLs)
-            let missing = snapshot.checkedURLs.subtracting(snapshot.availableURLs)
+            let missing = mediaURLs.subtracting(snapshot.availableURLs)
             let applied = store.fileStateRevision.withCurrent(snapshot.mutationGeneration) {
                 invalidate(missing)
-                store.acknowledgeUnavailablePaths(snapshot.unavailablePathClaims)
             }
             if applied { return }
         }
@@ -175,7 +160,7 @@ final class DownloadableMediaAvailabilityCoordinator {
         let available = if isCurrent {
             finalization.succeeded
         } else {
-            await currentFileAvailability(for: location).hasFile(forKey: location.key) == true
+            await refreshAvailability(at: location)
         }
 #if os(iOS) || os(macOS)
         store.cancelPrune()
@@ -184,7 +169,7 @@ final class DownloadableMediaAvailabilityCoordinator {
             if finalization.didRemoveExistingItem {
                 await applyRemovedMediaURLs([location.mediaURL])
             } else {
-                _ = await currentFileAvailability(for: location)
+                await refreshAvailability(at: location)
             }
 #if os(iOS) || os(macOS)
             eviction.schedulePrune(protecting: location.descriptor)
@@ -207,7 +192,7 @@ final class DownloadableMediaAvailabilityCoordinator {
             knownFiles[location.key] = location.mediaURL
         }
         if applied { return true }
-        return await currentFileAvailability(for: location).hasFile(forKey: location.key) == true
+        return await refreshAvailability(at: location)
     }
 
 #if os(tvOS) || os(visionOS)
@@ -220,31 +205,44 @@ final class DownloadableMediaAvailabilityCoordinator {
         corruptRemovals[key] != nil
     }
 
-    func cancelCorruptRemoval(forKey key: String) {
-        corruptRemovals[key]?.cancel()
+    func isRemovingCorruptFile(generation: UInt64) -> Bool {
+        corruptRemovals.values.contains { $0.generation == generation }
+    }
+
+    func cancelCorruptRemovals(atPath path: String) {
+        for removal in corruptRemovals.values where removal.path == path {
+            removal.token.cancel()
+        }
     }
 
     func cancelAllCorruptRemovals() {
-        corruptRemovals.values.forEach { $0.cancel() }
+        corruptRemovals.values.forEach { $0.token.cancel() }
     }
 
-    func removeCorruptFile(at location: DownloadableMediaDiskLocation) async {
+    @discardableResult
+    func removeCorruptFile(
+        at location: DownloadableMediaDiskLocation, ifGeneration generation: UInt64
+    ) async -> DownloadableMediaFileRemovalToken.RemovalResult? {
         let token = DownloadableMediaFileRemovalToken()
-        corruptRemovals.updateValue(token, forKey: location.key)?.cancel()
+        let path = store.layout.diskPath(for: location.mediaURL)
+        corruptRemovals.updateValue((path, generation, token), forKey: location.key)?.token.cancel()
 #if DEBUG && os(iOS)
         if let pause = beforeCorruptFileRemovalForTesting {
             beforeCorruptFileRemovalForTesting = nil
             await pause()
         }
 #endif
-        let removal = await store.removeCorruptFile(at: location, token: token)
-        if corruptRemovals[location.key] === token { corruptRemovals[location.key] = nil }
-        guard removal.mediaURLIsUnavailable else { return }
+        defer {
+            if corruptRemovals[location.key]?.token === token { corruptRemovals[location.key] = nil }
+        }
+        guard let removal = await store.removePair(at: location, ifGeneration: generation, token: token) else { return nil }
+        guard removal.mediaURLIsUnavailable else { return removal.result.primary }
         await applyRemovedMediaURLs([location.mediaURL])
 #if os(iOS) || os(macOS)
         if removal.didRemoveItem {
             await eviction.pruner.invalidateEstimatedState()
         }
 #endif
+        return removal.result.primary
     }
 }

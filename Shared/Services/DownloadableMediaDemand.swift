@@ -18,7 +18,6 @@ final class DownloadableMediaDemand {
         var images = [UUID: ImageRequest]()
         var files = [UUID: FileRequest]()
         var leases = 0
-        var needsCorruptFileRemoval = false
         var downloading = false
         var decoding = false
 
@@ -63,15 +62,6 @@ final class DownloadableMediaDemand {
     func removeRequest(_ id: UUID, key: String) -> Bool {
         release(key) {
             $0.images.removeValue(forKey: id) != nil || $0.files.removeValue(forKey: id) != nil
-        } == true
-    }
-
-    func releaseLease(forKey key: String) -> Bool {
-        release(key) { asset in
-            asset.leases -= 1
-            guard asset.leases == 0, asset.needsCorruptFileRemoval else { return false }
-            asset.needsCorruptFileRemoval = false
-            return true
         } == true
     }
 

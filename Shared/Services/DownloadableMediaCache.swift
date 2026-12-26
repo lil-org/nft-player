@@ -74,6 +74,7 @@ final class DownloadableMediaCache {
     private typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
     private typealias ImageRequest = DownloadableMediaDemand.ImageRequest
     private let demand: DownloadableMediaDemand
+    private var deferredRemovals = [String: (location: DownloadableMediaDiskLocation, generation: UInt64)]()
 
     private var activeWindow: ActiveWindow? { planner.activeWindow }
 #if os(iOS)
@@ -321,17 +322,16 @@ final class DownloadableMediaCache {
         let key = cacheKey(for: plan.foregroundDescriptor)
         files.scheduleWindowWork(plan, foregroundKey: key, prepare: { [weak self] in
             self?.decodes.setWindow(plan.decodedRequests)
-        }) { [weak self] availability in
+        }) { [weak self] in
             guard let self else { return }
             if self.downloads.allowsWindowDownload(forKey: key) {
                 self.prioritizeForegroundImageIfNeeded(
                     plan.foregroundDescriptor,
-                    requiredDecodeVariant: plan.foregroundDecodeVariant,
-                    hasFile: availability.hasFile(forKey: key)
+                    requiredDecodeVariant: plan.foregroundDecodeVariant
                 )
             }
-            self.decodes.decodeWindow(plan.decodedRequests, availability: availability)
-            self.downloads.enqueueWindow(plan.downloadDescriptors, availability: availability)
+            self.decodes.decodeWindow(plan.decodedRequests)
+            self.downloads.enqueueWindow(plan.downloadDescriptors)
         }
     }
 
@@ -355,11 +355,16 @@ final class DownloadableMediaCache {
         downloads.startIfNeeded()
     }
 
+    func fileGeneration(for url: URL) -> UInt64? {
+        diskStore.fileGeneration(for: url)
+    }
+
     func knownLocalFileURL(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> URL? {
         let key = cacheKey(for: descriptor)
-        guard !downloads.isFinalizing(key), let url = files.knownURL(forKey: key) else { return nil }
+        guard fileState(forKey: key) == .available else { return nil }
+        let url = planner.location(for: descriptor).mediaURL
         eviction.touch(descriptor)
         return url
     }
@@ -368,11 +373,9 @@ final class DownloadableMediaCache {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) async -> URL? {
         let key = cacheKey(for: descriptor)
-        guard !downloads.isFinalizing(key),
-              let url = await files.existingURL(at: planner.location(for: descriptor)),
-              !downloads.isFinalizing(key) else { return nil }
-        eviction.touch(descriptor)
-        return url
+        guard !isUpdatingFile(forKey: key),
+              await files.refreshAvailability(at: planner.location(for: descriptor)) else { return nil }
+        return knownLocalFileURL(for: descriptor)
     }
 
 #if os(macOS)
@@ -380,11 +383,12 @@ final class DownloadableMediaCache {
         let descriptor = version.descriptor
         let key = cacheKey(for: descriptor)
         guard !descriptor.isStaticImage,
-              files.knownURL(forKey: key) == version.fileURL,
+              let file = files.knownFile(forKey: key), file.url == version.fileURL,
               await PlayerMediaMetadata.FileVersion.load(fileURL: version.fileURL, descriptor: descriptor) == version,
-              !Task.isCancelled, !hasRetainedFile(forKey: key), !downloads.contains(key),
-              files.knownURL(forKey: key) == version.fileURL else { return }
-        await files.removeCorruptFile(at: planner.location(for: descriptor))
+              !Task.isCancelled, !hasLease(atPath: layout.diskPath(for: version.fileURL)), !downloads.contains(key),
+              files.knownFile(forKey: key)?.generation == file.generation else { return }
+        await files.removeCorruptFile(at: planner.location(for: descriptor), ifGeneration: file.generation)
+        downloads.startIfNeeded()
     }
 #endif
 
@@ -509,38 +513,40 @@ final class DownloadableMediaCache {
             return
         }
         let location = planner.location(for: descriptor)
-        let availability = await files.currentFileAvailability(for: location)
+        await files.refreshAvailability(at: location)
         guard demand[key]?.isPending(id) == true else { return }
-        let hasFile = availability.hasFile(forKey: key) == true
+        let state = fileState(forKey: key)
         if let image = demand[key]?.images[id] {
             switch image.policy {
             case .localOnly:
-                guard hasFile, !files.isRemovingCorruptFile(forKey: key),
-                      demand[key]?.needsCorruptFileRemoval != true else {
+                guard state == .available else {
                     finishImage(image, id: id, key: key, descriptor: descriptor, with: nil)
                     return
                 }
             case .foreground:
                 prioritizeForegroundImageIfNeeded(
-                    descriptor, requiredDecodeVariant: image.variant, hasFile: hasFile
+                    descriptor, requiredDecodeVariant: image.variant, state: state
                 )
             case .preservingPrefetch:
-                downloads.enqueueDemand(descriptor, key: key, hasFile: hasFile)
+                if state != .available { downloads.enqueueDemand(descriptor, key: key) }
             }
-            if hasFile {
+            if state == .available {
                 eviction.touch(descriptor)
                 decodes.requestCachedImage(at: location, variant: image.variant)
                 return
             }
-        } else if hasFile && !downloads.isFinalizing(key), let file = demand[key]?.files[id] {
+        } else if state == .blocked && !isUpdatingFile(forKey: key) {
+            finishFiles(forKey: key, with: nil)
+            return
+        } else if state == .available, let file = demand[key]?.files[id] {
             demand.removeRequest(id, key: key)
             eviction.touch(descriptor)
             deliver([file], location.mediaURL, for: descriptor, keepFile: true)
             return
         } else {
-            prioritizeForegroundImageIfNeeded(descriptor, requiredDecodeVariant: nil, hasFile: false)
+            prioritizeForegroundImageIfNeeded(descriptor, requiredDecodeVariant: nil, state: state)
         }
-        downloads.startIfNeeded(availability: availability)
+        downloads.startIfNeeded()
     }
 
     private func finishImage(
@@ -564,8 +570,10 @@ final class DownloadableMediaCache {
     }
 
     private func makeFileRelease(for descriptor: Descriptor) -> @Sendable () -> Void {
-        let key = cacheKey(for: descriptor)
-        files.cancelCorruptRemoval(forKey: key)
+        let location = planner.location(for: descriptor)
+        let key = location.key
+        let path = layout.diskPath(for: location.mediaURL)
+        files.cancelCorruptRemovals(atPath: path)
         protectFromEviction(descriptor)
         demand.acquire(descriptor, key: key) { $0.leases += 1 }
 #if os(tvOS) || os(visionOS)
@@ -576,18 +584,25 @@ final class DownloadableMediaCache {
 
         return { [weak self] in
             Task { @MainActor [weak self] in
-                await self?.releaseLease(for: descriptor, key: key)
+                await self?.releaseLease(for: descriptor, key: key, path: path)
             }
         }
     }
 
-    private func releaseLease(for descriptor: Descriptor, key: String) async {
-        let recover = demand.releaseLease(forKey: key)
+    private func releaseLease(for descriptor: Descriptor, key: String, path: String) async {
+        demand.release(key) { $0.leases -= 1 }
 #if DEBUG && os(iOS)
         resumeFileLeaseCountWaitersForTesting(forKey: key)
 #endif
         if !hasRetainedFile(forKey: key) {
-            if recover { await recoverFailedDecode(descriptor, key: key) }
+            if !deferredRemovals.isEmpty, !hasLease(atPath: path) {
+                for (failedKey, failure) in deferredRemovals
+                where layout.diskPath(for: failure.location.mediaURL) == path {
+                    guard deferredRemovals[failedKey]?.generation == failure.generation else { continue }
+                    deferredRemovals[failedKey] = nil
+                    await recoverFailedDecode(at: failure.location, generation: failure.generation)
+                }
+            }
             downloads.cancelIfUnneeded(descriptor, key: key)
         }
 #if os(iOS) || os(macOS)
@@ -720,23 +735,24 @@ final class DownloadableMediaCache {
     private func prioritizeForegroundImageIfNeeded(
         _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
         requiredDecodeVariant: DownloadableMediaImageDecodeVariant?,
-        hasFile knownFileAvailability: Bool? = nil
+        state: DownloadableMediaFileState? = nil
     ) {
         let key = cacheKey(for: descriptor)
         downloads.selectForeground(key)
         decodes.promoteForeground()
-        let hasFile = knownFileAvailability ?? files.hasFile(forKey: key)
+        let available = (state ?? fileState(forKey: key)) == .available
         let isReady: Bool
         if descriptor.isStaticImage,
            let required = strongestForegroundDecodeRequirement(forKey: key, including: requiredDecodeVariant) {
             isReady = memoryCache.image(forKey: key, variant: required) != nil
         } else {
-            isReady = hasFile
+            isReady = available
         }
         if isReady {
             downloads.finishForegroundWork(forKey: key)
         } else {
-            downloads.beginForegroundWork(descriptor, key: key, hasFile: hasFile)
+            downloads.beginForegroundWork(forKey: key)
+            if !available { downloads.enqueueDemand(descriptor, key: key) }
         }
     }
 
@@ -768,6 +784,12 @@ final class DownloadableMediaCache {
 
     private func hasRetainedFile(forKey key: String) -> Bool {
         (demand[key]?.leases ?? 0) > 0
+    }
+
+    private func hasLease(atPath path: String) -> Bool {
+        demand.assets.values.contains { asset in
+            asset.leases > 0 && layout.diskPath(for: planner.location(for: asset.descriptor).mediaURL) == path
+        }
     }
 
     private func fileNamesProtectedFromEviction(
@@ -803,15 +825,43 @@ final class DownloadableMediaCache {
     }
 #endif
 
-    private func recoverFailedDecode(_ descriptor: Descriptor, key: String) async {
-        await files.removeCorruptFile(at: planner.location(for: descriptor))
-        if hasRetainedFile(forKey: key) {
-            demand.acquire(descriptor, key: key) { $0.needsCorruptFileRemoval = true }
-        } else if demand[key]?.needsImageDownload == true {
-            downloads.beginForegroundWork(descriptor, key: key, hasFile: false)
+    private func rejectFileRequests(atPath path: String, forKey key: String) {
+        var keys: Set<String> = [key]
+        for (reader, asset) in demand.assets where !asset.files.isEmpty {
+            if layout.diskPath(for: planner.location(for: asset.descriptor).mediaURL) == path {
+                keys.insert(reader)
+            }
+        }
+        for reader in keys {
+            finishFiles(forKey: reader, with: nil)
+            if demand[reader]?.needsImageDownload != true { downloads.discardPending(forKey: reader) }
+        }
+    }
+
+    private func recoverFailedDecode(at location: DownloadableMediaDiskLocation, generation: UInt64?) async {
+        let key = location.key
+        if let generation, fileGeneration(for: location.mediaURL) == generation {
+            let path = layout.diskPath(for: location.mediaURL)
+            while !hasLease(atPath: path) {
+                let result = await files.removeCorruptFile(at: location, ifGeneration: generation)
+                guard result == .cancelled, demand[key]?.needsImageDownload == true else { break }
+            }
+            if fileGeneration(for: location.mediaURL) == generation {
+                if hasLease(atPath: path) {
+                    deferredRemovals[key] = (location, generation)
+                    rejectFileRequests(atPath: path, forKey: key)
+                } else {
+                    downloads.discardPending(forKey: key)
+                    didStopDownload(forKey: key)
+                }
+                return
+            }
+        }
+        if demand[key]?.needsImageDownload == true {
+            downloads.beginForegroundWork(forKey: key)
+            downloads.enqueueDemand(location.descriptor, key: key)
         } else {
             downloads.finishForegroundWork(forKey: key)
-            downloads.startIfNeeded()
         }
     }
 
@@ -947,16 +997,28 @@ final class DownloadableMediaCache {
         planner.key(for: descriptor)
     }
 
-    private func fileURL(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> URL {
-        planner.location(for: descriptor).mediaURL
-    }
-
     private func fileNames(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> [String] {
         planner.fileNames(for: descriptor)
     }
 }
 
 extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
+    private func isUpdatingFile(forKey key: String) -> Bool {
+        downloads.isFinalizing(key) || files.isRemovingCorruptFile(forKey: key)
+    }
+
+    func fileState(forKey key: String) -> DownloadableMediaFileState {
+        if isUpdatingFile(forKey: key) { return .blocked }
+        guard let file = files.knownFile(forKey: key) else {
+            return deferredRemovals[key] == nil ? .missing : .blocked
+        }
+        if files.isRemovingCorruptFile(generation: file.generation)
+            || deferredRemovals.values.contains(where: { $0.generation == file.generation }) {
+            return .blocked
+        }
+        return .available
+    }
+
     func isDescriptorInActiveWindow(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Bool {
 #if os(iOS)
         if isPrefetchPaused { return descriptor == planner.foreground?.currentDescriptor }
@@ -973,7 +1035,7 @@ extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
         finishFiles(forKey: key, with: nil)
     }
 
-    func didDownloadFile(at location: DownloadableMediaDiskLocation) {
+    func didResolveFile(at location: DownloadableMediaDiskLocation, origin: DownloadableMediaFileOrigin) {
         let key = location.key
         let descriptor = location.descriptor
         finishFiles(forKey: key, with: location.mediaURL)
@@ -981,7 +1043,7 @@ extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
             finishImages(forKey: key)
         } else if demand.hasImageDemand(forKey: key) || shouldKeepDecodedImage(descriptor, key: key) {
             completeCachedImageCallbacksIfPossible(forKey: key)
-            if decodes.requestDownloadedImage(at: location) { return }
+            if decodes.requestImage(at: location, origin: origin) { return }
         }
         downloads.finishForegroundWork(forKey: key)
     }
@@ -1014,36 +1076,34 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
     }
 
     func didFailToDecode(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        key: String,
-        origin: DownloadableMediaDecodeCoordinator.Origin
+        at location: DownloadableMediaDiskLocation,
+        generation: UInt64?,
+        origin: DownloadableMediaFileOrigin
     ) async {
-        for (id, callback) in demand[key]?.images ?? [:]
-        where callback.policy == .localOnly && !callback.result.isCancelled {
-            finishImage(callback, id: id, key: key, descriptor: descriptor, with: nil)
+        let key = location.key
+        if downloads.isFinalizing(key) { return }
+        if let current = fileGeneration(for: location.mediaURL), current != generation {
+            if decodes.requestImage(at: location, origin: origin) { return }
+            downloads.finishForegroundWork(forKey: key)
+            downloads.startIfNeeded()
+            return
         }
         if origin == .freshDownload {
             downloads.recordCorruptDownload(forKey: key)
-        }
-        let isLeased = hasRetainedFile(forKey: key)
-        if !isLeased {
-            await files.removeCorruptFile(at: planner.location(for: descriptor))
-        }
-        let retained = hasRetainedFile(forKey: key)
-        if retained { demand.acquire(descriptor, key: key) { $0.needsCorruptFileRemoval = true } }
-        if origin == .cachedFile, demand[key]?.needsImageDownload == true {
-            if !retained {
-                downloads.beginForegroundWork(descriptor, key: key, hasFile: false)
-                downloads.startIfNeeded()
-            }
-        } else {
-            downloads.finishForegroundWork(forKey: key)
             finishImages(forKey: key)
-            downloads.startIfNeeded()
+        } else {
+            for (id, callback) in demand[key]?.images ?? [:] where callback.policy == .localOnly {
+                finishImage(callback, id: id, key: key, descriptor: location.descriptor, with: nil)
+            }
         }
 #if DEBUG && os(iOS)
+        let isLeased = hasLease(atPath: layout.diskPath(for: location.mediaURL))
+#endif
+        await recoverFailedDecode(at: location, generation: generation)
+        downloads.startIfNeeded()
+#if DEBUG && os(iOS)
         if !isLeased { await runAfterCorruptFileRecoveryForTestingIfNeeded() }
-        if retained { await runAfterRetainedDecodeFailureForTestingIfNeeded() }
+        if deferredRemovals[key] != nil { await runAfterRetainedDecodeFailureForTestingIfNeeded() }
 #endif
     }
 
@@ -1062,8 +1122,20 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
 #endif
 }
 
+#if DEBUG && (os(iOS) || os(visionOS))
+extension DownloadableMediaCache {
+    func hasScheduledFileWorkForTesting(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Bool {
+        downloads.contains(cacheKey(for: descriptor))
+    }
+}
+#endif
+
 #if DEBUG && os(iOS)
 extension DownloadableMediaCache {
+    func fileDemandCountForTesting(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Int {
+        demand[cacheKey(for: descriptor)]?.files.values.filter { !$0.isCancelled }.count ?? 0
+    }
+
     func installDecodedImageForTesting(
         _ image: DownloadableMediaImage,
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
@@ -1117,7 +1189,7 @@ extension DownloadableMediaCache {
     func cachedFileURLForTesting(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> URL {
-        fileURL(for: descriptor)
+        planner.location(for: descriptor).mediaURL
     }
 
     func fileNamesProtectedFromEvictionForTesting(
@@ -1193,15 +1265,8 @@ extension DownloadableMediaCache {
         prioritizeForegroundImageIfNeeded(
             descriptor,
             requiredDecodeVariant: requiredDecodeVariant,
-            hasFile: true
+            state: .available
         )
-    }
-
-    func hasScheduledFileWorkForTesting(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) -> Bool {
-        let key = cacheKey(for: descriptor)
-        return downloads.contains(key)
     }
 
     func imageDemandCountForTesting(
@@ -1235,13 +1300,6 @@ extension DownloadableMediaCache {
             try Task.checkCancellation()
             await Task.yield()
         }
-    }
-
-    func fileDemandCountForTesting(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) -> Int {
-        let key = cacheKey(for: descriptor)
-        return demand[key]?.files.values.filter { !$0.isCancelled }.count ?? 0
     }
 
     func applyRemovedMediaURLsForTesting(

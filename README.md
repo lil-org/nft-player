@@ -28,6 +28,12 @@ The app targets supply views, renderers and adapters that need application resou
 
 All four apps use [PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) for downloadable web media. The iOS pager relies on its playback window for downloads, and Mac previews only check the cache.
 
+[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) chooses between local and remote media. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Switching sources preserves the last reported position. Each fallback has an ID so callbacks from earlier pages cannot change the selection.
+
+On tvOS and visionOS, a refresh, stream error or two seconds of buffering can request a missing video. The player checks that playback is still stalled before and after verifying the local file. If the file disappears, the player can request it once more. Joining a pending download preserves that retry. A navigation failure allows one automatic retry of the wrapper after remote playback starts. A media error rules out that copy until the file changes.
+
+[DownloadableMediaCache](Shared/Services/DownloadableMediaCache.swift) rechecks indexed files on disk before satisfying queued requests. The disk store tracks one generation per path across all cache keys. Cleanup waits for leases to end and removes only the generation that failed decoding. If that copy cannot be removed, the image request completes with no result. A corrupt cached image gets one replacement attempt.
+
 [PlayerMediaPresentation](Sources/PlayerMedia/PlayerMediaPresentation.swift) checks the artwork after its HTML wrapper loads. Each document gets one check at a time. Replacing a document cancels the old check. Local images must load successfully before the player preloads a neighbor or resets the limit of one automatic recovery attempt for a missing animated image. HTML and video can retry on a later refresh.
 
 [PlayerMediaHTML](Sources/PlayerMedia/PlayerMediaHTML.swift) generates the image, video and protected document wrappers. If local playback fails, images and videos can use the remote source. HTML artwork stays inside the protected document viewer.

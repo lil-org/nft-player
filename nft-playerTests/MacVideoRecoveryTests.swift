@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import WebKit
 import XCTest
 @testable import NFT_Player
@@ -26,9 +25,68 @@ extension MacHTMLDownloadRetryTests {
         try await verifyVideoRecovery(.resume)
     }
 
-    private func verifyVideoRecovery(_ scenario: VideoScenario) async throws {
-        let video = try await Self.makeSquareVideo()
+    func testVideoPresentedDuringLocalPreparationKeepsPlayingUntilFailure() async throws {
+        let video = try await PlayerVideoFixture.make()
+        let token = try videoToken(video)
+        let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let downloader = ArtworkFixtureDownloader(failures: [nil], artwork: video)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var preparing = false
+        let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
+            let version = await PlayerLocalMedia.Version.load(fileURL: file, descriptor: descriptor)
+            preparing = true
+            for await _ in gate {}
+            return version
+        }
+        defer {
+            release.finish()
+            cleanup()
+        }
+        let bounds = media.bounds
+        media.bounds.size = CGSize(width: 1, height: 1)
+        media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        try await waitUntil { self.descendants(media).contains { $0 is PlayerWebView } }
+        media.layoutSubtreeIfNeeded()
+        let web = try XCTUnwrap(descendants(media).compactMap { $0 as? PlayerWebView }.first)
+        media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        try await waitUntil { preparing }
+        let file = try XCTUnwrap(cache.knownLocalFileURL(for: descriptor))
+        XCTAssertNil(web.presentedMediaSize)
+
+        media.bounds = bounds
+        media.layoutSubtreeIfNeeded()
+        try await waitUntil { web.presentedMediaSize != nil }
+        release.finish()
+        try await waitUntil {
+            let remote = try? await web.evaluateJavaScript("""
+                typeof tokenVideo.cancelFailureObservation === "function" && tokenVideo.getAttribute("src")
+                """)
+            return remote as? String == descriptor.url.absoluteString
+        }
+        _ = try await web.evaluateJavaScript("tokenVideo.dispatchEvent(new Event('error'))")
+        try await waitUntil {
+            let local = try? await web.evaluateJavaScript("tokenVideo.currentTime > 0 && tokenVideo.getAttribute('src')")
+            return local as? String == file.absoluteString
+        }
+    }
+
+    private func videoToken(_ video: Data) throws -> GeneratedToken {
         let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,\(video.base64EncodedString())"))
+        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            collectionId: "local-video", tokenId: "1", tokenIndex: 0,
+            media: .video(url: url, fileExtension: "mp4")
+        )
+        return GeneratedToken(
+            fullCollectionId: "", collectionName: "", address: "", id: "1",
+            content: .downloadable(descriptor), displayName: "1", displayTokenId: "1", url: nil
+        )
+    }
+
+    private func verifyVideoRecovery(_ scenario: VideoScenario) async throws {
+        let video = try await PlayerVideoFixture.make()
+        let token = try videoToken(video)
+        let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let url = descriptor.url
         let (gate, release) = AsyncStream<Void>.makeStream()
         let downloader = ArtworkFixtureDownloader(failures: [nil], artwork: video, successGate: gate)
         let (media, cache, cleanup) = makeFixture(downloader: downloader)
@@ -36,14 +94,6 @@ extension MacHTMLDownloadRetryTests {
             release.finish()
             cleanup()
         }
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
-            collectionId: "local-video", tokenId: "1", tokenIndex: 0,
-            media: .video(url: url, fileExtension: "mp4")
-        )
-        let token = GeneratedToken(
-            fullCollectionId: "", collectionName: "", address: "", id: "1",
-            content: .downloadable(descriptor), displayName: "1", displayTokenId: "1", url: nil
-        )
         media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: nil)
         media.layoutSubtreeIfNeeded()
         let cover = try XCTUnwrap(descendants(media).compactMap { $0 as? MacPlayerCardTransitionCanvas }.first)
@@ -131,33 +181,5 @@ extension MacHTMLDownloadRetryTests {
         }
         let requests = await downloader.requests
         XCTAssertEqual(requests, 2)
-    }
-
-    @concurrent
-    nonisolated static func makeSquareVideo() async throws -> Data {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64
-        ])
-        let attributes = CVPixelBufferCreationAttributes(
-            pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA), size: .init(width: 64, height: 64)
-        )
-        let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attributes)
-        try writer.start()
-        writer.startSession(atSourceTime: .zero)
-        for index in 0..<12 {
-            var frame = try CVMutablePixelBuffer(attributes)
-            frame.accessUnsafeMutableRawPlaneBytes { planes in
-                let color: UInt32 = index < 6 ? 0xff357fbd : 0xffe56525
-                _ = planes[0].bytes.initializeMemory(as: UInt32.self, repeating: color)
-            }
-            try await receiver.append(CVReadOnlyPixelBuffer(frame), with: CMTime(value: Int64(index), timescale: 6))
-        }
-        receiver.finish()
-        await writer.finishWriting()
-        if let error = writer.error { throw error }
-        return try Data(contentsOf: url)
     }
 }

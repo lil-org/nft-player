@@ -31,9 +31,11 @@ enum TvWebContent<Value: Equatable>: Equatable {
 struct TvGeneratedTokenView: UIViewRepresentable {
 
     struct LocalMedia {
+        let id: UUID
         let kind: DownloadableWebMediaKind
         let expectedURL: URL?
         let onPresented: () -> Void
+        let onFailure: @MainActor (PlayerMediaLoader.Failure) async -> Void
     }
 
     private struct WebViewContainer {
@@ -56,28 +58,26 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     private static var prewarmedContainer: WebViewContainer?
     private static var didSchedulePrewarm = false
 
-    static let localMediaFailureURLString = "nft-player-tvos-media-failed://load"
-
     let webContent: TvWebContent<ArtworkSource>
     let localMedia: LocalMedia?
+    let fallbackMedia: PlayerMediaLoader.Fallback?
     let imagePreload: PlayerMediaLoader.ImagePreload?
     let fallbackURL: URL?
-    let onLocalLoadFailure: (@MainActor () async -> Void)?
     let onDependencyFailureChange: ((Bool) -> Void)?
 
     init(
         webContent: TvWebContent<ArtworkSource>,
         localMedia: LocalMedia? = nil,
+        fallbackMedia: PlayerMediaLoader.Fallback? = nil,
         imagePreload: PlayerMediaLoader.ImagePreload? = nil,
         fallbackURL: URL? = nil,
-        onLocalLoadFailure: (@MainActor () async -> Void)? = nil,
         onDependencyFailureChange: ((Bool) -> Void)? = nil
     ) {
         self.webContent = webContent
         self.localMedia = localMedia
+        self.fallbackMedia = fallbackMedia
         self.imagePreload = imagePreload
         self.fallbackURL = fallbackURL
-        self.onLocalLoadFailure = onLocalLoadFailure
         self.onDependencyFailureChange = onDependencyFailureChange
     }
 
@@ -227,7 +227,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
                     guard let coordinator else { return }
                     coordinator.prepareForLocalLoad()
                     guard let target, target.responds(to: Self.loadRequestSelector), let fileURL else {
-                        coordinator.handleLocalLoadFailure()
+                        coordinator.handleLocalLoadFailure(.navigation)
                         return
                     }
                     target.perform(Self.loadRequestSelector, with: NSURLRequest(url: fileURL))
@@ -241,9 +241,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         let request = LoadRequest(webContent: webContent, fallbackURL: fallbackURL)
         let coordinator = context.coordinator
-        let generation = coordinator.beginLoading(
-            request, localMedia: localMedia, onLocalLoadFailure: deferred(onLocalLoadFailure)
-        )
+        let generation = coordinator.beginLoading(request, localMedia: localMedia, fallbackMedia: fallbackMedia)
         coordinator.updatePreload(imagePreload)
         guard let loadGeneration = generation else { return }
 
@@ -363,13 +361,6 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
     }
 
-    private func deferred(_ callback: (@MainActor () async -> Void)?) -> (() -> Void)? {
-        guard let callback else { return nil }
-        return {
-            Task { @MainActor in await callback() }
-        }
-    }
-    
     private static func sampleIsBlack(_ sample: UIView) -> Bool? {
         if sample.responds(to: NSSelectorFromString("isLoading")),
            sample.value(forKey: "isLoading") as? Bool == true {
@@ -399,6 +390,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     final class Coordinator: NSObject {
         private struct Document {
             let isLocal: Bool
+            let fallback: PlayerMediaLoader.Fallback?
             let presentation = PlayerMediaPresentation()
         }
 
@@ -415,8 +407,8 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         private var currentRequest: LoadRequest<ArtworkSource>?
         private var currentFallbackImageTask: Task<Void, Never>?
         private weak var fallbackView: UIImageView?
-        private var onLocalLoadFailure: (() -> Void)?
         private var localMedia: LocalMedia?
+        private var fallbackMedia: PlayerMediaLoader.Fallback?
         private var imagePreload: PlayerMediaLoader.ImagePreload?
         private var document: Document?
         private weak var delegatedWebView: UIView?
@@ -425,10 +417,10 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         func beginLoading(
             _ request: LoadRequest<ArtworkSource>,
             localMedia: LocalMedia? = nil,
-            onLocalLoadFailure: (() -> Void)?
+            fallbackMedia: PlayerMediaLoader.Fallback? = nil
         ) -> Int? {
             self.localMedia = localMedia
-            self.onLocalLoadFailure = onLocalLoadFailure
+            self.fallbackMedia = fallbackMedia
             guard currentRequest != request else { return nil }
 
             probeHost = nil
@@ -506,7 +498,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
         func loadPreparedContent(_ request: LoadRequest<String>) {
             if case let .web(html) = request.webContent {
-                document = html == unloadedHTML ? nil : Document(isLocal: false)
+                document = html == unloadedHTML ? nil : Document(isLocal: false, fallback: fallbackMedia)
             }
             loadContent?(request.webContent, needsImageFallback == false ? nil : request.fallbackURL)
         }
@@ -533,15 +525,29 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         func webViewDidFinishLoad(_ view: UIView) {
             guard delegatedWebView === view, let document else { return }
             let media = document.isLocal ? localMedia : nil
+            let fallback = document.fallback
+            guard fallback?.kind != .video else { return }
+            var failure = PlayerMediaLoader.Failure.navigation
             document.presentation.check { [weak self] in
-                guard let media else { return .presented(nil) }
-                return await PlayerMediaPresentation.poll(kind: media.kind, expectedURL: media.expectedURL) { script in
-                    self?.evaluate(script)
+                guard let kind = media?.kind ?? fallback?.kind else { return .presented(nil) }
+                return await PlayerMediaPresentation.poll(
+                    kind: kind, expectedURL: media?.expectedURL ?? fallback?.url
+                ) { script in
+                    let status = self?.evaluate(script)
+                    if kind == .video, status == "failed" {
+                        let time = self?.evaluate("String(document.getElementById('\(kind.elementID)')?.currentTime)")
+                        failure = .media(position: time.flatMap(TimeInterval.init))
+                    }
+                    return status
                 }
             } completion: { [weak self] outcome in
                 guard let self else { return }
-                guard outcome.isPresented else { return handleLocalLoadFailure() }
+                guard outcome.isPresented else {
+                    if let fallback { return handleFallbackFailure(fallback) }
+                    return handleLocalLoadFailure(failure)
+                }
                 media?.onPresented()
+                fallback?.onPresented()
                 preloadIfReady()
             }
         }
@@ -558,13 +564,19 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
 
         func prepareForLocalLoad() {
-            document = Document(isLocal: true)
+            document = Document(isLocal: true, fallback: nil)
         }
 
-        func handleLocalLoadFailure() {
-            guard document?.isLocal == true else { return }
+        func handleLocalLoadFailure(_ failure: PlayerMediaLoader.Failure) {
+            guard document?.isLocal == true, let localMedia else { return }
             document = nil
-            onLocalLoadFailure?()
+            Task { @MainActor in await localMedia.onFailure(failure) }
+        }
+
+        private func handleFallbackFailure(_ fallback: PlayerMediaLoader.Fallback, position: TimeInterval = 0) {
+            guard document?.fallback?.id == fallback.id else { return }
+            document = nil
+            fallback.onFailure(position)
         }
 
         func dismantle() {
@@ -575,6 +587,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             loadGeneration += 1
             currentRequest = nil
             localMedia = nil
+            fallbackMedia = nil
             imagePreload = nil
             probeHost = nil
             document = nil
@@ -584,7 +597,6 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             unloadContent = nil
             detachWebView()
             localFile.reset()
-            onLocalLoadFailure = nil
         }
 
         @objc(webView:shouldStartLoadWithRequest:navigationType:)
@@ -593,18 +605,34 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             shouldStartLoadWith request: NSURLRequest,
             navigationType: Int
         ) -> Bool {
-            guard request.url?.absoluteString == TvGeneratedTokenView.localMediaFailureURLString else {
-                return true
+            guard let url = request.url, url.scheme == PlayerVideoSignals.urlScheme else { return true }
+            guard webView === delegatedWebView, let document else { return false }
+            if document.isLocal, let localMedia,
+               case let .error(position)? = PlayerVideoSignals.signal(from: url, id: localMedia.id) {
+                handleLocalLoadFailure(.media(position: position))
+            } else if let fallback = document.fallback, let signal = PlayerVideoSignals.signal(from: url, id: fallback.id) {
+                switch signal {
+                case .error(let position):
+                    handleFallbackFailure(fallback, position: position)
+                case .presented:
+                    fallback.onPresented()
+                case .stall(let position):
+                    fallback.onStall(position) { [weak self, id = fallback.id] completion in
+                        guard let self, self.document?.fallback?.id == id else { return completion(nil) }
+                        let check = PlayerVideoSignals.stallCheck(at: position)
+                        let result = evaluate("String(\(check))")
+                        completion(result == "null" ? nil : result.flatMap(TimeInterval.init) ?? position)
+                    }
+                }
             }
-
-            handleLocalLoadFailure()
             return false
         }
 
         @objc(webView:didFailLoadWithError:)
         func webView(_ webView: AnyObject, didFailLoadWithError error: Error) {
-            guard !Self.isCancelledNavigationError(error) else { return }
-            handleLocalLoadFailure()
+            guard webView === delegatedWebView, !Self.isCancelledNavigationError(error) else { return }
+            if let fallback = document?.fallback { return handleFallbackFailure(fallback) }
+            handleLocalLoadFailure(.navigation)
         }
 
         func applyFallback(_ url: URL?, in parentView: UIView?) {
@@ -661,6 +689,8 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
         private static func isCancelledNavigationError(_ error: Error) -> Bool {
             let error = error as NSError
+            if let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+               url.scheme == PlayerVideoSignals.urlScheme { return true }
             return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
         }
     }

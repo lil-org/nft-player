@@ -50,26 +50,31 @@ public final class PlayerMediaFileResolver {
 
     isolated deinit { cancel() }
 
+    @discardableResult
     public func resolve(
         _ item: PlayerMediaDescriptor,
         policy: Policy,
         recheckingDisk: Bool = false,
         discard: (@MainActor () async -> Void)? = nil,
         completion: @escaping @MainActor (URL?) -> Void
-    ) {
-        if descriptor == item, pending?.policy == policy, pending?.discarding == true { return }
+    ) -> Bool {
+        if descriptor == item, pending?.policy == policy, pending?.discarding == true { return false }
         if descriptor != item || discard != nil {
             reset()
             descriptor = item
         }
         let cached = recheckingDisk || discard != nil ? nil : knownFile(item)
-        guard cached != nil || pending?.policy != policy else { return }
+        guard cached != nil || pending?.policy != policy else { return false }
         pending?.task.cancel()
         if cached == nil, policy == .download, !recovery.beginDownload(for: item) {
-            return finish(nil, completion)
+            finish(nil, completion)
+            return false
         }
         if discard == nil, lease == nil { lease = retainFile(item) }
-        if let cached { return finish(cached, completion) }
+        if let cached {
+            finish(cached, completion)
+            return false
+        }
         let lookup = policy == .download ? file : existingFile
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -84,6 +89,7 @@ public final class PlayerMediaFileResolver {
             finish(recheckingDisk ? url : knownFile(item) ?? url, completion)
         }
         pending = (policy, discard != nil, task)
+        return true
     }
 
     private func finish(_ url: URL?, _ completion: (URL?) -> Void) {

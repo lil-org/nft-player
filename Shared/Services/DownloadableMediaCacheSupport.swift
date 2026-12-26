@@ -309,6 +309,14 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
     }
 }
 
+nonisolated enum DownloadableMediaFileState {
+    case missing, available, blocked
+}
+
+nonisolated enum DownloadableMediaFileOrigin: Sendable {
+    case cachedFile, freshDownload
+}
+
 nonisolated struct DownloadableMediaDiskLocation: Hashable, Sendable {
     let key: String
     let descriptor: CollectionCatalogDownloadableMediaDescriptor

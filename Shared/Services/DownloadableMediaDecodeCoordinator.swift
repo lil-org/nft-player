@@ -9,10 +9,11 @@ protocol DownloadableMediaDecodeDelegate: AnyObject {
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
         key: String
     ) -> Bool
+    func fileState(forKey key: String) -> DownloadableMediaFileState
     func didFailToDecode(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        key: String,
-        origin: DownloadableMediaDecodeCoordinator.Origin
+        at location: DownloadableMediaDiskLocation,
+        generation: UInt64?,
+        origin: DownloadableMediaFileOrigin
     ) async
 }
 
@@ -22,15 +23,10 @@ final class DownloadableMediaDecodeCoordinator {
     typealias Variant = DownloadableMediaImageDecodeVariant
     typealias Request = DownloadableMediaWindowPlanner.DecodeRequest
 
-    enum Origin {
-        case cachedFile
-        case freshDownload
-    }
-
     private struct Decode {
         let location: DownloadableMediaDiskLocation
         let variant: Variant
-        let origin: Origin
+        let origin: DownloadableMediaFileOrigin
         let generation = DownloadableMediaImageDecodeGeneration()
     }
 
@@ -105,14 +101,14 @@ final class DownloadableMediaDecodeCoordinator {
         startNextIfNeeded()
     }
 
-    func requestDownloadedImage(at location: DownloadableMediaDiskLocation) -> Bool {
+    func requestImage(at location: DownloadableMediaDiskLocation, origin: DownloadableMediaFileOrigin) -> Bool {
         guard let variant = preferredVariant(forKey: location.key) else { return false }
-        enqueue(location: location, variant: variant, origin: .freshDownload)
+        enqueue(location: location, variant: variant, origin: origin)
         startNextIfNeeded()
         return true
     }
 
-    func decodeWindow(_ requests: [Request], availability: DownloadableMediaFileAvailability) {
+    func decodeWindow(_ requests: [Request]) {
         var preferredKeys = [String]()
         preferredKeys.reserveCapacity(requests.count)
         for request in requests {
@@ -122,7 +118,7 @@ final class DownloadableMediaDecodeCoordinator {
             discardCachedVariants(forKey: key)
             guard planner.activeWindow?.decodedKeys.contains(key) == true,
                   windowVariants[key]?.contains(request.variant.normalized) == true,
-                  availability.hasFile(forKey: key) == true else { continue }
+                  delegate?.fileState(forKey: key) == .available else { continue }
             if active[key] != nil {
                 reconcile(forKey: key)
             } else {
@@ -166,7 +162,7 @@ final class DownloadableMediaDecodeCoordinator {
         windowVariants[key] = remaining.isEmpty ? nil : remaining
     }
 
-    private func enqueue(location: DownloadableMediaDiskLocation, variant: Variant, origin: Origin) {
+    private func enqueue(location: DownloadableMediaDiskLocation, variant: Variant, origin: DownloadableMediaFileOrigin) {
         let key = location.key
         if let existing = active[key] {
             guard origin == .freshDownload, existing.origin == .cachedFile else { return }
@@ -252,6 +248,7 @@ final class DownloadableMediaDecodeCoordinator {
         let interval = Self.signposter.beginInterval("Decode", id: Self.signposter.makeSignpostID())
         Task(priority: isForeground ? .userInitiated : .utility) { @MainActor [weak self] in
             guard let self else { return }
+            let generation = diskStore.fileGeneration(for: decode.location.mediaURL)
             let transfer: DownloadableMediaDecodedImageTransfer?
             let fallback: Variant
             if let variantDecoder = decoder as? any DownloadableMediaVariantImageDecoding {
@@ -278,7 +275,7 @@ final class DownloadableMediaDecodeCoordinator {
                     let entry = DownloadableMediaImageEntry(image: image, variant: transfer.variant ?? fallback)
                     finish(decode, with: entry)
                 } else {
-                    await self.delegate?.didFailToDecode(decode.location.descriptor, key: key, origin: decode.origin)
+                    await self.delegate?.didFailToDecode(at: decode.location, generation: generation, origin: decode.origin)
                 }
             }
             startNextIfNeeded()

@@ -19,6 +19,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     var onFocusedTokenIndex: ((Int?) -> Void)?
 
     private let model: MacNavigationModel
+    private let mediaCache: DownloadableMediaCache
     private let ownerId = UUID()
     private let snapshot: PlayerCollectionBrowseSnapshot
     private let browserLayout = MacCollectionBrowserLayout()
@@ -82,9 +83,10 @@ final class MacCollectionBrowserViewController: NSViewController,
             && model.commands?.isNavigationTransitionInFlight != true
     }
 
-    init(session: MacPlayerSession, model: MacNavigationModel) {
+    init(session: MacPlayerSession, model: MacNavigationModel, mediaCache: DownloadableMediaCache = .shared) {
         self.session = session
         self.model = model
+        self.mediaCache = mediaCache
         let itemCount = max(session.tokenCount, 0)
         self.snapshot = PlayerCollectionBrowseSnapshot(
             collectionId: session.collectionId,
@@ -104,10 +106,11 @@ final class MacCollectionBrowserViewController: NSViewController,
 
     isolated deinit {
         NotificationCenter.default.removeObserver(self)
+        mediaCache.notificationCenter.removeObserver(self, name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil)
         focusPublicationTask?.cancel()
         settleTask?.cancel()
         thumbnailWindowTask?.cancel()
-        DownloadableMediaCache.shared.clearActiveWindow(ownerId: ownerId)
+        mediaCache.clearActiveWindow(ownerId: ownerId)
     }
 
     override func loadView() {
@@ -170,7 +173,7 @@ final class MacCollectionBrowserViewController: NSViewController,
             name: NSWindow.didChangeBackingPropertiesNotification,
             object: nil,
         )
-        NotificationCenter.default.addObserver(
+        mediaCache.notificationCenter.addObserver(
             self,
             selector: #selector(downloadableMediaCacheFileAvailabilityDidChange(_:)),
             name: .downloadableMediaCacheFileAvailabilityDidChange,
@@ -199,13 +202,9 @@ final class MacCollectionBrowserViewController: NSViewController,
     }
 
     @objc private func downloadableMediaCacheFileAvailabilityDidChange(_ notification: Notification) {
-        guard allowsThumbnailDemand else { return }
-        guard DownloadableMediaCache.shared.fileAvailabilityChange(
-            notification,
-            affectsCollection: snapshot.collectionId
-        ) else {
-            return
-        }
+        guard allowsThumbnailDemand,
+              notification.object as? DownloadableMediaCacheFileAvailabilityChange == .becameAvailable,
+              mediaCache.fileAvailabilityChange(notification, affectsCollection: snapshot.collectionId) else { return }
         refreshVisibleThumbnails(affectedBy: notification)
     }
 
@@ -256,7 +255,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         cancelThumbnailWindowPreparation()
         updateScrollerInteractionAvailability()
         cancelVisibleThumbnailLoads()
-        DownloadableMediaCache.shared.suspendActiveWindow(ownerId: ownerId)
+        mediaCache.suspendActiveWindow(ownerId: ownerId)
     }
 
     func prepareForIncomingTransition() {
@@ -343,7 +342,7 @@ final class MacCollectionBrowserViewController: NSViewController,
             return image
         }
         guard let descriptor = descriptor(for: tokenIndex) else { return nil }
-        return DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor)
+        return mediaCache.cachedDecodedImage(for: descriptor)
     }
 
     func usesNativeMetalCardCornerMask(tokenIndex: Int) -> Bool {
@@ -771,10 +770,10 @@ final class MacCollectionBrowserViewController: NSViewController,
                   model.session?.id == session.id else { return }
             thumbnailWindowTask = nil
             guard let window else {
-                DownloadableMediaCache.shared.clearActiveWindow(ownerId: ownerId)
+                mediaCache.clearActiveWindow(ownerId: ownerId)
                 return
             }
-            DownloadableMediaCache.shared.prepareWindow(
+            mediaCache.prepareWindow(
                 window,
                 ownerId: ownerId,
                 ownership: .cooperative(.macCollectionBrowser)
@@ -787,12 +786,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         for case let item as MacCollectionBrowserItem in collectionView.visibleItems() {
             if let notification {
                 guard let descriptor = item.descriptor,
-                      DownloadableMediaCache.shared.fileAvailabilityChange(
-                        notification,
-                        affects: descriptor
-                      ) else {
-                    continue
-                }
+                      mediaCache.fileAvailabilityChange(notification, affects: descriptor) else { continue }
             }
             item.refreshImageIfNeeded()
         }
@@ -833,6 +827,7 @@ final class MacCollectionBrowserViewController: NSViewController,
             tokenIndex: tokenIndex,
             snapshot: snapshot,
             planner: thumbnailPlanner,
+            mediaCache: mediaCache,
             accessibilityLabel: accessibilityLabel(tokenIndex: tokenIndex),
             allowsImageLoading: allowsThumbnailDemand
         ) { [weak self] in
@@ -1228,7 +1223,8 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
     private var source: (
         tokenIndex: Int,
         snapshot: PlayerCollectionBrowseSnapshot,
-        planner: CollectionBrowseThumbnailWindowPlanner
+        planner: CollectionBrowseThumbnailWindowPlanner,
+        mediaCache: DownloadableMediaCache
     )?
     private(set) var descriptor: CollectionCatalogDownloadableMediaDescriptor? {
         didSet {
@@ -1267,6 +1263,7 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
         tokenIndex: Int,
         snapshot: PlayerCollectionBrowseSnapshot,
         planner: CollectionBrowseThumbnailWindowPlanner,
+        mediaCache: DownloadableMediaCache,
         accessibilityLabel: String,
         allowsImageLoading: Bool,
         onAccessibilityPress: @escaping () -> Void
@@ -1279,7 +1276,7 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
         if source?.tokenIndex != tokenIndex || descriptor != cached {
             thumbnailView.image = nil
         }
-        source = (tokenIndex, snapshot, planner)
+        source = (tokenIndex, snapshot, planner, mediaCache)
         descriptor = cached
         thumbnailView.setAccessibilityLabel(accessibilityLabel)
         thumbnailView.onAccessibilityPress = onAccessibilityPress
@@ -1304,7 +1301,7 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
     func refreshImageIfNeeded(allowsImageLoading: Bool = true) {
         guard thumbnailView.image == nil, let source else { return }
         if let descriptor,
-           let cached = DownloadableMediaCache.shared.cachedDecodedImage(for: descriptor) {
+           let cached = source.mediaCache.cachedDecodedImage(for: descriptor) {
             cancelImageLoad()
             thumbnailView.image = cached
             return
@@ -1323,7 +1320,7 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
                 self?.descriptor = sources?.thumbnailDescriptor
             }
             guard !Task.isCancelled, let descriptor = self?.descriptor else { return }
-            let image = await DownloadableMediaCache.shared.image(
+            let image = await source.mediaCache.image(
                 for: descriptor,
                 policy: .preservingPrefetch
             )

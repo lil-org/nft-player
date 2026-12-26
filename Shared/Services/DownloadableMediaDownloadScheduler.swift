@@ -43,8 +43,8 @@ final class DownloadableMediaDownloadScheduler {
             && !ongoing.values.contains { $0.isCancelling || $0.isFinalizing }
     }
 
-    func enqueue(_ descriptor: Descriptor, key: String, foreground: Bool, hasFile: Bool) {
-        guard ongoing[key] == nil, !hasFile || pending.contains(key) else { return }
+    func enqueue(_ descriptor: Descriptor, key: String, foreground: Bool) {
+        guard ongoing[key] == nil else { return }
         if pending.enqueue(descriptor, forKey: key, at: foreground ? .front : .back) {
             demand.acquire(descriptor, key: key) { $0.downloading = true }
         }
@@ -61,6 +61,7 @@ final class DownloadableMediaDownloadScheduler {
         foregroundKey: String?,
         eligibility: (String, Descriptor) -> Eligibility,
         priority: (String) -> Float,
+        prepare: @escaping @MainActor (Descriptor, UUID) async -> Bool,
         completed: @escaping @MainActor (Descriptor, UUID, DownloadableMediaDownloadResult, TimeInterval) async -> Void
     ) {
         guard ongoing.count < Self.maximumConcurrentDownloads else { return }
@@ -79,6 +80,7 @@ final class DownloadableMediaDownloadScheduler {
                 id: UUID(), sourceURL: descriptor.url, priority: priority(key), stagingRoot: stagingRoot
             )
             let operation = Task { [downloader] in
+                guard !Task.isCancelled, await prepare(descriptor, request.id) else { return }
                 let start = ProcessInfo.processInfo.systemUptime
                 let result = await downloader.download(request)
                 await completed(descriptor, request.id, result, ProcessInfo.processInfo.systemUptime - start)

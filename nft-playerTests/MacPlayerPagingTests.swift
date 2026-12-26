@@ -122,6 +122,55 @@ extension MacPlayerPagingTests {
         XCTAssertEqual(model.currentProgress, displayed)
     }
 
+    func testBrowserWaitsForAReplacementAfterCorruptThumbnailRemoval() async throws {
+        let id = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer")).id
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
+        let manifest = #"{"version":2,"count":1,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
+        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
+        let model = PlayerModel(collectionId: id, initialProgress: nil)
+        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 0)))
+        let item = try XCTUnwrap(CollectionCatalog.collectionBrowseThumbnailDescriptor(specificCollectionId: id, tokenIndex: 0))
+        let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let downloader = ArtworkFixtureDownloader(failures: [Data("undecodable".utf8)], artwork: gif)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = DownloadableMediaCache(
+            layout: .init(cacheRoot: root.appendingPathComponent("cache"), stagingRoot: root.appendingPathComponent("staging")),
+            downloader: downloader, notificationCenter: NotificationCenter()
+        )
+        let browser = MacCollectionBrowserViewController(
+            session: MacPlayerSession(playerModel: model), model: .shared, mediaCache: cache
+        )
+        let window = makeArtworkTestWindow(content: browser.view)
+        defer {
+            browser.navigationScreenDidMoveOffstage()
+            window.close()
+            cache.cancelAllDownloads()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let removed = XCTNSNotificationExpectation(
+            name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, notificationCenter: cache.notificationCenter
+        )
+        removed.handler = { $0.object as? DownloadableMediaCacheFileAvailabilityChange == .becameUnavailable }
+        browser.view.layoutSubtreeIfNeeded()
+        browser.prepareForIncomingTransition()
+        await fulfillment(of: [removed], timeout: 5)
+        let repeated = XCTNSNotificationExpectation(
+            name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, notificationCenter: cache.notificationCenter
+        )
+        repeated.isInverted = true
+        await fulfillment(of: [repeated], timeout: 0.25)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 1)
+        XCTAssertNil(browser.thumbnailImage(tokenIndex: 0))
+
+        let replacement = await cache.file(for: item)
+        XCTAssertNotNil(replacement)
+        try await waitUntil { browser.thumbnailImage(tokenIndex: 0) != nil }
+        let total = await downloader.requests
+        XCTAssertEqual(total, 2)
+    }
+
     private func withPager(
         fileExtension: String,
         run: @MainActor (MacPlayerPageController, PlayerModel, DownloadableMediaCache) async throws -> Void
@@ -146,7 +195,7 @@ extension MacPlayerPagingTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let artwork: Data
         if fileExtension == "mp4" {
-            artwork = try await MacHTMLDownloadRetryTests.makeSquareVideo()
+            artwork = try await PlayerVideoFixture.make()
         } else {
             let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
             artwork = fileExtension == "gif"

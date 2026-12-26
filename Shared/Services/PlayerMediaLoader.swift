@@ -6,6 +6,12 @@ import UIKit
 @MainActor @Observable
 final class PlayerMediaLoader {
     typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias StallCheck = @MainActor (@escaping @MainActor (TimeInterval?) -> Void) -> Void
+
+    enum Failure {
+        case navigation
+        case media(position: TimeInterval? = nil)
+    }
 
     struct Dependencies {
         let cachedImage: @MainActor (Descriptor) -> DownloadableMediaImageEntry?
@@ -13,7 +19,9 @@ final class PlayerMediaLoader {
             Descriptor, DownloadableMediaImageDecodeVariant, DownloadableMediaCache.PreviewHandler?
         ) async -> DownloadableMediaImageEntry?
         let knownFile: @MainActor (Descriptor) -> URL?
-        let existingFile: @MainActor (Descriptor) async -> URL?
+        let fileGeneration: @MainActor (URL) -> UInt64?
+        let canReadVideo: @MainActor (URL) -> Bool
+        var existingFile: @MainActor (Descriptor) async -> URL?
         let fileLease: @MainActor (Descriptor) -> DownloadableMediaFileLease
         let file: @MainActor (Descriptor) async -> URL?
         let renderDocument: @MainActor (Descriptor, URL) async -> DownloadableTokenHTMLDocument?
@@ -31,6 +39,8 @@ final class PlayerMediaLoader {
                     )
                 },
                 knownFile: cache.knownLocalFileURL(for:),
+                fileGeneration: cache.fileGeneration(for:),
+                canReadVideo: { FileManager.default.isReadableFile(atPath: $0.path) },
                 existingFile: cache.existingFileURL(for:),
                 fileLease: cache.fileLease(for:),
                 file: cache.file(for:),
@@ -52,11 +62,21 @@ final class PlayerMediaLoader {
         }
     }
 
+    struct Fallback {
+        let id: UUID
+        let kind: DownloadableWebMediaKind
+        let url: URL
+        let onPresented: @MainActor () -> Void
+        let onFailure: @MainActor (TimeInterval) -> Void
+        let onStall: @MainActor (TimeInterval, @escaping StallCheck) -> Void
+    }
+
     struct WebPage {
         let id = UUID()
         let html: String
         let fileURL: URL
         let viewportSize: CGSize?
+        var fileGeneration: UInt64?
         var imageURL: URL?
         var nextImageURL: URL?
 
@@ -78,11 +98,25 @@ final class PlayerMediaLoader {
         case file(URL)
     }
 
+    private struct VideoRecovery {
+        var checkStall: StallCheck?
+        var checkingID: UUID?
+        var retriedEviction = false
+    }
+
+    private nonisolated struct FileRevision: Equatable, Sendable {
+        let url: URL
+        let generation: UInt64?
+    }
+
     private let files: PlayerMediaFileResolver
     private let versions: PlayerMediaFileVersions
     private let dependencies: Dependencies
     private var request: PlayerMediaRequest?
     private var content = Content.loading
+    @ObservationIgnored private var playback = PlayerMediaPlayback<FileRevision>()
+    @ObservationIgnored private var videoRecovery: VideoRecovery?
+    @ObservationIgnored private var videoLookup: Task<Void, Never>?
     private(set) var fileAvailabilityGeneration = 0
     @ObservationIgnored private var ownsWindow = true
     @ObservationIgnored private var pending: (load: Load, task: Task<Void, Never>?)?
@@ -102,10 +136,38 @@ final class PlayerMediaLoader {
         )
     }
 
-    isolated deinit { pending?.task?.cancel() }
+    isolated deinit {
+        pending?.task?.cancel()
+        videoLookup?.cancel()
+    }
 
     func content(for descriptor: Descriptor) -> Content {
         request?.descriptor == descriptor ? content : .loading
+    }
+
+    func fallback(for descriptor: Descriptor) -> Fallback? {
+        guard case .fallback = content, request?.descriptor == descriptor,
+              !descriptor.isStaticImage, let id = playback.remoteID else { return nil }
+        return Fallback(
+            id: id, kind: descriptor.webMediaKind, url: descriptor.url,
+            onPresented: { [weak self] in
+                guard let self, playback.fallbackPresented(id) else { return }
+                videoRecovery = nil
+                cancelLoad()
+                if descriptor.webMediaKind != .video { files.cancel() }
+            },
+            onFailure: { [weak self] position in
+                guard let self, playback.interrupt(.init(position: position, isStall: false), for: id) else { return }
+                guard descriptor.webMediaKind == .video else { return }
+                refreshVideoFile(descriptor, recovery: .init())
+            },
+            onStall: { [weak self] position, check in
+                guard let self, descriptor.webMediaKind == .video else { return }
+                if playback.source == .fallback(id) { return refreshVideoFile(descriptor, recovery: .init()) }
+                guard playback.interrupt(.init(position: position, isStall: true), for: id) else { return }
+                refreshVideoFile(descriptor, recovery: .init(checkStall: check))
+            }
+        )
     }
 
     func observeFileAvailability(in cache: DownloadableMediaCache = .shared) async {
@@ -122,9 +184,21 @@ final class PlayerMediaLoader {
         let changes = request.changes(in: notification, cache: cache)
         if changes.current {
             fileAvailabilityGeneration &+= 1
+            let change = notification.object as? DownloadableMediaCacheFileAvailabilityChange
             if case .animatedImage = request.descriptor.media {
                 loadFile(for: request.descriptor, refreshing: true)
-            } else {
+            } else if request.mediaKind == .video {
+                if case .web = content { return }
+                switch change {
+                case .becameAvailable:
+                    refreshVideoFile(request.descriptor)
+                case .becameUnavailable:
+                    if playback.failedVersion != nil, dependencies.knownFile(request.descriptor) == nil {
+                        retryEvictedVideo(request.descriptor)
+                    }
+                case nil: break
+                }
+            } else if !request.descriptor.isStaticImage || change != .becameUnavailable {
                 load(request, ownsWindow: ownsWindow)
             }
         }
@@ -134,6 +208,7 @@ final class PlayerMediaLoader {
     func load(_ request: PlayerMediaRequest, ownsWindow: Bool = true) {
         let descriptor = request.descriptor
         if self.request?.descriptor != descriptor { reset() }
+        playback.resetNavigationRetry()
         let adjacentChanged = self.request?.adjacentImage != request.adjacentImage
         let ownershipChanged = self.ownsWindow != ownsWindow
         self.request = request
@@ -151,16 +226,50 @@ final class PlayerMediaLoader {
                 refreshAdjacentImage()
             }
         } else {
-            loadFile(for: descriptor)
+            let refreshVideo = request.mediaKind == .video
+                && (playback.isRemote || videoRecovery?.checkStall != nil || videoRecovery?.retriedEviction == true)
+            loadFile(for: descriptor, recheckingDisk: refreshVideo)
         }
     }
 
-    private func loadFile(for descriptor: Descriptor, refreshing: Bool = false, recheckingDisk: Bool = false) {
+    private func refreshVideoFile(_ descriptor: Descriptor, recovery: VideoRecovery? = nil) {
+        guard !playback.isPlayingRemote else { return }
+        if let recovery { videoRecovery = recovery }
+        if let file = dependencies.knownFile(descriptor) { return useFile(file, for: descriptor) }
+        if recovery != nil {
+            loadFile(for: descriptor)
+            return
+        }
+        videoLookup?.cancel()
+        videoLookup = Task { [weak self, existingFile = dependencies.existingFile, source = playback.source] in
+            guard !Task.isCancelled else { return }
+            let file = await existingFile(descriptor)
+            guard let self, !Task.isCancelled else { return }
+            videoLookup = nil
+            if let current = dependencies.knownFile(descriptor) {
+                if current == file { useFile(current, for: descriptor) }
+            } else if case let .interrupted(_, interruption) = source, playback.source == source {
+                if interruption.isStall { return checkStall(for: descriptor) }
+                retryEvictedVideo(descriptor)
+            }
+        }
+    }
+
+    private func retryEvictedVideo(_ descriptor: Descriptor) {
+        guard videoRecovery?.retriedEviction == false else { return }
+        if loadFile(for: descriptor, recheckingDisk: true) {
+            videoRecovery?.retriedEviction = true
+        }
+    }
+
+    @discardableResult
+    private func loadFile(for descriptor: Descriptor, refreshing: Bool = false, recheckingDisk: Bool = false) -> Bool {
+        guard !playback.isPlayingRemote || descriptor.webMediaKind == .video else { return false }
         if refreshing || pending != nil || recheckingDisk {
             let missing = recheckingDisk || dependencies.knownFile(descriptor) == nil
             if refreshing, missing, case .fallback = content {
                 if pending != nil { showFallback() }
-                return
+                return false
             }
             if refreshing || missing { cancelLoad() }
             if missing, case .web = content {
@@ -168,7 +277,7 @@ final class PlayerMediaLoader {
                 content = .loading
             }
         }
-        files.resolve(descriptor, policy: .download, recheckingDisk: recheckingDisk) { [weak self] url in
+        return files.resolve(descriptor, policy: .download, recheckingDisk: recheckingDisk) { [weak self] url in
             guard let self else { return }
             guard let url else { return showFallback() }
             useFile(url, for: descriptor)
@@ -233,22 +342,25 @@ final class PlayerMediaLoader {
         versions.cancelPreload()
         files.cancel()
         if case .fallback = content { return }
-        content = .fallback(PlayerMediaRequest(request.descriptor).fallbackHTML, preload: fallbackPreload)
+        let fallback = playback.beginFallback(.init(request.descriptor))
+        content = .fallback(fallback.html, preload: fallbackPreload)
     }
 
     func webPageDidPresent(_ id: UUID) {
         guard case let .web(page) = content, page.id == id, let request else { return }
+        playback.localPresented()
         files.finishPresentation(.presented(nil), for: request.descriptor)
     }
 
-    func webPageDidFail(_ id: UUID) async {
-        guard case let .web(page) = content, page.id == id, checkingFailureID != id else { return }
-        checkingFailureID = id
-        defer { if checkingFailureID == id { checkingFailureID = nil } }
-        while !Task.isCancelled, case let .web(page) = content, page.id == id, let request {
-            await versions.waitForPreparation()
-            guard !Task.isCancelled, case let .web(current) = content, current.id == id else { return }
-            if page.imageURL != nil {
+    func webPageDidFail(_ id: UUID, failure: Failure = .media()) async {
+        guard !Task.isCancelled, case let .web(page) = content, page.id == id, let request else { return }
+        if page.imageURL != nil {
+            guard checkingFailureID != id else { return }
+            checkingFailureID = id
+            defer { if checkingFailureID == id { checkingFailureID = nil } }
+            while true {
+                await versions.waitForPreparation()
+                guard !Task.isCancelled, case let .web(prepared) = content, prepared.id == id else { return }
                 let generation = fileAvailabilityGeneration
                 let file = await dependencies.existingFile(request.descriptor)
                 guard !Task.isCancelled, case let .web(current) = content, current.id == id else { return }
@@ -257,16 +369,28 @@ final class PlayerMediaLoader {
                     loadFile(for: request.descriptor, recheckingDisk: true)
                     return
                 }
+                break
             }
-            showFallback()
-            return
+        } else if request.mediaKind == .video {
+            let revision = FileRevision(url: page.fileURL, generation: page.fileGeneration)
+            switch failure {
+            case .navigation: playback.navigationFailed(revision)
+            case let .media(position): playback.localFailed(revision, at: position)
+            }
+            if let current = dependencies.knownFile(request.descriptor), revision != fileRevision(current) {
+                loadFile(for: request.descriptor)
+                return
+            }
         }
+        showFallback()
     }
 
     func reset() {
         cancelLoad()
         versions.cancelPreload()
         files.reset()
+        playback = .init()
+        clearVideoRecovery()
         request = nil
         content = .loading
     }
@@ -277,6 +401,81 @@ final class PlayerMediaLoader {
         pending = nil
     }
 
+    private func fileRevision(_ url: URL) -> FileRevision {
+        FileRevision(url: url, generation: dependencies.fileGeneration(url))
+    }
+
+    private func clearVideoRecovery() {
+        videoLookup?.cancel()
+        videoLookup = nil
+        videoRecovery = nil
+    }
+
+    private func verifyVideoFile(for descriptor: Descriptor) {
+        guard let recovery = videoRecovery, recovery.checkingID == nil else { return }
+        let id = UUID()
+        videoRecovery?.checkingID = id
+        Task { [weak self, existingFile = dependencies.existingFile] in
+            guard self?.videoRecovery?.checkingID == id else { return }
+            let file = await existingFile(descriptor)
+            guard let self, videoRecovery?.checkingID == id else { return }
+            videoRecovery?.checkingID = nil
+            guard let file, dependencies.knownFile(descriptor) == file else {
+                return retryEvictedVideo(descriptor)
+            }
+            let revision = fileRevision(file)
+            guard revision != playback.failedVersion else { return }
+            if recovery.checkStall != nil {
+                checkStall(for: descriptor, validated: revision)
+            } else {
+                useFile(file, for: descriptor)
+            }
+        }
+    }
+
+    private func checkStall(for descriptor: Descriptor, validated: FileRevision? = nil) {
+        guard let check = videoRecovery?.checkStall, videoRecovery?.checkingID == nil else { return }
+        let id = UUID()
+        videoRecovery?.checkingID = id
+        check { [weak self] position in
+            guard let self, videoRecovery?.checkingID == id else { return }
+            videoRecovery?.checkingID = nil
+            guard let position else {
+                videoRecovery = nil
+                _ = playback.resolveStall(at: nil, preservingRemoteID: true)
+                return
+            }
+            guard let validated else { return verifyVideoFile(for: descriptor) }
+            guard let current = dependencies.knownFile(descriptor) else { return retryEvictedVideo(descriptor) }
+            guard fileRevision(current) == validated else { return useFile(current, for: descriptor) }
+            selectVideo(validated, for: descriptor, stalledAt: position)
+        }
+    }
+
+    private func selectVideo(_ revision: FileRevision, for descriptor: Descriptor, stalledAt position: TimeInterval? = nil) {
+        var next = playback
+        let decision = if let position { next.resolveStall(at: position) } else { next.beginLocal(revision) }
+        switch decision {
+        case .keepRemote: return
+        case .skipFailedVersion: return verifyVideoFile(for: descriptor)
+        case .checkStall: return checkStall(for: descriptor)
+        case .play: break
+        }
+
+        // Keep the stream until the last local path check, without suspending after WebKit confirms a stall.
+        if playback.remoteID != nil, revision.generation == nil || !dependencies.canReadVideo(revision.url) {
+            if videoRecovery == nil { videoRecovery = VideoRecovery() }
+            return retryEvictedVideo(descriptor)
+        }
+        playback = next
+        files.cancel()
+        clearVideoRecovery()
+        let html = DownloadableTokenHTML.createVideoHTML(
+            videoURL: revision.url.absoluteString, startTime: playback.startTime
+        )
+        content = .web(WebPage(html: html, fileURL: revision.url, viewportSize: nil, fileGeneration: revision.generation))
+    }
+
     private func useFile(_ url: URL, for descriptor: Descriptor) {
         guard pending?.load != .file(url) else { return }
         cancelLoad()
@@ -284,20 +483,24 @@ final class PlayerMediaLoader {
         case .staticImage:
             return
         case .video:
-            let html = DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString)
-            content = .web(WebPage(html: html, fileURL: url, viewportSize: nil))
+            selectVideo(fileRevision(url), for: descriptor)
         case .animatedImage:
             pending = (.file(url), nil)
             versions.prepare(descriptor, at: url) { [weak self] version, _ in
                 guard let self else { return }
                 pending = nil
-                guard let imageURL = version?.imageURL else { return loadFile(for: descriptor, recheckingDisk: true) }
+                guard let imageURL = version?.imageURL else {
+                    loadFile(for: descriptor, recheckingDisk: true)
+                    return
+                }
                 if case let .web(page) = content, page.imageURL == imageURL { return }
+                guard playback.beginLocal() == .play else { return }
                 let html = DownloadableTokenHTML.createImageHTML(imageURL: imageURL.absoluteString)
                 content = .web(WebPage(html: html, fileURL: url, viewportSize: nil, imageURL: imageURL))
                 refreshAdjacentImage()
             }
         case .html:
+            guard playback.beginLocal() == .play else { return }
             content = .loading
             let task = Task { [weak self, dependencies] in
                 guard !Task.isCancelled else { return }

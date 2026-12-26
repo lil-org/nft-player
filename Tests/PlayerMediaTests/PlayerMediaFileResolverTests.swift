@@ -23,7 +23,8 @@ final class PlayerMediaFileResolverTests: XCTestCase {
             }
         )
         var result: URL?
-        resolver.resolve(item, policy: .download) { result = $0 }
+        let started = resolver.resolve(item, policy: .download) { result = $0 }
+        XCTAssertFalse(started)
         XCTAssertEqual(result, local)
         XCTAssertNotNil(lease)
         resolver.reset()
@@ -55,11 +56,15 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                 return local
             }
         )
-        resolver.resolve(item, policy: .download) { [local] url in
+        let started = resolver.resolve(item, policy: .download) { [local] url in
             XCTAssertEqual(url, local)
             resolved.fulfill()
         }
-        resolver.resolve(item, policy: .download) { _ in XCTFail("Duplicate completion") }
+        let duplicate = resolver.resolve(item, policy: .download, recheckingDisk: true) { _ in
+            XCTFail("Duplicate completion")
+        }
+        XCTAssertTrue(started)
+        XCTAssertFalse(duplicate)
         await fulfillment(of: [resolved], timeout: 2)
         XCTAssertEqual(downloads, 1)
     }

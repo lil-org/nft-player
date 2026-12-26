@@ -2118,16 +2118,23 @@ private struct VisionPlayerMediaView: View {
             case let .web(page):
                 VisionWebView(
                     content: localWebContent(for: request.descriptor, page: page),
-                    onLocalMediaPresented: { loader.webPageDidPresent(page.id) },
-                    onLocalLoadFailure: { await loader.webPageDidFail(page.id) }
+                    onLocalMediaPresented: { [weak loader, id = page.id] in loader?.webPageDidPresent(id) },
+                    onLocalFailure: { [weak loader, id = page.id] failure in
+                        Task { await loader?.webPageDidFail(id, failure: failure) }
+                    }
                 )
                 .id(page.id)
             case let .fallback(html, preload):
-                VisionWebView(
-                    source: .html(html),
-                    allowsDependencyDownloads: allowsDependencyDownloads,
-                    imagePreload: preload
-                )
+                if let fallback = loader.fallback(for: request.descriptor) {
+                    VisionWebView(content: .fallback(html, media: fallback, preload: preload))
+                        .id(fallback.id)
+                } else {
+                    VisionWebView(
+                        source: .html(html),
+                        allowsDependencyDownloads: allowsDependencyDownloads,
+                        imagePreload: preload
+                    )
+                }
             case .loading:
                 Color.black
             }
