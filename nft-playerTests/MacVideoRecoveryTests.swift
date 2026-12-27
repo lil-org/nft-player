@@ -1,4 +1,5 @@
 import AppKit
+@_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
 @testable import NFT_Player
@@ -23,6 +24,70 @@ extension MacHTMLDownloadRetryTests {
 
     func testVideoKeepsRemotePlaybackWhenBufferingResolves() async throws {
         try await verifyVideoRecovery(.resume)
+    }
+
+    private func retryButton(in media: MacPlayerMediaContainerView) -> NSButton? {
+        descendants(media).compactMap { $0 as? NSButton }.first { $0.title == Strings.retry }
+    }
+
+    func testFailedStreamAndDownloadWaitForRetryAndCanRecoverFromDisk() async throws {
+        let video = try await PlayerVideoFixture.make()
+        let token = try videoToken(video)
+        let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let downloader = ArtworkFixtureDownloader(failures: [nil, nil, nil], artwork: video)
+        let (media, cache, cleanup) = makeFixture(downloader: downloader)
+        defer { cleanup() }
+        media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        media.layoutSubtreeIfNeeded()
+        try await waitUntil { self.descendants(media).contains { $0 is PlayerWebView } }
+        let web = try XCTUnwrap(descendants(media).compactMap { $0 as? PlayerWebView }.first)
+        try await waitForRemoteVideo(web, url: descriptor.url)
+        _ = try await web.evaluateJavaScript("tokenVideo.src = 'data:video/mp4;base64,AAAA'; true")
+        try await waitUntil { self.retryButton(in: media) != nil }
+        let automatic = await downloader.requests
+        XCTAssertEqual(automatic, 2)
+
+        try XCTUnwrap(retryButton(in: media)).performClick(nil)
+        try await waitForRemoteVideo(web, url: descriptor.url)
+        _ = try await web.evaluateJavaScript("tokenVideo.dispatchEvent(new Event('error'))")
+        try await waitUntil {
+            guard let file = cache.knownLocalFileURL(for: descriptor) else { return false }
+            let source = try? await web.evaluateJavaScript("tokenVideo.currentTime > 0 && tokenVideo.getAttribute('src')")
+            return source as? String == file.absoluteString
+        }
+        XCTAssertNil(retryButton(in: media))
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 4)
+    }
+
+    func testVideoRetryAfterWrapperAndStreamFailureReusesCachedMovie() async throws {
+        let video = try await PlayerVideoFixture.make()
+        let token = try videoToken(Data([0, 0, 0]))
+        let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let downloader = ArtworkFixtureDownloader(failures: [], artwork: video)
+        let (media, cache, cleanup) = makeFixture(downloader: downloader)
+        defer { cleanup() }
+        let cached = await cache.file(for: descriptor)
+        let file = try XCTUnwrap(cached)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: file))
+        let blockedDirectory = URL(fileURLWithPath: cache.webViewHTMLDirectoryURL.path, isDirectory: false)
+        try Data([1]).write(to: blockedDirectory)
+        media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        media.layoutSubtreeIfNeeded()
+        try await waitUntil { self.retryButton(in: media) != nil }
+        try FileManager.default.removeItem(at: blockedDirectory)
+        media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        let button = try XCTUnwrap(self.retryButton(in: media))
+        button.performClick(nil)
+        let web = try XCTUnwrap(descendants(media).compactMap { $0 as? PlayerWebView }.first)
+        try await waitUntil {
+            let source = try? await web.evaluateJavaScript("tokenVideo.currentTime > 0 && tokenVideo.getAttribute('src')")
+            return source as? String == file.absoluteString
+        }
+        XCTAssertNil(self.retryButton(in: media))
+        XCTAssertEqual(cache.fileGeneration(for: file), generation)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 1)
     }
 
     func testVideoPresentedDuringLocalPreparationKeepsPlayingUntilFailure() async throws {
@@ -57,16 +122,20 @@ extension MacHTMLDownloadRetryTests {
         media.layoutSubtreeIfNeeded()
         try await waitUntil { web.presentedMediaSize != nil }
         release.finish()
-        try await waitUntil {
-            let remote = try? await web.evaluateJavaScript("""
-                typeof tokenVideo.cancelFailureObservation === "function" && tokenVideo.getAttribute("src")
-                """)
-            return remote as? String == descriptor.url.absoluteString
-        }
+        try await waitForRemoteVideo(web, url: descriptor.url)
         _ = try await web.evaluateJavaScript("tokenVideo.dispatchEvent(new Event('error'))")
         try await waitUntil {
             let local = try? await web.evaluateJavaScript("tokenVideo.currentTime > 0 && tokenVideo.getAttribute('src')")
             return local as? String == file.absoluteString
+        }
+    }
+
+    private func waitForRemoteVideo(_ web: PlayerWebView, url: URL) async throws {
+        try await waitUntil {
+            let remote = try? await web.evaluateJavaScript("""
+                typeof tokenVideo.cancelFailureObservation === "function" && tokenVideo.getAttribute("src")
+                """)
+            return remote as? String == url.absoluteString
         }
     }
 

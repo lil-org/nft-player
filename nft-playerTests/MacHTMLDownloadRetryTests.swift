@@ -1,4 +1,5 @@
 import AppKit
+@_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
 @testable import NFT_Player

@@ -1,4 +1,5 @@
 import UIKit
+@_spi(Testing) import PlayerMediaCache
 import WebKit
 import PlayerMedia
 import XCTest

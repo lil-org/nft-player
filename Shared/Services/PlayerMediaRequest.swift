@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMediaCache
 import PlayerMedia
 
 typealias DownloadableTokenHTML = PlayerMediaHTML

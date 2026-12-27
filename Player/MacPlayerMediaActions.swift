@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerMediaCache
 import Darwin
 
 /// Copy media / save as / view on block explorer, plus the ⋯ menu that exposes them.

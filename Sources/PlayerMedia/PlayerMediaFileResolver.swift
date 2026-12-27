@@ -21,7 +21,7 @@ public nonisolated final class PlayerMediaFileLease: Sendable {
 
 @MainActor
 public final class PlayerMediaFileResolver {
-    public enum Policy {
+    public enum Policy: Equatable, Sendable {
         case cacheOnly
         case playbackWindow
         case download
@@ -52,6 +52,7 @@ public final class PlayerMediaFileResolver {
     private let existingFile: Lookup
     private let file: Lookup
     private let windowFailure: @MainActor (PlayerMediaDescriptor) -> Failure?
+    private let discardFile: @MainActor (PlayerMediaFileVersion) async -> Void
     private let retainFile: @MainActor (PlayerMediaDescriptor) -> PlayerMediaFileLease?
     private var lease: PlayerMediaFileLease?
     private var descriptor: PlayerMediaDescriptor?
@@ -66,6 +67,7 @@ public final class PlayerMediaFileResolver {
         readVersion: @escaping PlayerMediaFileVersions.Read = PlayerMediaFileVersion.load,
         verifyMissingMetadata: Bool = false,
         windowFailure: @escaping @MainActor (PlayerMediaDescriptor) -> Failure? = { _ in nil },
+        discardFile: @escaping @MainActor (PlayerMediaFileVersion) async -> Void = { _ in },
         retainFile: @escaping @MainActor (PlayerMediaDescriptor) -> PlayerMediaFileLease? = { _ in nil }
     ) {
         versions = PlayerMediaFileVersions(
@@ -76,6 +78,7 @@ public final class PlayerMediaFileResolver {
         self.file = file
         self.windowFailure = windowFailure
         self.retainFile = retainFile
+        self.discardFile = discardFile
     }
 
     isolated deinit { cancel() }
@@ -85,12 +88,13 @@ public final class PlayerMediaFileResolver {
         _ item: PlayerMediaDescriptor,
         policy: Policy,
         recheckingDisk: Bool = false,
-        discard: (@MainActor () async -> Void)? = nil,
+        discarding failed: PlayerMediaFileVersion? = nil,
         completion: @escaping @MainActor (Outcome) -> Void
     ) -> Bool {
         if descriptor == item, let pending,
            (pending.policy == policy && pending.discarding)
             || (policy == .playbackWindow && pending.policy == .download) { return false }
+        let discard = policy == .download && failed?.descriptor == item ? failed : nil
         if descriptor != item || discard != nil {
             reset()
             descriptor = item
@@ -110,10 +114,10 @@ public final class PlayerMediaFileResolver {
             return false
         }
         let lookup = policy == .download ? file : existingFile
-        let task = Task { [weak self] in
+        let task = Task { [weak self, discardFile] in
             guard !Task.isCancelled else { return }
             if let discard {
-                await discard()
+                await discardFile(discard)
                 guard !Task.isCancelled else { return }
                 self?.pending?.discarding = false
                 self?.lease = self?.retainFile(item)

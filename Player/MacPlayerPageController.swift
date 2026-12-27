@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import AppKit
+import PlayerMediaCache
 import SwiftUI
 import PlayerPlayback
 

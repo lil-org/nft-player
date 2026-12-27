@@ -1,6 +1,7 @@
 #if os(tvOS) || os(visionOS)
 import Observation
 import PlayerMedia
+import PlayerMediaCache
 import UIKit
 
 @MainActor @Observable
@@ -135,6 +136,7 @@ final class PlayerMediaLoader {
             generation: dependencies.fileGeneration,
             existingFile: dependencies.existingFile,
             file: dependencies.file,
+            discardFile: dependencies.discardDocument,
             retainFile: { descriptor in
                 guard case .animatedImage = descriptor.media else { return nil }
                 return dependencies.fileLease(descriptor)
@@ -288,7 +290,7 @@ final class PlayerMediaLoader {
     @discardableResult
     private func loadFile(
         for descriptor: Descriptor, refreshing: Bool = false, recheckingDisk: Bool = false,
-        discard: (@MainActor () async -> Void)? = nil
+        discarding failed: PlayerMediaFileVersion? = nil
     ) -> Bool {
         guard !playback.isPlayingRemote || descriptor.webMediaKind == .video else { return false }
         if case let .validatingDocument(revision) = pending?.load {
@@ -307,7 +309,7 @@ final class PlayerMediaLoader {
             }
         }
         return files.resolve(
-            descriptor, policy: .download, recheckingDisk: recheckingDisk, discard: discard
+            descriptor, policy: .download, recheckingDisk: recheckingDisk, discarding: failed
         ) { [weak self] outcome in
             guard let self else { return }
             switch outcome {
@@ -387,13 +389,7 @@ final class PlayerMediaLoader {
     func retry(_ attempt: Retry) {
         guard let descriptor = request?.descriptor, playback.retry(attempt.id) else { return }
         content = .loading
-        let discard: (@MainActor () async -> Void)?
-        if let failed = attempt.failedDocument {
-            discard = { [dependencies] in await dependencies.discardDocument(failed) }
-        } else {
-            discard = nil
-        }
-        loadFile(for: descriptor, recheckingDisk: true, discard: discard)
+        loadFile(for: descriptor, recheckingDisk: true, discarding: attempt.failedDocument)
     }
 
     func webPageDidPresent(_ id: UUID) {

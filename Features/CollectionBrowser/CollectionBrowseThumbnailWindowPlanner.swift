@@ -1,4 +1,5 @@
 import PlayerCatalog
+import PlayerMediaCache
 import PlayerPlayback
 
 import os
@@ -14,7 +15,7 @@ nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
     let visibleTokenRange: ClosedRange<Int>?
     var isFileOnly = false
     var decodeVariant: DownloadableMediaImageDecodeVariant = .full
-    var cachedImages: DownloadableMediaMemoryCache.Snapshot?
+    var cachedImages: DownloadableMediaImageSnapshot?
     var displayedHigherQualityThumbnailTokenIndices: Set<Int> = []
     var displayedLargeTokenIndices: Set<Int> = []
     var locallyAvailableLargeTokenIndices: Set<Int> = []

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import Synchronization
 
 nonisolated struct DownloadableMediaDiskPreparation: Sendable {
     let cacheRoot: URL
@@ -162,39 +163,6 @@ nonisolated private struct DownloadableMediaDiskMediaPairRemoval: Sendable {
     let mediaURLIsUnavailable: Bool
 }
 
-nonisolated private final class DownloadableMediaDiskAvailabilityGate:
-    @unchecked Sendable {
-
-    private let lock = NSLock()
-    private var generations = [String: UInt64]()
-    private var nextGeneration: UInt64 = 0
-
-    func generation(for path: String) -> UInt64? {
-        lock.withLock { generations[path] }
-    }
-
-    @discardableResult
-    func markUnavailable(_ path: String) -> UInt64? {
-        lock.withLock { generations.removeValue(forKey: path) }
-    }
-
-    @discardableResult
-    func markAvailable(_ path: String, restoring previous: UInt64? = nil) -> UInt64 {
-        lock.withLock {
-            if let generation = generations[path] { return generation }
-            let generation: UInt64
-            if let previous {
-                generation = previous
-            } else {
-                nextGeneration &+= 1
-                generation = nextGeneration
-            }
-            generations[path] = generation
-            return generation
-        }
-    }
-}
-
 nonisolated private final class DownloadableMediaDiskPruneGate:
     @unchecked Sendable {
 
@@ -319,8 +287,8 @@ actor DownloadableMediaDiskStore {
     private nonisolated let pruneGate = DownloadableMediaDiskPruneGate()
     private nonisolated let protectionGate =
         DownloadableMediaDiskProtectionGate()
-    private nonisolated let availabilityGate =
-        DownloadableMediaDiskAvailabilityGate()
+    private nonisolated let generations = Mutex([String: UInt64]())
+    private var nextGeneration: UInt64 = 0
     nonisolated let fileStateRevision =
         DownloadableMediaFileStateRevision()
     private let processTombstoneDirectoryName = UUID().uuidString
@@ -328,7 +296,7 @@ actor DownloadableMediaDiskStore {
     private var pendingTombstones = Set<URL>()
     private var preparation: DownloadableMediaDiskPreparation?
     private var windowProbes = [String: WindowProbe]()
-#if DEBUG && os(iOS)
+#if DEBUG
     private(set) var windowProbesForTesting = 0
 #endif
     private var mutationGeneration: UInt64 = 0
@@ -351,7 +319,7 @@ actor DownloadableMediaDiskStore {
         tombstoneRecovery?.cancel()
     }
 
-#if DEBUG && os(iOS)
+#if DEBUG
     func waitForTombstoneRecoveryForTesting() async {
         await tombstoneRecovery?.value
     }
@@ -373,7 +341,25 @@ actor DownloadableMediaDiskStore {
     }
 
     nonisolated func fileGeneration(for url: URL) -> UInt64? {
-        availabilityGate.generation(for: layout.diskPath(for: url))
+        fileGeneration(atPath: layout.diskPath(for: url))
+    }
+
+    nonisolated func fileGeneration(atPath path: String) -> UInt64? {
+        generations.withLock { $0[path] }
+    }
+
+    @discardableResult
+    private func markUnavailable(_ path: String) -> UInt64? {
+        generations.withLock { $0.removeValue(forKey: path) }
+    }
+
+    @discardableResult
+    private func markAvailable(_ path: String, restoring previous: UInt64? = nil) -> UInt64 {
+        if let current = fileGeneration(atPath: path) { return current }
+        if previous == nil { nextGeneration &+= 1 }
+        let generation = previous ?? nextGeneration
+        generations.withLock { $0[path] = generation }
+        return generation
     }
 
     private func probeFile(at path: String) -> Bool {
@@ -381,13 +367,9 @@ actor DownloadableMediaDiskStore {
         if let previous = windowProbes[path], previous.available != available {
             windowProbes.removeValue(forKey: path)
         }
-        if available != (availabilityGate.generation(for: path) != nil) {
+        if available != (fileGeneration(atPath: path) != nil) {
             fileStateRevision.invalidate()
-        }
-        if available {
-            availabilityGate.markAvailable(path)
-        } else {
-            availabilityGate.markUnavailable(path)
+            if available { markAvailable(path) } else { markUnavailable(path) }
         }
         return available
     }
@@ -409,7 +391,7 @@ actor DownloadableMediaDiskStore {
         for location in locations {
             guard !Task.isCancelled else { break }
             checkedKeys.insert(location.key)
-            let path = layout.diskPath(for: location.mediaURL)
+            let path = location.mediaPath
             if let probe = nextWindow[path] {
                 if probe.available { availableKeys.insert(location.key) }
                 continue
@@ -420,7 +402,7 @@ actor DownloadableMediaDiskStore {
                 nextWindow[path] = probe
                 continue
             }
-#if DEBUG && os(iOS)
+#if DEBUG
             if windowForegroundKey != nil { windowProbesForTesting += 1 }
 #endif
             let available = probeFile(at: path)
@@ -494,7 +476,7 @@ actor DownloadableMediaDiskStore {
         _ = prepareIfNeeded()
         beginForegroundMutation()
         let fileManager = FileManager.default
-        let mediaPath = layout.diskPath(for: location.mediaURL)
+        let mediaPath = location.mediaPath
         windowProbes.removeValue(forKey: mediaPath)
         var didRemoveExistingItem = false
         var didClearMediaPath = false
@@ -505,7 +487,7 @@ actor DownloadableMediaDiskStore {
                 at: location.collectionDirectoryURL,
                 withIntermediateDirectories: true
             )
-            previousGeneration = availabilityGate.markUnavailable(mediaPath)
+            previousGeneration = markUnavailable(mediaPath)
             do {
                 try fileManager.removeItem(at: location.mediaURL)
                 didRemoveExistingItem = true
@@ -525,7 +507,7 @@ actor DownloadableMediaDiskStore {
             }
 
             try fileManager.moveItem(at: stagedURL, to: location.mediaURL)
-            let fileGeneration = availabilityGate.markAvailable(mediaPath)
+            let fileGeneration = markAvailable(mediaPath)
             return DownloadableMediaDiskFinalization(
                 fileGeneration: fileGeneration,
                 didRemoveExistingItem: didRemoveExistingItem,
@@ -535,9 +517,9 @@ actor DownloadableMediaDiskStore {
             )
         } catch {
             if fileManager.fileExists(atPath: location.mediaURL.path) {
-                availabilityGate.markAvailable(mediaPath, restoring: didClearMediaPath ? nil : previousGeneration)
+                markAvailable(mediaPath, restoring: didClearMediaPath ? nil : previousGeneration)
             } else {
-                availabilityGate.markUnavailable(mediaPath)
+                markUnavailable(mediaPath)
             }
             if didClearMediaPath {
                 try? fileManager.removeItem(at: location.metadataURL)
@@ -622,7 +604,7 @@ actor DownloadableMediaDiskStore {
         }
     }
 
-#if os(iOS) && (DEBUG || targetEnvironment(simulator))
+#if DEBUG || (os(iOS) && targetEnvironment(simulator))
     nonisolated func protectedPathsForTesting() -> Set<String> {
         protectionGate.snapshot()
     }
@@ -802,14 +784,14 @@ actor DownloadableMediaDiskStore {
     ) -> DownloadableMediaDiskMediaPairRemoval {
         let mediaPath = layout.diskPath(for: mediaURL)
         windowProbes.removeValue(forKey: mediaPath)
-        let previous = availabilityGate.markUnavailable(mediaPath)
+        let previous = markUnavailable(mediaPath)
         let result = token.removePairIfActive(
             primaryURL: mediaURL,
             sidecarURL: metadataURL,
             onCleanupFailure: recordTombstone
         )
         let missing = result.primary.removedFromCache || !FileManager.default.fileExists(atPath: mediaPath)
-        if !missing { availabilityGate.markAvailable(mediaPath, restoring: previous) }
+        if !missing { markAvailable(mediaPath, restoring: previous) }
         return DownloadableMediaDiskMediaPairRemoval(result: result, mediaURLIsUnavailable: missing)
     }
 

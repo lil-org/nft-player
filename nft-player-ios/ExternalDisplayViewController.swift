@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerMediaCache
 import PlayerMedia
 
 fileprivate weak var currentDisplay: ExternalDisplayViewController?

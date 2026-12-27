@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import SwiftUI
+import PlayerMediaCache
 import UIKit
 import LinkPresentation
 import Observation

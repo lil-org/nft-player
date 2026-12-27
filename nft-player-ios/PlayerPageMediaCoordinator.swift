@@ -1,4 +1,5 @@
 import PlayerMedia
+import PlayerMediaCache
 import UIKit
 
 enum PlayerMediaHTMLLocation: Equatable {
@@ -473,15 +474,9 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     ) {
         let isReplacement = item.fileLoad == .preparing
         if directly { item.fileLoad = .fetching }
-        let discard: (@MainActor () async -> Void)?
-        if let failed {
-            discard = { [cache] in await cache.discardFailedWebMedia(failed) }
-        } else {
-            discard = nil
-        }
         localMedia.files.resolve(
             item.descriptor, policy: directly || surface == .externalDisplay ? .download : .playbackWindow,
-            recheckingDisk: directly, discard: discard
+            recheckingDisk: directly, discarding: failed
         ) { [weak self, weak item] outcome in
             guard let self, let item, playback === item else { return }
             switch outcome {

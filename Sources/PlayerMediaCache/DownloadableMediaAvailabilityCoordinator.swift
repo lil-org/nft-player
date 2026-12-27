@@ -7,14 +7,20 @@ final class DownloadableMediaAvailabilityCoordinator {
 
     private let store: DownloadableMediaDiskStore
     private let eviction: DownloadableMediaEviction
-    private var knownFiles: DownloadableMediaFileIndex
-    private var corruptRemovals = [String: (path: String, token: DownloadableMediaFileRemovalToken)]()
+    private(set) var knownFiles: DownloadableMediaFileIndex
+    private struct Removal {
+        let token: DownloadableMediaFileRemovalToken
+        let done = DownloadableMediaAsyncRequest<Void>()
+    }
+    private var removals = [String: [Removal]]()
     private var windowTask: Task<Void, Never>?
     private var windowGeneration: UInt64 = 0
 
+#if DEBUG
+    var beforeCorruptFileRemovalForTesting: (@Sendable () async -> Void)?
+#endif
 #if DEBUG && os(iOS)
     var beforeWindowAvailabilityCommitForTesting: (@Sendable () async -> Void)?
-    var beforeCorruptFileRemovalForTesting: (@Sendable () async -> Void)?
     var beforeDownloadFinalizationCommitForTesting: (@Sendable () async -> Void)?
 
     func waitForWindowWorkForTesting() async throws {
@@ -40,8 +46,8 @@ final class DownloadableMediaAvailabilityCoordinator {
     }
 
     func knownFile(forKey key: String) -> (url: URL, generation: UInt64)? {
-        guard corruptRemovals[key] == nil,
-              let url = knownFiles[key],
+        guard let url = knownFiles[key],
+              !isRemoving(atPath: store.layout.diskPath(for: url)),
               let generation = store.fileGeneration(for: url) else { return nil }
         return (url, generation)
     }
@@ -202,21 +208,16 @@ final class DownloadableMediaAvailabilityCoordinator {
     }
 #endif
 
-    func isRemovingCorruptFile(forKey key: String, unindexedURL: @autoclosure () -> URL?) -> Bool {
-        if corruptRemovals[key] != nil { return true }
-        guard !corruptRemovals.isEmpty, let url = knownFiles[key] ?? unindexedURL() else { return false }
-        let path = store.layout.diskPath(for: url)
-        return corruptRemovals.values.contains { $0.path == path }
+    func isRemoving(atPath path: String) -> Bool {
+        removals[path] != nil
     }
 
-    func cancelCorruptRemovals(atPath path: String) {
-        for removal in corruptRemovals.values where removal.path == path {
-            removal.token.cancel()
-        }
+    func cancelRemovals(atPath path: String) {
+        removals[path]?.forEach { $0.token.cancel() }
     }
 
-    func cancelAllCorruptRemovals() {
-        corruptRemovals.values.forEach { $0.token.cancel() }
+    func cancelAllRemovals() {
+        for path in removals.keys { cancelRemovals(atPath: path) }
     }
 
     @discardableResult
@@ -224,19 +225,33 @@ final class DownloadableMediaAvailabilityCoordinator {
         at location: DownloadableMediaDiskLocation, ifGeneration generation: UInt64,
         matching version: PlayerMediaFileVersion? = nil
     ) async -> DownloadableMediaFileRemovalToken.RemovalResult? {
-        let token = DownloadableMediaFileRemovalToken(expectedVersion: version)
-        let path = store.layout.diskPath(for: location.mediaURL)
-        corruptRemovals.updateValue((path, token), forKey: location.key)?.token.cancel()
-#if DEBUG && os(iOS)
+        let path = location.mediaPath
+        let previous = removals[path]?.last
+        let request = Removal(token: DownloadableMediaFileRemovalToken(expectedVersion: version))
+        removals[path, default: []].append(request)
+        defer {
+            removals[path]?.removeFirst()
+            if removals[path]?.isEmpty == true {
+                removals[path] = nil
+                if version != nil, let url = knownFiles.url(forPath: path), store.fileGeneration(atPath: path) != nil {
+                    publisher.post(.becameAvailable, scope: .file(url))
+                }
+            }
+            request.done.finish(())
+        }
+        await previous?.done.wait()
+        guard request.token.isActive, !Task.isCancelled else { return .cancelled }
+        if version != nil {
+            guard knownFiles[location.key] == location.mediaURL,
+                  store.fileGeneration(for: location.mediaURL) == generation else { return nil }
+        }
+#if DEBUG
         if let pause = beforeCorruptFileRemovalForTesting {
             beforeCorruptFileRemovalForTesting = nil
             await pause()
         }
 #endif
-        defer {
-            if corruptRemovals[location.key]?.token === token { corruptRemovals[location.key] = nil }
-        }
-        guard let removal = await store.removePair(at: location, ifGeneration: generation, token: token) else { return nil }
+        guard let removal = await store.removePair(at: location, ifGeneration: generation, token: request.token) else { return nil }
         guard removal.mediaURLIsUnavailable else { return removal.result.primary }
         await applyRemovedMediaURLs([location.mediaURL])
 #if os(iOS) || os(macOS)

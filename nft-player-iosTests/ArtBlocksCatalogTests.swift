@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMediaCache
 import XCTest
 import PlayerCatalog
 @testable import nft_player_ios

@@ -1,4 +1,5 @@
 import UIKit
+@_spi(Testing) import PlayerMediaCache
 import XCTest
 @testable import nft_player_vision
 

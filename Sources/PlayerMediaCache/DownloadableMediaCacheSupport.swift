@@ -5,20 +5,20 @@ import PlayerMedia
 
 #if os(macOS)
 import AppKit
-typealias DownloadableMediaImage = NSImage
+public typealias DownloadableMediaImage = NSImage
 #else
 import UIKit
-typealias DownloadableMediaImage = UIImage
+public typealias DownloadableMediaImage = UIImage
 #endif
 
-nonisolated enum DownloadableMediaImagePolicy: Sendable {
+public nonisolated enum DownloadableMediaImagePolicy: Sendable {
     case foreground, preservingPrefetch, localOnly
 }
 
 nonisolated struct DownloadableMediaPendingQueue {
     struct Entry {
         let key: String
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor
+        let descriptor: PlayerMediaDescriptor
     }
 
     enum Position {
@@ -42,7 +42,7 @@ nonisolated struct DownloadableMediaPendingQueue {
 
     @discardableResult
     mutating func enqueue(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        _ descriptor: PlayerMediaDescriptor,
         forKey key: String,
         at position: Position
     ) -> Bool {
@@ -111,12 +111,12 @@ nonisolated struct DownloadableMediaPendingQueue {
     }
 }
 
-nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
+public nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
     case full
     case playbackPreview
     case downsampled(maxPixelWidth: Int)
 
-    var normalized: Self {
+    public var normalized: Self {
         switch self {
         case .full, .playbackPreview:
             return self
@@ -140,7 +140,7 @@ nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
         "\(mediaKey)|decode|\(cacheKeyComponent)"
     }
 
-    func satisfies(_ requestedVariant: Self) -> Bool {
+    public func satisfies(_ requestedVariant: Self) -> Bool {
         switch (normalized, requestedVariant.normalized) {
         case (.full, _):
             return true
@@ -166,16 +166,21 @@ nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable {
     }
 }
 
-nonisolated struct DownloadableMediaCacheLayout: Sendable {
+@_spi(Testing) public nonisolated struct DownloadableMediaCacheLayout: Sendable {
     static let webViewHTMLDirectoryName = "_WebViewHTML"
     static let downloadedMediaMetadataFileSuffix = ".metadata.json"
     static let fileRemovalTombstonePrefix = ".nft-player-removing-"
     static let fileRemovalTrashDirectoryName = ".FileRemovalTrash"
 
-    let cacheRoot: URL
-    let stagingRoot: URL
+    public let cacheRoot: URL
+    public let stagingRoot: URL
 
-    static var live: Self {
+    public init(cacheRoot: URL, stagingRoot: URL) {
+        self.cacheRoot = cacheRoot
+        self.stagingRoot = stagingRoot
+    }
+
+    public static var live: Self {
         let fileManager = FileManager.default
         let applicationSupportDirectory = fileManager.urls(
             for: .applicationSupportDirectory,
@@ -211,8 +216,8 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
         )
     }
 
-    func location(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+    public func location(
+        for descriptor: PlayerMediaDescriptor
     ) -> DownloadableMediaDiskLocation {
         let directoryURL = collectionDirectory(
             collectionId: descriptor.collectionId
@@ -229,13 +234,17 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
         )
     }
 
-    func cacheKey(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+    public func cacheKey(
+        for descriptor: PlayerMediaDescriptor
     ) -> String {
         "\(descriptor.collectionId)|\(descriptor.tokenIndex)|\(descriptor.tokenId)|\(sourceURLHash(for: descriptor))|\(descriptor.fileExtension)"
     }
 
-    func collectionDirectory(collectionId: String) -> URL {
+    func sharesDirectory(_ first: String, _ second: String) -> Bool {
+        first == second || safePathComponent(first) == safePathComponent(second)
+    }
+
+    public func collectionDirectory(collectionId: String) -> URL {
         cacheRoot.appendingPathComponent(
             safePathComponent(collectionId),
             isDirectory: true
@@ -243,7 +252,7 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
     }
 
     func fileNames(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+        for descriptor: PlayerMediaDescriptor
     ) -> [String] {
         let mediaFileName = fileName(for: descriptor)
         return [
@@ -252,8 +261,8 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
         ]
     }
 
-    func diskPaths(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+    public func diskPaths(
+        for descriptor: PlayerMediaDescriptor
     ) -> [String] {
         let location = location(for: descriptor)
         return [location.mediaURL, location.metadataURL].map(diskPath(for:))
@@ -278,7 +287,7 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
     }
 
     private func fileName(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+        for descriptor: PlayerMediaDescriptor
     ) -> String {
         let paddedIndex = String(format: "%06d", descriptor.tokenIndex)
         return "\(paddedIndex)-\(safePathComponent(descriptor.tokenId))-\(sourceURLHash(for: descriptor)).\(descriptor.fileExtension)"
@@ -298,7 +307,7 @@ nonisolated struct DownloadableMediaCacheLayout: Sendable {
     }
 
     private func sourceURLHash(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+        for descriptor: PlayerMediaDescriptor
     ) -> String {
         var hash: UInt64 = 14_695_981_039_346_656_037
         for byte in descriptor.url.absoluteString.utf8 {
@@ -317,12 +326,14 @@ nonisolated enum DownloadableMediaFileOrigin: Sendable {
     case cachedFile, freshDownload
 }
 
-nonisolated struct DownloadableMediaDiskLocation: Hashable, Sendable {
-    let key: String
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor
-    let collectionDirectoryURL: URL
-    let mediaURL: URL
-    let metadataURL: URL
+@_spi(Testing) public nonisolated struct DownloadableMediaDiskLocation: Hashable, Sendable {
+    public let key: String
+    public let descriptor: PlayerMediaDescriptor
+    public let collectionDirectoryURL: URL
+    public let mediaURL: URL
+    public let metadataURL: URL
+
+    var mediaPath: String { mediaURL.standardizedFileURL.path }
 }
 
 nonisolated struct DownloadableMediaFileAvailability: Sendable {
@@ -371,26 +382,26 @@ nonisolated struct DownloadableMediaFileIndex {
     }
 }
 
-nonisolated struct DownloadableMediaDownloadRequest: Sendable {
-    let id: UUID
-    let sourceURL: URL
-    let priority: Float
-    let stagingRoot: URL
+@_spi(Testing) public nonisolated struct DownloadableMediaDownloadRequest: Sendable {
+    public let id: UUID
+    public let sourceURL: URL
+    public let priority: Float
+    public let stagingRoot: URL
 }
 
-nonisolated enum DownloadableMediaDownloadFailure: Sendable {
+@_spi(Testing) public nonisolated enum DownloadableMediaDownloadFailure: Sendable {
     case cancelled
     case transport
     case invalidResponse
     case staging
 }
 
-nonisolated enum DownloadableMediaDownloadResult: Sendable {
+@_spi(Testing) public nonisolated enum DownloadableMediaDownloadResult: Sendable {
     case success(stagedURL: URL, sourceURL: URL)
     case failure(DownloadableMediaDownloadFailure)
 }
 
-nonisolated final class DownloadableMediaImageDecodeGeneration:
+@_spi(Testing) public nonisolated final class DownloadableMediaImageDecodeGeneration:
     @unchecked Sendable {
 
     private enum State: Equatable {
@@ -402,7 +413,9 @@ nonisolated final class DownloadableMediaImageDecodeGeneration:
     private let lock = NSLock()
     private var state = State.pending
 
-    func beginIfCurrent() -> Bool {
+    public init() {}
+
+    public func beginIfCurrent() -> Bool {
         lock.withLock {
             guard state == .pending else { return false }
             state = .decoding
@@ -410,7 +423,7 @@ nonisolated final class DownloadableMediaImageDecodeGeneration:
         }
     }
 
-    func invalidateIfPending() -> Bool {
+    public func invalidateIfPending() -> Bool {
         lock.withLock {
             guard state == .pending else { return false }
             state = .invalidated
@@ -418,19 +431,19 @@ nonisolated final class DownloadableMediaImageDecodeGeneration:
         }
     }
 
-    func invalidate() {
+    public func invalidate() {
         lock.withLock {
             state = .invalidated
         }
     }
 }
 
-nonisolated struct DownloadableMediaDecodedImageTransfer:
+@_spi(Testing) public nonisolated struct DownloadableMediaDecodedImageTransfer:
     @unchecked Sendable {
-    let image: DownloadableMediaImage?
-    let variant: DownloadableMediaImageDecodeVariant?
+    public let image: DownloadableMediaImage?
+    public let variant: DownloadableMediaImageDecodeVariant?
 
-    init(
+    public init(
         image: DownloadableMediaImage?,
         variant: DownloadableMediaImageDecodeVariant? = nil
     ) {
@@ -439,18 +452,28 @@ nonisolated struct DownloadableMediaDecodedImageTransfer:
     }
 }
 
-nonisolated struct DownloadableMediaImageEntry: @unchecked Sendable {
-    let image: DownloadableMediaImage
-    let variant: DownloadableMediaImageDecodeVariant
+public nonisolated struct DownloadableMediaImageEntry: @unchecked Sendable {
+    public let image: DownloadableMediaImage
+    public let variant: DownloadableMediaImageDecodeVariant
+
+    public init(image: DownloadableMediaImage, variant: DownloadableMediaImageDecodeVariant) {
+        self.image = image
+        self.variant = variant
+    }
 }
 
-nonisolated struct DownloadableMediaCacheDecodedImageAvailability:
+public nonisolated struct DownloadableMediaCacheDecodedImageAvailability:
     Equatable, Sendable {
-    let collectionId: String
-    let tokenIndex: Int
+    public let collectionId: String
+    public let tokenIndex: Int
+
+    @_spi(Testing) public init(collectionId: String, tokenIndex: Int) {
+        self.collectionId = collectionId
+        self.tokenIndex = tokenIndex
+    }
 }
 
-typealias DownloadableMediaFileLease = PlayerMediaFileLease
+public typealias DownloadableMediaFileLease = PlayerMediaFileLease
 
 nonisolated final class DownloadableMediaAsyncRequest<Value: Sendable>:
     @unchecked Sendable {
@@ -673,7 +696,7 @@ nonisolated final class DownloadableMediaFileRemovalToken:
     }
 }
 
-nonisolated protocol DownloadableMediaDownloading: Actor {
+@_spi(Testing) public protocol DownloadableMediaDownloading: Actor {
     func download(
         _ request: DownloadableMediaDownloadRequest
     ) async -> DownloadableMediaDownloadResult
@@ -686,14 +709,14 @@ nonisolated protocol DownloadableMediaDownloading: Actor {
     func cancelAll()
 }
 
-nonisolated protocol DownloadableMediaImageDecoding: Actor {
+@_spi(Testing) public protocol DownloadableMediaImageDecoding: Actor {
     func decode(
         at fileURL: URL,
         generation: DownloadableMediaImageDecodeGeneration
     ) async -> DownloadableMediaDecodedImageTransfer?
 }
 
-nonisolated protocol DownloadableMediaVariantImageDecoding:
+@_spi(Testing) public protocol DownloadableMediaVariantImageDecoding:
     DownloadableMediaImageDecoding {
     func decode(
         at fileURL: URL,
@@ -702,7 +725,7 @@ nonisolated protocol DownloadableMediaVariantImageDecoding:
     ) async -> DownloadableMediaDecodedImageTransfer?
 }
 
-extension DownloadableMediaVariantImageDecoding {
+@_spi(Testing) public extension DownloadableMediaVariantImageDecoding {
     func decode(
         at fileURL: URL,
         generation: DownloadableMediaImageDecodeGeneration
@@ -712,19 +735,21 @@ extension DownloadableMediaVariantImageDecoding {
 }
 
 @MainActor
-final class DownloadableMediaAvailabilityPublisher {
-    struct FileBatch: Sendable {
+@_spi(Testing) public final class DownloadableMediaAvailabilityPublisher {
+    public struct FileBatch: Sendable {
         private(set) var keys = Set<String>()
         private(set) var tokenIndicesByCollection = [String: Set<Int>]()
 
-        mutating func insert(_ location: DownloadableMediaDiskLocation) {
+        public init() {}
+
+        public mutating func insert(_ location: DownloadableMediaDiskLocation) {
             keys.insert(location.key)
             let descriptor = location.descriptor
             tokenIndicesByCollection[descriptor.collectionId, default: []].insert(descriptor.tokenIndex)
         }
     }
 
-    enum Scope: Sendable {
+    public enum Scope: Sendable {
         case file(URL)
         case files(FileBatch)
         case collection(URL)
@@ -737,7 +762,7 @@ final class DownloadableMediaAvailabilityPublisher {
     private let layout: DownloadableMediaCacheLayout
     let notificationCenter: NotificationCenter
 
-    init(
+    public init(
         layout: DownloadableMediaCacheLayout,
         notificationCenter: NotificationCenter = .default
     ) {
@@ -745,7 +770,7 @@ final class DownloadableMediaAvailabilityPublisher {
         self.notificationCenter = notificationCenter
     }
 
-    func post(
+    public func post(
         _ change: DownloadableMediaCacheFileAvailabilityChange,
         scope: Scope
     ) {
@@ -758,8 +783,8 @@ final class DownloadableMediaAvailabilityPublisher {
         }
     }
 
-    func postDecodedImageAvailable(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+    public func postDecodedImageAvailable(
+        for descriptor: PlayerMediaDescriptor
     ) {
         let availability = DownloadableMediaCacheDecodedImageAvailability(
             collectionId: descriptor.collectionId,
@@ -775,7 +800,7 @@ final class DownloadableMediaAvailabilityPublisher {
 
     nonisolated func change(
         _ notification: Notification,
-        affects descriptor: CollectionCatalogDownloadableMediaDescriptor
+        affects descriptor: PlayerMediaDescriptor
     ) -> Bool {
         guard let scope = notification.userInfo?[Self.scopeUserInfoKey]
             as? Scope else {

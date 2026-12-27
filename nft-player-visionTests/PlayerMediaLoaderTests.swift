@@ -1,4 +1,5 @@
 import Observation
+@_spi(Testing) import PlayerMediaCache
 import PlayerMedia
 import UIKit
 import WebKit

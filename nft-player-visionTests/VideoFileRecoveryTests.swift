@@ -1,4 +1,5 @@
 import Observation
+@_spi(Testing) import PlayerMediaCache
 import PlayerMedia
 import XCTest
 @testable import nft_player_vision
@@ -195,7 +196,7 @@ extension VideoFileRecoveryTests {
         let observer = Task.immediate { await fixture.loader.observeFileAvailability(in: cache) }
         defer { observer.cancel() }
 
-        let blockers = (1...DownloadableMediaDownloadScheduler.maximumConcurrentDownloads).map { index in
+        let blockers = (1...DownloadableMediaCache.maximumConcurrentDownloads).map { index in
             Descriptor(
                 collectionId: "other", tokenId: String(index), tokenIndex: index,
                 media: .video(url: URL(string: "https://example.invalid/\(index).mp4")!, fileExtension: "mp4")

@@ -3,7 +3,7 @@
 import Foundation
 import PlayerCatalog
 
-actor DownloadableMediaDownloader: DownloadableMediaDownloading {
+@_spi(Testing) public actor DownloadableMediaDownloader: DownloadableMediaDownloading {
     private struct ActiveDownload {
         let completionID: UUID
         let task: URLSessionDownloadTask
@@ -17,7 +17,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
     private var terminalRequestIDs = Set<UUID>()
     private var terminalRequestOrder = [UUID]()
 
-    init(maximumConcurrentDownloads: Int = 4) {
+    public init(maximumConcurrentDownloads: Int = 4) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -27,7 +27,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         session = ArtworkAssetPolicy.makeSession(configuration: configuration, allowsTerraforms: true)
     }
 
-    func download(
+    public func download(
         _ request: DownloadableMediaDownloadRequest
     ) async -> DownloadableMediaDownloadResult {
         await withTaskCancellationHandler {
@@ -45,7 +45,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         }
     }
 
-    func setPriority(
+    public func setPriority(
         _ priority: Float,
         for requestID: UUID,
         revision: UInt64
@@ -69,7 +69,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         activeDownloads[requestID] = download
     }
 
-    func cancel(requestID: UUID) {
+    public func cancel(requestID: UUID) {
         guard let download = activeDownloads.removeValue(forKey: requestID) else {
             markTerminal(requestID)
             return
@@ -79,7 +79,7 @@ actor DownloadableMediaDownloader: DownloadableMediaDownloading {
         download.continuation.resume(returning: .failure(.cancelled))
     }
 
-    func cancelAll() {
+    public func cancelAll() {
         let downloads = activeDownloads
         activeDownloads.removeAll(keepingCapacity: true)
         for (requestID, download) in downloads {

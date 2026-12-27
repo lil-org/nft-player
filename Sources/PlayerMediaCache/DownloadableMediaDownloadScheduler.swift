@@ -1,8 +1,9 @@
 import Foundation
+import PlayerMedia
 
 @MainActor
 final class DownloadableMediaDownloadScheduler {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
 
     enum Eligibility {
         case start, wait, discard

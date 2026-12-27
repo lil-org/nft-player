@@ -10,11 +10,13 @@ import AppKit
 import UIKit
 #endif
 
-actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
+@_spi(Testing) public actor DownloadableMediaImageDecoder: DownloadableMediaVariantImageDecoding {
     private static let previewPixelBudget: CGFloat = 1_572_864
     private static let previewMaximumDimension: CGFloat = 2_560
 
-    func decode(
+    public init() {}
+
+    public func decode(
         at fileURL: URL,
         variant: DownloadableMediaImageDecodeVariant = .full,
         generation: DownloadableMediaImageDecodeGeneration

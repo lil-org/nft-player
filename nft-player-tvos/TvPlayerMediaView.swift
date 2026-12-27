@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMediaCache
 import SwiftUI
 import UIKit
 import PlayerCatalog
@@ -12,6 +13,7 @@ struct TvPlayerMediaView: View {
     let token: GeneratedToken
     let context: PlayerTokenContext?
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+    let mediaWindowBuilder: PlayerMediaWindowBuilder
     var onDependencyFailureChange: ((Bool) -> Void)?
 
     @State private var ownerId = UUID()
@@ -103,7 +105,9 @@ struct TvPlayerMediaView: View {
             loader.reset()
             return
         }
-        let window = cache.prepareWindow(for: context, ownerId: ownerId, direction: preferredPrefetchDirection)
+        let window = cache.prepareWindow(
+            for: context, ownerId: ownerId, direction: preferredPrefetchDirection, using: mediaWindowBuilder
+        )
         if window == nil { cache.clearActiveWindow(ownerId: ownerId) }
         loader.load(PlayerMediaRequest(descriptor, adjacent: window?.adjacentDescriptor))
     }

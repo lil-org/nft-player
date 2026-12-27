@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import QuartzCore
+@_spi(Testing) import PlayerMediaCache
 import UIKit
 import XCTest
 @testable import nft_player_ios

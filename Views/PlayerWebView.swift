@@ -378,6 +378,28 @@ final class PlayerWebView: WebViewWithMenu {
         dependencyLoader.load(source, baseURL: nil)
     }
 
+    func loadMediaFallback(_ fallback: PlayerMediaPresentation.Fallback, retry: @escaping () -> Void) {
+        invalidateRequestedContent()
+        let html: String
+        switch fallback {
+        case let .image(url, _):
+            html = DownloadableTokenHTML.createImageHTML(imageURL: url.absoluteString)
+        case .video:
+            html = fallback.html
+        case .unavailable:
+            return
+        }
+        contentLoadCoordinator.loadHTMLString(
+            html, baseURL: nil, onPresentationRetry: retry,
+            onFailure: { [weak self] in
+                guard let self else { return }
+                cancelPresentation()
+                showArtworkError("The artwork could not be displayed.", retry: retry)
+            }
+        )
+        if case let .image(_, next) = fallback { updateImageFallbackPreload(next) }
+    }
+
     func showImageFallback(_ request: PlayerMediaRequest, retryIfFailed: Bool = false) {
         let url = request.descriptor.url.absoluteString
         dependencyLoader.ensureImageFallback(DownloadableTokenHTML.createImageHTML(imageURL: url))
@@ -543,7 +565,7 @@ final class PlayerWebView: WebViewWithMenu {
         videoFailureObservation = nil
     }
 
-    func observeVideoFailure(_ onFailure: @escaping @MainActor (TimeInterval) -> Void) {
+    func observeVideoFailure(_ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void) {
         guard videoFailureObservation == nil else { return }
         let id = UUID()
         videoFailureObservation = id
@@ -551,8 +573,8 @@ final class PlayerWebView: WebViewWithMenu {
             guard let self, self.videoFailureObservation == id else { return }
             self.videoFailureObservation = nil
             guard let interruption else { return }
-            self.presentedMediaSize = nil
-            onFailure(interruption.position)
+            if !interruption.isStall { self.presentedMediaSize = nil }
+            onFailure(interruption)
         }
     }
 

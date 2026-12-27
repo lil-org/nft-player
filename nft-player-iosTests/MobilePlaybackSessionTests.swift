@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import XCTest
+@_spi(Testing) import PlayerMediaCache
 import PlayerSync
 @testable import nft_player_ios
 

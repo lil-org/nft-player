@@ -4,14 +4,14 @@ import PlayerMedia
 @MainActor
 protocol DownloadableMediaDownloadDelegate: AnyObject {
     func fileState(forKey key: String) -> DownloadableMediaFileState
-    func isDescriptorInActiveWindow(_ descriptor: CollectionCatalogDownloadableMediaDescriptor) -> Bool
+    func isDescriptorInActiveWindow(_ descriptor: PlayerMediaDescriptor) -> Bool
     func didResolveFile(at location: DownloadableMediaDiskLocation, origin: DownloadableMediaFileOrigin)
     func didStopDownload(forKey key: String)
 }
 
 @MainActor
 final class DownloadableMediaDownloadCoordinator {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
 
     private enum WindowFailure {
         case transport(connectionID: UUID?)
@@ -263,10 +263,11 @@ final class DownloadableMediaDownloadCoordinator {
             return
         }
 #if os(tvOS) || os(visionOS)
-        let window = planner.activeWindow
-        let isProtected = window?.collectionId == descriptor.collectionId
-            && Set(planner.fileNames(for: descriptor)).isSubset(of: window?.fileNames ?? [])
-        guard isProtected || hasDemand(key) else {
+        let isProtected = planner.activeWindow.map { window in
+            store.layout.sharesDirectory(window.collectionId, descriptor.collectionId)
+                && Set(planner.fileNames(for: descriptor)).isSubset(of: window.fileNames)
+        } ?? false
+        guard isProtected || hasDemand(key) || demand.hasLease(atPath: location.mediaPath, in: planner) else {
             files.forgetFile(forKey: key)
             if let generation = finalization.fileGeneration {
                 eviction.removeFinalizedFile(descriptor, generation: generation)

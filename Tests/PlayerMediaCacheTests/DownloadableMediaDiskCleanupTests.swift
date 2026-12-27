@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import nft_player_ios
+@_spi(Testing) @testable import PlayerMediaCache
 
 #if DEBUG
 nonisolated final class DownloadableMediaDiskCleanupTests: XCTestCase {

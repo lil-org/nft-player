@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerMediaCache
 import PlayerPlayback
 import PlayerSync
 

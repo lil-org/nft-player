@@ -1,8 +1,9 @@
 import Foundation
+import PlayerMedia
 
 @MainActor
 final class DownloadableMediaDemand {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
     typealias Variant = DownloadableMediaImageDecodeVariant
     typealias FileRequest = DownloadableMediaAsyncRequest<URL?>
 
@@ -40,6 +41,10 @@ final class DownloadableMediaDemand {
     }
 
     subscript(key: String) -> Asset? { assets[key] }
+
+    func hasLease(atPath path: String, in planner: DownloadableMediaWindowPlanner) -> Bool {
+        assets.values.contains { $0.leases > 0 && planner.location(for: $0.descriptor).mediaPath == path }
+    }
 
     func acquire(_ descriptor: Descriptor, key: String, _ update: (inout Asset) -> Void) {
         if assets[key] == nil { eviction.retain(descriptor) }

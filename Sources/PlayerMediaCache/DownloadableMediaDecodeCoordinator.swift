@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMedia
 import os
 
 @MainActor
@@ -6,7 +7,7 @@ protocol DownloadableMediaDecodeDelegate: AnyObject {
     var foregroundKey: String? { get }
     func didDecodeImage(
         _ entry: DownloadableMediaImageEntry,
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        for descriptor: PlayerMediaDescriptor,
         key: String
     ) -> Bool
     func fileState(forKey key: String) -> DownloadableMediaFileState
@@ -19,7 +20,7 @@ protocol DownloadableMediaDecodeDelegate: AnyObject {
 
 @MainActor
 final class DownloadableMediaDecodeCoordinator {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
     typealias Variant = DownloadableMediaImageDecodeVariant
     typealias Request = DownloadableMediaWindowPlanner.DecodeRequest
 

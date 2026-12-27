@@ -1,4 +1,5 @@
 import QuartzCore
+import PlayerMediaCache
 import UIKit
 import PlayerPlayback
 

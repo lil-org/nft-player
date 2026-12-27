@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+@_spi(Testing) import PlayerMediaCache
 import XCTest
 import PlayerCatalog
 import PlayerPlayback

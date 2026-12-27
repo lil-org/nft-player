@@ -1,4 +1,9 @@
 import Foundation
+#if DEBUG
+@_spi(Testing) @testable import PlayerMediaCache
+#else
+@_spi(Testing) import PlayerMediaCache
+#endif
 import os
 import PlayerMedia
 import UIKit
@@ -213,217 +218,6 @@ extension DownloadableMediaCacheTests {
 
             XCTAssertNil(tokenIndex)
         }
-    }
-
-    func testPendingDownloadsDeduplicateAndPromoteForegroundRequests() {
-        let layout = DownloadableMediaCacheLayout.live
-        let first = makeDescriptor(name: "pending-first")
-        let second = makeDescriptor(name: "pending-second")
-        let promoted = CollectionCatalogDownloadableMediaDescriptor(
-            collectionId: second.collectionId,
-            tokenId: second.tokenId,
-            tokenIndex: second.tokenIndex,
-            media: second.media,
-            purpose: .primary
-        )
-        let firstKey = layout.cacheKey(for: first)
-        let secondKey = layout.cacheKey(for: second)
-        var queue = DownloadableMediaPendingQueue()
-
-        XCTAssertEqual(layout.cacheKey(for: promoted), secondKey)
-        XCTAssertTrue(queue.enqueue(first, forKey: firstKey, at: .back))
-        XCTAssertTrue(queue.enqueue(second, forKey: secondKey, at: .back))
-        XCTAssertFalse(queue.enqueue(promoted, forKey: secondKey, at: .back))
-        XCTAssertEqual(queue.entries.map(\.descriptor), [first, second])
-
-        XCTAssertFalse(queue.enqueue(promoted, forKey: secondKey, at: .front))
-        XCTAssertEqual(queue.entries.map(\.descriptor), [promoted, first])
-        XCTAssertTrue(queue.contains(firstKey))
-        XCTAssertTrue(queue.contains(secondKey))
-    }
-
-    func testPendingDownloadsKeepDistinctSourcesForTheSameToken() {
-        let layout = DownloadableMediaCacheLayout.live
-        let original = makeDescriptor(name: "pending-original")
-        let replacement = CollectionCatalogDownloadableMediaDescriptor(
-            collectionId: original.collectionId,
-            tokenId: original.tokenId,
-            tokenIndex: original.tokenIndex,
-            media: .staticImage(
-                url: URL(string: "https://example.com/replacement.webp")!,
-                fileExtension: original.fileExtension
-            ),
-            purpose: original.purpose
-        )
-        let originalKey = layout.cacheKey(for: original)
-        let replacementKey = layout.cacheKey(for: replacement)
-        var queue = DownloadableMediaPendingQueue()
-
-        XCTAssertNotEqual(originalKey, replacementKey)
-        XCTAssertTrue(queue.enqueue(original, forKey: originalKey, at: .back))
-        XCTAssertTrue(queue.enqueue(replacement, forKey: replacementKey, at: .front))
-        XCTAssertEqual(queue.entries.map(\.descriptor), [replacement, original])
-        XCTAssertTrue(queue.contains(originalKey))
-        XCTAssertTrue(queue.contains(replacementKey))
-    }
-
-    func testPendingDownloadReorderingPreservesPriorityAndRemainingOrder() {
-        let keys = ["tail-a", "demand-b", "near", "demand-a", "tail-b"]
-        var queue = DownloadableMediaPendingQueue()
-        for key in keys {
-            queue.enqueue(makeDescriptor(name: key), forKey: key, at: .back)
-        }
-
-        queue.reorder(
-            priorityKeys: ["demand-a", "demand-b", "unknown-priority"],
-            preferredKeys: ["near", "near", "demand-a", "unknown-preference"]
-        )
-
-        XCTAssertEqual(
-            queue.entries.map(\.key),
-            ["demand-b", "demand-a", "near", "tail-a", "tail-b"]
-        )
-        XCTAssertTrue(keys.allSatisfy { queue.contains($0) })
-        XCTAssertFalse(queue.contains("unknown-priority"))
-        XCTAssertFalse(queue.contains("unknown-preference"))
-    }
-
-    func testPendingDownloadRemovalPreservesSurvivorsAndAllowsReenqueue() {
-        let keys = ["first", "second", "third", "fourth"]
-        var queue = DownloadableMediaPendingQueue()
-        for key in keys {
-            queue.enqueue(makeDescriptor(name: key), forKey: key, at: .back)
-        }
-
-        let removed = queue.removeAll { ["first", "third"].contains($0.key) }
-        XCTAssertEqual(removed.map(\.key), ["first", "third"])
-        XCTAssertEqual(queue.entries.map(\.key), ["second", "fourth"])
-        XCTAssertFalse(queue.contains("first"))
-        XCTAssertFalse(queue.contains("third"))
-        XCTAssertEqual(queue.remove(forKey: "second")?.key, "second")
-        XCTAssertNil(queue.remove(forKey: "second"))
-        XCTAssertFalse(queue.contains("second"))
-        XCTAssertEqual(queue.entries.map(\.key), ["fourth"])
-
-        let first = makeDescriptor(name: "requeued-first")
-        XCTAssertTrue(queue.enqueue(first, forKey: "first", at: .back))
-        XCTAssertEqual(queue.entries.map(\.key), ["fourth", "first"])
-        XCTAssertTrue(queue.contains("first"))
-    }
-
-    private func drain(_ queue: DownloadableMediaDecodeQueue) -> [String] {
-        var queue = queue
-        var result = [String]()
-        while let next = queue.popNext(
-            foregroundKey: nil, runningPrefetchKey: nil, hasForegroundDemand: { _ in false }
-        ) {
-            result.append(next.key)
-        }
-        return result
-    }
-
-    func testPendingDecodePriorityBucketsPreserveOrderAndDeduplicate() {
-        var queue = DownloadableMediaDecodeQueue()
-        for key in ["tail", "foreground", "demand-b", "near", "demand-a", "demand-b"] {
-            queue.enqueue(key, hasDemand: key.hasPrefix("demand"))
-        }
-        queue.prioritize(["near", "foreground", "tail", "near"])
-        queue.promote("foreground")
-        XCTAssertEqual(drain(queue), ["demand-b", "demand-a", "foreground", "near", "tail"])
-    }
-
-    func testAddingAndRemovingImageDemandReordersPendingDecode() {
-        var queue = DownloadableMediaDecodeQueue()
-        for key in ["demanded", "foreground", "near", "tail"] {
-            queue.enqueue(key, hasDemand: false)
-        }
-        queue.prioritize(["near", "demanded"])
-        queue.promote("foreground")
-        XCTAssertEqual(drain(queue), ["foreground", "near", "demanded", "tail"])
-        queue.enqueue("demanded", hasDemand: true)
-        XCTAssertEqual(drain(queue), ["demanded", "foreground", "near", "tail"])
-        queue.enqueue("demanded", hasDemand: false)
-        queue.promote("foreground")
-        XCTAssertEqual(drain(queue), ["foreground", "demanded", "near", "tail"])
-    }
-
-    func testDecodeQueueRechecksForegroundDemandAndSkipsRunningFile() {
-        var queue = DownloadableMediaDecodeQueue()
-        for key in ["first", "second", "third", "fourth"] {
-            queue.enqueue(key, hasDemand: true)
-        }
-        let next = queue.popNext(foregroundKey: "fourth", runningPrefetchKey: "second") {
-            $0 == "second" || $0 == "third"
-        }
-        XCTAssertEqual(next?.key, "third")
-        XCTAssertEqual(next?.isForeground, true)
-        XCTAssertNil(queue.popNext(foregroundKey: nil, runningPrefetchKey: "second") { $0 == "second" })
-        queue.foregroundDemandAdded(forKey: "first")
-        XCTAssertEqual(queue.popNext(foregroundKey: "second", runningPrefetchKey: nil) {
-            $0 == "first"
-        }?.key, "first")
-        XCTAssertEqual(queue.popNext(foregroundKey: "second", runningPrefetchKey: nil) {
-            $0 == "fourth"
-        }?.key, "second")
-        XCTAssertEqual(drain(queue), ["fourth"])
-    }
-
-    func testDecodeQueueChecksEachWaitingKeyOnceWhileDrainingStableDemand() {
-        var queue = DownloadableMediaDecodeQueue()
-        let keys = (0..<512).map(String.init)
-        for key in keys { queue.enqueue(key, hasDemand: true) }
-        var checks = 0
-        for key in keys {
-            let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: nil) { _ in
-                checks += 1
-                return false
-            }
-            XCTAssertEqual(next?.key, key)
-            XCTAssertEqual(next?.isForeground, false)
-        }
-        XCTAssertEqual(checks, keys.count)
-        XCTAssertEqual(drain(queue), [])
-    }
-
-    func testRepeatedBackgroundDemandDoesNotRescanPendingDecodes() {
-        var queue = DownloadableMediaDecodeQueue()
-        let keys = (0..<512).map(String.init)
-        for key in keys { queue.enqueue(key, hasDemand: false) }
-        var checks = 0
-        for _ in 0..<2 {
-            for key in keys {
-                queue.enqueue(key, hasDemand: true)
-                let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: "busy") { _ in
-                    checks += 1
-                    return false
-                }
-                XCTAssertNil(next)
-            }
-            XCTAssertEqual(checks, keys.count)
-        }
-        XCTAssertEqual(drain(queue), keys)
-        queue.foregroundDemandAdded(forKey: keys[0])
-        let promoted = queue.popNext(foregroundKey: nil, runningPrefetchKey: "busy") { $0 == keys[0] }
-        XCTAssertEqual(promoted?.key, keys[0])
-        XCTAssertEqual(promoted?.isForeground, true)
-    }
-
-    func testBlockedReplacementDoesNotRescanWaitingDemand() {
-        var queue = DownloadableMediaDecodeQueue()
-        queue.enqueue("replacement", hasDemand: true)
-        var checks = 0
-        for index in 0..<128 {
-            queue.enqueue(String(index), hasDemand: true)
-            let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: "replacement") { key in
-                checks += 1
-                return key == "replacement"
-            }
-            XCTAssertNil(next)
-        }
-        XCTAssertEqual(checks, 128)
-        let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: nil) { $0 == "replacement" }
-        XCTAssertEqual(next?.key, "replacement")
-        XCTAssertEqual(next?.isForeground, true)
     }
 
     func testAsyncImageReturnsSynchronousMemoryHit() async {
@@ -3156,10 +2950,6 @@ extension DownloadableMediaCacheTests {
         XCTAssertNil(index.url(forPath: layout.diskPath(for: replacement)))
     }
 
-    func testFileGenerationOnlyChangesOnReplacementOrRediscovery() async throws {
-        try await verifyFileRediscovery(cancelRemovalAfterMiss: false)
-    }
-
     func testDiscardFailedWebMediaPreservesReplacementWithIdenticalMetadata() async throws {
         let fixture = try makeControlledCacheFixture()
         let item = makeAnimatedDescriptor(name: "discard", collectionId: "web", tokenIndex: 0)
@@ -3253,42 +3043,6 @@ extension DownloadableMediaCacheTests {
         XCTAssertEqual(fixture.cache.fileGeneration(for: url), generation)
     }
 
-    func testCancelledRemovalCannotRestoreGenerationOfMissingFile() async throws {
-        try await verifyFileRediscovery(cancelRemovalAfterMiss: true)
-    }
-
-    private func verifyFileRediscovery(cancelRemovalAfterMiss: Bool) async throws {
-        let fixture = try makeDiskFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let location = fixture.layout.location(for: makeDiskDescriptor(name: "rediscovered"))
-        let url = location.mediaURL
-        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
-        try Data([1]).write(to: url)
-        _ = await fixture.store.availabilitySnapshot(for: [location])
-        let first = try XCTUnwrap(fixture.store.fileGeneration(for: url))
-        let cancelled = DownloadableMediaFileRemovalToken()
-        cancelled.cancel()
-        _ = await fixture.store.removePair(at: location, token: cancelled)
-        _ = await fixture.store.availabilitySnapshot(for: [location])
-        XCTAssertEqual(fixture.store.fileGeneration(for: url), first)
-
-        try FileManager.default.removeItem(at: url)
-        _ = await fixture.store.availabilitySnapshot(for: [location])
-        XCTAssertNil(fixture.store.fileGeneration(for: url))
-        try Data([2]).write(to: url)
-        if cancelRemovalAfterMiss {
-            _ = await fixture.store.removePair(at: location, token: cancelled)
-        }
-        _ = await fixture.store.availabilitySnapshot(for: [location])
-        let replacement = try XCTUnwrap(fixture.store.fileGeneration(for: url))
-        XCTAssertNotEqual(first, replacement)
-        let staleRemoval = await fixture.store.removePair(
-            at: location, ifGeneration: first, token: DownloadableMediaFileRemovalToken()
-        )
-        XCTAssertNil(staleRemoval)
-        XCTAssertEqual(try Data(contentsOf: url), Data([2]))
-    }
-
     func testMissingFileLookupInvalidatesEveryAliasBeforeRediscovery() async throws {
         let fixture = try makeControlledCacheFixture()
         let item = makeDescriptor(name: "shared", collectionId: "lookup/alias", tokenIndex: 0)
@@ -3315,29 +3069,6 @@ extension DownloadableMediaCacheTests {
         XCTAssertNil(fixture.cache.knownLocalFileURL(for: item))
         let refreshed = await fixture.cache.existingFileURL(for: item)
         XCTAssertEqual(refreshed, replacement)
-    }
-
-    func testWindowForegroundRecheckUpdatesAliasesInEitherOrder() async throws {
-        let fixture = try makeDiskFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let current = fixture.layout.location(for: makeDiskDescriptor(name: "shared", collectionId: "probe/alias"))
-        let alias = fixture.layout.location(for: makeDiskDescriptor(name: "shared", collectionId: "probe:alias"))
-        XCTAssertEqual(current.mediaURL, alias.mediaURL)
-        XCTAssertNotEqual(current.key, alias.key)
-        try FileManager.default.createDirectory(at: current.collectionDirectoryURL, withIntermediateDirectories: true)
-        try Data([1]).write(to: current.mediaURL)
-        _ = await fixture.store.availabilitySnapshot(for: [current], windowForegroundKey: current.key, now: 1)
-
-        for locations in [[alias, current], [current, alias]] {
-            try FileManager.default.removeItem(at: current.mediaURL)
-            let missing = await fixture.store.availabilitySnapshot(for: locations, windowForegroundKey: current.key, now: 1)
-            XCTAssertEqual(missing.availability.checkedKeys, [current.key, alias.key])
-            XCTAssertTrue(missing.availability.availableKeys.isEmpty)
-
-            try Data([2]).write(to: current.mediaURL)
-            let restored = await fixture.store.availabilitySnapshot(for: locations, windowForegroundKey: current.key, now: 1)
-            XCTAssertEqual(restored.availability.availableKeys, [current.key, alias.key])
-        }
     }
 
     func testDelayedWindowSnapshotCannotStrandDownloadAfterAliasMiss() async throws {
@@ -4566,7 +4297,7 @@ extension DownloadableMediaCacheTests {
         let id = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns")).id
         return try XCTUnwrap(cache.prepareWindow(
             for: PlayerTokenContext(collectionId: id, tokenIndex: 0, tokenCount: 1),
-            ownerId: UUID(), direction: .forward
+            ownerId: UUID(), direction: .forward, using: .init()
         )).currentDescriptor
     }
 
@@ -4596,7 +4327,7 @@ extension DownloadableMediaCacheTests {
         let network = PlayerMediaNetwork()
         let fixture = try makeControlledCacheFixture(network: network)
         let item = try XCTUnwrap(fixture.cache.prepareWindow(
-            for: .init(collectionId: id, tokenIndex: 0, tokenCount: 1), ownerId: UUID(), direction: .forward
+            for: .init(collectionId: id, tokenIndex: 0, tokenCount: 1), ownerId: UUID(), direction: .forward, using: .init()
         )).currentDescriptor
         try await waitForControlledEvent("external display download") {
             await fixture.downloader.waitForStartedRequestCount(1)
@@ -5978,7 +5709,10 @@ extension DownloadableMediaCacheTests {
         network.updatePath(status: .satisfied, restricted: false)
         let fixture = try makeControlledCacheFixture(network: network)
         let owner = UUID()
-        let item = try XCTUnwrap(fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward)).currentDescriptor
+        let builder = PlayerMediaWindowBuilder()
+        let item = try XCTUnwrap(fixture.cache.prepareWindow(
+            for: context, ownerId: owner, direction: .forward, using: builder
+        )).currentDescriptor
         try await waitForControlledEvent("original download") {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
@@ -6003,7 +5737,7 @@ extension DownloadableMediaCacheTests {
             XCTAssertFalse(fixture.cache.hasScheduledFileWorkForTesting(for: item))
         }
 
-        fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward)
+        fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward, using: builder)
         try await fixture.cache.waitForWindowWorkForTesting()
         XCTAssertTrue(fixture.cache.hasScheduledFileWorkForTesting(for: item))
     }
@@ -6085,7 +5819,7 @@ extension DownloadableMediaCacheTests {
         try Data([1]).write(to: location.mediaURL)
         fixture.cache.prepareWindow(
             for: PlayerTokenContext(collectionId: id, tokenIndex: 0, tokenCount: items.count),
-            ownerId: UUID(), direction: .forward
+            ownerId: UUID(), direction: .forward, using: .init()
         )
         try await waitForControlledEvent("four prefetches") {
             await fixture.downloader.waitForStartedRequestCount(4)
@@ -6123,7 +5857,7 @@ extension DownloadableMediaCacheTests {
         let third = try item(53)
         let fourth = try item(54)
         let far = try item(60)
-        fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward)
+        fixture.cache.prepareWindow(for: context, ownerId: owner, direction: .forward, using: .init())
         try await waitForControlledEvent("foreground transfer") {
             await fixture.downloader.waitForStartedRequestCount(1)
         }
@@ -6598,6 +6332,20 @@ extension DownloadableMediaCacheTests {
         notificationCenter: NotificationCenter
     )
 
+    private func makeStagedFile(
+        _ data: Data,
+        name: String,
+        layout: DownloadableMediaCacheLayout
+    ) throws -> URL {
+        try FileManager.default.createDirectory(
+            at: layout.stagingRoot,
+            withIntermediateDirectories: true
+        )
+        let url = layout.stagingRoot.appendingPathComponent(name)
+        try data.write(to: url)
+        return url
+    }
+
     private func makeControlledCacheFixture(
         network: PlayerMediaNetwork? = nil,
         prefetchDecoder: ControlledDownloadableMediaImageDecoder? = nil,
@@ -6698,18 +6446,6 @@ extension DownloadableMediaCacheTests {
     }
 #endif
 
-    func testDecodeGenerationStartsOnceAndInvalidationSkipsWork() {
-        let currentGeneration = DownloadableMediaImageDecodeGeneration()
-        XCTAssertTrue(currentGeneration.beginIfCurrent())
-        XCTAssertFalse(currentGeneration.beginIfCurrent())
-        XCTAssertFalse(currentGeneration.invalidateIfPending())
-
-        let invalidatedGeneration = DownloadableMediaImageDecodeGeneration()
-        XCTAssertTrue(invalidatedGeneration.invalidateIfPending())
-        XCTAssertFalse(invalidatedGeneration.invalidateIfPending())
-        XCTAssertFalse(invalidatedGeneration.beginIfCurrent())
-    }
-
     func testImageDecoderHonorsGenerationInvalidation() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -6733,36 +6469,7 @@ extension DownloadableMediaCacheTests {
         XCTAssertNil(invalidated)
     }
 
-    func testMultipleLeasesReleaseExactlyOnceEach() {
-        let releaseCount = OSAllocatedUnfairLock(initialState: 0)
-        let first = DownloadableMediaFileLease {
-            releaseCount.withLock { $0 += 1 }
-        }
-        let second = DownloadableMediaFileLease {
-            releaseCount.withLock { $0 += 1 }
-        }
-
-        DispatchQueue.concurrentPerform(iterations: 16) { _ in
-            first.release()
-        }
-        second.release()
-        second.release()
-
-        XCTAssertEqual(releaseCount.withLock { $0 }, 2)
-    }
-
-    func testLeaseReleasesOnDeinit() {
-        let releaseCount = OSAllocatedUnfairLock(initialState: 0)
-        var lease: DownloadableMediaFileLease? = DownloadableMediaFileLease {
-            releaseCount.withLock { $0 += 1 }
-        }
-
-        XCTAssertNotNil(lease)
-        lease = nil
-
-        XCTAssertEqual(releaseCount.withLock { $0 }, 1)
-    }
-
+#if DEBUG
     func testAsyncRequestCancellationFinishesOnce() async throws {
         let cancellationCount = OSAllocatedUnfairLock(initialState: 0)
         let cancellationFinished = DownloadableMediaAsyncRequest<Void>()
@@ -6796,6 +6503,7 @@ extension DownloadableMediaCacheTests {
         XCTAssertNil(result)
         XCTAssertEqual(cancellationCount.withLock { $0 }, 1)
     }
+#endif
 
     private func makeDescriptor(
         name: String
@@ -6826,253 +6534,7 @@ extension DownloadableMediaCacheTests {
     }
 }
 
-extension DownloadableMediaCacheTests {
-
-    func testDiskProtectionDeltasRetainOverlappingOwners() {
-        let layout = DownloadableMediaCacheLayout(
-            cacheRoot: FileManager.default.temporaryDirectory.appendingPathComponent(
-                UUID().uuidString,
-                isDirectory: true
-            ),
-            stagingRoot: FileManager.default.temporaryDirectory.appendingPathComponent(
-                UUID().uuidString,
-                isDirectory: true
-            )
-        )
-        let store = DownloadableMediaDiskStore(layout: layout)
-        let path = layout.cacheRoot.appendingPathComponent("media").path
-
-        store.applyProtectedPathDelta(
-            adding: [path],
-            removing: [],
-            revision: 1
-        )
-        store.applyProtectedPathDelta(
-            adding: [path],
-            removing: [],
-            revision: 2
-        )
-        store.applyProtectedPathDelta(
-            adding: [],
-            removing: [path],
-            revision: 3
-        )
-        XCTAssertEqual(store.protectedPathsForTesting(), [path])
-
-        for revision in 4...1_003 {
-            store.applyProtectedPathDelta(
-                adding: [path],
-                removing: [path],
-                revision: UInt64(revision)
-            )
-        }
-
-        XCTAssertEqual(store.protectedPathsForTesting(), [path])
-
-        store.applyProtectedPathDelta(
-            adding: [],
-            removing: [path],
-            revision: 1_004
-        )
-        XCTAssertEqual(store.protectedPathsForTesting(), [])
-    }
-
-    func testDiskStoreFinalizesMetadataAndAvailability() async throws {
-        let fixture = try makeDiskFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let descriptor = makeDiskDescriptor(name: "finalized")
-        let location = fixture.layout.location(for: descriptor)
-        let contents = Data("cached-media".utf8)
-        let stagedURL = try makeStagedFile(
-            contents,
-            name: "finalized",
-            layout: fixture.layout
-        )
-        let sourceURL = URL(string: "https://cdn.example.com/finalized.webp")!
-
-        let finalization = await fixture.store.finalizeDownload(
-            at: stagedURL,
-            location: location,
-            sourceURL: sourceURL
-        )
-        let downloadedSourceURL = await fixture.store.sourceURL(at: location)
-        let availability = await fixture.store.availabilitySnapshot(for: [location]).availability
-
-        XCTAssertTrue(finalization.succeeded)
-        XCTAssertEqual(finalization.mediaURL, location.mediaURL)
-        XCTAssertGreaterThanOrEqual(finalization.cacheBytes, Int64(contents.count))
-        XCTAssertEqual(try Data(contentsOf: location.mediaURL), contents)
-        XCTAssertEqual(downloadedSourceURL, sourceURL)
-        XCTAssertEqual(availability.hasFile(forKey: location.key), true)
-    }
-
-    @MainActor
-    func testLateAliasCommitPreservesFileGenerationUntilNextReplacement() async throws {
-        let fixture = try makeDiskFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let planner = DownloadableMediaWindowPlanner(layout: fixture.layout)
-        let eviction = DownloadableMediaEviction(store: fixture.store, planner: planner)
-        let files = DownloadableMediaAvailabilityCoordinator(
-            store: fixture.store, eviction: eviction, notificationCenter: NotificationCenter()
-        )
-        let first = planner.location(for: makeDiskDescriptor(name: "shared", collectionId: "late/commit"))
-        let second = planner.location(for: makeDiskDescriptor(name: "shared", collectionId: "late:commit"))
-        XCTAssertNotEqual(first.key, second.key)
-        XCTAssertEqual(first.mediaURL, second.mediaURL)
-
-        func finalize(
-            _ contents: String, at location: DownloadableMediaDiskLocation
-        ) async throws -> DownloadableMediaDiskFinalization {
-            let staged = try makeStagedFile(Data(contents.utf8), name: contents, layout: fixture.layout)
-            let result = await fixture.store.finalizeDownload(
-                at: staged, location: location, sourceURL: location.descriptor.url
-            )
-            XCTAssertTrue(result.succeeded)
-            return result
-        }
-
-        let older = try await finalize("older", at: first)
-        let firstGeneration = try XCTUnwrap(fixture.store.fileGeneration(for: first.mediaURL))
-        let newer = try await finalize("newer", at: second)
-        let generation = try XCTUnwrap(fixture.store.fileGeneration(for: second.mediaURL))
-        XCTAssertNotEqual(generation, firstGeneration)
-        let committedNewer = await files.commit(newer, at: second)
-        XCTAssertTrue(committedNewer)
-        XCTAssertEqual(fixture.store.fileGeneration(for: second.mediaURL), generation)
-
-        let committedOlder = await files.commit(older, at: first)
-        XCTAssertTrue(committedOlder)
-        XCTAssertEqual(fixture.store.fileGeneration(for: second.mediaURL), generation)
-        let staleRemoval = await fixture.store.removePair(
-            at: first, ifGeneration: firstGeneration, token: DownloadableMediaFileRemovalToken()
-        )
-        XCTAssertNil(staleRemoval)
-        for location in [first, second] {
-            let url = try XCTUnwrap(files.knownFile(forKey: location.key)?.url)
-            XCTAssertEqual(url, second.mediaURL)
-            XCTAssertEqual(try Data(contentsOf: url), Data("newer".utf8))
-        }
-
-        let replacement = try await finalize("replacement", at: first)
-        let unrelated = planner.location(for: makeDiskDescriptor(name: "unrelated"))
-        _ = try await finalize("unrelated", at: unrelated)
-        XCTAssertFalse(fixture.store.isMutationGenerationCurrent(replacement.mutationGeneration))
-        let committedReplacement = await files.commit(replacement, at: first)
-        XCTAssertTrue(committedReplacement)
-        let latest = try XCTUnwrap(fixture.store.fileGeneration(for: second.mediaURL))
-        XCTAssertNotEqual(latest, generation)
-        XCTAssertEqual(try Data(contentsOf: second.mediaURL), Data("replacement".utf8))
-        let removal = await fixture.store.removePair(
-            at: first, ifGeneration: latest, token: DownloadableMediaFileRemovalToken()
-        )
-        XCTAssertTrue(try XCTUnwrap(removal).mediaURLIsUnavailable)
-        XCTAssertNil(fixture.store.fileGeneration(for: first.mediaURL))
-    }
-
-    func testDiskEvictionPreservesProtectedMediaAndMetadataPair() async throws {
-        let fixture = try makeDiskFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let protectedDescriptor = makeDiskDescriptor(
-            name: "protected",
-            collectionId: "eviction"
-        )
-        let evictedDescriptor = makeDiskDescriptor(
-            name: "evicted",
-            collectionId: "eviction",
-            tokenIndex: 1
-        )
-        let protectedLocation = fixture.layout.location(for: protectedDescriptor)
-        let evictedLocation = fixture.layout.location(for: evictedDescriptor)
-
-        for (name, location) in [
-            ("protected", protectedLocation),
-            ("evicted", evictedLocation),
-        ] {
-            let stagedURL = try makeStagedFile(
-                Data(name.utf8),
-                name: name,
-                layout: fixture.layout
-            )
-            let finalization = await fixture.store.finalizeDownload(
-                at: stagedURL,
-                location: location,
-                sourceURL: location.descriptor.url
-            )
-            XCTAssertTrue(finalization.succeeded)
-        }
-
-        let eviction = await fixture.store.evictFilesOutsideWindow(
-            collectionId: protectedDescriptor.collectionId,
-            protectedFileNames: Set(
-                fixture.layout.fileNames(for: protectedDescriptor)
-            )
-        )
-
-        XCTAssertTrue(eviction.didRemoveItem)
-        XCTAssertFalse(eviction.wasCancelled)
-        XCTAssertTrue(FileManager.default.fileExists(
-            atPath: protectedLocation.mediaURL.path
-        ))
-        XCTAssertTrue(FileManager.default.fileExists(
-            atPath: protectedLocation.metadataURL.path
-        ))
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: evictedLocation.mediaURL.path
-        ))
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: evictedLocation.metadataURL.path
-        ))
-    }
-
-    private func makeDiskFixture() throws -> (
-        rootURL: URL,
-        layout: DownloadableMediaCacheLayout,
-        store: DownloadableMediaDiskStore
-    ) {
-        let rootURL = try makeTemporaryDirectory()
-        let layout = DownloadableMediaCacheLayout(
-            cacheRoot: rootURL.appendingPathComponent("cache", isDirectory: true),
-            stagingRoot: rootURL.appendingPathComponent("staging", isDirectory: true)
-        )
-        return (
-            rootURL,
-            layout,
-            DownloadableMediaDiskStore(layout: layout)
-        )
-    }
-
-    private func makeDiskDescriptor(
-        name: String,
-        collectionId: String = "disk-store",
-        tokenIndex: Int = 0
-    ) -> CollectionCatalogDownloadableMediaDescriptor {
-        CollectionCatalogDownloadableMediaDescriptor(
-            collectionId: collectionId,
-            tokenId: name,
-            tokenIndex: tokenIndex,
-            media: .staticImage(
-                url: URL(string: "https://example.com/\(name).webp")!,
-                fileExtension: "webp"
-            ),
-            purpose: .collectionBrowserThumbnail
-        )
-    }
-
-    private func makeStagedFile(
-        _ data: Data,
-        name: String,
-        layout: DownloadableMediaCacheLayout
-    ) throws -> URL {
-        try FileManager.default.createDirectory(
-            at: layout.stagingRoot,
-            withIntermediateDirectories: true
-        )
-        let url = layout.stagingRoot.appendingPathComponent(name)
-        try data.write(to: url)
-        return url
-    }
-}
-
+#if DEBUG
 nonisolated private struct ControlledDownloadableMediaDownloaderSnapshot:
     Sendable {
     let startedRequestIDs: [UUID]
@@ -7606,200 +7068,6 @@ private actor ControlledDownloadableMediaAsyncGate {
     }
 }
 
-nonisolated final class DownloadableMediaFileRemovalTokenTests: XCTestCase {
-
-    func testSuccessfulRemovalDeletesFile() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let fileURL = rootURL.appendingPathComponent("media")
-        try Data("cached".utf8).write(to: fileURL)
-        let token = DownloadableMediaFileRemovalToken()
-
-        XCTAssertEqual(token.removeIfActive(at: fileURL), .removed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
-    }
-
-    func testCancelledRemovalLeavesFileInPlace() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let fileURL = rootURL.appendingPathComponent("media")
-        try Data("cached".utf8).write(to: fileURL)
-        let token = DownloadableMediaFileRemovalToken()
-
-        token.cancel()
-
-        XCTAssertEqual(token.removeIfActive(at: fileURL), .cancelled)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-    }
-
-    func testCancelledPairRemovalLeavesBothFilesInPlace() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let primaryURL = rootURL.appendingPathComponent("media")
-        let sidecarURL = rootURL.appendingPathComponent("metadata")
-        try Data("cached".utf8).write(to: primaryURL)
-        try Data("metadata".utf8).write(to: sidecarURL)
-        let token = DownloadableMediaFileRemovalToken()
-
-        token.cancel()
-        let removal = token.removePairIfActive(
-            primaryURL: primaryURL,
-            sidecarURL: sidecarURL
-        )
-
-        XCTAssertEqual(removal.primary, .cancelled)
-        XCTAssertNil(removal.sidecar)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: primaryURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecarURL.path))
-    }
-
-    func testFailedCleanupIsStagedForLaterRemoval() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let fileURL = rootURL.appendingPathComponent("media")
-        try Data("cached".utf8).write(to: fileURL)
-        let attemptedURL = OSAllocatedUnfairLock<URL?>(initialState: nil)
-        let token = DownloadableMediaFileRemovalToken(removeItem: { url in
-            attemptedURL.withLock { $0 = url }
-            throw DownloadableMediaFileRemovalTestError.expected
-        })
-
-        let result = token.removeIfActive(at: fileURL)
-
-        XCTAssertEqual(result, .stagedForCleanup)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
-        XCTAssertNotNil(attemptedURL.withLock { $0 })
-        XCTAssertTrue(token.isActive)
-    }
-
-    func testFailedPrimaryRemovalLeavesSidecarInPlace() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let primaryURL = rootURL.appendingPathComponent("media")
-        let sidecarURL = rootURL.appendingPathComponent("metadata")
-        try Data("metadata".utf8).write(to: sidecarURL)
-        let token = DownloadableMediaFileRemovalToken()
-
-        let removal = token.removePairIfActive(
-            primaryURL: primaryURL,
-            sidecarURL: sidecarURL
-        )
-
-        XCTAssertEqual(removal.primary, .notRemoved)
-        XCTAssertNil(removal.sidecar)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecarURL.path))
-    }
-
-    func testSuccessfulPairRemovalDeletesBothFiles() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let primaryURL = rootURL.appendingPathComponent("media")
-        let sidecarURL = rootURL.appendingPathComponent("metadata")
-        try Data("cached".utf8).write(to: primaryURL)
-        try Data("metadata".utf8).write(to: sidecarURL)
-        let token = DownloadableMediaFileRemovalToken()
-
-        let removal = token.removePairIfActive(
-            primaryURL: primaryURL,
-            sidecarURL: sidecarURL
-        )
-
-        XCTAssertEqual(removal.primary, .removed)
-        XCTAssertEqual(removal.sidecar, .removed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: primaryURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecarURL.path))
-    }
-
-    func testCancellationDoesNotWaitForInFlightRemoval() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let removalStarted = DispatchSemaphore(value: 0)
-        let allowRemoval = DispatchSemaphore(value: 0)
-        let removalFinished = DispatchSemaphore(value: 0)
-        let cancellationFinished = DispatchSemaphore(value: 0)
-        let token = DownloadableMediaFileRemovalToken(removeItem: { url in
-            removalStarted.signal()
-            allowRemoval.wait()
-            try? FileManager.default.removeItem(at: url)
-        })
-        let fileURL = rootURL.appendingPathComponent("media")
-        try Data("cached".utf8).write(to: fileURL)
-
-        DispatchQueue.global().async {
-            _ = token.removeIfActive(at: fileURL)
-            removalFinished.signal()
-        }
-        XCTAssertEqual(removalStarted.wait(timeout: .now() + 1), .success)
-
-        DispatchQueue.global().async {
-            token.cancel()
-            cancellationFinished.signal()
-        }
-        XCTAssertEqual(cancellationFinished.wait(timeout: .now() + 1), .success)
-        XCTAssertFalse(token.isActive)
-        XCTAssertEqual(token.removeIfActive(at: fileURL), .cancelled)
-        let replacementData = Data("replacement".utf8)
-        try replacementData.write(to: fileURL)
-
-        allowRemoval.signal()
-
-        XCTAssertEqual(removalFinished.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(try Data(contentsOf: fileURL), replacementData)
-    }
-
-    func testCancellationDuringPrimaryRemovalSkipsSidecar() throws {
-        let rootURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: rootURL) }
-        let primaryURL = rootURL.appendingPathComponent("media")
-        let sidecarURL = rootURL.appendingPathComponent("metadata")
-        let primaryStarted = DispatchSemaphore(value: 0)
-        let allowPrimaryRemoval = DispatchSemaphore(value: 0)
-        let pairFinished = DispatchSemaphore(value: 0)
-        let cancellationFinished = DispatchSemaphore(value: 0)
-        let sidecarRemoved = DispatchSemaphore(value: 0)
-        let removalIndex = OSAllocatedUnfairLock(initialState: 0)
-        let token = DownloadableMediaFileRemovalToken(removeItem: { url in
-            let index = removalIndex.withLock { index in
-                defer { index += 1 }
-                return index
-            }
-            if index == 0 {
-                primaryStarted.signal()
-                allowPrimaryRemoval.wait()
-            } else {
-                sidecarRemoved.signal()
-            }
-            try? FileManager.default.removeItem(at: url)
-        })
-        try Data("cached".utf8).write(to: primaryURL)
-        try Data("metadata".utf8).write(to: sidecarURL)
-
-        DispatchQueue.global().async {
-            _ = token.removePairIfActive(
-                primaryURL: primaryURL,
-                sidecarURL: sidecarURL
-            )
-            pairFinished.signal()
-        }
-        XCTAssertEqual(primaryStarted.wait(timeout: .now() + 1), .success)
-
-        DispatchQueue.global().async {
-            token.cancel()
-            cancellationFinished.signal()
-        }
-        XCTAssertEqual(cancellationFinished.wait(timeout: .now() + 1), .success)
-        allowPrimaryRemoval.signal()
-
-        XCTAssertEqual(pairFinished.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(sidecarRemoved.wait(timeout: .now()), .timedOut)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecarURL.path))
-    }
-}
-
-private enum DownloadableMediaFileRemovalTestError: Error {
-    case expected
-}
-
 nonisolated private func waitForControlledTaskValue<Value: Sendable>(
     _ task: Task<Value, Never>,
     event: String,
@@ -7843,6 +7111,7 @@ nonisolated private func waitForControlledEvent<Value: Sendable>(
         return value
     }
 }
+#endif
 
 nonisolated private func makeTemporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(

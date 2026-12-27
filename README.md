@@ -21,28 +21,33 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | --- | --- | --- |
 | [PlayerCatalog](Sources/PlayerCatalog) | Compact manifests, token indexes, media URLs, platform availability and widget data | None |
 | [PlayerMedia](Sources/PlayerMedia) | Media selection, artwork HTML, presentation, recovery, adjacent preloads, persistent dependencies and covers | PlayerCatalog |
+| [PlayerMediaCache](Sources/PlayerMediaCache) | Download scheduling, playback windows, image decoding, file leases, disk storage and eviction | PlayerMedia, PlayerCatalog |
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid and native cards use folder-level target membership under `Features`.
 
-All four apps use [PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) for downloadable web media. A request returns a file with its cache generation, waits for the file, or reports a failure. Refreshing the same item during a disk check keeps that check running unless a newer cached revision is available. Mac previews only check the cache.
+[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) selects the local or remote source, remembers the video position and ignores callbacks from earlier attempts. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall.
+
+[PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) checks the cache, waits for a playback window or requests a download. When retrying a failed file, it passes the exact version to the cache for cleanup. Mac previews only check the cache.
+
+[PlayerMediaWindowBuilder](Sources/PlayerMediaCache/PlayerMediaWindowBuilder.swift) keeps one catalog lookup function and reuses overlapping descriptors as the viewer moves through a collection. Each playback session owns its builder. A window keeps its original lookup function so network changes can resize it independently.
 
 The iOS pager waits for its playback window to download the file. If that transfer fails, the pager keeps the thumbnail visible until a remote image or video is ready and preserves the current zoom when switching to it. The pager waits for the current remote image to load before asking WebKit to preload its neighbor. A thumbnail that arrives after an artwork failure appears behind the Retry button.
 
-[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) chooses between local and remote media. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Switching sources preserves the last reported position. Each fallback and manual retry has an ID so callbacks from earlier pages cannot change the selection.
+On Mac, a stream error triggers a local file request. A stalled stream keeps playing if it recovers before the file is ready. If the stream and download both fail, the player offers Retry at the saved position.
 
 The iOS pager offers Retry if a stream stalls before its first frame. Once playback has started, two seconds of buffering trigger a disk check. The pager reuses a cached video or requests the file once if it’s missing. A recovered stream keeps playing. If the stream fails during the download, the pager shows the cached thumbnail while the download finishes. Switching to the local video preserves zoom and the latest playback position. If the download fails and the stream is still stalled, the pager offers Retry at the saved position. The prompt disappears if playback resumes. When WebKit denies autoplay without reporting a media error, Retry reuses the cached video.
 
 On tvOS and visionOS, a refresh, stream error or two seconds of buffering can request a missing video. The player checks that playback is still stalled before and after verifying the local file. If the file disappears, the player can request it once more. Joining a pending download preserves that retry. A navigation failure allows one automatic retry of the wrapper after remote playback starts. A media error rules out that copy until the file changes.
 
-[DownloadableMediaCache](Shared/Services/DownloadableMediaCache.swift) rechecks indexed files on disk before satisfying queued requests. The disk store tracks one generation per path across all cache keys. Cleanup waits for leases to end and removes only the generation that failed decoding. If that copy cannot be removed, the image request completes with no result. A corrupt cached image gets one replacement attempt. When cleanup leaves a web media file available, the cache notifies pages waiting for that path.
+[DownloadableMediaCache](Sources/PlayerMediaCache/DownloadableMediaCache.swift) tracks demand and leases by media key. The disk store tracks file generations by path. Cleanup for a corrupt image waits for the last lease, rejects exports of that copy and allows one replacement download. Web media cleanups for the same path run in order. Readers wait until cleanup finishes and receive a notification if a replacement survives.
 
 [PlayerMediaPresentation](Sources/PlayerMedia/PlayerMediaPresentation.swift) checks the artwork after its HTML wrapper loads. Each document gets one check at a time. Replacing a document cancels the old check. Local images must load successfully before the player preloads a neighbor or resets the limit of one automatic recovery attempt for a missing animated image. HTML and video can retry on a later refresh.
 
-[PlayerMediaHTML](Sources/PlayerMedia/PlayerMediaHTML.swift) generates the image, video and protected document wrappers. HTML artwork stays inside the protected document viewer. All four platforms reject empty or whitespace-only HTML before building the wrapper. The player checks for a replacement before acting on a failure from an older document. The disk store removes unreadable artwork only when the generation, size and modification date still match the version captured before rendering.
+[PlayerMediaHTML](Sources/PlayerMedia/PlayerMediaHTML.swift) generates the image, video and protected document wrappers. HTML artwork stays inside the protected document viewer. All four platforms reject empty or whitespace-only HTML before building the wrapper. The player checks for a replacement before acting on a failure from an older document.
 
-If the wrapper cannot be written or opened, Retry reuses the cached artwork. On iOS, tvOS and visionOS, Retry checks the file on disk and downloads it again if it disappeared. The Mac player preserves zoom while retrying.
+If a wrapper cannot be written or opened, Retry reuses the cached artwork. On iOS, tvOS and visionOS, Retry checks the file on disk and downloads it again if it disappeared. The Mac player preserves zoom while retrying.
 
 On iOS, the pager requests one replacement if an HTML document, animated image or video disappears during preparation. It shows the cached thumbnail when available, including behind Retry if the HTML download fails. If a stream fails and the video listed in the cache is missing from disk, the pager requests a replacement and resumes at the saved position.
 
@@ -76,6 +81,8 @@ scripts/test.sh
 scripts/test.sh tools
 scripts/test.sh swift
 scripts/test.sh swift --filter BookmarkPartitionSyncTests
+scripts/test.sh swift --filter PlayerMediaPlaybackTests
+scripts/test.sh swift --filter DownloadableMediaFileCleanupTests
 scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
 scripts/test.sh macos
 scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests

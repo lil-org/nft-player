@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 import PlayerMedia
 
@@ -229,15 +230,18 @@ final class PlayerMediaFileResolverTests: XCTestCase {
         let resolver = PlayerMediaFileResolver(
             knownFile: { _ in cached },
             existingFile: { _ in cached },
-            file: { _ in replacement }
-        )
-        resolver.resolve(item, policy: .download, discard: {
-            await withCheckedContinuation {
-                pending = $0
-                started.fulfill()
+            file: { _ in replacement },
+            discardFile: { version in
+                XCTAssertEqual(version.fileURL, self.local)
+                await withCheckedContinuation {
+                    pending = $0
+                    started.fulfill()
+                }
+                cached = nil
             }
-            cached = nil
-        }) { outcome in
+        )
+        let failed = PlayerMediaFileVersion(fileURL: local, descriptor: item, fileSize: 1, contentModificationDate: nil)
+        resolver.resolve(item, policy: .download, discarding: failed) { outcome in
             XCTAssertEqual(outcome, .ready(.init(url: replacement, generation: nil)))
             resolved.fulfill()
         }
@@ -329,5 +333,37 @@ final class PlayerMediaFileResolverTests: XCTestCase {
         resolver.finishPresentation(.presented(nil), for: item)
         await expectFile(.ready(.init(url: local, generation: nil)))
         XCTAssertEqual(downloads, 3)
+    }
+}
+
+final class PlayerMediaFileLeaseTests: XCTestCase {
+    func testMultipleLeasesReleaseExactlyOnceEach() {
+        let releaseCount = OSAllocatedUnfairLock(initialState: 0)
+        let first = PlayerMediaFileLease {
+            releaseCount.withLock { $0 += 1 }
+        }
+        let second = PlayerMediaFileLease {
+            releaseCount.withLock { $0 += 1 }
+        }
+
+        DispatchQueue.concurrentPerform(iterations: 16) { _ in
+            first.release()
+        }
+        second.release()
+        second.release()
+
+        XCTAssertEqual(releaseCount.withLock { $0 }, 2)
+    }
+
+    func testLeaseReleasesOnDeinit() {
+        let releaseCount = OSAllocatedUnfairLock(initialState: 0)
+        var lease: PlayerMediaFileLease? = PlayerMediaFileLease {
+            releaseCount.withLock { $0 += 1 }
+        }
+
+        XCTAssertNotNil(lease)
+        lease = nil
+
+        XCTAssertEqual(releaseCount.withLock { $0 }, 1)
     }
 }

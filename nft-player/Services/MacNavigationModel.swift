@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMediaCache
 import Observation
 
 typealias MacPlayerDisplayMode = PlayerDisplayMode

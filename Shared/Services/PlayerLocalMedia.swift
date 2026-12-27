@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import PlayerMedia
+import PlayerMediaCache
 import WebKit
 
 @MainActor
@@ -154,6 +155,7 @@ final class PlayerLocalMedia {
             readVersion: { await sources.fileVersion($0, $1) },
             verifyMissingMetadata: true,
             windowFailure: sources.cache.windowDownloadFailure(for:),
+            discardFile: sources.cache.discardFailedWebMedia,
             retainFile: { leaseFiles ? sources.cache.fileLease(for: $0) : nil }
         )
     }

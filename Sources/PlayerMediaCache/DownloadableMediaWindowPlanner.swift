@@ -1,28 +1,29 @@
 import Foundation
+import PlayerMedia
 
 @MainActor
-final class DownloadableMediaWindowPlanner {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
-    typealias Ownership = DownloadableMediaCache.WindowOwnership
+@_spi(Testing) public final class DownloadableMediaWindowPlanner {
+    public typealias Descriptor = PlayerMediaDescriptor
+    public typealias Ownership = DownloadableMediaCache.WindowOwnership
 
-    struct DecodeRequest: Hashable {
-        let descriptor: Descriptor
-        let variant: DownloadableMediaImageDecodeVariant
+    public struct DecodeRequest: Hashable {
+        public let descriptor: Descriptor
+        public let variant: DownloadableMediaImageDecodeVariant
     }
 
-    struct WorkPlan {
+    public struct WorkPlan {
         let foregroundDescriptor: Descriptor
-        let foregroundDecodeVariant: DownloadableMediaImageDecodeVariant?
-        let decodedRequests: [DecodeRequest]
-        let downloadDescriptors: [Descriptor]
+        public let foregroundDecodeVariant: DownloadableMediaImageDecodeVariant?
+        public let decodedRequests: [DecodeRequest]
+        public let downloadDescriptors: [Descriptor]
         let locationsByKey: [String: DownloadableMediaDiskLocation]
     }
 
-    struct ActiveWindow {
+    public struct ActiveWindow {
         let collectionId: String
-        var fileNames = Set<String>()
-        var protectedPaths = Set<String>()
-        var allowedKeys = Set<String>()
+        public internal(set) var fileNames = Set<String>()
+        public internal(set) var protectedPaths = Set<String>()
+        public internal(set) var allowedKeys = Set<String>()
         var decodedKeys = Set<String>()
     }
 
@@ -54,14 +55,14 @@ final class DownloadableMediaWindowPlanner {
     private let layout: DownloadableMediaCacheLayout
     private var registrations = [Registration]()
     private var files = [Descriptor: File]()
-    private(set) var activeWindow: ActiveWindow?
-    private(set) var work: WorkPlan?
+    public private(set) var activeWindow: ActiveWindow?
+    public private(set) var work: WorkPlan?
 
-    init(layout: DownloadableMediaCacheLayout) {
+    public init(layout: DownloadableMediaCacheLayout) {
         self.layout = layout
     }
 
-    var foreground: PlayerDownloadableMediaWindow? {
+    public var foreground: PlayerDownloadableMediaWindow? {
         registrations.first { !$0.suspended && !$0.window.descriptors.isEmpty }?.window
     }
 
@@ -82,19 +83,19 @@ final class DownloadableMediaWindowPlanner {
         files[descriptor]?.location ?? layout.location(for: descriptor)
     }
 
-    func key(for descriptor: Descriptor) -> String {
+    public func key(for descriptor: Descriptor) -> String {
         files[descriptor]?.location.key ?? layout.cacheKey(for: descriptor)
     }
 
-    func paths(for descriptor: Descriptor) -> [String] {
+    public func paths(for descriptor: Descriptor) -> [String] {
         files[descriptor]?.paths ?? layout.diskPaths(for: descriptor)
     }
 
-    func fileNames(for descriptor: Descriptor) -> [String] {
+    public func fileNames(for descriptor: Descriptor) -> [String] {
         files[descriptor]?.names ?? layout.fileNames(for: descriptor)
     }
 
-    func install(_ window: PlayerDownloadableMediaWindow, ownerId: UUID, ownership: Ownership) {
+    public func install(_ window: PlayerDownloadableMediaWindow, ownerId: UUID, ownership: Ownership) {
         switch ownership {
         case .exclusive:
             registrations.removeAll(keepingCapacity: true)
@@ -108,19 +109,17 @@ final class DownloadableMediaWindowPlanner {
         rebuild()
     }
 
-    func remove(ownerId: UUID) -> Bool {
+    public func remove(ownerId: UUID) -> Bool {
         guard let index = registrations.firstIndex(where: { $0.ownerId == ownerId }) else { return false }
         registrations.remove(at: index)
         rebuild()
         return true
     }
 
-    func resizePlayback(for capacity: PlayerMediaWindowBuilder.Capacity, using builder: PlayerMediaWindowBuilder) -> Bool {
+    public func resizePlayback(for capacity: PlayerMediaWindowBuilder.Capacity) -> Bool {
         var changed = false
         for index in registrations.indices where !registrations[index].suspended {
-            let window = registrations[index].window
-            let resized = builder.resized(window, for: capacity)
-            guard resized.playback?.capacity != window.playback?.capacity else { continue }
+            guard let resized = registrations[index].window.playback?.resized(for: capacity) else { continue }
             registrations[index].window = resized
             changed = true
         }
@@ -128,7 +127,7 @@ final class DownloadableMediaWindowPlanner {
         return changed
     }
 
-    func suspend(ownerId: UUID) -> Bool {
+    public func suspend(ownerId: UUID) -> Bool {
         guard let index = registrations.firstIndex(where: { $0.ownerId == ownerId }),
               !registrations[index].suspended else { return false }
         registrations[index].suspended = true
@@ -217,7 +216,7 @@ final class DownloadableMediaWindowPlanner {
 }
 
 extension PlayerDownloadableMediaWindow {
-    func decodeVariant(for descriptor: CollectionCatalogDownloadableMediaDescriptor) -> DownloadableMediaImageDecodeVariant {
+    func decodeVariant(for descriptor: PlayerMediaDescriptor) -> DownloadableMediaImageDecodeVariant {
         if playback != nil {
             return descriptor == currentDescriptor ? .full : .playbackPreview
         }

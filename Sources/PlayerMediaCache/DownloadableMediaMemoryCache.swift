@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMedia
 
 #if os(macOS)
 import AppKit
@@ -92,10 +93,24 @@ private actor DownloadableMediaMemoryRetirementLane {
     }
 }
 
+public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
+    fileprivate let layout: DownloadableMediaCacheLayout
+    fileprivate let mediaByKey: [String: DownloadableMediaMemoryCache.CachedMedia]
+
+    public func contains(
+        _ descriptor: PlayerMediaDescriptor,
+        satisfying variant: DownloadableMediaImageDecodeVariant
+    ) -> Bool {
+        mediaByKey[layout.cacheKey(for: descriptor)]?.variants.contains {
+            $0.satisfies(variant)
+        } == true
+    }
+}
+
 @MainActor
-final class DownloadableMediaMemoryCache {
-    struct Lookup {
-        let entry: DownloadableMediaImageEntry
+@_spi(Testing) public final class DownloadableMediaMemoryCache {
+    public struct Lookup {
+        public let entry: DownloadableMediaImageEntry
         let recordsDiskAccess: Bool
     }
 
@@ -109,20 +124,6 @@ final class DownloadableMediaMemoryCache {
             } ?? variants.endIndex
             guard index == variants.endIndex || variants[index] != variant else { return }
             variants.insert(variant, at: index)
-        }
-    }
-
-    nonisolated struct Snapshot: Sendable {
-        fileprivate let layout: DownloadableMediaCacheLayout
-        fileprivate let mediaByKey: [String: CachedMedia]
-
-        func contains(
-            _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-            satisfying variant: DownloadableMediaImageDecodeVariant
-        ) -> Bool {
-            mediaByKey[layout.cacheKey(for: descriptor)]?.variants.contains {
-                $0.satisfies(variant)
-            } == true
         }
     }
 
@@ -151,19 +152,20 @@ final class DownloadableMediaMemoryCache {
     private var acceptsInsertionsForTesting = true
 #endif
 
-    init(
-        decodedDescriptorCount: Int = PlayerDownloadableMediaWindowLayout
-            .decodedWindowCapacity
-    ) {
+    public convenience init() {
+        self.init(decodedDescriptorCount: PlayerDownloadableMediaWindowLayout.decodedWindowCapacity)
+    }
+
+    public init(decodedDescriptorCount: Int) {
         configureLimits(decodedDescriptorCount: decodedDescriptorCount)
     }
 
-    func snapshot(layout: DownloadableMediaCacheLayout) -> Snapshot? {
+    public func snapshot(layout: DownloadableMediaCacheLayout) -> DownloadableMediaImageSnapshot? {
         reconcileEvictions()
-        return mediaByKey.isEmpty ? nil : Snapshot(layout: layout, mediaByKey: mediaByKey)
+        return mediaByKey.isEmpty ? nil : DownloadableMediaImageSnapshot(layout: layout, mediaByKey: mediaByKey)
     }
 
-    func lookup(
+    public func lookup(
         forKey mediaKey: String,
         variant requested: DownloadableMediaImageDecodeVariant?
     ) -> Lookup? {
@@ -181,7 +183,7 @@ final class DownloadableMediaMemoryCache {
         return nil
     }
 
-    func sharpestLookup(forKey mediaKey: String) -> Lookup? {
+    public func sharpestLookup(forKey mediaKey: String) -> Lookup? {
         guard let variants = mediaByKey[mediaKey]?.variants else { return nil }
         var best: Lookup?
         var bestWidth: CGFloat = 0
@@ -233,7 +235,7 @@ final class DownloadableMediaMemoryCache {
         )
     }
 
-    func image(
+    public func image(
         forKey mediaKey: String,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> DownloadableMediaImage? {
@@ -241,7 +243,7 @@ final class DownloadableMediaMemoryCache {
     }
 
     @discardableResult
-    func insert(
+    public func insert(
         _ image: DownloadableMediaImage,
         forKey mediaKey: String,
         collectionId: String,
@@ -345,13 +347,13 @@ final class DownloadableMediaMemoryCache {
     }
 
 #if !os(iOS)
-    func evictOutsideWindow(collectionId: String, allowedMediaKeys: Set<String>) {
+    public func evictOutsideWindow(collectionId: String, allowedMediaKeys: Set<String>) {
         evictMedia { key, media in
             media.collectionId == collectionId && !allowedMediaKeys.contains(key)
         }
     }
 
-    func evictOutsideActiveCollection(_ collectionId: String) {
+    public func evictOutsideActiveCollection(_ collectionId: String) {
         evictMedia { _, media in media.collectionId != collectionId }
     }
 
@@ -401,7 +403,7 @@ final class DownloadableMediaMemoryCache {
         )
     }
 
-    func installInjectedImage(
+    public func installInjectedImage(
         _ image: DownloadableMediaImage,
         forKey mediaKey: String,
         collectionId: String,
@@ -419,7 +421,7 @@ final class DownloadableMediaMemoryCache {
         evictionRecorder.recordEviction(forKey: key)
     }
 
-    func setAcceptsInsertionsForTesting(_ acceptsInsertions: Bool) {
+    public func setAcceptsInsertionsForTesting(_ acceptsInsertions: Bool) {
         acceptsInsertionsForTesting = acceptsInsertions
     }
 

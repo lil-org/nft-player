@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMediaCache
 import PlayerSync
 
 nonisolated struct PlayerPagePosition: Hashable, Sendable {

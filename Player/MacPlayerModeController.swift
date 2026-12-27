@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerMediaCache
 
 /// Switches between the collection browser and the one-per-page pager, drawing the
 /// hero card zoom on the canvas instead of animating the view controllers.

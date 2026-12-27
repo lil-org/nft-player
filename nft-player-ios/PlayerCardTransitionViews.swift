@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMediaCache
 import UIKit.UIGestureRecognizerSubclass
 
 final class CardTransitionUnderlayView: UIView {

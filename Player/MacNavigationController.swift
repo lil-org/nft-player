@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerMediaCache
 import SwiftUI
 
 protocol MacNavigationScreen: NSViewController {

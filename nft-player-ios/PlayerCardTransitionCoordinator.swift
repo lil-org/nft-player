@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMediaCache
 import PlayerPlayback
 
 protocol PlayerCardTransitionCoordinatorDelegate: AnyObject {

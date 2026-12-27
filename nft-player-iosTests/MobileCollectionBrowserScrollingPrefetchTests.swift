@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import CoreImage
+@_spi(Testing) import PlayerMediaCache
 import Dispatch
 import os
 import UIKit

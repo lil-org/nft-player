@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import CoreGraphics
+import PlayerMediaCache
 import Foundation
 import PlayerPlayback
 

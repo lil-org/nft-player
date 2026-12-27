@@ -612,31 +612,4 @@ extension PersistentArtworkDependencyLoadingTests {
         try await waitUntil { await fixture.renderedTokenID() == "0" && !fixture.webView.accessibilityElementsHidden }
         XCTAssertFalse(fixture.showsRetry)
     }
-
-    func testMediaWindowEvictionLeavesPersistentDependencyAvailableOffline() async throws {
-        let directory = root()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let dependencyRoot = directory.appendingPathComponent("ArtworkDependencies")
-        let bytes = try asset()
-        let cache = PersistentArtworkDependencyCache(rootURL: dependencyRoot) { _ in (bytes, 200) }
-        _ = try await cache.data(for: .hypertype)
-        let layout = DownloadableMediaCacheLayout(
-            cacheRoot: directory.appendingPathComponent("DownloadableTokenMedia"),
-            stagingRoot: directory.appendingPathComponent("staging")
-        )
-        let mediaDirectory = layout.collectionDirectory(collectionId: PersistentArtworkDependency.hypertype.collectionId)
-        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
-        let mediaFile = mediaDirectory.appendingPathComponent("thumbnail.webp")
-        try Data("disposable thumbnail".utf8).write(to: mediaFile)
-        let store = DownloadableMediaDiskStore(layout: layout)
-        let eviction = await store.evictFilesOutsideWindow(
-            collectionId: PersistentArtworkDependency.hypertype.collectionId,
-            protectedFileNames: []
-        )
-        XCTAssertTrue(eviction.didRemoveItem)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: mediaFile.path))
-        let offline = PersistentArtworkDependencyCache(rootURL: dependencyRoot) { _ in throw URLError(.notConnectedToInternet) }
-        let reused = try await offline.data(for: .hypertype)
-        XCTAssertEqual(reused, bytes)
-    }
 }

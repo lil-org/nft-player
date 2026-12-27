@@ -1,5 +1,6 @@
 #if os(iOS) || os(macOS)
 import Foundation
+import PlayerMediaCache
 
 @MainActor
 final class PlayerStaticImageRecovery: NSObject {

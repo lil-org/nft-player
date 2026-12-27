@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+@_spi(Testing) import PlayerMediaCache
 import MetalKit
 import os
 import UIKit

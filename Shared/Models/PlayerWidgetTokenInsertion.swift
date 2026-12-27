@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMediaCache
 import PlayerSync
 
 nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
@@ -21,23 +22,15 @@ nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
         anchorProgress.tokenIndex
     }
 
+    var windowInsertion: PlayerMediaWindowBuilder.Insertion {
+        .init(insertedIndex: insertedTokenIndex, anchorIndex: anchorTokenIndex)
+    }
+
     func tokenIndex(for pagePosition: PlayerPagePosition) -> Int? {
-        if pagePosition.position == 0 {
-            return insertedTokenIndex
-        }
-        return tokenIndex(adjacentToInsertedTokenBy: pagePosition.position)
+        windowInsertion.tokenIndex(for: pagePosition.position)
     }
 
     func pagePosition(forTokenIndex tokenIndex: Int) -> PlayerPagePosition {
-        if tokenIndex < anchorTokenIndex {
-            return PlayerPagePosition(position: tokenIndex - anchorTokenIndex)
-        }
-        return PlayerPagePosition(position: tokenIndex - anchorTokenIndex + 1)
-    }
-
-    func tokenIndex(adjacentToInsertedTokenBy offset: Int) -> Int? {
-        let relativeIndex = offset < 0 ? offset : offset - 1
-        let (tokenIndex, overflow) = anchorTokenIndex.addingReportingOverflow(relativeIndex)
-        return overflow ? nil : tokenIndex
+        PlayerPagePosition(position: windowInsertion.page(for: tokenIndex))
     }
 }

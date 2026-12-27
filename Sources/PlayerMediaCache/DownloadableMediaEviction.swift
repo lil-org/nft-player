@@ -1,9 +1,10 @@
 import Foundation
+import PlayerMedia
 import os
 
 @MainActor
 final class DownloadableMediaEviction {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
     private let store: DownloadableMediaDiskStore
     private let planner: DownloadableMediaWindowPlanner
     var didRemove: @MainActor (Set<URL>) async -> Void = { _ in }
@@ -109,7 +110,7 @@ final class DownloadableMediaEviction {
 
     func cancelRemovals(collectionId: String, fileNames: Set<String>) {
         for removal in pending.values
-        where removal.collectionId == collectionId && removal.fileNames.isSubset(of: fileNames) {
+        where store.layout.sharesDirectory(removal.collectionId, collectionId) && removal.fileNames.isSubset(of: fileNames) {
             removal.token.cancel()
         }
     }

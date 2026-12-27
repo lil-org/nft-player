@@ -1,4 +1,5 @@
 import UIKit
+@_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
 import PlayerCatalog
@@ -172,14 +173,15 @@ private final class ExternalDisplayIntegrationFixture {
 
     func pauseVideoOnStartup() {
         webView.configuration.userContentController.addUserScript(WKUserScript(source: """
-        let startup;
-        HTMLVideoElement.prototype.play = function() {
-            return startup ??= HTMLMediaElement.prototype.play.call(this).then(() => {
-                this.pause();
-                window.pausedVideo = this;
-                window.pausedAt = this.currentTime;
-            });
-        };
+        document.addEventListener("playing", event => {
+            const video = event.target;
+            video.play = () => Promise.resolve();
+            video.addEventListener("pause", () => {
+                window.pausedVideo = video;
+                window.pausedAt = video.currentTime;
+            }, { once: true });
+            video.pause();
+        }, { capture: true, once: true });
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
@@ -1104,7 +1106,11 @@ extension ArtBlocksExternalDisplayTests {
             return tokenVideo.currentTime;
             """, contentWorld: .page)
         let position = try XCTUnwrap(stalled as? Double)
-        try await Task.sleep(for: .milliseconds(2500))
+        try await waitUntil {
+            try await web.evaluateJavaScript(
+                "tokenVideo.confirmedStall?.position === tokenVideo.currentTime"
+            ) as? Bool == true
+        }
         if recovers { try await resumeStalledVideo(web, at: position) }
         return position
     }
@@ -1128,12 +1134,12 @@ extension ArtBlocksExternalDisplayTests {
         try await waitUntil {
             try await web.evaluateJavaScript("""
                 !document.hidden && document.readyState === "complete" &&
-                window.pausedVideo === tokenVideo && tokenVideo.paused
+                window.pausedVideo === tokenVideo && tokenVideo.paused && !tokenVideo.seeking
                 """) as? Bool == true
         }
         check()
         _ = try await web.evaluateJavaScript("""
-            delete HTMLVideoElement.prototype.play;
+            delete tokenVideo.play;
             document.dispatchEvent(new Event('visibilitychange'))
             """)
     }
