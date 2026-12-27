@@ -281,6 +281,48 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
     }
 
+    func testResumeOpensSelectedPositionWithoutPersistenceWhenHistoryIsUnavailable() async throws {
+        let item = try firstCollectionItem()
+        let selected = makeProgress(collectionId: item.id, tokenIndex: 3)
+        let store = CoordinatorProgressStore(allowsContinueViewingUpdate: false)
+        let fixture = try makeFixture(store: store)
+
+        let accepted = await fixture.coordinator.requestResumeViewing(selected).value
+        await PlayerPersistenceUpdates.flush()
+
+        XCTAssertTrue(accepted)
+        let config = try XCTUnwrap(fixture.coordinator.playerConfig)
+        XCTAssertEqual(config.initialItemId, item.id)
+        XCTAssertEqual(config.initialTokenId, selected.tokenId)
+        XCTAssertEqual(config.initialTokenIndex, selected.tokenIndex)
+        let metrics = await store.metrics()
+        XCTAssertEqual(metrics.requestedProgressCollectionIds, [item.id])
+        XCTAssertTrue(metrics.appliedUpdates.isEmpty)
+        XCTAssertTrue(metrics.savedProgresses.isEmpty)
+    }
+
+    func testShuffleOpensWithoutPersistenceWhenUpdatesAreUnavailable() async throws {
+        let item = try firstCollectionItem()
+        let store = CoordinatorProgressStore(allowsContinueViewingUpdate: false)
+        let fixture = try makeFixture(store: store)
+        let opening = CollectionOpeningCoordinator(
+            gate: PlayerPresentationRequestGate(), dependencies: fixture.dependencies.opening
+        )
+        var presented: CollectionOpeningCoordinator.Destination?
+        let accepted = await opening.open(
+            collectionId: item.id, intent: .shuffle, preparation: CollectionPreparationState(),
+            present: { presented = $0 }
+        )
+        XCTAssertTrue(accepted)
+        let destination = try XCTUnwrap(presented)
+        XCTAssertEqual(destination.collectionId, item.id)
+        XCTAssertNil(destination.progress)
+        await PlayerPersistenceUpdates.flush()
+        let metrics = await store.metrics()
+        XCTAssertTrue(metrics.appliedUpdates.isEmpty)
+        XCTAssertTrue(metrics.savedProgresses.isEmpty)
+    }
+
     func testSupersededAsynchronousOpenOnlyPresentsLatestRequest() async throws {
         await PlayerPersistenceUpdates.flush()
         let items = try firstCollectionItems(count: 2)
@@ -454,25 +496,59 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
     }
 
-    func testRejectedAndCancelledWidgetHandoffsClearPresentationStaging() async throws {
-        await PlayerPersistenceUpdates.flush()
+    func testWidgetHandoffPreservesTokenAndFallbackWithoutPersistence() async throws {
         let item = try firstCollectionItem()
-        let rejectedFixture = try makeFixture(
-            store: CoordinatorProgressStore(allowsContinueViewingUpdate: false)
+        let saved = makeProgress(collectionId: item.id, tokenIndex: 2)
+        let insertion = makeWidgetInsertion(collectionId: item.id)
+        let store = CoordinatorProgressStore(
+            progressByCollectionId: [item.id: saved], allowsContinueViewingUpdate: false
         )
-        let rejectedURL = try widgetURL(collectionId: item.id)
-        prepareWidgetLaunch(rejectedURL, fixture: rejectedFixture)
+        let tokenIds: [String?] = [nil, insertion.insertedToken.id, "missing"]
+        for tokenId in tokenIds {
+            let expected = tokenId == insertion.insertedToken.id ? insertion : nil
+            let fixture = try makeFixture(store: store, widgetTokenInsertion: expected)
+            let url = try widgetURL(collectionId: item.id, tokenId: tokenId)
+            prepareWidgetLaunch(url, fixture: fixture)
+            let task = try XCTUnwrap(fixture.coordinator.handleOpenURL(url))
+            await task.value
 
-        let rejectedTask = try XCTUnwrap(
-            rejectedFixture.coordinator.handleOpenURL(rejectedURL)
-        )
-        await rejectedTask.value
+            let config = try XCTUnwrap(fixture.coordinator.playerConfig)
+            XCTAssertEqual(config.initialItemId, item.id)
+            XCTAssertEqual(config.widgetTokenInsertion, expected)
+            XCTAssertEqual(config.initialTokenIndex, expected == nil ? saved.tokenIndex : nil)
+            XCTAssertEqual(fixture.recorder.widgetRequests.first?.tokenId, tokenId)
+            fixture.coordinator.didPresentPlayer(config)
+            XCTAssertFalse(fixture.widgetState.isPreparingWidgetPlayerPresentation)
+        }
+        await PlayerPersistenceUpdates.flush()
+        let metrics = await store.metrics()
+        XCTAssertTrue(metrics.appliedUpdates.isEmpty)
+        XCTAssertTrue(metrics.savedProgresses.isEmpty)
+    }
 
-        XCTAssertNil(rejectedFixture.coordinator.playerConfig)
-        XCTAssertFalse(
-            rejectedFixture.widgetState.isPreparingWidgetPlayerPresentation
-        )
+    func testCancelledWidgetHandoffDoesNotStartReadOnlyPlayback() async throws {
+        let item = try firstCollectionItem()
+        let insertion = makeWidgetInsertion(collectionId: item.id)
+        let progress = CoordinatorValueQueue<MobileViewingProgress?>()
+        let store = CoordinatorProgressStore(progressQueue: progress, allowsContinueViewingUpdate: false)
+        let fixture = try makeFixture(store: store, widgetTokenInsertion: insertion)
+        let url = try widgetURL(collectionId: item.id, tokenId: insertion.insertedToken.id)
+        prepareWidgetLaunch(url, fixture: fixture)
+        let task = try XCTUnwrap(fixture.coordinator.handleOpenURL(url))
+        await assertWaiterCount(1, in: progress)
+        await progress.send(nil)
+        await assertWaiterCount(1, in: progress)
+        fixture.coordinator.cancel()
+        await progress.send(nil)
+        await task.value
 
+        XCTAssertNil(fixture.coordinator.playerConfig)
+        XCTAssertTrue(fixture.recorder.widgetRequests.isEmpty)
+        XCTAssertFalse(fixture.widgetState.isPreparingWidgetPlayerPresentation)
+    }
+
+    func testCancelledWidgetHandoffClearsPresentationStaging() async throws {
+        let item = try firstCollectionItem()
         let flushQueue = CoordinatorValueQueue<Void>()
         let cancelledFixture = try makeFixture(
             store: CoordinatorProgressStore(),

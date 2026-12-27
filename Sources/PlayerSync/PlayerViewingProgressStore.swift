@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import os
 
 public nonisolated extension Notification.Name {
     static let playerViewingProgressDidChange = Notification.Name("PlayerViewingProgressDidChange")
@@ -35,11 +36,15 @@ public nonisolated struct PlayerContinueViewingUpdate: Hashable, Sendable {
     public let collectionId: String
     public let updatedAt: Date
     let isRemoved: Bool
+    let previousTimestamp: Date
 
-    @_spi(Testing) public init(collectionId: String, updatedAt: Date, isRemoved: Bool) {
+    @_spi(Testing) public init(
+        collectionId: String, updatedAt: Date, isRemoved: Bool, previousTimestamp: Date = .distantPast
+    ) {
         self.collectionId = collectionId
         self.updatedAt = updatedAt
         self.isRemoved = isRemoved
+        self.previousTimestamp = previousTimestamp
     }
 }
 
@@ -56,15 +61,24 @@ public nonisolated struct PlayerWidgetOpening: Sendable {
 nonisolated struct PlayerContinueViewingState: Codable, Hashable, Sendable {
     let entries: [PlayerContinueViewingEntry]
     let updatedAt: Date
+    let earlierRemovals: [String: Date]
+    let earlierEntries: [String: Date]
 
-    init(entries: [PlayerContinueViewingEntry], updatedAt: Date? = nil) {
+    init(
+        entries: [PlayerContinueViewingEntry], updatedAt: Date? = nil,
+        earlierRemovals: [String: Date] = [:], earlierEntries: [String: Date] = [:]
+    ) {
         self.entries = entries
         self.updatedAt = updatedAt ?? Self.fallbackUpdatedAt(for: entries)
+        self.earlierRemovals = earlierRemovals
+        self.earlierEntries = earlierEntries
     }
 
     enum CodingKeys: String, CodingKey {
         case entries
         case updatedAt
+        case earlierRemovals
+        case earlierEntries
     }
 
     init(from decoder: Decoder) throws {
@@ -72,12 +86,20 @@ nonisolated struct PlayerContinueViewingState: Codable, Hashable, Sendable {
         entries = try container.decode([PlayerContinueViewingEntry].self, forKey: .entries)
         let decodedUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
         updatedAt = decodedUpdatedAt ?? Self.fallbackUpdatedAt(for: entries)
+        earlierRemovals = try container.decodeIfPresent([String: Date].self, forKey: .earlierRemovals) ?? [:]
+        earlierEntries = try container.decodeIfPresent([String: Date].self, forKey: .earlierEntries) ?? [:]
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(entries, forKey: .entries)
         try container.encode(updatedAt, forKey: .updatedAt)
+        if !earlierRemovals.isEmpty {
+            try container.encode(earlierRemovals, forKey: .earlierRemovals)
+        }
+        if !earlierEntries.isEmpty {
+            try container.encode(earlierEntries, forKey: .earlierEntries)
+        }
     }
 
     private static func fallbackUpdatedAt(for entries: [PlayerContinueViewingEntry]) -> Date {
@@ -247,7 +269,7 @@ public nonisolated struct PlayerViewingProgressSnapshot: Hashable, Sendable {
 }
 
 public actor PlayerViewingProgressStore {
-    private typealias ProgressByCollectionId = [String: PlayerViewingProgress]
+    private typealias ProgressByCollectionId = ViewingStorage.Records
 
     public static let shared = PlayerViewingProgressStore()
 
@@ -259,52 +281,35 @@ public actor PlayerViewingProgressStore {
         "\(continueViewingSyncDomain.key).quarantinedRemoteEntries"
     private static let quarantinedContinueViewingClearKey =
         "\(continueViewingSyncDomain.key).quarantinedRemoteClear"
-    private static let maximumActiveContinueViewingEntryCount = 20
-    private static let maximumRemovedContinueViewingEntryCount = 20
     private let userDefaults: UserDefaults
-    private var cachedProgress: (data: Data?, records: ProgressByCollectionId, latestTimestamp: Date)?
-    private var localChanges: Set<PlayerSyncDomain>?
-    private var cachedContinueViewing: (data: Data, state: PlayerContinueViewingState, latestTimestamp: Date)?
+    private var storage: ViewingStorage
+    private var lastLocalOpening: PlayerContinueViewingEntry?
+    private static let logger = Logger(subsystem: "org.lil.nft-player", category: "ViewingStorage")
     private var quarantinedRemoteProgress = ProgressByCollectionId()
     private var quarantinedRemoteContinueViewingEntries = [PlayerContinueViewingEntry]()
     private var quarantinedRemoteContinueViewingClear: PlayerContinueViewingState?
 
-    @_spi(Testing) public init(userDefaults: sending UserDefaults = .standard) {
-        let decoder = JSONDecoder()
-        let quarantinedProgress = userDefaults.data(forKey: Self.quarantinedProgressKey)
-            .flatMap { try? decoder.decode(ProgressByCollectionId.self, from: $0) }
-            ?? [:]
-        let quarantinedEntries = userDefaults.data(
-            forKey: Self.quarantinedContinueViewingEntriesKey
-        )
-        .flatMap { try? decoder.decode([PlayerContinueViewingEntry].self, from: $0) }
-        ?? []
-        let quarantinedClear = userDefaults.data(
-            forKey: Self.quarantinedContinueViewingClearKey
-        )
-        .flatMap { try? decoder.decode(PlayerContinueViewingState.self, from: $0) }
+    @_spi(Testing) public init(userDefaults: sending UserDefaults = .standard, budgetDomain: String? = nil) {
+        let storage = ViewingStorage(defaults: userDefaults, budgetDomain: budgetDomain)
         self.userDefaults = userDefaults
-        quarantinedRemoteProgress = quarantinedProgress
-        quarantinedRemoteContinueViewingEntries = quarantinedEntries
-        quarantinedRemoteContinueViewingClear = quarantinedClear
+        self.storage = storage
+        quarantinedRemoteProgress = storage.quarantine(ProgressByCollectionId.self, forKey: Self.quarantinedProgressKey) ?? [:]
+        quarantinedRemoteContinueViewingEntries = storage.quarantine(
+            [PlayerContinueViewingEntry].self, forKey: Self.quarantinedContinueViewingEntriesKey
+        ) ?? []
+        quarantinedRemoteContinueViewingClear = storage.quarantine(
+            PlayerContinueViewingState.self, forKey: Self.quarantinedContinueViewingClearKey
+        )
     }
 
     @discardableResult
     @_spi(Testing) public func save(_ incomingProgress: PlayerViewingProgress) async -> Bool {
-        await commitLocalChanges { recordProgress(incomingProgress).changed }
+        await commitLocalChanges(or: false) { recordProgress(incomingProgress).changed }
     }
 
     @discardableResult
     private func recordProgress(_ incomingProgress: PlayerViewingProgress) -> (saved: PlayerViewingProgress, changed: Bool) {
-        var allProgress = readProgress()
-        return recordProgress(incomingProgress, in: &allProgress)
-    }
-
-    private func recordProgress(
-        _ incomingProgress: PlayerViewingProgress,
-        in allProgress: inout ProgressByCollectionId
-    ) -> (saved: PlayerViewingProgress, changed: Bool) {
-        let existingProgress = allProgress[incomingProgress.collectionId]
+        let existingProgress = storage.progress[incomingProgress.collectionId]
         let progress: PlayerViewingProgress
         if PlayerSyncTimestampPolicy.isPlausible(
             incomingProgress.updatedAt,
@@ -319,48 +324,54 @@ public actor PlayerViewingProgressStore {
                 )
             )
         }
-        let updatedProgress = mergedProgressEntry(existingProgress, progress)
+        let updatedProgress = progress.merged(with: existingProgress)
         guard updatedProgress != existingProgress else { return (updatedProgress, false) }
-        allProgress[incomingProgress.collectionId] = updatedProgress
-        persistProgress(allProgress)
-        recordLocalChange(.viewingProgress)
+        storage.setProgress(updatedProgress, for: incomingProgress.collectionId)
         return (updatedProgress, true)
     }
 
     func syncedProgressData(ifDifferentFrom remote: Data? = nil) -> Data? {
-        let progress = allProgressByCollectionId().merging(
-            quarantinedRemoteProgress,
-            uniquingKeysWith: { _, quarantined in quarantined }
-        )
+        try? cloudProgressData(ifDifferentFrom: remote)
+    }
+
+    func cloudProgressData(ifDifferentFrom remote: Data?) throws -> Data? {
+        let records = try access { storage.progress }
+        let rejected = storage.quarantine(ProgressByCollectionId.self, forKey: Self.quarantinedProgressKey) ?? [:]
+        let progress = records.merging(rejected) { _, quarantined in quarantined }
         guard !progress.isEmpty, progress != decodeProgress(from: remote) else { return nil }
-        return encodeProgress(progress)
+        return try JSONEncoder().encode(progress)
     }
 
     func syncedContinueViewingStateData(ifDifferentFrom remote: Data? = nil) -> Data? {
-        let localState = continueViewingState()
-        guard localState != nil || !quarantinedRemoteContinueViewingEntries.isEmpty else {
-            return nil
+        try? cloudContinueViewingStateData(ifDifferentFrom: remote)
+    }
+
+    func cloudContinueViewingStateData(ifDifferentFrom remote: Data?) throws -> Data? {
+        let localState = try access { storage.continueViewing }
+        let rejected = storage.quarantine(
+            [PlayerContinueViewingEntry].self, forKey: Self.quarantinedContinueViewingEntriesKey
+        ) ?? []
+        let state: PlayerContinueViewingState
+        if rejected.isEmpty {
+            guard let localState else { return nil }
+            state = localState
+        } else {
+            let blocked = Set(rejected.map(\.collectionId))
+            let local = localState?.allEntries.filter { !blocked.contains($0.collectionId) } ?? []
+            state = PlayerContinueViewingState(entries: rejected + local).normalized()
         }
-        let quarantinedCollectionIds = Set(
-            quarantinedRemoteContinueViewingEntries.map(\.collectionId)
-        )
-        let localEntries = localState?.entries.filter {
-            !quarantinedCollectionIds.contains($0.collectionId)
-        } ?? []
-        let state = PlayerContinueViewingState(
-            entries: quarantinedRemoteContinueViewingEntries + localEntries,
-            updatedAt: localState?.updatedAt
-        )
         guard state != decodeContinueViewingState(from: remote) else { return nil }
-        return encodeContinueViewingState(state)
+        return try JSONEncoder().encode(state)
     }
 
     public func progressSnapshot() -> PlayerViewingProgressSnapshot {
-        let progressByCollectionId = allProgressByCollectionId()
+        let (progressByCollectionId, list): (ProgressByCollectionId, PlayerContinueViewingState?) = access(or: ([:], nil)) {
+            (storage.progress, storage.continueViewing)
+        }
         let viewedToEndCollectionIds = Set(progressByCollectionId.compactMap { collectionId, progress in
             progress.hasBeenViewedToEnd ? collectionId : nil
         })
-        let recentContinueViewingProgresses = recentContinueViewingProgresses(in: progressByCollectionId)
+        let recentContinueViewingProgresses = recentContinueViewingProgresses(in: progressByCollectionId, state: list)
         return PlayerViewingProgressSnapshot(
             progressByCollectionId: progressByCollectionId,
             percentagesByCollectionId: progressByCollectionId.mapValues(\.percent),
@@ -370,7 +381,7 @@ public actor PlayerViewingProgressStore {
     }
 
     public func progress(collectionId: String) -> PlayerViewingProgress? {
-        allProgressByCollectionId()[collectionId]
+        access(or: nil) { storage.progress[collectionId] }
     }
 
     func setContinueViewingCollectionId(_ collectionId: String) async {
@@ -395,36 +406,55 @@ public actor PlayerViewingProgressStore {
         collectionId: String,
         isRemoved: Bool = false
     ) -> PlayerContinueViewingUpdate? {
+        access(or: nil) { makeContinueViewingUpdate(collectionId: collectionId, isRemoved: isRemoved) }
+    }
+
+    private func makeContinueViewingUpdate(collectionId: String, isRemoved: Bool) -> PlayerContinueViewingUpdate? {
         guard !collectionId.isEmpty else { return nil }
-        let state = continueViewingState() ?? PlayerContinueViewingState(entries: [])
+        let state = storage.continueViewing ?? PlayerContinueViewingState(entries: [])
         return PlayerContinueViewingUpdate(
             collectionId: collectionId,
             updatedAt: PlayerSyncLogicalClock.next(
                 for: .continueViewingState,
                 after: state.updatedAt
             ),
-            isRemoved: isRemoved
+            isRemoved: isRemoved,
+            previousTimestamp: state.entry(for: collectionId)?.updatedAt ?? .distantPast
         )
     }
 
     public func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async {
-        await commitLocalChanges { recordContinueViewing(update) }
+        await commitLocalChanges(or: ()) { recordContinueViewing(update) }
+    }
+
+    func saveRestart(_ removal: PlayerContinueViewingUpdate, page: PlayerViewingProgress?) async -> Date? {
+        await commitLocalChanges(or: nil) {
+            if let page { recordProgress(page) }
+            let now = PlayerSyncTimestampPolicy.currentDate
+            var date = PlayerSyncTimestampPolicy.isPlausible(removal.updatedAt, relativeTo: now)
+                ? removal.updatedAt
+                : PlayerSyncTimestampPolicy.normalizedLocalTimestamp(removal.previousTimestamp, relativeTo: now)
+            if let opening = lastLocalOpening, storage.continueViewing?.entry(for: removal.collectionId) == opening {
+                date = max(date, opening.updatedAt)
+            }
+            recordContinueViewing(.init(collectionId: removal.collectionId, updatedAt: date, isRemoved: true))
+            return date
+        }
     }
 
     public func prepareWidgetOpening(collectionId: String) -> PlayerWidgetOpening? {
-        Self.progressLock.withLock {
-            let progress = readProgress()[collectionId]
-            guard let update = prepareContinueViewingUpdate(collectionId: collectionId) else { return nil }
+        access(or: nil) {
+            let progress = storage.progress[collectionId]
+            guard let update = makeContinueViewingUpdate(collectionId: collectionId, isRemoved: false) else { return nil }
             return PlayerWidgetOpening(progress: progress, update: update)
         }
     }
 
     public func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async {
         guard let anchor, anchor.collectionId == opening.update.collectionId else { return }
-        await commitLocalChanges {
-            var records = readProgress()
-            guard records[anchor.collectionId] == opening.progress else { return }
-            let saved = recordProgress(anchor.recorded(at: opening.update.updatedAt), in: &records).saved
+        await commitLocalChanges(or: ()) {
+            guard storage.progress[anchor.collectionId] == opening.progress else { return }
+            let saved = recordProgress(anchor.recorded(at: opening.update.updatedAt)).saved
             recordContinueViewing(PlayerContinueViewingUpdate(
                 collectionId: saved.collectionId,
                 updatedAt: saved.updatedAt,
@@ -433,111 +463,80 @@ public actor PlayerViewingProgressStore {
         }
     }
 
-    func rebasedRestartContinueViewingUpdate(
-        _ update: PlayerContinueViewingUpdate
-    ) -> PlayerContinueViewingUpdate {
-        let state = continueViewingState() ?? PlayerContinueViewingState(entries: [])
-        let existingEntry = state.entries.first {
-            $0.collectionId == update.collectionId
-        }
-        let updatedAt: Date
-        if let existingEntry, existingEntry.isRemoved {
-            updatedAt = max(existingEntry.updatedAt, update.updatedAt)
-        } else if let existingEntry,
-                  existingEntry.updatedAt >= update.updatedAt {
-            updatedAt = PlayerSyncLogicalClock.next(
-                for: .continueViewingState,
-                after: existingEntry.updatedAt
-            )
-        } else if state.entries.isEmpty {
-            updatedAt = max(state.updatedAt, update.updatedAt)
-        } else {
-            updatedAt = update.updatedAt
-        }
-        return PlayerContinueViewingUpdate(
-            collectionId: update.collectionId,
-            updatedAt: updatedAt,
-            isRemoved: true
-        )
-    }
-
-    @discardableResult
-    func markViewed(
-        _ progress: PlayerViewingProgress,
-        expectedCollectionId: String?,
-        restart: PlayerContinueViewingUpdate? = nil
-    ) async -> PlayerContinueViewingUpdate? {
-        await commitLocalChanges {
+    func markViewed(_ progress: PlayerViewingProgress, expectedCollectionId: String?) async {
+        await commitLocalChanges(or: ()) {
             let saved = recordProgress(progress).saved
-            let removal = restart.map(rebasedRestartContinueViewingUpdate)
-            if let removal, progress.collectionId != removal.collectionId || progress.tokenIndex <= 0 {
-                recordContinueViewing(removal)
-                return removal
-            }
-            let updatedAt: Date
-            if let removal, removal.updatedAt >= progress.updatedAt {
-                updatedAt = PlayerSyncLogicalClock.next(for: .continueViewingState, after: removal.updatedAt)
-            } else {
-                updatedAt = progress.updatedAt
-            }
             recordContinueViewing(PlayerContinueViewingUpdate(
                 collectionId: expectedCollectionId ?? progress.collectionId,
-                updatedAt: updatedAt,
+                updatedAt: progress.updatedAt,
                 isRemoved: expectedCollectionId != progress.collectionId || saved.hasBeenViewedToEnd
             ))
-            return nil
         }
     }
 
     @_spi(Testing) public func mergeSyncedProgressData(_ data: Data?) async -> PlayerSyncMergeResult {
-        guard let data else {
-            replaceQuarantinedRemoteProgress(with: [:])
-            return .ignored
-        }
-        guard let decodedRemoteProgress = decodeProgress(from: data) else { return .ignored }
-        let result = Self.progressLock.withLock {
-            mergeRemoteProgress(decodedRemoteProgress)
-        }
-        if result.didChangeLocalValue { notifyObservers() }
-        return result
+        (try? mergeCloudProgressData(data)) ?? .ignored
     }
 
-    private func mergeRemoteProgress(_ decodedRemoteProgress: ProgressByCollectionId) -> PlayerSyncMergeResult {
-        let localProgress = readProgress()
+    func mergeCloudProgressData(_ data: Data?) throws -> PlayerSyncMergeResult {
+        try access {
+            guard let data else {
+                try replaceQuarantinedRemoteProgress(with: [:])
+                return .ignored
+            }
+            guard let decodedRemoteProgress = decodeProgress(from: data),
+                  decodedRemoteProgress.allSatisfy({ $0.key == $0.value.collectionId }) else { return .ignored }
+            return try mergeRemoteProgress(decodedRemoteProgress)
+        }
+    }
+
+    private func mergeRemoteProgress(_ decodedRemoteProgress: ProgressByCollectionId) throws -> PlayerSyncMergeResult {
+        let localIDs = Set(storage.progress.keys)
         let remotePayload = filteredRemoteProgress(
             decodedRemoteProgress,
             relativeTo: PlayerSyncTimestampPolicy.currentDate,
-            preserving: Set(localProgress.keys)
+            preserving: localIDs
         )
-        replaceQuarantinedRemoteProgress(with: remotePayload.rejectedProgress)
+        try replaceQuarantinedRemoteProgress(with: remotePayload.rejectedProgress)
         observeTimestamps(in: remotePayload.progress)
 
-        let mergedProgress = mergeProgress(localProgress, with: remotePayload.progress)
-        let hasQuarantinedLocalProgress = !Set(localProgress.keys).isDisjoint(
-            with: remotePayload.rejectedProgress.keys
-        )
-        let localChanged = mergedProgress != localProgress
-        if localChanged { persistProgress(mergedProgress) }
-        if hasQuarantinedLocalProgress {
+        var localChanged = false
+        for (id, entry) in remotePayload.progress {
+            let local = storage.progress[id]
+            let value = local.map { $0.merged(with: entry) } ?? entry
+            if value != local {
+                storage.setProgress(value, for: id)
+                localChanged = true
+            }
+        }
+        if !localIDs.isDisjoint(with: remotePayload.rejectedProgress.keys) {
             return .remoteWasPartiallyUntrusted(localChanged: localChanged)
         }
         if localChanged { return .localChanged }
-        return remotePayload.progress == localProgress ? .ignored : .remoteWasStale
+        return remotePayload.progress == storage.progress ? .ignored : .remoteWasStale
     }
 
     func mergeSyncedContinueViewingStateData(_ data: Data?) async -> PlayerSyncMergeResult {
+        (try? mergeCloudContinueViewingStateData(data)) ?? .ignored
+    }
+
+    func mergeCloudContinueViewingStateData(_ data: Data?) throws -> PlayerSyncMergeResult {
+        try access { try mergeRemoteContinueViewing(data) }
+    }
+
+    private func mergeRemoteContinueViewing(_ data: Data?) throws -> PlayerSyncMergeResult {
         let remotePayload: (
             state: PlayerContinueViewingState?,
             rejectedEntries: [PlayerContinueViewingEntry],
             rejectedClear: PlayerContinueViewingState?
         )
-        let localState = continueViewingState()
+        let localState = storage.continueViewing
         let fallbackLocalState = localState == nil
-            ? continueViewingStateFromProgress(allProgressByCollectionId())
+            ? continueViewingStateFromProgress(storage.progress)
             : nil
         let localReferenceState = localState ?? fallbackLocalState
         let localCollectionIds = Set(
-            localReferenceState?.entries.map(\.collectionId) ?? []
+            localReferenceState?.allEntries.map(\.collectionId) ?? []
         )
         if let data {
             guard let decodedRemoteState = decodeContinueViewingState(from: data) else { return .ignored }
@@ -548,7 +547,7 @@ public actor PlayerViewingProgressStore {
                 preserveAllEntries: localState?.entries.isEmpty == true,
                 preserveClear: localReferenceState != nil
             )
-            replaceQuarantinedRemoteContinueViewing(
+            try replaceQuarantinedRemoteContinueViewing(
                 entries: remotePayload.rejectedEntries,
                 clear: remotePayload.rejectedClear
             )
@@ -556,34 +555,28 @@ public actor PlayerViewingProgressStore {
                 observeTimestamps(in: remoteState)
             }
         } else {
-            replaceQuarantinedRemoteContinueViewing(entries: [], clear: nil)
+            try replaceQuarantinedRemoteContinueViewing(entries: [], clear: nil)
             remotePayload = (nil, [], nil)
         }
         let rejectedCollectionIds = Set(
             remotePayload.rejectedEntries.map(\.collectionId)
         )
 
-        guard let mergedState = mergedContinueViewingState(
-            localState: localState,
-            remoteState: remotePayload.state
-        ) else {
-            let cannotPreserveLocalClear = localState?.entries.isEmpty == true
-                && !remotePayload.rejectedEntries.isEmpty
-            return (remotePayload.rejectedClear != nil && localState != nil)
-                || cannotPreserveLocalClear
-                ? .remoteWasUntrusted(localChanged: false)
-                : .ignored
+        let mergedState: PlayerContinueViewingState
+        if let localState, let remoteState = remotePayload.state {
+            mergedState = localState.merged(with: remoteState)
+        } else if let state = localState ?? remotePayload.state ?? fallbackLocalState {
+            mergedState = state
+        } else {
+            return .ignored
         }
-        let mergedCollectionIds = Set(mergedState.entries.map(\.collectionId))
+        let mergedCollectionIds = Set(mergedState.allEntries.map(\.collectionId))
         let hasQuarantinedMergedEntry = !mergedCollectionIds.isDisjoint(
             with: rejectedCollectionIds
         )
 
         let localChanged = mergedState != localState
-        if localChanged {
-            persistContinueViewing(mergedState)
-            notifyObservers()
-        }
+        if localChanged { storage.setContinueViewing(mergedState) }
         if remotePayload.rejectedClear != nil
             || (mergedState.entries.isEmpty && !remotePayload.rejectedEntries.isEmpty) {
             return .remoteWasUntrusted(localChanged: localChanged)
@@ -592,13 +585,13 @@ public actor PlayerViewingProgressStore {
             return .remoteWasPartiallyUntrusted(localChanged: localChanged)
         }
         if localChanged { return .localChanged }
-        return remotePayload.state == localState ? .ignored : .remoteWasStale
+        return data == nil || remotePayload.state == localState ? .ignored : .remoteWasStale
     }
 
 #if SWIFT_PACKAGE
     func resetForTesting() {
-        cachedProgress = nil
-        cachedContinueViewing = nil
+        storage.resetForTesting()
+        lastLocalOpening = nil
         quarantinedRemoteProgress = [:]
         quarantinedRemoteContinueViewingEntries = []
         quarantinedRemoteContinueViewingClear = nil
@@ -611,8 +604,10 @@ public actor PlayerViewingProgressStore {
     }
 #endif
 
-    private func recentContinueViewingProgresses(in progressByCollectionId: ProgressByCollectionId) -> [PlayerViewingProgress] {
-        guard let state = continueViewingState() else { return [] }
+    private func recentContinueViewingProgresses(
+        in progressByCollectionId: ProgressByCollectionId, state: PlayerContinueViewingState?
+    ) -> [PlayerViewingProgress] {
+        guard let state else { return [] }
         return state.entries.compactMap { entry -> PlayerViewingProgress? in
             guard !entry.isRemoved,
                   let progress = progressByCollectionId[entry.collectionId],
@@ -623,60 +618,12 @@ public actor PlayerViewingProgressStore {
         }
     }
 
-    private func allProgressByCollectionId() -> ProgressByCollectionId {
-        Self.progressLock.withLock { readProgress() }
-    }
-
-    private func readProgress() -> ProgressByCollectionId {
-        let storedData = userDefaults.data(forKey: Self.progressSyncDomain.key)
-        let now = PlayerSyncTimestampPolicy.currentDate
-        let records: ProgressByCollectionId
-        if let cachedProgress, cachedProgress.data == storedData {
-            if PlayerSyncTimestampPolicy.isPlausible(cachedProgress.latestTimestamp, relativeTo: now) {
-                return cachedProgress.records
-            }
-            records = cachedProgress.records
-        } else {
-            records = decodeProgress(from: storedData) ?? [:]
-        }
-
-        let progress = normalizedLocalProgress(records, relativeTo: now)
-        if progress != records {
-            persistProgress(progress)
-            recordLocalChange(.viewingProgress)
-        } else {
-            let latestTimestamp = observeTimestamps(in: progress)
-            cachedProgress = (storedData, progress, latestTimestamp)
-        }
-        return progress
-    }
-
-    private func persistProgress(_ progress: ProgressByCollectionId) {
-        guard let data = encodeProgress(progress) else { return }
-        cachedProgress = (data, progress, observeTimestamps(in: progress))
-        userDefaults.set(data, forKey: Self.progressSyncDomain.key)
-    }
-
     private func decodeProgress(from data: Data?) -> ProgressByCollectionId? {
         guard let data else { return nil }
         return try? JSONDecoder().decode(
             ProgressByCollectionId.self,
             from: data
         )
-    }
-
-    private func normalizedLocalProgress(
-        _ progress: ProgressByCollectionId,
-        relativeTo now: Date
-    ) -> ProgressByCollectionId {
-        progress.mapValues { progress in
-            let updatedAt = PlayerSyncTimestampPolicy.normalizedLocalTimestamp(
-                progress.updatedAt,
-                relativeTo: now
-            )
-            guard updatedAt != progress.updatedAt else { return progress }
-            return progress.position.recorded(at: updatedAt)
-        }
     }
 
     private func filteredRemoteProgress(
@@ -700,180 +647,88 @@ public actor PlayerViewingProgressStore {
         return (filteredProgress, rejectedProgress)
     }
 
-    private func replaceQuarantinedRemoteProgress(
-        with progress: ProgressByCollectionId
-    ) {
-        quarantinedRemoteProgress = progress
-        guard !progress.isEmpty,
-              let data = encodeProgress(progress) else {
-            userDefaults.removeObject(forKey: Self.quarantinedProgressKey)
-            return
+    private func replaceQuarantinedRemoteProgress(with progress: ProgressByCollectionId) throws {
+        if progress.isEmpty {
+            try storage.removeQuarantine(forKey: Self.quarantinedProgressKey)
+            quarantinedRemoteProgress = [:]
+        } else {
+            quarantinedRemoteProgress = progress
+            try storage.saveQuarantine(progress, forKey: Self.quarantinedProgressKey)
         }
-        userDefaults.set(data, forKey: Self.quarantinedProgressKey)
     }
 
-    private func encodeProgress(_ progress: ProgressByCollectionId) -> Data? {
-        try? JSONEncoder().encode(progress)
+    private enum Access {
+        case read, sync, edit
     }
 
-    private func notifyObservers() {
-        NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
+    private func transaction<Result>(
+        _ mode: Access, _ operation: () throws -> Result
+    ) throws -> (Result, Set<PlayerSyncDomain>) {
+        do {
+            typealias Domains = Set<PlayerSyncDomain>
+            let (result, changes, sync) = try Self.progressLock.withLock { () -> (Result, Domains, Domains) in
+                try storage.refresh()
+                let repairs = storage.changedDomains
+                let value = try operation()
+                let changes = storage.changedDomains
+                do {
+                    try storage.commit()
+                } catch where mode == .read || changes.isEmpty {
+                    storage.invalidate()
+                    Self.logger.warning("Deferred viewing history maintenance: \(error.localizedDescription, privacy: .public)")
+                    return (value, [], [])
+                }
+                return (value, changes, mode == .edit ? changes : repairs)
+            }
+            if !changes.isEmpty {
+                NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
+            }
+            return (result, sync)
+        } catch {
+            storage.invalidate()
+            Self.logger.error("Unable to access viewing history: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
     }
 
-    private func commitLocalChanges<Result>(_ update: () -> Result) async -> Result {
-        localChanges = []
-        let result = Self.progressLock.withLock(update)
-        let domains = localChanges ?? []
-        localChanges = nil
-        guard !domains.isEmpty else { return result }
-        notifyObservers()
-#if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
-        await PlayerICloudSync.shared.scheduleLocalSync(for: domains)
-#endif
+    private func access<Result>(or fallback: Result, _ operation: () -> Result) -> Result {
+        (try? access(.read, operation)) ?? fallback
+    }
+
+    private func access<Result>(_ mode: Access = .sync, _ operation: () throws -> Result) throws -> Result {
+        let (result, repairs) = try transaction(mode, operation)
+        if !repairs.isEmpty {
+            Task { @MainActor in PlayerICloudSync.shared.scheduleLocalSync(for: repairs) }
+        }
         return result
     }
 
-    private func recordLocalChange(_ domain: PlayerSyncDomain) {
-        if localChanges != nil {
-            localChanges?.insert(domain)
-            return
-        }
-        notifyObservers()
-#if os(macOS) || os(iOS) || os(visionOS) || os(tvOS)
-        Task { @MainActor in
-            PlayerICloudSync.shared.scheduleLocalSync(for: [domain])
-        }
-#endif
-    }
-
-    private func continueViewingState() -> PlayerContinueViewingState? {
-        guard let data = userDefaults.data(forKey: Self.continueViewingSyncDomain.key) else { return nil }
-        let now = PlayerSyncTimestampPolicy.currentDate
-        if let cachedContinueViewing, cachedContinueViewing.data == data,
-           PlayerSyncTimestampPolicy.isPlausible(cachedContinueViewing.latestTimestamp, relativeTo: now) {
-            PlayerSyncLogicalClock.observe(cachedContinueViewing.latestTimestamp, for: .continueViewingState)
-            return cachedContinueViewing.state
-        }
-        guard let decoded = decodeContinueViewingState(from: data) else { return nil }
-        let state = normalizedContinueViewingState(normalizedLocalContinueViewingState(decoded, relativeTo: now))
-        if state != decoded {
-            persistContinueViewing(state)
-            recordLocalChange(.continueViewingState)
-        } else {
-            cachedContinueViewing = (data, state, observeTimestamps(in: state))
-        }
-        return state
-    }
-
-    private func persistContinueViewing(_ state: PlayerContinueViewingState) {
-        guard let data = encodeContinueViewingState(state) else { return }
-        cachedContinueViewing = (data, state, observeTimestamps(in: state))
-        userDefaults.set(data, forKey: Self.continueViewingSyncDomain.key)
+    private func commitLocalChanges<Result>(or fallback: Result, _ update: () -> Result) async -> Result {
+        guard let (result, domains) = try? transaction(.edit, update) else { return fallback }
+        if !domains.isEmpty { await PlayerICloudSync.shared.scheduleLocalSync(for: domains) }
+        return result
     }
 
     private func recordContinueViewing(_ update: PlayerContinueViewingUpdate) {
         guard !update.collectionId.isEmpty else { return }
-        let state = continueViewingState() ?? PlayerContinueViewingState(entries: [])
-        let updatedAt = PlayerSyncTimestampPolicy.isPlausible(
+        let state = storage.continueViewing ?? PlayerContinueViewingState(entries: [])
+        let timestamp = PlayerSyncTimestampPolicy.isPlausible(
             update.updatedAt,
             relativeTo: PlayerSyncTimestampPolicy.currentDate
         ) ? update.updatedAt : PlayerSyncLogicalClock.next(for: .continueViewingState, after: state.updatedAt)
-        guard !state.entries.isEmpty || state.updatedAt < updatedAt else { return }
         let entry = PlayerContinueViewingEntry(
             collectionId: update.collectionId,
-            updatedAt: updatedAt,
+            updatedAt: timestamp,
             isRemoved: update.isRemoved
         )
-        let updatedState = normalizedContinueViewingState(
-            PlayerContinueViewingState(entries: [entry] + state.entries)
-        )
-        guard updatedState != state else { return }
-        persistContinueViewing(updatedState)
-        recordLocalChange(.continueViewingState)
-    }
-
-    private func normalizedContinueViewingState(_ state: PlayerContinueViewingState) -> PlayerContinueViewingState {
-        var latestEntryByCollectionId = [String: (entry: PlayerContinueViewingEntry, order: Int)]()
-        for (order, entry) in state.entries.enumerated() {
-            guard !entry.collectionId.isEmpty else { continue }
-            guard let existing = latestEntryByCollectionId[entry.collectionId] else {
-                latestEntryByCollectionId[entry.collectionId] = (entry, order)
-                continue
-            }
-
-            if entry.updatedAt > existing.entry.updatedAt
-                || (entry.updatedAt == existing.entry.updatedAt && entry.isRemoved && !existing.entry.isRemoved) {
-                latestEntryByCollectionId[entry.collectionId] = (entry, order)
-            }
-        }
-
-        let sortedEntries = latestEntryByCollectionId.values.sorted {
-            if $0.entry.updatedAt != $1.entry.updatedAt {
-                return $0.entry.updatedAt > $1.entry.updatedAt
-            }
-            if $0.entry.isRemoved != $1.entry.isRemoved {
-                return $0.entry.isRemoved && !$1.entry.isRemoved
-            }
-            return $0.order < $1.order
-        }
-        .map { $0.entry }
-
-        if sortedEntries.isEmpty {
-            return PlayerContinueViewingState(entries: [], updatedAt: state.updatedAt)
-        }
-
-        var activeEntryCount = 0
-        var removedEntryCount = 0
-        var cappedEntries = [PlayerContinueViewingEntry]()
-        for entry in sortedEntries {
-            if entry.isRemoved {
-                guard removedEntryCount < Self.maximumRemovedContinueViewingEntryCount else {
-                    continue
-                }
-                removedEntryCount += 1
-            } else {
-                guard activeEntryCount < Self.maximumActiveContinueViewingEntryCount else {
-                    continue
-                }
-                activeEntryCount += 1
-            }
-            cappedEntries.append(entry)
-        }
-
-        return PlayerContinueViewingState(
-            entries: cappedEntries
-        )
-    }
-
-    private func encodeContinueViewingState(_ state: PlayerContinueViewingState) -> Data? {
-        try? JSONEncoder().encode(state)
+        let next = state.applying(entry)
+        if !entry.isRemoved, next != state { lastLocalOpening = entry }
+        storage.setContinueViewing(next)
     }
 
     private func decodeContinueViewingState(from data: Data?) -> PlayerContinueViewingState? {
         guard let data else { return nil }
         return try? JSONDecoder().decode(PlayerContinueViewingState.self, from: data)
-    }
-
-    private func normalizedLocalContinueViewingState(
-        _ state: PlayerContinueViewingState,
-        relativeTo now: Date
-    ) -> PlayerContinueViewingState {
-        PlayerContinueViewingState(
-            entries: state.entries.map { entry in
-                PlayerContinueViewingEntry(
-                    collectionId: entry.collectionId,
-                    updatedAt: PlayerSyncTimestampPolicy.normalizedLocalTimestamp(
-                        entry.updatedAt,
-                        relativeTo: now
-                    ),
-                    isRemoved: entry.isRemoved
-                )
-            },
-            updatedAt: PlayerSyncTimestampPolicy.normalizedLocalTimestamp(
-                state.updatedAt,
-                relativeTo: now
-            )
-        )
     }
 
     private func filteredRemoteContinueViewingState(
@@ -891,7 +746,7 @@ public actor PlayerViewingProgressStore {
             state.updatedAt,
             relativeTo: now
         )
-        guard !state.entries.isEmpty else {
+        guard !state.entries.isEmpty || !state.earlierRemovals.isEmpty || !state.earlierEntries.isEmpty else {
             if preserveClear,
                quarantinedRemoteContinueViewingClear == state {
                 return (nil, [], state)
@@ -902,7 +757,7 @@ public actor PlayerViewingProgressStore {
         }
 
         let previouslyRejectedEntries = Set(quarantinedRemoteContinueViewingEntries)
-        let entries = state.entries.reduce(
+        let entries = state.allEntries.reduce(
             into: (valid: [PlayerContinueViewingEntry](), rejected: [PlayerContinueViewingEntry]())
         ) { result, entry in
             let remainsQuarantined = previouslyRejectedEntries.contains(entry)
@@ -918,9 +773,7 @@ public actor PlayerViewingProgressStore {
             return (nil, entries.rejected, nil)
         }
         return (
-            normalizedContinueViewingState(
-                PlayerContinueViewingState(entries: entries.valid)
-            ),
+            PlayerContinueViewingState(entries: entries.valid).normalized(),
             entries.rejected,
             nil
         )
@@ -929,31 +782,22 @@ public actor PlayerViewingProgressStore {
     private func replaceQuarantinedRemoteContinueViewing(
         entries: [PlayerContinueViewingEntry],
         clear: PlayerContinueViewingState?
-    ) {
-        quarantinedRemoteContinueViewingEntries = entries
-        quarantinedRemoteContinueViewingClear = clear
-
-        if entries.isEmpty {
-            userDefaults.removeObject(
-                forKey: Self.quarantinedContinueViewingEntriesKey
-            )
-        } else if let data = try? JSONEncoder().encode(entries) {
-            userDefaults.set(
-                data,
-                forKey: Self.quarantinedContinueViewingEntriesKey
-            )
+    ) throws {
+        if !entries.isEmpty {
+            quarantinedRemoteContinueViewingEntries = entries
+            try storage.saveQuarantine(entries, forKey: Self.quarantinedContinueViewingEntriesKey)
         }
-
-        if let clear,
-           let data = encodeContinueViewingState(clear) {
-            userDefaults.set(
-                data,
-                forKey: Self.quarantinedContinueViewingClearKey
-            )
-        } else {
-            userDefaults.removeObject(
-                forKey: Self.quarantinedContinueViewingClearKey
-            )
+        if let clear {
+            quarantinedRemoteContinueViewingClear = clear
+            try storage.saveQuarantine(clear, forKey: Self.quarantinedContinueViewingClearKey)
+        }
+        if entries.isEmpty {
+            try storage.removeQuarantine(forKey: Self.quarantinedContinueViewingEntriesKey)
+            quarantinedRemoteContinueViewingEntries = []
+        }
+        if clear == nil {
+            try storage.removeQuarantine(forKey: Self.quarantinedContinueViewingClearKey)
+            quarantinedRemoteContinueViewingClear = nil
         }
     }
 
@@ -966,101 +810,11 @@ public actor PlayerViewingProgressStore {
 
     @discardableResult
     private func observeTimestamps(in state: PlayerContinueViewingState) -> Date {
-        let latestTimestamp = state.entries.reduce(state.updatedAt) {
+        let latestTimestamp = state.allEntries.reduce(state.updatedAt) {
             max($0, $1.updatedAt)
         }
         PlayerSyncLogicalClock.observe(latestTimestamp, for: .continueViewingState)
         return latestTimestamp
-    }
-
-    private func mergeProgress(
-        _ localProgress: ProgressByCollectionId,
-        with remoteProgress: ProgressByCollectionId
-    ) -> ProgressByCollectionId {
-        remoteProgress.reduce(into: localProgress) { result, entry in
-            guard let localEntry = result[entry.key] else {
-                result[entry.key] = entry.value
-                return
-            }
-
-            result[entry.key] = mergedProgressEntry(localEntry, entry.value)
-        }
-    }
-
-    private func mergedProgressEntry(
-        _ existing: PlayerViewingProgress?,
-        _ incoming: PlayerViewingProgress
-    ) -> PlayerViewingProgress {
-        var merged = existing.map { latestProgressEntry($0, incoming) } ?? incoming
-        merged.hasViewedToEnd = incoming.hasBeenViewedToEnd || existing?.hasBeenViewedToEnd == true
-        return merged
-    }
-
-    private func latestProgressEntry(
-        _ localEntry: PlayerViewingProgress,
-        _ remoteEntry: PlayerViewingProgress
-    ) -> PlayerViewingProgress {
-        if localEntry.updatedAt != remoteEntry.updatedAt {
-            return localEntry.updatedAt > remoteEntry.updatedAt ? localEntry : remoteEntry
-        }
-
-        if localEntry.fraction != remoteEntry.fraction {
-            return localEntry.fraction > remoteEntry.fraction ? localEntry : remoteEntry
-        }
-
-        if localEntry.tokenIndex != remoteEntry.tokenIndex {
-            return localEntry.tokenIndex > remoteEntry.tokenIndex ? localEntry : remoteEntry
-        }
-
-        return localEntry
-    }
-
-    private func mergedContinueViewingState(
-        localState: PlayerContinueViewingState?,
-        remoteState: PlayerContinueViewingState?
-    ) -> PlayerContinueViewingState? {
-        let localEntries = localState?.entries ?? []
-        let remoteEntries = remoteState?.entries ?? []
-        let localClearUpdatedAt = clearUpdatedAt(for: localState)
-        let remoteClearUpdatedAt = clearUpdatedAt(for: remoteState)
-        let filteredRemoteEntries: [PlayerContinueViewingEntry]
-        if let localClearUpdatedAt {
-            filteredRemoteEntries = remoteEntries.filter { $0.updatedAt > localClearUpdatedAt }
-        } else {
-            filteredRemoteEntries = remoteEntries
-        }
-
-        let entries = localEntries + filteredRemoteEntries
-        guard !entries.isEmpty else {
-            if localState == nil, remoteState == nil {
-                return continueViewingStateFromProgress(allProgressByCollectionId())
-            }
-
-            if let remoteClearUpdatedAt {
-                guard let localClearUpdatedAt else {
-                    return remoteState
-                }
-                return remoteClearUpdatedAt > localClearUpdatedAt ? remoteState : localState
-            }
-
-            if let localState,
-               localClearUpdatedAt != nil,
-               !remoteEntries.isEmpty {
-                return normalizedContinueViewingState(localState)
-            }
-
-            return nil
-        }
-
-        return normalizedContinueViewingState(PlayerContinueViewingState(entries: entries))
-    }
-
-    private func clearUpdatedAt(for state: PlayerContinueViewingState?) -> Date? {
-        guard let state,
-              state.entries.isEmpty else {
-            return nil
-        }
-        return state.updatedAt
     }
 
     private func continueViewingStateFromProgress(
@@ -1075,7 +829,7 @@ public actor PlayerViewingProgressStore {
                 )
             }
 
-        let state = normalizedContinueViewingState(PlayerContinueViewingState(entries: entries))
+        let state = PlayerContinueViewingState(entries: entries).normalized()
         guard state.entries.contains(where: { !$0.isRemoved }) else {
             return nil
         }

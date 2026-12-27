@@ -168,7 +168,7 @@ final class MobileCollectionsSessionCoordinator {
     func requestCollectionOpen(
         collectionId: String,
         transition: PlayerPresentationTransition = .animated,
-        initialTokenIndex: Int? = nil
+        fallback: MobileViewingProgress? = nil
     ) -> Task<Bool, Never> {
         guard visibleCollectionIds.contains(collectionId),
               dependencies.canOpenCollection(collectionId) else {
@@ -178,12 +178,13 @@ final class MobileCollectionsSessionCoordinator {
         stageOpeningDestination(
             collectionId: collectionId,
             transition: transition,
-            initialTokenIndex: initialTokenIndex
+            initialTokenIndex: fallback?.tokenIndex
         )
         let opening = CollectionOpeningCoordinator(gate: playerPresentationGate, dependencies: dependencies.opening)
         return Task { @MainActor in
             return await self.openCollection(
                 collectionId: collectionId,
+                intent: .resume(fallback: fallback),
                 transition: transition,
                 opening: opening
             )
@@ -194,10 +195,7 @@ final class MobileCollectionsSessionCoordinator {
     func requestResumeViewing(
         _ progress: MobileViewingProgress
     ) -> Task<Bool, Never> {
-        requestCollectionOpen(
-            collectionId: progress.collectionId,
-            initialTokenIndex: progress.tokenIndex
-        )
+        requestCollectionOpen(collectionId: progress.collectionId, fallback: progress)
     }
 
     @discardableResult
@@ -340,7 +338,7 @@ final class MobileCollectionsSessionCoordinator {
 
     private func openCollection(
         collectionId: String,
-        intent: CollectionOpeningCoordinator.Intent = .resume(),
+        intent: CollectionOpeningCoordinator.Intent,
         transition: PlayerPresentationTransition,
         opening: CollectionOpeningCoordinator,
         widgetHandoffRequest: WidgetLaunchPresentationState.Request? = nil

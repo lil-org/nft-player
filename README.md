@@ -94,7 +94,15 @@ Each job copies tracked files and nonignored edits, including new source files. 
 
 ## iCloud sync
 
-The player keeps all collection positions in one local progress record. A page change updates that record and Continue Viewing before notifying observers once and scheduling sync for the changed records.
+[ViewingStorage](Sources/PlayerSync/ViewingStorage.swift) saves all positions and Continue Viewing in one UserDefaults value. It encodes the current position and recent list separately inside that value, so ordinary page turns can reuse the bytes for older history. Switching collections or changing earlier entries rebuilds those bytes.
+
+A local page turn saves the position and Continue Viewing together in one atomic update. During sync, the player merges each CloudKit record in a separate transaction. If one fetch changes both viewing progress and Continue Viewing, observers can receive two notifications.
+
+On first use the player imports the original JSON records. It removes matching originals only after reading back the saved snapshot. If migration fails, the original positions remain readable. Damaged progress blocks edits and uploads until it can be read again. Collections and widget tokens can still open, and Continue Viewing can fall back to the position selected in the app.
+
+[ViewingMerge](Sources/PlayerSync/ViewingMerge.swift) gives explicit collection edits priority over legacy empty lists. For each collection the newest edit wins, with removal winning a tie. Equal-time entries of the same kind sort by collection ID. The main list keeps the 20 most recent openings and 20 most recent removals. The optional `earlierEntries` and `earlierRemovals` maps preserve older edits so offline devices converge. The player restores quarantined entries before sorting the outgoing list.
+
+A restart waits for pending saves before capturing its removal timestamp. If a local opening finishes during preparation, the removal can tie that opening. A newer remote edit still wins. Page zero saves its position without reopening the collection and retries a failed removal. If a clock correction puts the first pages before the removal, their position and Continue Viewing updates use the next clock tick. Moving forward resumes ordinary updates.
 
 The player fetches viewing progress, Continue Viewing, and the bookmark root together on launch and activation. If a sync is still running when the app returns to the foreground, the player fetches fresh records after it finishes. It uploads changed records and retries conflicts after merging server values. When CloudKit rejects a batch for size, the player splits the rejected records into smaller requests.
 
@@ -112,11 +120,13 @@ Inline saves store bookmarks and their rejected versions in one defaults value s
 
 #### tvOS storage
 
-[BookmarkStorage](Sources/PlayerSync/BookmarkStorage.swift) keeps bookmarks and rejected versions together. To respect [tvOS defaults limits](https://developer.apple.com/documentation/foundation/userdefaults/sizelimitexceedednotification), it compresses each value above 128 KiB. If either still exceeds that budget, it writes the full archive atomically before replacing legacy defaults with recent edits and their matching rejections. Local revisions distinguish interrupted saves from obsolete files. The archive fingerprint identifies stale recovery data. A complete inline copy must survive a restart before the archive can be retired.
+[PlayerDefaultsBudget](Sources/PlayerSync/PlayerDefaultsBudget.swift) checks the proposed size of the entire defaults domain under a shared lock before saving viewing history, bookmarks or rejected versions. The player compresses large histories and refuses writes that would reach 1,000,000 bytes. If saving a rejected version fails, the running app remembers it for retries while uploads use the last saved quarantine.
+
+[BookmarkStorage](Sources/PlayerSync/BookmarkStorage.swift) keeps bookmarks and rejected versions together. To respect [tvOS defaults limits](https://developer.apple.com/documentation/foundation/userdefaults/sizelimitexceedednotification), it compresses each value above 128 KiB and tries compression for smaller values when space is tight. If either still exceeds 128 KiB, the player checks how many recent edits and matching rejections fit in defaults before writing the full archive atomically. If even the archive marker cannot fit, the previous save stays intact. Local revisions distinguish interrupted saves from obsolete files. The archive fingerprint identifies stale recovery data. A complete inline copy must survive a restart before the archive can be retired.
 
 Local recovery runs before the iCloud account check. If the archive disappears, the player restores the last validated snapshot from memory even while offline. After a cold start with a missing file, the player uses the recovery subset and checks for a restored archive before syncing or editing. Older unsynced changes outside that subset can be lost. An unreadable or corrupt file blocks bookmark edits and sync while leaving progress and Continue Viewing available.
 
-**Compatibility** — Older clients skip migrated bookmark histories and keep their local edits until updated. Update all devices before relying on cross-device bookmark sync. Progress and Continue Viewing keep their existing formats.
+**Compatibility** — Older clients skip migrated bookmark histories and keep their local edits until updated. The CloudKit record types and versions for viewing history stay the same. Older clients can read the Continue Viewing list but ignore earlier openings and removals and may discard them on upload. Update all devices for consistent sync. Downgrading the app leaves the new local viewing history unavailable to the older version.
 
 ## reference
 

@@ -601,9 +601,9 @@ public final class PlayerICloudSync {
 
         switch domain {
         case .viewingProgress:
-            return await progressStore.mergeSyncedProgressData(data)
+            return try await progressStore.mergeCloudProgressData(data)
         case .continueViewingState:
-            return await progressStore.mergeSyncedContinueViewingStateData(data)
+            return try await progressStore.mergeCloudContinueViewingStateData(data)
         case .bookmarks:
             guard let data else { return .ignored }
             do {
@@ -624,9 +624,9 @@ public final class PlayerICloudSync {
         let payload: Data?
         switch domain {
         case .viewingProgress:
-            payload = await progressStore.syncedProgressData(ifDifferentFrom: remote)
+            payload = try await progressStore.cloudProgressData(ifDifferentFrom: remote)
         case .continueViewingState:
-            payload = await progressStore.syncedContinueViewingStateData(ifDifferentFrom: remote)
+            payload = try await progressStore.cloudContinueViewingStateData(ifDifferentFrom: remote)
         case .bookmarks:
             payload = try await bookmarksStore.cloudBookmarksData(ifDifferentFrom: remote)
         }

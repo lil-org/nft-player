@@ -64,12 +64,14 @@ nonisolated struct BookmarkStorage {
 
     private let defaults: UserDefaults
     private let archiveURL: URL?
+    private let budget: PlayerDefaultsBudget
     private var cache: Cache?
     var current: Contents? { cache?.contents }
 
-    init(defaults: UserDefaults, overflowDirectory: URL?) {
+    init(defaults: UserDefaults, overflowDirectory: URL?, budgetDomain: String? = nil) {
         self.defaults = defaults
         archiveURL = overflowDirectory?.appendingPathComponent("BookmarkSnapshot.plist")
+        budget = PlayerDefaultsBudget(domain: budgetDomain)
     }
 
     mutating func read(forSync: Bool = false) throws -> (contents: Contents, needsMigration: Bool) {
@@ -206,9 +208,10 @@ nonisolated struct BookmarkStorage {
             }
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
         let fingerprint = Data(SHA256.hash(data: data))
-        publish(recovery, revision: contents.snapshot.revision ?? 0, fingerprint: fingerprint)
+        try publish(recovery, for: contents, fingerprint: fingerprint) {
+            try data.write(to: url, options: .atomic)
+        }
         cache = .archive(contents, try? Self.version(at: url), fingerprint: fingerprint)
     }
 
@@ -216,22 +219,64 @@ nonisolated struct BookmarkStorage {
         let marker = defaults.dictionary(forKey: Self.key)
         if marker?["snapshot"] as? Int != 1 || marker?["archiveSHA256"] as? Data != fingerprint ||
             marker?["recent"] == nil || marker?["quarantine"] == nil {
-            try publish(recovery(for: contents), revision: contents.snapshot.revision ?? 0, fingerprint: fingerprint)
+            try publish(recovery(for: contents), for: contents, fingerprint: fingerprint)
         } else if defaults.object(forKey: Self.quarantineKey) != nil {
             defaults.removeObject(forKey: Self.quarantineKey)
         }
     }
 
-    private func publish(_ pair: Recovery, revision: Int, fingerprint: Data? = nil) {
-        var marker: [String: Any] = [
-            "snapshot": 1, "revision": revision, "complete": pair.complete,
-            "recent": pair.local, "quarantine": pair.rejected
-        ]
-        marker["archiveSHA256"] = fingerprint
-        // Only a durable archive lets us retire a large legacy value before publishing its replacement.
-        if fingerprint != nil { defaults.removeObject(forKey: Self.quarantineKey) }
-        defaults.set(marker, forKey: Self.key)
-        if fingerprint == nil { defaults.removeObject(forKey: Self.quarantineKey) }
+    private func publish(
+        _ pair: Recovery, for contents: Contents, fingerprint: Data? = nil, writeArchive: () throws -> Void = {}
+    ) throws {
+        func value(_ pair: Recovery) -> Any? {
+            if fingerprint == nil, contents.snapshot.revision == nil {
+                return contents.snapshot.bookmarks == nil ? nil : pair.local
+            }
+            var marker: [String: Any] = [
+                "snapshot": 1, "revision": contents.snapshot.revision ?? 0, "complete": pair.complete,
+                "recent": pair.local, "quarantine": pair.rejected
+            ]
+            marker["archiveSHA256"] = fingerprint
+            return marker
+        }
+
+        let retired = fingerprint == nil ? nil : Self.quarantineKey
+        func available(_ candidate: Any?) throws -> Int {
+            try budget.availableBytes(afterStoring: candidate, forKey: Self.key, in: defaults, removing: retired)
+        }
+
+        func fittingValue() throws -> Any? {
+            let original = value(pair)
+            if try available(original) >= 0 { return original }
+            guard archiveURL != nil else { throw CocoaError(.fileWriteOutOfSpace) }
+            let compressed = value((
+                Self.compressed(pair.local) ?? pair.local,
+                Self.compressed(pair.rejected) ?? pair.rejected,
+                pair.complete
+            ))
+            if try available(compressed) >= 0 { return compressed }
+            guard fingerprint != nil else { throw CocoaError(.fileWriteOutOfSpace) }
+            let empty = Data("{}".utf8)
+            let minimum = value((empty, empty, false))
+            let remaining = try available(minimum)
+            guard remaining >= 0 else { throw CocoaError(.fileWriteOutOfSpace) }
+            var limit = min(Self.inlineLimit, remaining / (contents.rejected.isEmpty ? 1 : 2))
+            while limit > empty.count {
+                let reduced = try value(recovery(for: contents, limit: limit))
+                if try available(reduced) >= 0 { return reduced }
+                limit /= 2
+            }
+            return minimum
+        }
+
+        try PlayerDefaultsBudget.publicationLock.withLock {
+            let candidate = try fittingValue()
+            try writeArchive()
+            // Only a durable archive lets us retire a large legacy value before publishing its replacement.
+            if let retired { defaults.removeObject(forKey: retired) }
+            defaults.set(candidate, forKey: Self.key)
+            if fingerprint == nil, contents.snapshot.revision != nil { defaults.removeObject(forKey: Self.quarantineKey) }
+        }
     }
 
     private func legacyData(_ key: String) throws -> (data: Data?, needsMigration: Bool) {
@@ -258,12 +303,17 @@ nonisolated struct BookmarkStorage {
         return try packed.decompressed(using: .lzfse) as Data
     }
 
-    private func inline(_ data: Data?) -> Any? {
-        guard let data else { return nil }
-        guard archiveURL != nil, data.count > Self.inlineLimit else { return data }
-        guard let packed = try? (data as NSData).compressed(using: .lzfse),
-              packed.length <= Self.inlineLimit else { return nil }
+    private static func compressed(_ value: Any, limit: Int = Self.inlineLimit) -> [String: NSData]? {
+        guard let data = value as? NSData,
+              let packed = try? data.compressed(using: .lzfse),
+              packed.length < data.length, packed.length <= limit else { return nil }
         return ["lzfse": packed]
+    }
+
+    private func inline(_ data: Data?, limit: Int) -> Any? {
+        guard let data else { return nil }
+        guard archiveURL != nil, data.count > limit else { return data }
+        return Self.compressed(data, limit: limit)
     }
 
     mutating func save(_ local: Records, rejected: Quarantine) throws {
@@ -271,8 +321,9 @@ nonisolated struct BookmarkStorage {
         let legacyQuarantine = revision == nil ? current?.snapshot.quarantine : nil
         let fileBacked = cache?.usesArchive == true ||
             (archiveURL != nil && (legacyQuarantine?.count ?? 0) > Self.inlineLimit)
+        let needsSnapshot = fileBacked || revision != nil || legacyQuarantine != nil || !rejected.isEmpty
         let snapshot = Snapshot(
-            bookmarks: local.isEmpty && !fileBacked && revision == nil ? nil : try JSONEncoder().encode(local),
+            bookmarks: local.isEmpty && !needsSnapshot ? nil : try JSONEncoder().encode(local),
             quarantine: rejected.isEmpty ? nil : try JSONEncoder().encode(rejected)
         )
         var contents = Contents(snapshot: snapshot, local: local, rejected: rejected)
@@ -281,7 +332,7 @@ nonisolated struct BookmarkStorage {
            let file = try Self.version(at: url), file != observed {
             throw CocoaError(.fileWriteFileExists)
         }
-        if fileBacked || !pair.complete || revision != nil || legacyQuarantine != nil || !rejected.isEmpty {
+        if needsSnapshot || !pair.complete {
             let previous = revision ?? 0
             guard previous >= 0, previous < Int.max else { throw CocoaError(.fileWriteUnknown) }
             contents.snapshot.revision = previous + 1
@@ -289,11 +340,14 @@ nonisolated struct BookmarkStorage {
                 try writeArchive(contents, to: archiveURL, recovery: pair)
                 return
             }
-            publish(pair, revision: previous + 1)
-        } else {
-            defaults.set(snapshot.bookmarks == nil ? nil : pair.local, forKey: Self.key)
         }
-        cache = .inline(contents, migrating: false)
+        do {
+            try publish(pair, for: contents)
+            cache = .inline(contents, migrating: false)
+        } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
+            guard let archiveURL, legacyQuarantine != nil else { throw error }
+            try writeArchive(contents, to: archiveURL, recovery: pair)
+        }
     }
 
     mutating func clear() {
@@ -303,10 +357,10 @@ nonisolated struct BookmarkStorage {
         cache = nil
     }
 
-    private func recovery(for contents: Contents) throws -> Recovery {
+    private func recovery(for contents: Contents, limit: Int = Self.inlineLimit) throws -> Recovery {
         let local = contents.local, rejected = contents.rejected
-        let primary = inline(contents.snapshot.bookmarks)
-        let quarantine = inline(contents.snapshot.quarantine)
+        let primary = inline(contents.snapshot.bookmarks, limit: limit)
+        let quarantine = inline(contents.snapshot.quarantine, limit: limit)
         if (local.isEmpty || primary != nil) && (rejected.isEmpty || quarantine != nil) {
             let empty = Data("{}".utf8)
             return (primary ?? empty, quarantine ?? empty, true)
@@ -329,17 +383,17 @@ nonisolated struct BookmarkStorage {
             var saved = count == entries.count ? primary : nil
             if saved == nil {
                 let history = try encoder.encode(recent)
-                if history.count <= Self.inlineLimit { saved = history }
-                else if count == 1 { saved = inline(history) }
+                if history.count <= limit { saved = history }
+                else if count == 1 { saved = inline(history, limit: limit) }
             }
             if let saved {
                 if let quarantine { return (saved, quarantine, false) }
                 let protected = try encoder.encode(matches)
-                if protected.count <= Self.inlineLimit {
-                    let extra = try Self.fillQuarantine(matches, from: rejected, available: Self.inlineLimit - protected.count)
+                if protected.count <= limit {
+                    let extra = try Self.fillQuarantine(matches, from: rejected, available: limit - protected.count)
                     return (saved, extra, false)
                 }
-                if let packed = inline(protected) { return (saved, packed, false) }
+                if let packed = inline(protected, limit: limit) { return (saved, packed, false) }
             }
             count /= 2
         }

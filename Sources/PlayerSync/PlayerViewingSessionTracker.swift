@@ -200,7 +200,8 @@ public actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
 
     private let progressStore: PlayerViewingProgressStore
     private let continueViewingCollectionId: String?
-    private var restartSuppression: PlayerContinueViewingUpdate?
+    private var restart: PlayerContinueViewingUpdate?
+    private var removedAt: Date?
 
     public init(
         continueViewingCollectionId: String?,
@@ -210,35 +211,49 @@ public actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
         self.progressStore = progressStore
     }
 
-    public func markViewed(_ progress: PlayerViewingProgress) async {
-        let restart = restartSuppression
-        if progress.collectionId != restart?.collectionId || progress.tokenIndex > 0 {
-            restartSuppression = nil
+    public func markViewed(_ incoming: PlayerViewingProgress) async {
+        var progress = incoming
+        if let restart, restart.collectionId == incoming.collectionId {
+            if let removedAt, incoming.updatedAt <= removedAt,
+               PlayerSyncTimestampPolicy.isPlausible(removedAt, relativeTo: PlayerSyncTimestampPolicy.currentDate) {
+                progress = incoming.position.recorded(
+                    at: Date(timeIntervalSinceReferenceDate: removedAt.timeIntervalSinceReferenceDate.nextUp)
+                )
+            }
+            if progress.tokenIndex == 0 {
+                if removedAt == nil {
+                    await saveRestart(restart, page: progress)
+                } else {
+                    await progressStore.save(progress)
+                }
+                return
+            }
         }
-        let removal = await progressStore.markViewed(
-            progress,
-            expectedCollectionId: continueViewingCollectionId,
-            restart: restart
-        )
-        if let restart, restartSuppression == restart {
-            restartSuppression = removal
-        }
+        restart = nil
+        await progressStore.markViewed(progress, expectedCollectionId: continueViewingCollectionId)
     }
 
     public func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? {
         guard let collectionId, !collectionId.isEmpty else { return nil }
+        await PlayerPersistenceUpdates.flush()
         return await progressStore.prepareContinueViewingUpdate(
             collectionId: collectionId,
+            isRemoved: true
+        ) ?? PlayerContinueViewingUpdate(
+            collectionId: collectionId,
+            updatedAt: PlayerSyncLogicalClock.next(for: .continueViewingState),
             isRemoved: true
         )
     }
 
     public func beginRestart(update: PlayerContinueViewingUpdate?) async {
-        restartSuppression = update
-        guard let update else { return }
-        let removal = await progressStore.rebasedRestartContinueViewingUpdate(update)
-        guard restartSuppression == update else { return }
-        restartSuppression = removal
-        await progressStore.applyContinueViewingUpdate(removal)
+        restart = update
+        removedAt = nil
+        if let update { await saveRestart(update, page: nil) }
+    }
+
+    private func saveRestart(_ update: PlayerContinueViewingUpdate, page: PlayerViewingProgress?) async {
+        let date = await progressStore.saveRestart(update, page: page)
+        if restart == update { removedAt = date }
     }
 }

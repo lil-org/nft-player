@@ -10,7 +10,8 @@ nonisolated final class PlayerSessionPersistenceTests: XCTestCase {}
 extension PlayerSessionPersistenceTests {
     private func open(
         _ intent: CollectionOpeningCoordinator.Intent,
-        savedIndex: Int
+        savedIndex: Int,
+        withUnreadableHistory: Bool = false
     ) async throws -> (PlayerModel, PlayerViewingProgressStore) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
         let suite = UUID().uuidString
@@ -30,6 +31,11 @@ extension PlayerSessionPersistenceTests {
             collectionId: item.id, collectionName: item.name, tokenId: String(savedIndex),
             tokenIndex: savedIndex, tokenCount: 5, updatedAt: .distantPast
         ))
+        let key = "playerViewingActivity.v1"
+        let broken = Data("truncated".utf8)
+        if withUnreadableHistory {
+            UserDefaults(suiteName: suite)?.set(broken, forKey: key)
+        }
         let opening = CollectionOpeningCoordinator(
             gate: PlayerPresentationRequestGate(),
             dependencies: .init(
@@ -46,7 +52,17 @@ extension PlayerSessionPersistenceTests {
         )
         XCTAssertTrue(accepted)
         await PlayerPersistenceUpdates.flush()
+        if withUnreadableHistory {
+            XCTAssertEqual(UserDefaults(suiteName: suite)?.data(forKey: key), broken)
+        }
         return (try XCTUnwrap(model), store)
+    }
+
+    func testWidgetSelectionOpensWithoutOverwritingUnreadableHistory() async throws {
+        let (model, _) = try await open(.widget(tokenId: "3"), savedIndex: 2, withUnreadableHistory: true)
+        XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+        XCTAssertEqual(model.currentToken.tokenIndex, 3)
+        XCTAssertNil(model.currentProgress)
     }
 
     func testOpeningAndRestartUseTheInjectedStore() async throws {

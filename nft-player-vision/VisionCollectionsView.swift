@@ -130,7 +130,7 @@ struct VisionCollectionsView: View {
                 continueViewingProgress: widgetLaunchPresentationState.isPreparingWidgetPlayerPresentation
                     ? nil
                     : continueViewingProgress,
-                onContinueViewing: { openCollection(collectionId: $0.collectionId) },
+                onContinueViewing: { openCollection(collectionId: $0.collectionId, fallback: $0) },
                 onShowRandomPlayer: showRandomPlayer
             )
             .padding(.leading, VisionOrnamentMetrics.horizontalPadding)
@@ -412,12 +412,12 @@ struct VisionCollectionsView: View {
         gridScrollMemoryTracker.initialCollectionIds(limit: 2)
     }
 
-    private func openCollection(collectionId: String) {
+    private func openCollection(collectionId: String, fallback: PlayerViewingProgress? = nil) {
         guard isVisibleCollection(collectionId) else { return }
 
         let opening = beginPlayerPresentation()
         Task {
-            await openPlayer(collectionId: collectionId, intent: .resume(), opening: opening)
+            await openPlayer(collectionId: collectionId, intent: .resume(fallback: fallback), opening: opening)
         }
     }
 

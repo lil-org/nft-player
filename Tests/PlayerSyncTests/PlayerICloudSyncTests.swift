@@ -264,6 +264,125 @@ final class PlayerICloudSyncTests: XCTestCase {
         XCTAssertEqual(cloud.saves.count, 1)
     }
 
+    func testContinueViewingConvergesAcrossDevicesWithANewerLegacyClear() async throws {
+        let active = PlayerContinueViewingState(entries: [
+            .init(collectionId: "collection", updatedAt: Date(timeIntervalSinceReferenceDate: 100))
+        ])
+        let clear = PlayerContinueViewingState(entries: [], updatedAt: Date(timeIntervalSinceReferenceDate: 300))
+        try await assertContinueViewingConverges(active, clear, expected: active)
+    }
+
+    func testContinueViewingConvergesAcrossDevicesWithSimultaneousEdits() async throws {
+        let date = Date(timeIntervalSinceReferenceDate: 100)
+        let first = PlayerContinueViewingEntry(collectionId: "a", updatedAt: date)
+        let second = PlayerContinueViewingEntry(collectionId: "b", updatedAt: date)
+        let removal = PlayerContinueViewingEntry(collectionId: "z", updatedAt: date, isRemoved: true)
+        try await assertContinueViewingConverges(
+            .init(entries: [first]), .init(entries: [removal, second]),
+            expected: .init(entries: [removal, first, second])
+        )
+    }
+
+    func testContinueViewingConvergesWhenTheWinningRemovalFallsOutsideTheNewestTwenty() async throws {
+        let date = Date(timeIntervalSinceReferenceDate: 300)
+        let recent = (100..<120).map {
+            PlayerContinueViewingEntry(collectionId: String($0), updatedAt: date, isRemoved: true)
+        }
+        let unrelated = PlayerContinueViewingEntry(collectionId: "other", updatedAt: date.addingTimeInterval(-200))
+        for removedAt in [date, date.addingTimeInterval(-10)] {
+            let removal = PlayerContinueViewingEntry(collectionId: "z", updatedAt: removedAt, isRemoved: true)
+            let stale = PlayerContinueViewingEntry(collectionId: "z", updatedAt: date.addingTimeInterval(-100))
+            try await assertContinueViewingConverges(
+                .init(entries: [removal]),
+                .init(entries: recent + [stale, unrelated]),
+                expected: .init(entries: recent + [unrelated], earlierRemovals: ["z": removedAt])
+            )
+        }
+    }
+
+    func testQuarantinedEntryCannotMoveTheRecentListBoundaryBetweenClients() async throws {
+        for removed in [false, true] {
+            func entry(_ id: String, _ date: Date) -> PlayerContinueViewingEntry {
+                .init(collectionId: id, updatedAt: date, isRemoved: removed)
+            }
+            let now = Date(timeIntervalSinceReferenceDate: 300)
+            let common = (0..<20).map { entry("collection-\($0)", now.addingTimeInterval(-Double($0))) }
+            let visible = entry("X", now.addingTimeInterval(-4.5))
+            let earlier = entry("X", now.addingTimeInterval(-50))
+            let rejected = entry("X", .distantFuture)
+            let server = PlayerContinueViewingState(entries: [rejected] + common).normalized()
+            let a = try makeSync(continueViewing: .init(entries: common + [visible]))
+            let b = try makeSync(continueViewing: .init(entries: common + [earlier]))
+            try await assertContinueViewingConverges([a, b, a], from: server, expected: server, uploads: 0)
+
+            let noncanonical = PlayerContinueViewingState(entries: [rejected] + common, updatedAt: now)
+            try await assertContinueViewingConverges([b, a, b], from: noncanonical, expected: server, uploads: 1)
+        }
+    }
+
+    func testThreeDevicesRestoreADisplacedReopeningWhenAnotherCollectionIsRemoved() async throws {
+        let recent = Date(timeIntervalSinceReferenceDate: 300)
+        let active = (100..<120).map { PlayerContinueViewingEntry(collectionId: "a\($0)", updatedAt: recent) }
+        let removed = (100..<120).map {
+            PlayerContinueViewingEntry(collectionId: "r\($0)", updatedAt: recent, isRemoved: true)
+        }
+        let full = PlayerContinueViewingState(
+            entries: removed + active, earlierRemovals: ["z": Date(timeIntervalSinceReferenceDate: 100)]
+        )
+        let reopening = PlayerContinueViewingEntry(collectionId: "z", updatedAt: Date(timeIntervalSinceReferenceDate: 200))
+        let removal = PlayerContinueViewingEntry(
+            collectionId: "a100", updatedAt: Date(timeIntervalSinceReferenceDate: 400), isRemoved: true
+        )
+        let expected = PlayerContinueViewingState(
+            entries: [removal] + Array(removed.dropLast()) + Array(active.dropFirst()) + [reopening],
+            earlierRemovals: ["r119": recent]
+        )
+
+        for (first, second) in [(reopening, removal), (removal, reopening)] {
+            let a = try makeSync(continueViewing: full)
+            let b = try makeSync(continueViewing: .init(entries: [first]))
+            let c = try makeSync(continueViewing: .init(entries: [second]))
+            try await assertContinueViewingConverges([b, c, a, b], from: full, expected: expected, uploads: 2)
+        }
+    }
+
+    private func assertContinueViewingConverges(
+        _ lhs: PlayerContinueViewingState,
+        _ rhs: PlayerContinueViewingState,
+        expected: PlayerContinueViewingState,
+        line: UInt = #line
+    ) async throws {
+        for (local, remote) in [(lhs, rhs), (rhs, lhs)] {
+            let a = try makeSync(continueViewing: local)
+            let b = try makeSync(continueViewing: remote)
+            try await assertContinueViewingConverges(
+                [a, b], from: remote, expected: expected, uploads: remote == expected ? 0 : 1, line: line
+            )
+        }
+    }
+
+    private func assertContinueViewingConverges(
+        _ clients: [PlayerICloudSync],
+        from remote: PlayerContinueViewingState,
+        expected: PlayerContinueViewingState,
+        uploads: Int,
+        line: UInt = #line
+    ) async throws {
+        let initial = record(for: .continueViewingState, data: try JSONEncoder().encode(remote))
+        cloud.saves.removeAll()
+        for (index, client) in (clients + clients).enumerated() {
+            let fetched = try XCTUnwrap((cloud.saves.last?.first ?? initial).copy() as? CKRecord)
+            cloud.fetch = { _ in [fetched.recordID: .success(fetched)] }
+            let result = await client.syncDomains([.continueViewingState])
+            XCTAssertTrue(result.failedDomains.isEmpty, line: line)
+            if index >= clients.count { XCTAssertFalse(result.didChange, line: line) }
+        }
+        XCTAssertEqual(cloud.saves.count, uploads, line: line)
+        let server = cloud.saves.last?.first ?? initial
+        let data = try XCTUnwrap(server["payloadData"] as? Data)
+        XCTAssertEqual(try JSONDecoder().decode(PlayerContinueViewingState.self, from: data), expected, line: line)
+    }
+
     func testValidUpdatesAlongsideQuarantinedBookmarksResetPollingOnlyOnce() async throws {
         let sync = try makeSync()
         _ = await sync.syncDomains(allDomains)
@@ -458,6 +577,36 @@ final class PlayerICloudSyncTests: XCTestCase {
         XCTAssertFalse(result.pausePolling)
         XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[id(.viewingProgress), id(.continueViewingState)]])
         XCTAssertEqual(try Data(contentsOf: archive), corrupt)
+    }
+
+    func testUnreadableViewingHistoryRetriesBothDomainsBeforeFinishingFlush() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let corrupt = Data("truncated".utf8)
+        defaults.set(corrupt, forKey: ViewingStorage.commitKey)
+        let sync = try makeSync(suite: suite) { [cloud] delay in
+            XCTAssertEqual(delay, 5)
+            XCTAssertEqual(cloud.saves.flatMap { $0 }.map(\.recordID.recordName),
+                           [PlayerSyncDomain.bookmarks.cloudKitRecordName])
+            XCTAssertEqual(defaults.data(forKey: ViewingStorage.commitKey), corrupt)
+            defaults.removeObject(forKey: ViewingStorage.commitKey)
+        }
+        let progress = record(for: .viewingProgress)
+        cloud.fetch = { ids in
+            Dictionary(uniqueKeysWithValues: ids.map { id in
+                (id, id == progress.recordID ? .success(progress) : .failure(CKError(.unknownItem)))
+            })
+        }
+
+        sync.start()
+        let flushed = expectation(description: "Viewing history was readable again before the flush completed")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+
+        let viewingIDs = [id(.viewingProgress), id(.continueViewingState)]
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, viewingIDs])
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [[id(.bookmarks)], viewingIDs])
+        XCTAssertEqual(cloud.failures.count, 2)
     }
 
     func testActivationCoalescesWithLaunchWithoutLosingLocalEditsOrFlush() async throws {
@@ -665,10 +814,11 @@ final class PlayerICloudSyncTests: XCTestCase {
     }
 
     private func makeSync(
+        suite: String = "PlayerICloudSyncTests-\(UUID().uuidString)",
         bookmarksStore: PlayerBookmarksStore? = nil,
+        continueViewing: PlayerContinueViewingState? = nil,
         waitForSync: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) throws -> PlayerICloudSync {
-        let suite = "PlayerICloudSyncTests-\(UUID().uuidString)"
         addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let progress = PlayerViewingProgress(
@@ -680,6 +830,9 @@ final class PlayerICloudSyncTests: XCTestCase {
             updatedAt: Date(timeIntervalSinceReferenceDate: 100)
         )
         defaults.set(try JSONEncoder().encode(["collection": progress]), forKey: PlayerSyncDomain.viewingProgress.key)
+        if let continueViewing {
+            defaults.set(try JSONEncoder().encode(continueViewing), forKey: PlayerSyncDomain.continueViewingState.key)
+        }
         defaults.set(bookmarks, forKey: PlayerSyncDomain.bookmarks.key)
         return PlayerICloudSync(
             progressStore: PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!),

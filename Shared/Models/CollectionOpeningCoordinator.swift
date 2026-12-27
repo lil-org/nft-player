@@ -97,7 +97,7 @@ struct CollectionOpeningCoordinator {
         present: @escaping @MainActor (Destination) -> Void,
         discard: @escaping PlayerPresentationRequestGate.PresentationOperation = {}
     ) async -> Bool {
-        guard await preparation.prepare(
+        guard !collectionId.isEmpty, await preparation.prepare(
             collectionId: collectionId,
             operation: dependencies.prepareCollection,
             isCurrent: { isCurrent },
@@ -151,8 +151,18 @@ struct CollectionOpeningCoordinator {
         let progress: PlayerViewingProgress?
         switch intent {
         case let .widget(tokenId):
-            guard let opening = await progressStore.prepareWidgetOpening(collectionId: collectionId),
-                  isCurrent else { return nil }
+            let opening = await progressStore.prepareWidgetOpening(collectionId: collectionId)
+            guard isCurrent else { return nil }
+            guard let opening else {
+                let saved = await progressStore.progress(collectionId: collectionId)
+                guard isCurrent else { return nil }
+                let insertion = dependencies.makeWidgetTokenInsertion(collectionId, tokenId, saved)
+                return (destination(
+                    collectionId: collectionId,
+                    progress: insertion == nil ? saved : nil,
+                    widgetTokenInsertion: insertion
+                ), {})
+            }
             if let insertion = dependencies.makeWidgetTokenInsertion(collectionId, tokenId, opening.progress) {
                 let destination = destination(collectionId: collectionId, widgetTokenInsertion: insertion)
                 return (destination, {
@@ -174,10 +184,12 @@ struct CollectionOpeningCoordinator {
 #if os(macOS) || os(tvOS)
         let persist = destination.prepareOpeningUpdate()
 #else
-        guard let update = await progressStore.prepareContinueViewingUpdate(
+        let update = await progressStore.prepareContinueViewingUpdate(
             collectionId: collectionId,
             isRemoved: false
-        ), isCurrent else { return nil }
+        )
+        guard isCurrent else { return nil }
+        guard let update else { return (destination, {}) }
         let persist: PlayerPersistenceUpdates.Operation = {
             await progressStore.applyContinueViewingUpdate(update)
         }
