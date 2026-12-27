@@ -25,7 +25,7 @@ final class PlayerMediaPresentationTests: XCTestCase {
             XCTFail("Probed an unloaded document")
             return .presented(nil)
         } completion: { outcome in
-            XCTAssertEqual(outcome, .failed)
+            XCTAssertEqual(outcome, .navigationFailed)
             failed.fulfill()
         }
         await fulfillment(of: [failed], timeout: 2)
@@ -45,7 +45,7 @@ final class PlayerMediaPresentationTests: XCTestCase {
             knownFile: { _ in nil }, existingFile: { _ in nil },
             file: { _ in downloads += 1; return url }
         )
-        func resolve(_ expected: URL?) async {
+        func resolve(_ expected: PlayerMediaFileResolver.Outcome) async {
             let resolved = expectation(description: "Resolved file")
             files.resolve(item, policy: .download) { actual in
                 XCTAssertEqual(actual, expected)
@@ -53,8 +53,8 @@ final class PlayerMediaPresentationTests: XCTestCase {
             }
             await fulfillment(of: [resolved], timeout: 2)
         }
-        await resolve(url)
-        await resolve(url)
+        await resolve(.ready(.init(url: url, generation: nil)))
+        await resolve(.ready(.init(url: url, generation: nil)))
         let failed = expectation(description: "Image failed to decode")
         let presentation = PlayerMediaPresentation()
         presentation.check {
@@ -69,7 +69,7 @@ final class PlayerMediaPresentationTests: XCTestCase {
         let other = PlayerMediaDescriptor(collectionId: "other", tokenId: "0", tokenIndex: 0, media: item.media)
         files.finishPresentation(.presented(nil), for: other)
         files.finishPresentation(.stale, for: item)
-        await resolve(nil)
+        await resolve(.failed(.retryExhausted))
         XCTAssertEqual(downloads, 2)
     }
 

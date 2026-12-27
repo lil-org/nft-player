@@ -70,6 +70,10 @@ struct TvPlayerMediaView: View {
                     onDependencyFailureChange: onDependencyFailureChange
                 )
                 .id(fallback?.id)
+            case let .unavailable(attempt):
+                PlayerMediaRetryView { loader.retry(attempt) }
+                    .onAppear { onDependencyFailureChange?(true) }
+                    .onDisappear { onDependencyFailureChange?(false) }
             case .loading:
                 Color.black
             }

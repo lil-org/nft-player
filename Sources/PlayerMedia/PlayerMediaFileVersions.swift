@@ -1,24 +1,51 @@
 import Foundation
 
+public nonisolated struct PlayerMediaFileRevision: Hashable, Sendable {
+    public let url: URL
+    public let generation: UInt64?
+
+    public init(url: URL, generation: UInt64?) {
+        self.url = url
+        self.generation = generation
+    }
+}
+
 public nonisolated struct PlayerMediaFileVersion: Hashable, Sendable {
     public let fileURL: URL
     public let descriptor: PlayerMediaDescriptor
     public let fileSize: Int?
     public let contentModificationDate: Date?
+    public let generation: UInt64?
 
-    public init(fileURL: URL, descriptor: PlayerMediaDescriptor, fileSize: Int?, contentModificationDate: Date?) {
+    public init(
+        fileURL: URL, descriptor: PlayerMediaDescriptor, fileSize: Int?,
+        contentModificationDate: Date?, generation: UInt64? = nil
+    ) {
         self.fileURL = fileURL
         self.descriptor = descriptor
         self.fileSize = fileSize
         self.contentModificationDate = contentModificationDate
+        self.generation = generation
     }
 
-    private var hasMetadata: Bool { fileSize != nil || contentModificationDate != nil }
+    public var revision: PlayerMediaFileRevision {
+        PlayerMediaFileRevision(url: fileURL, generation: generation)
+    }
+
+    public func withGeneration(_ generation: UInt64?) -> Self {
+        Self(
+            fileURL: fileURL, descriptor: descriptor, fileSize: fileSize,
+            contentModificationDate: contentModificationDate, generation: generation
+        )
+    }
+
+    public var hasMetadata: Bool { fileSize != nil || contentModificationDate != nil }
 
     public var imageURL: URL {
-        guard fileURL.isFileURL, hasMetadata else { return fileURL }
+        guard fileURL.isFileURL, hasMetadata || generation != nil else { return fileURL }
         let time = contentModificationDate.map { String($0.timeIntervalSinceReferenceDate.bitPattern) } ?? "none"
-        return fileURL.appending(queryItems: [URLQueryItem(name: "v", value: "\(fileSize ?? -1)-\(time)")])
+        let prefix = generation.map { "g\($0)-" } ?? ""
+        return fileURL.appending(queryItems: [URLQueryItem(name: "v", value: "\(prefix)\(fileSize ?? -1)-\(time)")])
     }
 
     fileprivate var needsDiskCheck: Bool { fileURL.isFileURL && !hasMetadata }
@@ -41,17 +68,20 @@ public nonisolated struct PlayerMediaFileVersion: Hashable, Sendable {
 public final class PlayerMediaFileVersions {
     public typealias Read = @MainActor (URL, PlayerMediaDescriptor) async -> PlayerMediaFileVersion
     private let knownFile: @MainActor (PlayerMediaDescriptor) -> URL?
+    private let generation: @MainActor (URL) -> UInt64?
     private let existingFile: PlayerMediaFileResolver.Lookup?
     private let read: Read
-    private var current: (item: PlayerMediaDescriptor, url: URL, task: Task<Void, Never>)?
+    private var current: (item: PlayerMediaDescriptor, revision: PlayerMediaFileRevision, task: Task<Void, Never>)?
     private var neighbor: Task<Void, Never>?
 
     public init(
         knownFile: @escaping @MainActor (PlayerMediaDescriptor) -> URL?,
+        generation: @escaping @MainActor (URL) -> UInt64? = { _ in nil },
         read: @escaping Read = PlayerMediaFileVersion.load,
         existingFile: PlayerMediaFileResolver.Lookup? = nil
     ) {
         self.knownFile = knownFile
+        self.generation = generation
         self.existingFile = existingFile
         self.read = read
     }
@@ -61,16 +91,40 @@ public final class PlayerMediaFileVersions {
         cancelPreload()
     }
 
+    public func revision(at url: URL) -> PlayerMediaFileRevision {
+        PlayerMediaFileRevision(url: url, generation: generation(url))
+    }
+
+    public func knownRevision(for item: PlayerMediaDescriptor) -> PlayerMediaFileRevision? {
+        knownFile(item).map(revision(at:))
+    }
+
+    private func validated(
+        _ metadata: PlayerMediaFileVersion, at revision: PlayerMediaFileRevision, for item: PlayerMediaDescriptor
+    ) -> PlayerMediaFileVersion? {
+        guard !Task.isCancelled, metadata.fileURL == revision.url, metadata.descriptor == item,
+              metadata.generation == nil || metadata.generation == revision.generation,
+              knownRevision(for: item) == revision else { return nil }
+        return metadata.withGeneration(revision.generation)
+    }
+
+    public func readVersion(at url: URL, for item: PlayerMediaDescriptor) async -> PlayerMediaFileVersion? {
+        let revision = self.revision(at: url)
+        let metadata = await read(url, item)
+        return validated(metadata, at: revision, for: item)
+    }
+
     public func prepare(
         _ item: PlayerMediaDescriptor,
-        at url: URL,
+        at revision: PlayerMediaFileRevision,
         measure: (@Sendable (URL) async -> CGSize?)? = nil,
         completion: @escaping @MainActor (PlayerMediaFileVersion?, CGSize?) -> Void
     ) {
-        guard current?.item != item || current?.url != url else { return }
+        guard current?.item != item || current?.revision != revision else { return }
         cancelPreparation()
         let task = Task { [weak self, read, existingFile] in
             guard !Task.isCancelled else { return }
+            let url = revision.url
             async let size = measure?(url)
             let version = await read(url, item)
             guard !Task.isCancelled else { return }
@@ -80,9 +134,10 @@ public final class PlayerMediaFileVersions {
             let measured = await size
             guard !Task.isCancelled, let self else { return }
             current = nil
-            completion(available && knownFile(item) == url ? version : nil, measured)
+            let result = available ? validated(version, at: revision, for: item) : nil
+            completion(result, result == nil ? nil : measured)
         }
-        current = (item, url, task)
+        current = (item, revision, task)
     }
 
     public func waitForPreparation() async {
@@ -93,11 +148,11 @@ public final class PlayerMediaFileVersions {
 
     public func isCurrent(_ version: PlayerMediaFileVersion) async -> Bool {
         let item = version.descriptor
-        guard knownFile(item) == version.fileURL else { return false }
+        guard knownRevision(for: item) == version.revision else { return false }
         if version.needsDiskCheck, await existingFile?(item) != version.fileURL { return false }
         let latest = await read(version.fileURL, item)
         await waitForPreparation()
-        return !Task.isCancelled && latest == version && knownFile(item) == version.fileURL
+        return validated(latest, at: version.revision, for: item) == version
     }
 
     public func refreshPreload(
@@ -109,12 +164,13 @@ public final class PlayerMediaFileVersions {
             completion(nil)
             return
         }
+        let revision = self.revision(at: url)
         neighbor = Task { [weak self, read] in
             guard !Task.isCancelled else { return }
             let version = await read(url, item)
             guard !Task.isCancelled, let self else { return }
             neighbor = nil
-            completion(knownFile(item) == url ? version : nil)
+            completion(validated(version, at: revision, for: item))
         }
     }
 

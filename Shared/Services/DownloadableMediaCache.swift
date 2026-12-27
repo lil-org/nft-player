@@ -3,6 +3,7 @@
 import CoreGraphics
 import Foundation
 import os
+import PlayerMedia
 
 #if os(macOS)
 import AppKit
@@ -13,6 +14,7 @@ import UIKit
 extension Notification.Name {
     nonisolated static let downloadableMediaCacheFileAvailabilityDidChange = Notification.Name("DownloadableMediaCacheFileAvailabilityDidChange")
     nonisolated static let downloadableMediaCacheDecodedImageDidBecomeAvailable = Notification.Name("DownloadableMediaCacheDecodedImageDidBecomeAvailable")
+    nonisolated static let downloadableMediaWindowDownloadDidFail = Notification.Name("DownloadableMediaWindowDownloadDidFail")
 }
 
 nonisolated enum DownloadableMediaCacheFileAvailabilityChange: Equatable, Sendable {
@@ -138,8 +140,8 @@ final class DownloadableMediaCache {
         eviction.didRemove = { [weak files] urls in
             await files?.applyRemovedMediaURLs(urls)
         }
-        network?.onPathChange = { [weak self] capacity, reconnected in
-            self?.updatePlayback(for: capacity, reconnected: reconnected)
+        network?.onPathChange = { [weak self] capacity, previousConnectionID in
+            self?.updatePlayback(for: capacity, previousConnectionID: previousConnectionID)
         }
         Task {
             _ = await diskStore.prepare()
@@ -209,10 +211,16 @@ final class DownloadableMediaCache {
         return current
     }
 
-    private func updatePlayback(for capacity: PlayerMediaWindowBuilder.Capacity, reconnected: Bool) {
+    private func updatePlayback(for capacity: PlayerMediaWindowBuilder.Capacity, previousConnectionID: UUID?) {
+        let reconnected = previousConnectionID == nil && network?.connectionID != nil
         let previous = activeWindow
-        guard planner.resizePlayback(for: capacity, using: windowBuilder)
-            || (reconnected && planner.hasActivePlayback) else { return }
+        let resized = planner.resizePlayback(for: capacity, using: windowBuilder)
+#if os(iOS)
+        if let previousConnectionID, network?.connectionID == nil {
+            downloads.connectionDidEnd(previousConnectionID)
+        }
+#endif
+        guard resized || (reconnected && planner.hasActivePlayback) else { return }
 #if os(iOS)
         if isPrefetchPaused {
             if let activeWindow { reconcileActiveWindow(activeWindow, previousWindow: previous) }
@@ -359,6 +367,12 @@ final class DownloadableMediaCache {
         diskStore.fileGeneration(for: url)
     }
 
+    func windowDownloadFailure(
+        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+    ) -> PlayerMediaFileResolver.Failure? {
+        downloads.windowDownloadFailure(forKey: cacheKey(for: descriptor))?.reason
+    }
+
     func knownLocalFileURL(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> URL? {
@@ -378,19 +392,21 @@ final class DownloadableMediaCache {
         return knownLocalFileURL(for: descriptor)
     }
 
-#if os(macOS)
-    func discardFailedWebMedia(_ version: PlayerMediaMetadata.FileVersion) async {
+    func discardFailedWebMedia(_ version: PlayerMediaFileVersion) async {
         let descriptor = version.descriptor
         let key = cacheKey(for: descriptor)
-        guard !descriptor.isStaticImage,
+        guard !Task.isCancelled, !descriptor.isStaticImage,
               let file = files.knownFile(forKey: key), file.url == version.fileURL,
-              await PlayerMediaMetadata.FileVersion.load(fileURL: version.fileURL, descriptor: descriptor) == version,
-              !Task.isCancelled, !hasLease(atPath: layout.diskPath(for: version.fileURL)), !downloads.contains(key),
-              files.knownFile(forKey: key)?.generation == file.generation else { return }
-        await files.removeCorruptFile(at: planner.location(for: descriptor), ifGeneration: file.generation)
+              version.generation == file.generation, !downloads.contains(key),
+              !hasLease(atPath: layout.diskPath(for: file.url)) else { return }
+        await files.removeCorruptFile(
+            at: planner.location(for: descriptor), ifGeneration: file.generation, matching: version
+        )
+        if fileState(forKey: key) == .available {
+            files.publisher.post(.becameAvailable, scope: .file(file.url))
+        }
         downloads.startIfNeeded()
     }
-#endif
 
     func image(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor,
@@ -1004,7 +1020,9 @@ final class DownloadableMediaCache {
 
 extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
     private func isUpdatingFile(forKey key: String) -> Bool {
-        downloads.isFinalizing(key) || files.isRemovingCorruptFile(forKey: key)
+        downloads.isFinalizing(key) || files.isRemovingCorruptFile(
+            forKey: key, unindexedURL: demand[key].map { planner.location(for: $0.descriptor).mediaURL }
+        )
     }
 
     func fileState(forKey key: String) -> DownloadableMediaFileState {
@@ -1012,8 +1030,7 @@ extension DownloadableMediaCache: DownloadableMediaDownloadDelegate {
         guard let file = files.knownFile(forKey: key) else {
             return deferredRemovals[key] == nil ? .missing : .blocked
         }
-        if files.isRemovingCorruptFile(generation: file.generation)
-            || deferredRemovals.values.contains(where: { $0.generation == file.generation }) {
+        if deferredRemovals.values.contains(where: { $0.generation == file.generation }) {
             return .blocked
         }
         return .available

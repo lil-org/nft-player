@@ -421,6 +421,7 @@ extension PlayerPageMediaCoordinatorTests {
         await original.fail()
         XCTAssertTrue(fixture.renderer.displayedImages.last === fixture.thumbnailImage)
         XCTAssertTrue(fixture.renderer.webContents.isEmpty)
+        let retry = try XCTUnwrap(fixture.renderer.retry)
 
         let unchangedVersionRead = expectation(description: "Unchanged version checked")
         fixture.onVersionRead = { unchangedVersionRead.fulfill() }
@@ -435,9 +436,12 @@ extension PlayerPageMediaCoordinatorTests {
         fixture.publishAvailability()
         await fulfillment(of: [replacementRender], timeout: 1)
         XCTAssertEqual(fixture.renderer.localContents.count, 2)
+        retry()
+        let displayed = await fixture.renderer.localContents.last?.succeed()
+        XCTAssertEqual(displayed, true)
     }
 
-    func testFailureWithoutThumbnailFallsBackAndStopsObserving() async throws {
+    func testFailureWithoutThumbnailKeepsPlayingRemoteAndIgnoresLateFile() async throws {
         let fixture = PageMediaFixture()
         let coordinator = fixture.makeCoordinator()
         let rendered = expectation(description: "Local content rendered")
@@ -445,12 +449,61 @@ extension PlayerPageMediaCoordinatorTests {
         coordinator.render(fixture.request())
         await fulfillment(of: [rendered], timeout: 1)
         await fixture.renderer.localContents.last?.fail()
+        let fallback = try XCTUnwrap(fixture.renderer.inlineContents.last)
+        XCTAssertEqual(fallback.html, PlayerMediaRequest(fixture.descriptor).fallbackHTML)
+        let accepted = await fallback.succeed()
+        XCTAssertTrue(accepted)
         let readsAfterFallback = fixture.localFileReadCount
+        fixture.revision = 2
         fixture.publishAvailability()
 
-        XCTAssertEqual(fixture.renderer.webContents, [.html(PlayerMediaRequest(fixture.descriptor).fallbackHTML)])
         XCTAssertEqual(fixture.localFileReadCount, readsAfterFallback)
         XCTAssertEqual(fixture.metrics.last?.value, .viewport)
+        XCTAssertNil(fixture.renderer.retry)
+    }
+
+    func testPlayerOffersRetryIfBothSourcesFailAndNavigationInvalidatesIt() async throws {
+        let fixture = PageMediaFixture()
+        let coordinator = fixture.makeCoordinator()
+        let rendered = expectation(description: "Local image")
+        fixture.renderer.onLocalContent = { rendered.fulfill() }
+        coordinator.render(fixture.request())
+        await fulfillment(of: [rendered], timeout: 1)
+        await fixture.renderer.localContents.last?.fail()
+        let fallback = try XCTUnwrap(fixture.renderer.inlineContents.last)
+        await fallback.fail()
+        let retry = try XCTUnwrap(fixture.renderer.retry)
+        coordinator.clear()
+        let reads = fixture.localFileReadCount
+        retry()
+        let accepted = await fallback.succeed()
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(fixture.localFileReadCount, reads)
+        XCTAssertEqual(fixture.renderer.inlineContents.count, 1)
+    }
+
+    func testInlineVideoRetryPreservesPositionAfterStallOrPlaybackError() async throws {
+        let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,AAAA"))
+        for isStall in [true, false] {
+            let fixture = PageMediaFixture(.video(url: url, fileExtension: "mp4"))
+            fixture.files[fixture.descriptor] = nil
+            let coordinator = fixture.makeCoordinator()
+            coordinator.render(fixture.request())
+            let renderer = fixture.renderer
+            let original = try XCTUnwrap(renderer.inlineContents.first)
+            let playing = await original.succeed()
+            XCTAssertTrue(playing)
+
+            renderer.onStallCheck = { position, complete in complete(position) }
+            try XCTUnwrap(renderer.onVideoFailure)(.init(position: 3.5, isStall: isStall))
+            let retry = try XCTUnwrap(renderer.retry)
+            retry()
+            retry()
+            XCTAssertEqual(renderer.inlineContents.count, 2)
+            XCTAssertEqual(renderer.inlineContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+                videoURL: url.absoluteString, startTime: 3.5
+            ))
+        }
     }
 
     func testExternalDisplayShowsCachedThumbnailBeforeCheckingLocalVideo() async {
@@ -817,7 +870,7 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(accepted, true)
     }
 
-    func testFallbackPreloadsTheSameNeighborAsLocalPlayback() async throws {
+    func testFallbackPreloadsTheLatestNeighborOnlyAfterPresentation() async throws {
         let fixture = PageMediaFixture()
         let coordinator = fixture.makeCoordinator()
         let rendered = expectation(description: "Local image loaded")
@@ -825,11 +878,44 @@ extension PlayerPageMediaCoordinatorTests {
         coordinator.render(fixture.request(adjacentDescriptor: fixture.adjacent))
         await fulfillment(of: [rendered], timeout: 1)
         await fixture.renderer.localContents.last?.fail()
-        let expected = DownloadableTokenHTML.createImageHTML(
-            imageURL: fixture.descriptor.url.absoluteString,
-            nextImageURL: fixture.adjacent.url.absoluteString
-        )
-        XCTAssertEqual(fixture.renderer.webContents, [.html(expected)])
+        let fallback = try XCTUnwrap(fixture.renderer.inlineContents.first)
+        XCTAssertEqual(fallback.html, DownloadableTokenHTML.createImageHTML(imageURL: fixture.descriptor.url.absoluteString))
+        coordinator.updateAdjacentImage(fixture.thumbnail)
+        XCTAssertTrue(fixture.renderer.fallbackPreloads.isEmpty)
+        let accepted = await fallback.succeed()
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fixture.renderer.fallbackPreloads, [fixture.thumbnail.url])
+        coordinator.updateAdjacentImage(fixture.adjacent)
+        XCTAssertEqual(fixture.renderer.fallbackPreloads, [fixture.thumbnail.url, fixture.adjacent.url])
+        XCTAssertEqual(fixture.renderer.inlineContents.count, 1)
+    }
+
+    func testStaticFallbackHonorsNeighborChangesWhileOriginalIsLoading() async throws {
+        for replace in [false, true] {
+            let fixture = PageMediaFixture.staticImage()
+            let coordinator = fixture.makeCoordinator()
+            defer { coordinator.clear() }
+            let gate = PageMediaGate()
+            let started = expectation(description: "Original image requested")
+            let rendered = expectation(description: "Static image fallback requested")
+            fixture.imageLoader = { [item = fixture.descriptor] descriptor, _ in
+                if descriptor == item {
+                    started.fulfill()
+                    await gate.wait()
+                }
+                return nil
+            }
+            fixture.renderer.onInlineContent = { rendered.fulfill() }
+            coordinator.render(fixture.request(adjacentDescriptor: fixture.adjacent))
+            await fulfillment(of: [started], timeout: 2)
+            coordinator.updateAdjacentImage(replace ? fixture.thumbnail : nil)
+            await gate.release()
+            await fulfillment(of: [rendered], timeout: 2)
+            XCTAssertTrue(fixture.renderer.fallbackPreloads.isEmpty)
+            let accepted = try await XCTUnwrap(fixture.renderer.inlineContents.first).succeed()
+            XCTAssertTrue(accepted)
+            XCTAssertEqual(fixture.renderer.fallbackPreloads.compactMap { $0 }, replace ? [fixture.thumbnail.url] : [])
+        }
     }
 
     func testLateThumbnailDoesNotCoverReadyMedia() async throws {
@@ -1358,7 +1444,7 @@ private final class PageMediaFixture {
 }
 
 @MainActor
-private final class PageMediaRendererSpy: PlayerPageMediaRendering {
+final class PageMediaRendererSpy: PlayerPageMediaRendering {
     struct MediaContent {
         let html: String
         let location: PlayerMediaHTMLLocation
@@ -1374,19 +1460,31 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
     var provisionalImages = [UIImage]()
     var webContents = [ArtworkSource]()
     var preloads = [PlayerLocalMedia.Version]()
+    var fallbackPreloads = [URL?]()
     var preloadedURLs: [URL] { preloads.map(\.fileURL) }
     var nativeTokenIDs = [String]()
     var clearCount = 0
     var invalidations = 0
     var animated = false
     var onLocalContent: (() -> Void)?
+    var onInlineContent: (() -> Void)?
     var onPreload: (() -> Void)?
     var onProvisionalImage: (() -> Void)?
+    var retry: (() -> Void)?
+    var onVideoProgress: (@MainActor () -> Void)?
+    var onVideoStartupStall: (@MainActor () -> Void)?
     var onVideoFailure: (@MainActor (PlayerVideoInterruption) -> Void)?
     var onStallCheck: ((TimeInterval, @escaping @MainActor (TimeInterval?) -> Void) -> Void)?
 
     func clearContent() { clearCount += 1 }
+    func showMediaUnavailable(retry: @escaping () -> Void) { self.retry = retry }
+    func hideArtworkError() { retry = nil }
+    func updateImageFallbackPreload(_ url: URL?) { fallbackPreloads.append(url) }
+    func observeVideoProgress(after position: TimeInterval, _ resumed: @escaping @MainActor () -> Void) {
+        onVideoProgress = resumed
+    }
     func invalidateWebMediaLoad() { invalidations += 1 }
+    func observeVideoStartupStall(_ onStall: @escaping @MainActor () -> Void) { onVideoStartupStall = onStall }
     func observeVideoFailure(includingStalls: Bool, _ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void) {
         onVideoFailure = { if includingStalls || !$0.isStall { onFailure($0) } }
     }
@@ -1418,6 +1516,7 @@ private final class PageMediaRendererSpy: PlayerPageMediaRendering {
         switch location {
         case .inline:
             inlineContents.append(content)
+            onInlineContent?()
         case .file:
             localContents.append(content)
             onLocalContent?()

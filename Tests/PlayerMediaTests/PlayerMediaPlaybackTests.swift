@@ -8,6 +8,29 @@ final class PlayerMediaPlaybackTests: XCTestCase {
         .init(.init(collectionId: "video", tokenId: "0", tokenIndex: 0, media: .video(url: url, fileExtension: "mp4")))
     }
 
+    func testRetryIsSingleUseAndCannotInterruptANewerPresentation() throws {
+        var state = PlayerMediaPlayback<Int>()
+        state.localFailed(1, at: 3)
+        XCTAssertEqual(state.versionToDiscard, 1)
+        _ = state.beginFallback(video)
+        let remote = try XCTUnwrap(state.remoteID)
+        let attempt = state.offerRetry()
+        XCTAssertFalse(state.fallbackPresented(remote))
+        XCTAssertTrue(state.retry(attempt))
+        XCTAssertNil(state.versionToDiscard)
+        XCTAssertFalse(state.retry(attempt))
+        XCTAssertNil(state.failedVersion)
+        XCTAssertEqual(state.startTime, 3)
+
+        let older = state.offerRetry()
+        let current = state.offerRetry()
+        XCTAssertFalse(state.retry(older))
+        XCTAssertEqual(state.beginLocal(2), .play)
+        XCTAssertFalse(state.retry(current))
+        state.localPresented()
+        XCTAssertEqual(state.startTime, 0)
+    }
+
     func testCacheWinsDuringStartupButNeverReplacesPresentedMedia() throws {
         var state = PlayerMediaPlayback<Int>()
         _ = state.beginFallback(video)
@@ -42,6 +65,7 @@ final class PlayerMediaPlaybackTests: XCTestCase {
     func testNavigationRetriesOnceAfterRemotePlaybackAndRefreshOnlyResetsNavigation() throws {
         var state = PlayerMediaPlayback<Int>()
         state.navigationFailed(1)
+        XCTAssertNil(state.versionToDiscard)
         _ = state.beginFallback(video)
         XCTAssertEqual(state.beginLocal(1), .skipFailedVersion)
         let first = try XCTUnwrap(state.remoteID)
@@ -51,6 +75,7 @@ final class PlayerMediaPlaybackTests: XCTestCase {
         XCTAssertEqual(state.resolveStall(at: 2), .play)
 
         state.navigationFailed(1)
+        XCTAssertNil(state.versionToDiscard)
         _ = state.beginFallback(video)
         let second = try XCTUnwrap(state.remoteID)
         state.fallbackPresented(second)

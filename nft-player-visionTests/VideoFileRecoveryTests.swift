@@ -125,7 +125,7 @@ extension VideoFileRecoveryTests {
             XCTAssertEqual(try Data(contentsOf: page.fileURL), Data([2]))
             let replacement = try XCTUnwrap(cache.fileGeneration(for: url))
             XCTAssertNotEqual(replacement, original)
-            XCTAssertEqual(page.fileGeneration, replacement)
+            XCTAssertEqual(page.revision.generation, replacement)
             XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString, startTime: position))
             let requests = await downloader.recoveryRequests
             XCTAssertEqual(requests, 1)
@@ -493,7 +493,7 @@ extension VideoFileRecoveryTests {
             complete(2.5)
             await fulfillment(of: [resumed], timeout: 5)
             let page = try XCTUnwrap(fixture.page)
-            XCTAssertEqual(page.fileGeneration, replacement)
+            XCTAssertEqual(page.revision.generation, replacement)
             XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: fixture.url.absoluteString, startTime: 3))
         }
         let requests = await fixture.downloader.recoveryRequests

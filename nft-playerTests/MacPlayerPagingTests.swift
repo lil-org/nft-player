@@ -311,6 +311,7 @@ extension MacPlayerPagingTests {
                         [tokenImage.complete, tokenImage.naturalWidth, tokenImage.getAttribute('src')]
                         """) as? [Any]
                     let version = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+                        .withGeneration(cache.fileGeneration(for: url))
                     state = "loading \(web.isLoading), covered \(covered), image \(String(describing: image)), expected \(version.imageURL)"
                     return !web.isLoading && !covered && image?[0] as? Bool == true
                         && image?[1] as? Int == 1 && image?[2] as? String == version.imageURL.absoluteString

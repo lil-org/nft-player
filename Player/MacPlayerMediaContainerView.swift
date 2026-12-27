@@ -637,12 +637,15 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
             policy: renderMode.canDemandLoad ? .download : .cacheOnly,
             recheckingDisk: failedVersion != nil,
             discard: discard
-        ) { [weak self] fileURL in
+        ) { [weak self] outcome in
             guard let self, let current = self.webMediaContext, current.descriptor == descriptor else { return }
-            if let fileURL {
+            switch outcome {
+            case let .ready(revision):
                 if self.playback.isPlayingRemote { return self.observeRemoteVideoFailure() }
-                self.localMedia.prepare(descriptor, at: fileURL, measureImage: current.mediaKind == .image)
-            } else if renderMode.canDemandLoad {
+                self.localMedia.prepare(descriptor, at: revision, measureImage: current.mediaKind == .image)
+            case .waiting:
+                break
+            case .failed:
                 self.showWebMediaFallback(for: current)
             }
         }
@@ -662,10 +665,12 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
 
     private func showHTMLDownloadError(for context: PlayerMediaRequest, unreadableVersion: LocalMediaFileVersion? = nil) {
         localMedia.reset()
-        playback.waitForFile()
+        let attempt = playback.offerRetry()
         setZoomContentLayout(.viewport)
         prepareWebView(isEmpty: true).showArtworkDownloadError { [weak self] in
-            guard let self, self.webMediaContext == context else { return }
+            guard let self, self.webMediaContext?.descriptor == context.descriptor,
+                  self.playback.retry(attempt) else { return }
+            self.playback.waitForFile()
             self.requestLocalWebContentIfNeeded(discarding: unreadableVersion)
         }
     }

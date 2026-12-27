@@ -69,6 +69,15 @@ final class DownloadableMediaWindowPlanner {
         registrations.contains { !$0.suspended && $0.window.playback != nil }
     }
 
+    func playbackDescriptor(forKey key: String) -> Descriptor? {
+        for registration in registrations where !registration.suspended && registration.window.playback != nil {
+            if let item = registration.window.descriptors.first(where: { self.key(for: $0) == key }) {
+                return item
+            }
+        }
+        return nil
+    }
+
     func location(for descriptor: Descriptor) -> DownloadableMediaDiskLocation {
         files[descriptor]?.location ?? layout.location(for: descriptor)
     }

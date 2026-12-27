@@ -228,6 +228,50 @@ extension MobilePlayerInteractionCoordinatorTests {
         return (item, media, images)
     }
 
+    func testDeactivatingPagerKeepsUnseenPageLazyAndTransparent() throws {
+        let (item, _, images) = try cachedLandscape()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in PlayerInteractionTestViewingTracker() },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {},
+            installDownloadableMediaWindow: { _, _ in }
+        ))
+        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: item.id))
+        defer { session.stopAndDisconnect() }
+        let player = HorizontalPlayerContainer(
+            playbackSession: session,
+            chrome: MobilePlayerChromeController(playerBackgroundColor: .red, allowsNavigationBackSwipe: false),
+            webGenerativePresentationMode: .aspectFit,
+            onFocusedPagePositionUpdate: { _ in }, onSettledPagePositionUpdate: { _, _ in true },
+            onUnavailableNavigation: {}, onToggleChrome: {}, onZoomStateChange: { _ in }
+        )
+        player.loadViewIfNeeded()
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let next = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: current))
+        XCTAssertFalse(next.isViewLoaded)
+        player.deactivatePagerForCollectionBrowser()
+        XCTAssertFalse(next.isViewLoaded)
+        player.activatePagerAfterModeSwitch(destination: .initial)
+        next.loadViewIfNeeded()
+        next.beginAppearanceTransition(true, animated: false)
+        next.endAppearanceTransition()
+        defer {
+            next.beginAppearanceTransition(false, animated: false)
+            next.endAppearanceTransition()
+        }
+        func artwork(in view: UIView) -> UIImageView? {
+            if let image = view as? UIImageView, image.image === images[1] { return image }
+            for child in view.subviews {
+                if let image = artwork(in: child) { return image }
+            }
+            return nil
+        }
+        let image = try XCTUnwrap(artwork(in: next.view))
+        XCTAssertEqual(image.backgroundColor, .clear)
+        XCTAssertFalse(image.isOpaque)
+    }
+
     private func unresolvedPager() async throws -> PlayerInteractionTestFixture {
         let item = try cachedLandscape().item
         let fixture = try PlayerInteractionTestFixture(

@@ -53,7 +53,15 @@ extension PlayerMediaLoaderTests {
         var file: (Descriptor) async -> URL? = { _ in nil }
         var render: (Descriptor, URL) async -> DownloadableTokenHTMLDocument? = { _, _ in nil }
 
-        func makeLoader() -> PlayerMediaLoader {
+        var discarded = [PlayerMediaFileRevision]()
+
+        func imageURL(for item: Descriptor) -> URL {
+            PlayerMediaFileVersion(
+                fileURL: item.url, descriptor: item, fileSize: nil, contentModificationDate: nil, generation: generation
+            ).imageURL
+        }
+
+        func makeLoader(fileGeneration: (@MainActor (URL) -> UInt64?)? = nil) -> PlayerMediaLoader {
             PlayerMediaLoader(dependencies: .init(
                 cachedImage: { _ in self.cachedImage },
                 image: { descriptor, variant, onPreview in
@@ -64,7 +72,7 @@ extension PlayerMediaLoaderTests {
                     self.onKnownFile?()
                     return self.files[$0]
                 },
-                fileGeneration: { _ in self.generation },
+                fileGeneration: fileGeneration ?? { _ in self.generation },
                 canReadVideo: { _ in true },
                 existingFile: { item in
                     if let check = self.existingFile { return await check(item) }
@@ -77,7 +85,8 @@ extension PlayerMediaLoaderTests {
                     return lease
                 },
                 file: { await self.file($0) },
-                renderDocument: { await self.render($0, $1) }
+                renderDocument: { await self.render($0, $1) },
+                discardDocument: { self.discarded.append($0.revision) }
             ))
         }
     }
@@ -353,7 +362,7 @@ extension PlayerMediaLoaderTests {
         await publish(.becameAvailable, for: next, to: loader)
         await fulfillment(of: [arrived], timeout: 2)
         guard case let .web(updated) = loader.content(for: item) else { return XCTFail("Expected preload") }
-        XCTAssertEqual(updated.preload, .init(current: item.url, next: next.url))
+        XCTAssertEqual(updated.preload, .init(current: source.imageURL(for: item), next: source.imageURL(for: next)))
         XCTAssertEqual(updated.id, first.id)
         XCTAssertEqual(updated.html, first.html)
 
@@ -370,7 +379,7 @@ extension PlayerMediaLoaderTests {
         loader.load(.init(item, adjacent: other))
         await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
         guard case let .web(reversed) = loader.content(for: item) else { return XCTFail("Lost SVG") }
-        XCTAssertEqual(reversed.preload?.next, other.url)
+        XCTAssertEqual(reversed.preload?.next, source.imageURL(for: other))
         XCTAssertEqual(reversed.id, first.id)
         XCTAssertEqual(reversed.html, first.html)
         await loader.webPageDidFail(first.id)
@@ -664,6 +673,7 @@ extension PlayerMediaLoaderTests {
         await loader.webPageDidFail(first.id)
         guard case let .web(updated) = loader.content(for: item) else { return XCTFail("Expected replacement") }
         let revision = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: item)
+            .withGeneration(source.generation)
         XCTAssertNotEqual(first.id, updated.id)
         XCTAssertNotEqual(first.html, updated.html)
         XCTAssertEqual(updated.fileURL, url)
@@ -679,6 +689,28 @@ extension PlayerMediaLoaderTests {
         await loader.webPageDidFail(updated.id)
         guard case let .web(active) = loader.content(for: item) else { return XCTFail("Lost retry") }
         XCTAssertEqual(active.id, retry.id)
+    }
+
+    func testImageReplacementAtSamePathChangesImageURLWithoutNewMetadata() async {
+        let item = descriptor(.animatedImage(url: URL(fileURLWithPath: "/art.gif"), fileExtension: "gif"))
+        let source = Source()
+        source.files[item] = item.url
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .web(first) = loader.content(for: item) else { return XCTFail("Expected image") }
+
+        source.generation += 1
+        let changed = nextChange(loader, for: item)
+        loader.load(.init(item))
+        await fulfillment(of: [changed], timeout: 2)
+        await loader.webPageDidFail(first.id)
+        guard case let .web(replacement) = loader.content(for: item) else { return XCTFail("Lost replacement") }
+        XCTAssertNotEqual(replacement.id, first.id)
+        XCTAssertEqual(replacement.fileURL, first.fileURL)
+        XCTAssertNotEqual(replacement.imageURL, first.imageURL)
+        XCTAssertEqual(replacement.imageURL, source.imageURL(for: item))
+        XCTAssertEqual(source.leasedDescriptors, [item])
     }
 
     func testFailureDuringVersionCheckOnlyAppliesToUnchangedFile() async throws {
@@ -1058,7 +1090,7 @@ extension PlayerMediaLoaderTests {
         source.generation += 1
         await publish(.becameAvailable, for: item, to: loader)
         guard case let .web(replacement) = loader.content(for: item) else { return XCTFail("Expected new generation") }
-        XCTAssertNotEqual(replacement.fileGeneration, original.fileGeneration)
+        XCTAssertNotEqual(replacement.revision, original.revision)
         XCTAssertEqual(replacement.html, DownloadableTokenHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 2.5))
     }
 
@@ -1160,12 +1192,18 @@ extension PlayerMediaLoaderTests {
         let loader = source.makeLoader()
         loader.load(.init(item))
         guard case let .web(first) = loader.content(for: item) else { return XCTFail("Expected first file") }
+        loader.webPageDidPresent(first.id)
         source.generation += 1
         await publish(.becameAvailable, for: item, to: loader)
-        await loader.webPageDidFail(first.id)
+        loader.load(.init(item))
+        guard case let .web(playing) = loader.content(for: item) else { return XCTFail("Interrupted playback") }
+        XCTAssertEqual(playing.id, first.id)
+        await loader.webPageDidFail(first.id, failure: .media(position: 1.5))
         guard case let .web(next) = loader.content(for: item) else { return XCTFail("Lost new copy") }
         XCTAssertNotEqual(next.id, first.id)
         XCTAssertEqual(next.fileURL, first.fileURL)
+        XCTAssertEqual(next.revision.generation, source.generation)
+        XCTAssertEqual(next.html, DownloadableTokenHTML.createVideoHTML(videoURL: first.fileURL.absoluteString, startTime: 1.5))
 
         await loader.webPageDidFail(next.id)
         let stream = try XCTUnwrap(loader.fallback(for: item))
@@ -1436,7 +1474,7 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let presented = expectation(description: "Image confirmed on the third check")
         let page = PlayerMediaLoader.WebPage(
-            html: html, fileURL: file, viewportSize: nil, imageURL: file, nextImageURL: neighbor
+            html: html, revision: .init(url: file, generation: nil), viewportSize: nil, imageURL: file, nextImageURL: neighbor
         )
         web.load(.localHTML(page: page, kind: .image, htmlDirectoryURL: root, readAccessURL: root),
                  onLocalMediaPresented: { presented.fulfill() },
@@ -1851,7 +1889,7 @@ extension PlayerMediaLoaderTests {
         try Data("unsupported media".utf8).write(to: file)
         let page = PlayerMediaLoader.WebPage(
             html: DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString),
-            fileURL: file, viewportSize: nil
+            revision: .init(url: file, generation: nil), viewportSize: nil
         )
         let web = VisionPlayerWebView.make()
         let window = try attachToWindow(web)
@@ -1878,7 +1916,9 @@ extension PlayerMediaLoaderTests {
         let html = DownloadableTokenHTML.createInlineHTMLDocumentHTML(
             documentHTML: "<html><body>Artwork</body></html>", baseURL: nil
         )
-        let page = PlayerMediaLoader.WebPage(html: html, fileURL: root.appendingPathComponent("art.html"), viewportSize: nil)
+        let page = PlayerMediaLoader.WebPage(
+            html: html, revision: .init(url: root.appendingPathComponent("art.html"), generation: nil), viewportSize: nil
+        )
         let web = VisionPlayerWebView.make()
         let window = try attachToWindow(web)
         defer {
@@ -1908,7 +1948,9 @@ extension PlayerMediaLoaderTests {
         defer { web.unloadContent() }
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let html = DownloadableTokenHTML.createImageHTML(imageURL: current.absoluteString)
-        var page = PlayerMediaLoader.WebPage(html: html, fileURL: current, viewportSize: nil, imageURL: current)
+        var page = PlayerMediaLoader.WebPage(
+            html: html, revision: .init(url: current, generation: nil), viewportSize: nil, imageURL: current
+        )
         let ready = expectation(description: "WebKit finished loading the local image document")
         func load(_ nextImage: URL?) {
             page.nextImageURL = nextImage
@@ -2019,6 +2061,74 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(page.html, "<svg/>")
     }
 
+    func testHTMLRenderRejectsAReplacedFileBeforeAvailabilityNotification() async {
+        let item = descriptor(.html(url: URL(fileURLWithPath: "/art.html"), fileExtension: "html"))
+        let source = Source()
+        source.files[item] = item.url
+        let replacement = expectation(description: "Rendering the replacement document")
+        var renders = 0
+        source.render = { [weak source] _, _ in
+            renders += 1
+            if renders == 1 {
+                source?.generation += 1
+                return DownloadableTokenHTMLDocument(html: "stale", viewportSize: nil)
+            }
+            replacement.fulfill()
+            return DownloadableTokenHTMLDocument(html: "replacement", viewportSize: nil)
+        }
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [replacement], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected HTML") }
+        XCTAssertEqual(page.html, "replacement")
+        XCTAssertEqual(page.revision.generation, source.generation)
+        await publish(.becameAvailable, for: item, to: loader)
+        guard case let .web(current) = loader.content(for: item) else { return XCTFail("Lost replacement") }
+        XCTAssertEqual(current.id, page.id)
+        XCTAssertEqual(renders, 2)
+    }
+
+    func testHTMLReplacementAtSamePathSupersedesPendingAndDisplayedDocuments() async throws {
+        let item = descriptor(.html(url: URL(fileURLWithPath: "/art.html"), fileExtension: "html"))
+        let source = Source()
+        source.files[item] = item.url
+        let rendering = expectation(description: "Rendering the original document")
+        var original: CheckedContinuation<Void, Never>?
+        let cancelled = expectation(description: "Original render cancelled")
+        source.render = { _, _ in
+            await withCheckedContinuation {
+                original = $0
+                rendering.fulfill()
+            }
+            XCTAssertTrue(Task.isCancelled)
+            cancelled.fulfill()
+            return DownloadableTokenHTMLDocument(html: "stale", viewportSize: nil)
+        }
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [rendering], timeout: 2)
+
+        source.generation += 1
+        source.render = { _, _ in DownloadableTokenHTMLDocument(html: "replacement", viewportSize: nil) }
+        loader.load(.init(item))
+        let ready = nextChange(loader, for: item)
+        try XCTUnwrap(original).resume()
+        await fulfillment(of: [ready, cancelled], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected HTML") }
+        XCTAssertEqual(page.html, "replacement")
+        XCTAssertEqual(page.revision.generation, source.generation)
+
+        source.generation += 1
+        source.render = { _, _ in DownloadableTokenHTMLDocument(html: "latest", viewportSize: nil) }
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        await loader.webPageDidFail(page.id)
+        guard case let .web(latest) = loader.content(for: item) else { return XCTFail("Lost replacement") }
+        XCTAssertEqual(latest.html, "latest")
+        XCTAssertEqual(latest.revision.generation, source.generation)
+        XCTAssertNotEqual(latest.id, page.id)
+    }
+
     func testEvictionDuringHTMLRenderReacquiresFileOnceAndIgnoresLateFailure() async throws {
         let item = descriptor(.html(url: URL(fileURLWithPath: "/art.html"), fileExtension: "html"))
         let rendering = expectation(description: "Original render started")
@@ -2094,7 +2204,7 @@ extension PlayerMediaLoaderTests {
         try XCTUnwrap(original).resume()
         await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
         XCTAssertEqual(requests, 1)
-        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected offline fallback") }
+        guard case .unavailable = loader.content(for: item) else { return XCTFail("Expected protected HTML retry") }
 
         let rendered = expectation(description: "HTML rendered after reconnecting")
         source.render = { _, _ in
@@ -2137,7 +2247,7 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(requests, 2)
         guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected recovered video") }
         XCTAssertNotEqual(page.id, first.id)
-        XCTAssertNotEqual(page.fileGeneration, first.fileGeneration)
+        XCTAssertNotEqual(page.revision, first.revision)
         XCTAssertEqual(page.fileURL, item.url)
     }
 
@@ -2164,22 +2274,295 @@ extension PlayerMediaLoaderTests {
         guard case .loading = loader.content(for: image) else { return XCTFail("Previous image was retained") }
     }
 
-    func testFailedFileAndDocumentFallbackCanRecover() async {
+    func testHTMLReplacementDuringRenderAndOnRefreshKeepsSameGeneration() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("original".utf8).write(to: url)
+        let item = descriptor(.html(url: url, fileExtension: "html"))
+        let source = Source()
+        source.files[item] = url
+        source.render = { _, file in
+            let html = try? String(contentsOf: file, encoding: .utf8)
+            if html == "original" {
+                do { try Data("replacement".utf8).write(to: file, options: .atomic) }
+                catch { XCTFail("Could not replace HTML: \(error)") }
+            }
+            return html.map { DownloadableTokenHTMLDocument(html: $0, viewportSize: nil) }
+        }
+        let loader = source.makeLoader()
+        func expectPage(_ expected: String) async throws {
+            loader.load(.init(item))
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                if case let .web(page) = loader.content(for: item), page.html == expected { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Expected the current HTML document")
+        }
+        try await expectPage("replacement")
+        try Data("new".utf8).write(to: url, options: .atomic)
+        try await expectPage("new")
+        XCTAssertTrue(source.discarded.isEmpty)
+    }
+
+    func testHTMLRenderKeepsPreparedDocumentAfterSilentEviction() async throws {
+        try await checkEvictionAfterHTMLRead(.silent)
+    }
+
+    func testHTMLRenderKeepsPreparedDocumentWhenCacheForgetsFile() async throws {
+        try await checkEvictionAfterHTMLRead(.unindexed)
+    }
+
+    func testHTMLRenderKeepsPreparedDocumentWhenEvictionIsReportedDuringValidation() async throws {
+        try await checkEvictionAfterHTMLRead(.notified)
+    }
+
+    private enum HTMLEviction {
+        case silent, unindexed, notified
+    }
+
+    private func checkEvictionAfterHTMLRead(_ eviction: HTMLEviction) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("<html><body>Already read</body></html>".utf8).write(to: url)
+        let item = descriptor(.html(url: URL(string: "https://cdn.lil.org/player/sample/0.html")!, fileExtension: "html"))
+        let source = Source()
+        source.files[item] = url
+        source.file = { _ in XCTFail("Unexpected download"); return nil }
+        let loader = source.makeLoader { file in
+            source.files[item] == file ? source.generation : nil
+        }
+        var reads = 0
+        source.render = { [weak source, weak loader] descriptor, file in
+            reads += 1
+            let document = await DownloadableTokenHTML.renderDocument(at: file, baseURL: descriptor.url.absoluteString)
+            if reads == 1 {
+                XCTAssertNotNil(document)
+                do { try FileManager.default.removeItem(at: file) }
+                catch { XCTFail(error.localizedDescription) }
+                if eviction != .silent { source?.files[descriptor] = nil }
+                if eviction == .notified {
+                    source?.onKnownFile = {
+                        source?.onKnownFile = nil
+                        let notification = Notification(
+                            name: .downloadableMediaCacheFileAvailabilityDidChange,
+                            object: DownloadableMediaCacheFileAvailabilityChange.becameUnavailable
+                        )
+                        loader?.handleFileAvailabilityChange(notification, cache: .shared)
+                    }
+                }
+            }
+            return document
+        }
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        XCTAssertEqual(loader.fileAvailabilityGeneration, eviction == .notified ? 1 : 0)
+        XCTAssertEqual(reads, 1)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Lost the prepared document") }
+        XCTAssertTrue(page.html.contains("Already read"))
+        XCTAssertTrue(source.discarded.isEmpty)
+    }
+
+    func testHTMLRefreshKeepsPresentedPageAfterSilentEvictionUntilReplacement() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("original".utf8).write(to: url)
+        let item = descriptor(.html(url: url, fileExtension: "html"))
+        let source = Source()
+        source.files[item] = url
+        source.file = { _ in XCTFail("Unexpected download"); return nil }
+        source.render = { _, file in
+            let html = try? String(contentsOf: file, encoding: .utf8)
+            return html.map { DownloadableTokenHTMLDocument(html: $0, viewportSize: nil) }
+        }
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .web(original) = loader.content(for: item) else { return XCTFail("Missing original") }
+        loader.webPageDidPresent(original.id)
+
+        try FileManager.default.removeItem(at: url)
+        let checked = expectation(description: "Validated metadata against the stale index")
+        loader.load(.init(item))
+        source.onKnownFile = { [weak source] in
+            source?.onKnownFile = nil
+            checked.fulfill()
+        }
+        await fulfillment(of: [checked], timeout: 2)
+        guard case let .web(active) = loader.content(for: item) else { return XCTFail("Eviction hid the artwork") }
+        XCTAssertEqual(active.id, original.id)
+
+        try Data("replacement".utf8).write(to: url, options: .atomic)
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        try await waitForHTMLRetry(loader, for: item)
+        guard case let .web(current) = loader.content(for: item) else { return XCTFail("Missing replacement") }
+        XCTAssertNotEqual(current.id, original.id)
+        XCTAssertEqual(current.html, "replacement")
+        XCTAssertTrue(source.discarded.isEmpty)
+    }
+
+    func testUnreadableHTMLRetryPreservesAtomicReplacement() async throws {
+        try await checkHTMLRetry(cacheChange: .replace)
+    }
+
+    func testStaleHTMLFailureCannotCancelPendingReplacementCheck() async throws {
+        try await checkStaleHTMLFailure(.media(), refreshing: true)
+    }
+
+    func testHTMLNavigationFailureRecognizesReplacementBeforeRefresh() async throws {
+        try await checkStaleHTMLFailure(.navigation, refreshing: false)
+    }
+
+    private func checkStaleHTMLFailure(_ failure: PlayerMediaLoader.Failure, refreshing: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("original".utf8).write(to: url)
+        let item = descriptor(.html(url: url, fileExtension: "html"))
+        let source = Source()
+        source.files[item] = url
+        source.file = { _ in XCTFail("Unexpected download"); return nil }
+        source.render = { _, file in
+            let html = try? String(contentsOf: file, encoding: .utf8)
+            return html.map { DownloadableTokenHTMLDocument(html: $0, viewportSize: nil) }
+        }
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .web(original) = loader.content(for: item) else { return XCTFail("Missing original") }
+
+        try Data("replacement".utf8).write(to: url, options: .atomic)
+        if refreshing { loader.load(.init(item)) }
+        await loader.webPageDidFail(original.id, failure: failure)
+        if case .loading = loader.content(for: item) {
+            await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        }
+        guard case let .web(current) = loader.content(for: item) else { return XCTFail("Lost replacement") }
+        XCTAssertEqual(current.revision, original.revision)
+        XCTAssertNotEqual(current.id, original.id)
+        XCTAssertEqual(current.html, "replacement")
+        XCTAssertTrue(source.discarded.isEmpty)
+
+        loader.load(.init(item))
+        await loader.webPageDidFail(current.id, failure: failure)
+        guard case .unavailable = loader.content(for: item) else { return XCTFail("Ignored current failure") }
+    }
+
+    func testHTMLPresentationRetryPreservesAtomicReplacement() async throws {
+        try await checkHTMLRetry(failure: .media(), cacheChange: .replace)
+    }
+
+    func testHTMLNavigationRetryReusesCachedDocument() async throws {
+        try await checkHTMLRetry(failure: .navigation)
+    }
+
+    func testHTMLNavigationRetryReacquiresEvictedDocumentOnFirstTap() async throws {
+        try await checkHTMLRetry(failure: .navigation, cacheChange: .evict)
+    }
+
+    func testHTMLNavigationRetrySurvivesImmediateRefreshAfterEviction() async throws {
+        try await checkHTMLRetry(failure: .navigation, cacheChange: .evict, refreshAfterRetry: true)
+    }
+
+    func testBlankHTMLRetryDownloadsReplacement() async throws {
+        try await checkHTMLRetry()
+    }
+
+    private enum HTMLCacheChange {
+        case none, replace, evict
+    }
+
+    private func checkHTMLRetry(
+        failure: PlayerMediaLoader.Failure? = nil, cacheChange: HTMLCacheChange = .none,
+        refreshAfterRetry: Bool = false
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = DownloadableMediaCacheLayout(
+            cacheRoot: root.appendingPathComponent("cache"), stagingRoot: root.appendingPathComponent("staging")
+        )
+        let remote = Data("<html><body>download</body></html>".utf8)
+        let downloader = ImageDownloader(remote)
+        let cache = DownloadableMediaCache(layout: layout, downloader: downloader, notificationCenter: NotificationCenter())
+        defer { cache.cancelAllDownloads() }
+        let item = descriptor(.html(url: URL(string: "https://cdn.lil.org/player/sample/0.html")!, fileExtension: "html"))
+        let location = layout.location(for: item)
+        let url = location.mediaURL
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        let original = Data((failure == nil ? " \n\t " : "<html><body>original</body></html>").utf8)
+        try original.write(to: url)
+        let known = await cache.existingFileURL(for: item)
+        XCTAssertEqual(known, url)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: url))
+        let loader = PlayerMediaLoader(dependencies: .live(cache: cache))
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        if let failure {
+            guard case let .web(page) = loader.content(for: item) else { return XCTFail("Missing original document") }
+            await loader.webPageDidFail(page.id, failure: failure)
+        }
+        guard case let .unavailable(attempt) = loader.content(for: item) else { return XCTFail("Expected HTML retry") }
+        let expected: Data
+        switch cacheChange {
+        case .none:
+            expected = failure == nil ? remote : original
+        case .replace:
+            let replacement = Data("<html><body>valid local replacement</body></html>".utf8)
+            try replacement.write(to: url, options: .atomic)
+            let refreshed = await cache.existingFileURL(for: item)
+            XCTAssertEqual(refreshed, url)
+            XCTAssertEqual(cache.fileGeneration(for: url), generation)
+            expected = replacement
+        case .evict:
+            try FileManager.default.removeItem(at: url)
+            XCTAssertEqual(cache.knownLocalFileURL(for: item), url)
+            expected = remote
+        }
+        loader.retry(attempt)
+        if refreshAfterRetry { loader.load(.init(item)) }
+        try await waitForHTMLRetry(loader, for: item)
+        guard case .web = loader.content(for: item) else { return XCTFail("Retry failed to render HTML") }
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, expected == remote ? 1 : 0)
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+    }
+
+    private func waitForHTMLRetry(_ loader: PlayerMediaLoader, for item: Descriptor) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while case .loading = loader.content(for: item), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testProtectedHTMLRetryRejectsOldActionsAndDiscardsOnlyTheUnreadableRevision() async throws {
         let item = descriptor(.html(url: URL(fileURLWithPath: "/art.html"), fileExtension: "html"))
         let source = Source()
         let loader = source.makeLoader()
         loader.load(.init(item))
         await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
-        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected download fallback") }
+        guard case let .unavailable(first) = loader.content(for: item) else { return XCTFail("Expected download retry") }
+        XCTAssertNil(loader.fallback(for: item))
 
         source.files[item] = item.url
-        loader.load(.init(item))
-        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
-        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected render fallback") }
+        source.file = { $0.url }
+        loader.retry(first)
+        try await waitForHTMLRetry(loader, for: item)
+        guard case let .unavailable(second) = loader.content(for: item) else { return XCTFail("Expected render retry") }
+        loader.retry(first)
+        guard case let .unavailable(current) = loader.content(for: item) else { return XCTFail("Lost the current retry") }
+        XCTAssertEqual(current, second)
+        XCTAssertTrue(source.discarded.isEmpty)
 
-        source.render = { _, _ in DownloadableTokenHTMLDocument(html: "ready", viewportSize: nil) }
-        loader.load(.init(item))
-        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        let ready = expectation(description: "Replacement rendered")
+        source.generation += 1
+        source.render = { _, _ in
+            ready.fulfill()
+            return DownloadableTokenHTMLDocument(html: "ready", viewportSize: nil)
+        }
+        loader.retry(second)
+        loader.retry(second)
+        await fulfillment(of: [ready], timeout: 2)
+        XCTAssertEqual(source.discarded, [.init(url: item.url, generation: 0)])
         guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected retry to succeed") }
         XCTAssertEqual(page.html, "ready")
     }

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @_spi(Testing) import PlayerSync
 @testable import nft_player_vision
@@ -64,6 +65,47 @@ extension VisionPlayerWidgetTests {
             bookmarkController: bookmarks
         )
         return (model, store)
+    }
+
+    func testRetryCoversTheViewportAndAllowsPagingWhileArtworkIsZoomed() async throws {
+        let (model, _) = try await makePlayer()
+        let page = VisionPlayerPageHostController(
+            playerModel: model, pagePosition: .initial, preferredPrefetchDirection: .forward,
+            ownsDownloadableMediaWindow: false, shouldIgnoreDoubleTap: { _, _ in false }
+        )
+        let view = try XCTUnwrap(page.view)
+        view.frame = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        view.layoutIfNeeded()
+        let scroll = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
+        let artwork = try XCTUnwrap(page.viewForZooming(in: scroll))
+        let offset = CGPoint(x: 36, y: 48)
+        for scale: CGFloat in [2.5, 4] {
+            scroll.setZoomScale(scale, animated: false)
+            scroll.setContentOffset(offset, animated: false)
+            let center = CGPoint(x: artwork.bounds.midX, y: artwork.bounds.midY)
+            XCTAssertFalse(view.bounds.contains(artwork.convert(center, to: view)))
+            XCTAssertTrue(page.requiresZoomEdgeForPaging)
+
+            page.setRetryAction {}
+            view.layoutIfNeeded()
+            let overlay = try XCTUnwrap(view.subviews.last)
+            XCTAssertFalse(overlay === scroll)
+            XCTAssertEqual(overlay.frame, view.bounds)
+            XCTAssertFalse(page.requiresZoomEdgeForPaging)
+            page.setRetryAction(nil)
+            XCTAssertNil(overlay.superview)
+            XCTAssertEqual(scroll.zoomScale, scale)
+            XCTAssertEqual(scroll.contentOffset, offset)
+            XCTAssertTrue(page.requiresZoomEdgeForPaging)
+        }
+
+        page.setRetryAction {}
+        let oldOverlay = try XCTUnwrap(view.subviews.last)
+        page.update(
+            pagePosition: .initial.advanced(by: 1), preferredPrefetchDirection: .forward,
+            ownsDownloadableMediaWindow: false
+        )
+        XCTAssertNil(oldOverlay.superview)
     }
 
     func testWidgetDisplayPreservesSyncedProgressUntilARealPageIsViewed() async throws {

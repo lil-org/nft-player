@@ -3,6 +3,20 @@ import PlayerMedia
 import XCTest
 
 final class PlayerMediaHTMLTests: XCTestCase {
+    @MainActor
+    func testBlankDocumentsAreRejectedBeforeInsertingBaseURL() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for source in ["", " \t\r\n", "\u{2003}\u{00a0}"] {
+            try Data(source.utf8).write(to: file)
+            let document = await PlayerMediaHTML.renderDocument(at: file, baseURL: "https://cdn.lil.org/art/")
+            XCTAssertNil(document)
+        }
+        try Data("  <svg/>\n".utf8).write(to: file)
+        let valid = await PlayerMediaHTML.renderDocument(at: file, baseURL: "https://cdn.lil.org/art/")
+        XCTAssertNotNil(valid)
+    }
+
     func testFallbackElementsMatchPresentationProbes() {
         let url = URL(string: "https://cdn.lil.org/artwork")!
         let media: [(PlayerMediaDescriptor.Media, String)] = [

@@ -7,6 +7,14 @@ nonisolated final class MacHTMLDownloadRetryTests: XCTestCase {}
 
 @MainActor
 extension MacHTMLDownloadRetryTests {
+    func testRetryPreservesZoomAfterMissingHTML() async throws {
+        try await verifyRetry(failures: [nil])
+    }
+
+    func testRetryPreservesZoomAfterWhitespaceOnlyHTML() async throws {
+        try await verifyRetry(failures: [Data(" \t\r\n".utf8)])
+    }
+
     func testRetryDownloadsMissingUnreadableAndBlankHTMLBeforeRevealingArtwork() async throws {
         var failures: [Data?] = [nil, Data([0xff, 0xfe, 0xff]), Data(" \t\r\n".utf8)]
 #if DEBUG
@@ -81,7 +89,8 @@ extension MacHTMLDownloadRetryTests {
 
         media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
         try await waitUntil { preparing != nil }
-        let version = try XCTUnwrap(preparing)
+        let metadata = try XCTUnwrap(preparing)
+        let version = metadata.withGeneration(try XCTUnwrap(cache.fileGeneration(for: metadata.fileURL)))
         XCTAssertEqual(cache.knownLocalFileURL(for: descriptor), version.fileURL)
         XCTAssertEqual(try Data(contentsOf: version.fileURL), gif)
         await cache.discardFailedWebMedia(version)
@@ -125,14 +134,14 @@ extension MacHTMLDownloadRetryTests {
                 videoSize: { _ in nil },
                 document: { _, _ in nil }
             ))
-            media.prepare(descriptor, at: file)
+            media.prepare(descriptor, at: .init(url: file, generation: nil))
             try await waitUntil { media.current != nil }
             let original = try XCTUnwrap(media.current)
 
             afterRead = { [weak media] in
                 if replaced { size += 1 }
                 media?.cancelPreparation()
-                media?.prepare(descriptor, at: file)
+                media?.prepare(descriptor, at: .init(url: file, generation: nil))
             }
             let accepted = await media.validate(original)
             XCTAssertEqual(accepted, !replaced)
@@ -353,7 +362,9 @@ extension MacHTMLDownloadRetryTests {
         _ = try await web.evaluateJavaScript("window.originalImage = tokenImage; true")
         let downloaded = await cache.file(for: previous)
         let previousURL = try XCTUnwrap(downloaded)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: previousURL))
         let version = await PlayerMediaMetadata.FileVersion.load(fileURL: previousURL, descriptor: previous)
+            .withGeneration(generation)
         try await waitUntil {
             let neighbor = try? await web.evaluateJavaScript("""
                 window.originalImage === tokenImage &&
@@ -381,6 +392,7 @@ extension MacHTMLDownloadRetryTests {
         replacement.setColor(.blue, atX: 1, y: 0)
         try XCTUnwrap(replacement.representation(using: .gif, properties: [:])).write(to: previousURL, options: .atomic)
         let revised = await PlayerMediaMetadata.FileVersion.load(fileURL: previousURL, descriptor: previous)
+            .withGeneration(generation)
         XCTAssertNotEqual(revised.imageURL, version.imageURL)
         DownloadableMediaAvailabilityPublisher(layout: .live, notificationCenter: cache.notificationCenter)
             .post(.becameAvailable, scope: .file(previousURL))
@@ -448,7 +460,9 @@ extension MacHTMLDownloadRetryTests {
         release.finish()
         try await waitUntil { cache.knownLocalFileURL(for: descriptor) != nil }
         let file = try XCTUnwrap(cache.knownLocalFileURL(for: descriptor))
+        let generation = try XCTUnwrap(cache.fileGeneration(for: file))
         let version = await PlayerMediaMetadata.FileVersion.load(fileURL: file, descriptor: descriptor)
+            .withGeneration(generation)
         if !remoteFails {
             try await waitUntil { media.displayedMediaFrameInWindow == CGRect(x: 50, y: 0, width: 300, height: 300) }
             let after = try await web.callAsyncJavaScript("""

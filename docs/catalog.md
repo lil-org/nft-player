@@ -109,7 +109,7 @@ The cache tracks image requests, file requests, leases, downloads and decodes to
 
 The player picks the neighboring image from the playback window so preloads follow backward navigation and widget insertions. The iOS external display uses the focused page’s neighbor and skips preloading when there is no window. Videos and HTML documents never serve as image preloads.
 
-The player can display the current artwork before reading the neighbor’s metadata. Local WebKit images must decode before the player starts the adjacent image preload. Neighbor changes update the preload in place. Local WebKit images use the same versioned URL for preloading and display. The version comes from file size and modification time. File access, zoom measurements and video playback use the original path.
+The player can display the current artwork before reading the neighbor’s metadata. Local WebKit images must decode before the player starts the adjacent image preload. Neighbor changes update the preload in place. Local WebKit images use the same versioned URL for preloading and display. The version includes the cache generation, file size and modification time when available. A cache replacement at the same path gets a new generation even if the size and timestamp match. File access, zoom measurements and video playback use the original path.
 
 On macOS, a remote fallback can keep loading while the player prepares a cached replacement. If that file disappears during preparation, the player keeps the remote page and retries the local request.
 

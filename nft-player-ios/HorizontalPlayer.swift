@@ -125,6 +125,7 @@ final class FullscreenTokenMediaRenderer {
     private typealias ImageLoadCancellation = () -> Void
 
     private let containerView: UIView
+    fileprivate weak var errorContainer: UIView?
     private let artworkDependencyCache: PersistentArtworkDependencyCache
     private var webView: AutoReloadingWebView!
     private var imageView: UIImageView!
@@ -140,6 +141,7 @@ final class FullscreenTokenMediaRenderer {
     private var artworkIdentity: (collectionId: String, tokenId: String)?
     private var artworkErrorView: UIView?
     private var artworkErrorLabel: UILabel?
+    private var artworkRetry: (() -> Void)?
     private var artworkFailureHandler: ((String) -> Void)?
     private var usesArtBlocksWebConfiguration = false
 
@@ -178,7 +180,7 @@ final class FullscreenTokenMediaRenderer {
         }
         artworkIdentity = (collectionId, tokenId)
         artworkFailureHandler = onError
-        artworkErrorView?.isHidden = true
+        hideArtworkError()
         ensureWebView()
         webView.configureArtBlocksRendering(collectionId: collectionId, tokenId: tokenId) { [weak self] message in
             self?.handleArtworkFailure(message)
@@ -194,7 +196,7 @@ final class FullscreenTokenMediaRenderer {
     private func clearArtBlocksRendering() {
         artworkIdentity = nil
         artworkFailureHandler = nil
-        artworkErrorView?.isHidden = true
+        hideArtworkError()
         webView?.clearArtBlocksRendering()
     }
 
@@ -205,6 +207,23 @@ final class FullscreenTokenMediaRenderer {
 
     private func showArtworkError(_ message: String) {
         guard artworkIdentity != nil || webView?.hasPersistentDependencyContent == true else { return }
+        showRetry(String(localized: "This artwork couldn’t be rendered.")) { [weak self] in
+            self?.webView?.retryArtwork()
+        }
+    }
+
+    func showMediaUnavailable(retry: @escaping () -> Void) {
+        showRetry(Strings.artworkUnavailable, action: retry)
+    }
+
+    func hideArtworkError() {
+        artworkRetry = nil
+        artworkErrorView?.isHidden = true
+    }
+
+    private func showRetry(_ message: String, action: @escaping () -> Void) {
+        artworkRetry = action
+        let errorContainer = errorContainer ?? containerView
         if artworkErrorView == nil {
             let errorView = UIView()
             errorView.translatesAutoresizingMaskIntoConstraints = false
@@ -221,8 +240,9 @@ final class FullscreenTokenMediaRenderer {
             retry.setTitle(String(localized: "Retry artwork"), for: .normal)
             retry.accessibilityIdentifier = "artwork.retry"
             retry.addAction(UIAction { [weak self] _ in
-                self?.artworkErrorView?.isHidden = true
-                self?.webView?.retryArtwork()
+                guard let self, let action = self.artworkRetry else { return }
+                self.hideArtworkError()
+                action()
             }, for: .touchUpInside)
 
             let stack = UIStackView(arrangedSubviews: [label, retry])
@@ -230,12 +250,12 @@ final class FullscreenTokenMediaRenderer {
             stack.axis = .vertical
             stack.spacing = 12
             errorView.addSubview(stack)
-            containerView.addSubview(errorView)
+            errorContainer.addSubview(errorView)
             NSLayoutConstraint.activate([
-                errorView.centerXAnchor.constraint(equalTo: containerView.centerXAnchor),
-                errorView.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
-                errorView.leadingAnchor.constraint(greaterThanOrEqualTo: containerView.leadingAnchor, constant: 24),
-                errorView.trailingAnchor.constraint(lessThanOrEqualTo: containerView.trailingAnchor, constant: -24),
+                errorView.centerXAnchor.constraint(equalTo: errorContainer.centerXAnchor),
+                errorView.centerYAnchor.constraint(equalTo: errorContainer.centerYAnchor),
+                errorView.leadingAnchor.constraint(greaterThanOrEqualTo: errorContainer.leadingAnchor, constant: 24),
+                errorView.trailingAnchor.constraint(lessThanOrEqualTo: errorContainer.trailingAnchor, constant: -24),
                 errorView.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
                 stack.leadingAnchor.constraint(equalTo: errorView.leadingAnchor, constant: 20),
                 stack.trailingAnchor.constraint(equalTo: errorView.trailingAnchor, constant: -20),
@@ -245,15 +265,15 @@ final class FullscreenTokenMediaRenderer {
             artworkErrorView = errorView
             artworkErrorLabel = label
         }
-        artworkErrorLabel?.text = String(localized: "This artwork couldn’t be rendered.")
+        artworkErrorLabel?.text = message
         if let artworkErrorView {
             artworkErrorView.isHidden = false
-            containerView.bringSubviewToFront(artworkErrorView)
+            errorContainer.bringSubviewToFront(artworkErrorView)
         }
     }
 
     func displayLoadedImage<Key: Hashable>(_ image: UIImage?, key: Key, animated: Bool = false) {
-        artworkErrorView?.isHidden = true
+        hideArtworkError()
         hideNativeMetalCardView()
         let imageKey = AnyHashable(key)
         representedImageKey = imageKey
@@ -268,12 +288,16 @@ final class FullscreenTokenMediaRenderer {
     func displayProvisionalImageOverLoadingWebContent(_ image: UIImage) {
         representedImageKey = nil
         hideNativeMetalCardView()
-        displayMainImage(image, bringsToFront: true)
+        displayMainImage(image)
     }
 
     func invalidateWebMediaLoad() {
         cancelWebMediaReadiness()
         webView?.invalidateRequestedContent()
+    }
+
+    func observeVideoStartupStall(_ onStall: @escaping @MainActor () -> Void) {
+        webView?.observeVideoStartupStall(onStall)
     }
 
     func observeVideoFailure(includingStalls: Bool, _ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void) {
@@ -290,9 +314,42 @@ final class FullscreenTokenMediaRenderer {
         webView.checkPlayerVideoStall(at: position, completion: completion)
     }
 
+    func observeVideoProgress(after position: TimeInterval, _ resumed: @escaping @MainActor () -> Void) {
+        webView?.callAsyncJavaScript(
+            """
+            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+            if (!(video instanceof HTMLVideoElement) || video.error) return false;
+            return await new Promise(resolve => {
+                const listeners = new AbortController();
+                const options = { signal: listeners.signal };
+                function finish(advanced) {
+                    listeners.abort();
+                    resolve(advanced);
+                }
+                function check() {
+                    if (!video.paused && !video.seeking && !video.error && video.currentTime !== position &&
+                        video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) finish(true);
+                }
+                video.addEventListener("timeupdate", check, options);
+                video.addEventListener("playing", check, options);
+                video.addEventListener("error", () => finish(false), options);
+                window.addEventListener("pagehide", () => finish(false), options);
+                check();
+            });
+            """,
+            arguments: ["position": position], in: nil, in: .page
+        ) { result in
+            if (try? result.get()) as? Bool == true { resumed() }
+        }
+    }
+
     func setImageFallbackPreload(_ url: URL?, forCurrentPage: Bool) {
         imageFallbackPreload = url
-        if forCurrentPage { webView?.updateImageFallbackPreload(url) }
+        if forCurrentPage { updateImageFallbackPreload(url) }
+    }
+
+    func updateImageFallbackPreload(_ url: URL?) {
+        webView?.updateImageFallbackPreload(url)
     }
 
     func renderWebContent(
@@ -331,7 +388,7 @@ final class FullscreenTokenMediaRenderer {
             guard let self, let presentation, webMediaPresentation === presentation, let webView else { return }
             if loaded {
                 webView.isHidden = false
-                if let imageView, !imageView.isHidden { containerView.bringSubviewToFront(imageView) }
+                bringPreviewAboveWebContent()
             }
             presentation.check(loaded: loaded) {
                 await PlayerMediaPresentation.probe(webView, kind: contentKind, requiresVideoProgress: true)
@@ -428,11 +485,11 @@ final class FullscreenTokenMediaRenderer {
         onBegin: (() -> Void)? = nil
     ) {
         cancelWebMediaReadiness()
-        artworkErrorView?.isHidden = true
+        hideArtworkError()
         representedImageKey = nil
         ensureWebView()
         if let provisionalImage {
-            displayMainImage(provisionalImage, bringsToFront: true)
+            displayMainImage(provisionalImage)
         } else {
             imageView?.isHidden = true
             imageView?.image = nil
@@ -451,12 +508,19 @@ final class FullscreenTokenMediaRenderer {
         webView.isHidden = false
     }
 
-    private func displayMainImage(_ image: UIImage, bringsToFront: Bool = false) {
+    private func displayMainImage(_ image: UIImage) {
         ensureImageView()
         imageView.layer.removeAllAnimations()
         imageView.image = image
         imageView.isHidden = false
-        if bringsToFront {
+        bringPreviewAboveWebContent()
+    }
+
+    private func bringPreviewAboveWebContent() {
+        guard let imageView, !imageView.isHidden else { return }
+        if let artworkErrorView, !artworkErrorView.isHidden, artworkErrorView.superview === containerView {
+            containerView.insertSubview(imageView, belowSubview: artworkErrorView)
+        } else {
             containerView.bringSubviewToFront(imageView)
         }
     }
@@ -530,7 +594,7 @@ final class FullscreenTokenMediaRenderer {
     }
 
     private func hideWebContent() {
-        artworkErrorView?.isHidden = true
+        hideArtworkError()
         invalidateWebMediaLoad()
         webView?.isHidden = true
     }
@@ -1550,6 +1614,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        mediaRenderer.errorContainer = view
         configureZoomScrollView()
     }
 
@@ -1603,6 +1668,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     }
 
     private func cleanupDisplayedContent() {
+        guard isViewLoaded else { return }
         artworkResizeTask?.cancel()
         artworkResizeTask = nil
         resetZoom(animated: false)
@@ -1943,7 +2009,9 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             renderWebContent(source)
         case let .downloadable(descriptor):
             guard let window = prepareCurrentDownloadableMediaWindow() else {
-                renderWebContent(.html(PlayerMediaRequest(descriptor, direction: preferredPrefetchDirection).fallbackHTML))
+                let request = PlayerMediaRequest(descriptor, direction: preferredPrefetchDirection)
+                renderWebContent(.html(PlayerMediaRequest(descriptor).fallbackHTML))
+                mediaRenderer.updateImageFallbackPreload(request.adjacentImage?.url)
                 break
             }
             let request = PlayerMediaRequest(descriptor, adjacent: window.adjacentDescriptor)
@@ -1981,7 +2049,8 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             return
         }
 
-        _ = prepareCurrentDownloadableMediaWindow()
+        let window = prepareCurrentDownloadableMediaWindow()
+        pageMedia.updateAdjacentImage(window?.adjacentDescriptor)
     }
 
     private func prepareCurrentDownloadableMediaWindow() -> PlayerDownloadableMediaWindow? {

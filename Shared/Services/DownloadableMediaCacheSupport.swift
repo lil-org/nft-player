@@ -570,6 +570,7 @@ nonisolated final class DownloadableMediaFileRemovalToken:
 
     private let lock = NSLock()
     private let tombstoneDirectoryURL: URL?
+    private let expectedVersion: PlayerMediaFileVersion?
     private let willClaimRemoval: @Sendable () -> Void
     private let didClaimRemoval: @Sendable () -> Void
     private let removeItem: @Sendable (URL) throws -> Void
@@ -577,6 +578,7 @@ nonisolated final class DownloadableMediaFileRemovalToken:
 
     init(
         tombstoneDirectoryURL: URL? = nil,
+        expectedVersion: PlayerMediaFileVersion? = nil,
         willClaimRemoval: @escaping @Sendable () -> Void = {},
         didClaimRemoval: @escaping @Sendable () -> Void = {},
         removeItem: @escaping @Sendable (URL) throws -> Void = {
@@ -584,6 +586,7 @@ nonisolated final class DownloadableMediaFileRemovalToken:
         }
     ) {
         self.tombstoneDirectoryURL = tombstoneDirectoryURL
+        self.expectedVersion = expectedVersion
         self.willClaimRemoval = willClaimRemoval
         self.didClaimRemoval = didClaimRemoval
         self.removeItem = removeItem
@@ -632,6 +635,14 @@ nonisolated final class DownloadableMediaFileRemovalToken:
         )
     }
 
+    private func matches(_ version: PlayerMediaFileVersion, at url: URL) -> Bool {
+        var url = url
+        url.removeAllCachedResourceValues()
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              values.fileSize != nil || values.contentModificationDate != nil else { return false }
+        return values.fileSize == version.fileSize && values.contentModificationDate == version.contentModificationDate
+    }
+
     private func claimRemoval(at url: URL) -> RemovalClaim {
         lock.withLock {
             guard !isCancelled else { return .cancelled }
@@ -643,8 +654,17 @@ nonisolated final class DownloadableMediaFileRemovalToken:
                 DownloadableMediaCacheLayout.fileRemovalTombstonePrefix
                     + UUID().uuidString
             )
+            let expected = expectedVersion?.fileURL == url ? expectedVersion : nil
+            if let expected {
+                guard matches(expected, at: url) else { return .notRemoved }
+                guard !Task.isCancelled else { return .cancelled }
+            }
             do {
                 try FileManager.default.moveItem(at: url, to: tombstoneURL)
+                if let expected, Task.isCancelled || !matches(expected, at: tombstoneURL) {
+                    try FileManager.default.moveItem(at: tombstoneURL, to: url)
+                    return Task.isCancelled ? .cancelled : .notRemoved
+                }
                 return .claimed(tombstoneURL)
             } catch {
                 return .notRemoved

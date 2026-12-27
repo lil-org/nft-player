@@ -34,6 +34,9 @@ extension WKWebView {
     ) {
         callAsyncJavaScript(
             """
+            if (document.readyState === "loading") {
+                await new Promise(resolve => document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }));
+            }
             const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
             if (!(video instanceof HTMLVideoElement)) return includingStalls ? { position: 0, isStall: false } : null;
             video.cancelFailureObservation?.();
@@ -135,7 +138,7 @@ final class PlayerLocalMedia {
     let files: PlayerMediaFileResolver
     private let sources: Sources
     private var state: State?
-    private let versions: PlayerMediaFileVersions
+    var versions: PlayerMediaFileVersions { files.versions }
     private var documentTask: Task<Void, Never>?
     private var videoTask: Task<Void, Never>?
     private var videoSizes = PlayerMediaMetadata.VideoSizeCache()
@@ -145,14 +148,13 @@ final class PlayerLocalMedia {
         self.sources = sources
         files = PlayerMediaFileResolver(
             knownFile: { sources.knownFile($0) },
+            generation: sources.cache.fileGeneration(for:),
             existingFile: { await sources.existingFile($0) },
             file: sources.cache.file(for:),
+            readVersion: { await sources.fileVersion($0, $1) },
+            verifyMissingMetadata: true,
+            windowFailure: sources.cache.windowDownloadFailure(for:),
             retainFile: { leaseFiles ? sources.cache.fileLease(for: $0) : nil }
-        )
-        versions = PlayerMediaFileVersions(
-            knownFile: { sources.knownFile($0) },
-            read: { await sources.fileVersion($0, $1) },
-            existingFile: { await sources.existingFile($0) }
         )
     }
 
@@ -182,8 +184,8 @@ final class PlayerLocalMedia {
         clearPresentation()
     }
 
-    func clearPresentation() {
-        cancelPreparation()
+    func clearPresentation(keepingPreparation: Bool = false) {
+        if !keepingPreparation { cancelPreparation() }
         documentTask?.cancel()
         documentTask = nil
         videoTask?.cancel()
@@ -197,11 +199,11 @@ final class PlayerLocalMedia {
         versions.cancelPreparation()
     }
 
-    func prepare(_ descriptor: Descriptor, at fileURL: URL, measureImage: Bool = false) {
+    func prepare(_ descriptor: Descriptor, at revision: PlayerMediaFileRevision, measureImage: Bool = false) {
         let measure: (@Sendable (URL) async -> CGSize?)? = if measureImage && current == nil {
             { url in await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: true) }
         } else { nil }
-        versions.prepare(descriptor, at: fileURL, measure: measure) { [weak self] version, size in
+        versions.prepare(descriptor, at: revision, measure: measure) { [weak self] version, size in
             guard let self else { return }
             guard let version else {
                 invalidate()
@@ -238,11 +240,13 @@ final class PlayerLocalMedia {
         presenter?.preloadLocalImage(next) { [weak self] succeeded in
             Task { @MainActor [weak self] in
                 guard let self, preloadTarget?.id == id else { return }
-                let version = await sources.fileVersion(next.fileURL, next.descriptor)
+                let version = await versions.readVersion(at: next.fileURL, for: next.descriptor)
                 guard preloadTarget?.id == id else { return }
-                if sources.knownFile(next.descriptor) != next.fileURL {
+                guard let version else {
                     preloadTarget = nil
-                } else if version != next {
+                    return
+                }
+                if version != next {
                     preload(version)
                 } else if !succeeded {
                     preloadTarget = nil
@@ -283,7 +287,7 @@ final class PlayerLocalMedia {
     @discardableResult
     func reapplyVideoSize() -> Bool {
         guard let version = current?.version, let size = videoSizes[version],
-              sources.knownFile(version.descriptor) == version.fileURL else { return false }
+              versions.knownRevision(for: version.descriptor) == version.revision else { return false }
         presenter?.applyVideoSize(size)
         return true
     }

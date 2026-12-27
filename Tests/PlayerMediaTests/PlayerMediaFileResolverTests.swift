@@ -9,6 +9,8 @@ final class PlayerMediaFileResolverTests: XCTestCase {
         media: .animatedImage(url: URL(string: "https://example.invalid/0.gif")!, fileExtension: "gif")
     )
     private let local = URL(fileURLWithPath: "/cache/0.gif")
+    private var generation: UInt64 = 1
+    private var windowFailure: PlayerMediaFileResolver.Failure?
 
     func testKnownFileIsSelectedSynchronouslyAndLeasedUntilReset() {
         weak var lease: PlayerMediaFileLease?
@@ -22,10 +24,10 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                 return handle
             }
         )
-        var result: URL?
+        var result: PlayerMediaFileResolver.Outcome?
         let started = resolver.resolve(item, policy: .download) { result = $0 }
         XCTAssertFalse(started)
-        XCTAssertEqual(result, local)
+        XCTAssertEqual(result, .ready(.init(url: local, generation: nil)))
         XCTAssertNotNil(lease)
         resolver.reset()
         XCTAssertNil(lease)
@@ -38,11 +40,59 @@ final class PlayerMediaFileResolverTests: XCTestCase {
             existingFile: { _ in nil },
             file: { _ in XCTFail("Cache-only request downloaded"); return nil }
         )
-        resolver.resolve(item, policy: .cacheOnly) { url in
-            XCTAssertNil(url)
+        resolver.resolve(item, policy: .cacheOnly) { outcome in
+            XCTAssertEqual(outcome, .waiting)
             resolved.fulfill()
         }
         await fulfillment(of: [resolved], timeout: 2)
+    }
+
+    func testWindowMissWaitsForARealFailureAndExplicitRetryReturnsTheNewRevision() async {
+        var downloads = 0
+        let resolver = PlayerMediaFileResolver(
+            knownFile: { _ in nil },
+            generation: { _ in 4 },
+            existingFile: { _ in nil },
+            file: { [local] _ in downloads += 1; return local },
+            windowFailure: { _ in self.windowFailure }
+        )
+        func check(_ policy: PlayerMediaFileResolver.Policy, _ expected: PlayerMediaFileResolver.Outcome) async {
+            let finished = expectation(description: "Resolution completed")
+            resolver.resolve(item, policy: policy) { outcome in
+                XCTAssertEqual(outcome, expected)
+                finished.fulfill()
+            }
+            await fulfillment(of: [finished], timeout: 2)
+        }
+        await check(.playbackWindow, .waiting)
+        windowFailure = .transport
+        await check(.playbackWindow, .failed(.transport))
+        await check(.cacheOnly, .waiting)
+        XCTAssertEqual(downloads, 0)
+        await check(.download, .ready(.init(url: local, generation: 4)))
+        XCTAssertEqual(downloads, 1)
+    }
+
+    func testWindowFailureWhileCheckingDiskIsDeliveredOnceAndNewFilesWin() async {
+        var cached: URL?
+        let resolver = PlayerMediaFileResolver(
+            knownFile: { _ in cached },
+            generation: { _ in 9 },
+            existingFile: { _ in self.windowFailure = .unavailable; return nil },
+            file: { _ in XCTFail("Unexpected download"); return nil },
+            windowFailure: { _ in self.windowFailure }
+        )
+        let failed = expectation(description: "Failure during lookup")
+        resolver.resolve(item, policy: .playbackWindow) {
+            XCTAssertEqual($0, .failed(.unavailable))
+            failed.fulfill()
+        }
+        XCTAssertFalse(resolver.resolve(item, policy: .playbackWindow) { _ in XCTFail("Duplicate lookup") })
+        await fulfillment(of: [failed], timeout: 2)
+        cached = local
+        resolver.resolve(item, policy: .playbackWindow) { [local] in
+            XCTAssertEqual($0, .ready(.init(url: local, generation: 9)))
+        }
     }
 
     func testRepeatedRequestKeepsOnePendingDownload() async {
@@ -56,8 +106,8 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                 return local
             }
         )
-        let started = resolver.resolve(item, policy: .download) { [local] url in
-            XCTAssertEqual(url, local)
+        let started = resolver.resolve(item, policy: .download) { [local] outcome in
+            XCTAssertEqual(outcome, .ready(.init(url: local, generation: nil)))
             resolved.fulfill()
         }
         let duplicate = resolver.resolve(item, policy: .download, recheckingDisk: true) { _ in
@@ -76,11 +126,41 @@ final class PlayerMediaFileResolverTests: XCTestCase {
             existingFile: { _ in nil },
             file: { _ in XCTFail("Unexpected download"); return nil }
         )
-        resolver.resolve(item, policy: .cacheOnly, recheckingDisk: true) { url in
-            XCTAssertNil(url)
+        resolver.resolve(item, policy: .cacheOnly, recheckingDisk: true) { outcome in
+            XCTAssertEqual(outcome, .waiting)
             resolved.fulfill()
         }
         await fulfillment(of: [resolved], timeout: 2)
+    }
+
+    func testRefreshKeepsDiskRecheckUntilTheIndexedRevisionChanges() async throws {
+        let checking = expectation(description: "Disk check started")
+        let cancelled = expectation(description: "Replacement superseded the check")
+        var lookup: CheckedContinuation<URL?, Never>?
+        let resolver = PlayerMediaFileResolver(
+            knownFile: { [local] _ in local },
+            generation: { _ in self.generation },
+            existingFile: { _ in nil },
+            file: { _ in
+                let result = await withCheckedContinuation {
+                    lookup = $0
+                    checking.fulfill()
+                }
+                XCTAssertTrue(Task.isCancelled)
+                cancelled.fulfill()
+                return result
+            }
+        )
+        resolver.resolve(item, policy: .download, recheckingDisk: true) { _ in XCTFail("Stale completion") }
+        await fulfillment(of: [checking], timeout: 2)
+        resolver.resolve(item, policy: .download) { _ in XCTFail("Accepted the stale index") }
+
+        generation = 2
+        var selected: PlayerMediaFileResolver.Outcome?
+        resolver.resolve(item, policy: .download) { selected = $0 }
+        XCTAssertEqual(selected, .ready(.init(url: local, generation: 2)))
+        try XCTUnwrap(lookup).resume(returning: nil)
+        await fulfillment(of: [cancelled], timeout: 2)
     }
 
     func testMissingMetadataChecksDiskBeforeAcceptingIndexedFile() async {
@@ -94,7 +174,7 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                 return nil
             }
         )
-        versions.prepare(item, at: url) { version, _ in
+        versions.prepare(item, at: versions.revision(at: url)) { version, _ in
             XCTAssertNil(version)
             prepared.fulfill()
         }
@@ -124,12 +204,13 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                     return downloads == 1 ? nil : local
                 }
             )
-            resolver.resolve(descriptor, policy: .download) { [local] in XCTAssertEqual($0, local) }
+            let ready = PlayerMediaFileResolver.Outcome.ready(.init(url: local, generation: nil))
+            resolver.resolve(descriptor, policy: .download) { XCTAssertEqual($0, ready) }
             cached = nil
-            for expected in [nil, local] {
+            for expected in [.failed(.unavailable), ready] {
                 let resolved = expectation(description: "Reacquisition completed")
-                resolver.resolve(descriptor, policy: .download) { url in
-                    XCTAssertEqual(url, expected)
+                resolver.resolve(descriptor, policy: .download) { outcome in
+                    XCTAssertEqual(outcome, expected)
                     resolved.fulfill()
                 }
                 await fulfillment(of: [resolved], timeout: 2)
@@ -156,14 +237,47 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                 started.fulfill()
             }
             cached = nil
-        }) { url in
-            XCTAssertEqual(url, replacement)
+        }) { outcome in
+            XCTAssertEqual(outcome, .ready(.init(url: replacement, generation: nil)))
             resolved.fulfill()
         }
         await fulfillment(of: [started], timeout: 2)
         resolver.resolve(item, policy: .download) { _ in XCTFail("Selected the discarded file") }
+        resolver.resolve(item, policy: .playbackWindow) { _ in XCTFail("Window update superseded the discard") }
         try XCTUnwrap(pending).resume()
         await fulfillment(of: [resolved], timeout: 2)
+    }
+
+    func testWindowFailureCannotCancelDirectRetryOrAffectNextSelection() async throws {
+        let started = expectation(description: "Retry in progress")
+        let cancelled = expectation(description: "Previous retry cancelled")
+        var pending: CheckedContinuation<URL?, Never>?
+        let resolver = PlayerMediaFileResolver(
+            knownFile: { _ in nil },
+            existingFile: { _ in nil },
+            file: { _ in
+                let result: URL? = await withCheckedContinuation {
+                    pending = $0
+                    started.fulfill()
+                }
+                XCTAssertTrue(Task.isCancelled)
+                cancelled.fulfill()
+                return result
+            },
+            windowFailure: { [item] in $0 == item ? .unavailable : nil }
+        )
+        resolver.resolve(item, policy: .download) { _ in XCTFail("Delivered the previous selection") }
+        await fulfillment(of: [started], timeout: 2)
+        let joined = resolver.resolve(item, policy: .playbackWindow) { _ in XCTFail("Interrupted the retry") }
+        XCTAssertFalse(joined)
+        let next = PlayerMediaDescriptor(collectionId: "fixture", tokenId: "1", tokenIndex: 1, media: item.media)
+        let waiting = expectation(description: "New page awaits its transfer")
+        resolver.resolve(next, policy: .playbackWindow) { outcome in
+            XCTAssertEqual(outcome, .waiting)
+            waiting.fulfill()
+        }
+        try XCTUnwrap(pending).resume(returning: local)
+        await fulfillment(of: [waiting, cancelled], timeout: 2)
     }
 
     func testResetCancelsDownloadAndIgnoresLateResult() async throws {
@@ -200,20 +314,20 @@ final class PlayerMediaFileResolverTests: XCTestCase {
                 return local
             }
         )
-        func expectFile(_ expected: URL?) async {
+        func expectFile(_ expected: PlayerMediaFileResolver.Outcome) async {
             let resolved = expectation(description: "File resolution")
-            resolver.resolve(item, policy: .download) { url in
-                XCTAssertEqual(url, expected)
+            resolver.resolve(item, policy: .download) { outcome in
+                XCTAssertEqual(outcome, expected)
                 resolved.fulfill()
             }
             await fulfillment(of: [resolved], timeout: 2)
         }
-        await expectFile(local)
-        await expectFile(local)
-        await expectFile(nil)
+        await expectFile(.ready(.init(url: local, generation: nil)))
+        await expectFile(.ready(.init(url: local, generation: nil)))
+        await expectFile(.failed(.retryExhausted))
         XCTAssertEqual(downloads, 2)
         resolver.finishPresentation(.presented(nil), for: item)
-        await expectFile(local)
+        await expectFile(.ready(.init(url: local, generation: nil)))
         XCTAssertEqual(downloads, 3)
     }
 }

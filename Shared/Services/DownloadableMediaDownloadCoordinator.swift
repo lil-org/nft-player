@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMedia
 
 @MainActor
 protocol DownloadableMediaDownloadDelegate: AnyObject {
@@ -14,7 +15,8 @@ final class DownloadableMediaDownloadCoordinator {
 
     private enum WindowFailure {
         case transport(connectionID: UUID?)
-        case terminal
+        case unavailable
+        case suppressed
 
         func canRetry(on connectionID: UUID?) -> Bool {
             guard case let .transport(previous) = self, let connectionID else { return false }
@@ -74,8 +76,21 @@ final class DownloadableMediaDownloadCoordinator {
         windowFailures[key]?.canRetry(on: network?.connectionID) ?? true
     }
 
+    func windowDownloadFailure(forKey key: String) -> (descriptor: Descriptor, reason: PlayerMediaFileResolver.Failure)? {
+        guard let failure = windowFailures[key], !failure.canRetry(on: network?.connectionID),
+              !scheduler.contains(key), demand[key]?.files.isEmpty != false,
+              let descriptor = planner.playbackDescriptor(forKey: key),
+              delegate?.isDescriptorInActiveWindow(descriptor) == true,
+              delegate?.fileState(forKey: key) == .missing else { return nil }
+        switch failure {
+        case .transport: return (descriptor, .transport)
+        case .unavailable: return (descriptor, .unavailable)
+        case .suppressed: return nil
+        }
+    }
+
     func recordCorruptDownload(forKey key: String) {
-        recordWindowFailure(.terminal, forKey: key)
+        recordWindowFailure(.suppressed, forKey: key)
     }
 
     private func recordWindowFailure(_ failure: WindowFailure, forKey key: String) {
@@ -210,10 +225,11 @@ final class DownloadableMediaDownloadCoordinator {
         }
 
         guard case let .success(stagedURL, sourceURL) = result else {
-            let failure: WindowFailure = if case .failure(.transport) = result {
-                .transport(connectionID: download.connectionID)
-            } else {
-                .terminal
+            let failure: WindowFailure
+            switch result {
+            case .failure(.transport): failure = .transport(connectionID: download.connectionID)
+            case .failure(.cancelled): failure = .suppressed
+            default: failure = .unavailable
             }
             if failure.canRetry(on: network?.connectionID), isNeeded(descriptor, key: key) {
                 scheduler.requeue(key, foreground: hasDemand(key) || foregroundKey == key)
@@ -243,7 +259,7 @@ final class DownloadableMediaDownloadCoordinator {
             network?.recordTransfer(bytes: finalization.cacheBytes, seconds: seconds)
         }
         guard await files.commit(finalization, at: location) else {
-            stop(key: key, id: id, failure: .terminal)
+            stop(key: key, id: id, failure: .unavailable)
             return
         }
 #if os(tvOS) || os(visionOS)
@@ -272,7 +288,23 @@ final class DownloadableMediaDownloadCoordinator {
         delegate?.didStopDownload(forKey: key)
         finishForegroundWork(forKey: key)
         startIfNeeded()
+#if os(iOS)
+        if failure != nil { publishWindowFailure(forKey: key) }
+#endif
     }
+
+#if os(iOS)
+    func connectionDidEnd(_ connectionID: UUID) {
+        for (key, failure) in windowFailures where failure.canRetry(on: connectionID) {
+            publishWindowFailure(forKey: key)
+        }
+    }
+
+    private func publishWindowFailure(forKey key: String) {
+        guard let failed = windowDownloadFailure(forKey: key) else { return }
+        files.publisher.notificationCenter.post(name: .downloadableMediaWindowDownloadDidFail, object: failed.descriptor)
+    }
+#endif
 
     func discardPending(forKey key: String) {
         scheduler.removePending(key)

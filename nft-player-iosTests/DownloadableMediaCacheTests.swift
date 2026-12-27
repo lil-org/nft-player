@@ -1,5 +1,6 @@
 import Foundation
 import os
+import PlayerMedia
 import UIKit
 import XCTest
 @testable import nft_player_ios
@@ -3159,6 +3160,99 @@ extension DownloadableMediaCacheTests {
         try await verifyFileRediscovery(cancelRemovalAfterMiss: false)
     }
 
+    func testDiscardFailedWebMediaPreservesReplacementWithIdenticalMetadata() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let item = makeAnimatedDescriptor(name: "discard", collectionId: "web", tokenIndex: 0)
+        let location = fixture.layout.location(for: item)
+        let url = location.mediaURL
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        @MainActor func install(_ byte: UInt8) async throws -> PlayerMediaFileVersion {
+            try Data([byte]).write(to: url)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_750_000_000)], ofItemAtPath: url.path
+            )
+            let known = await fixture.cache.existingFileURL(for: item)
+            XCTAssertEqual(known, url)
+            let generation = try XCTUnwrap(fixture.cache.fileGeneration(for: url))
+            let version = await PlayerMediaFileVersion.load(fileURL: url, descriptor: item)
+            return version.withGeneration(generation)
+        }
+
+        let failed = try await install(1)
+        try FileManager.default.removeItem(at: url)
+        let missing = await fixture.cache.existingFileURL(for: item)
+        XCTAssertNil(missing)
+        let replacement = try await install(2)
+        XCTAssertNotEqual(failed.generation, replacement.generation)
+        XCTAssertEqual(failed.withGeneration(replacement.generation), replacement)
+
+        await fixture.cache.discardFailedWebMedia(failed)
+        await fixture.cache.discardFailedWebMedia(failed.withGeneration(nil))
+        XCTAssertEqual(try Data(contentsOf: url), Data([2]))
+        XCTAssertEqual(fixture.cache.fileGeneration(for: url), replacement.generation)
+        await fixture.cache.discardFailedWebMedia(replacement)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertNil(fixture.cache.knownLocalFileURL(for: item))
+    }
+
+    func testDiscardFailedWebMediaRechecksAtomicReplacementAtRemoval() async throws {
+        try await checkPendingWebDiscard(.replaced)
+    }
+
+    func testCancelledWebDiscardPreservesFileAndSidecar() async throws {
+        try await checkPendingWebDiscard(.cancelled)
+    }
+
+    func testLeaseAcquiredDuringWebDiscardProtectsFileAndSidecar() async throws {
+        try await checkPendingWebDiscard(.leased)
+    }
+
+    private enum WebDiscardInterruption {
+        case replaced, cancelled, leased
+    }
+
+    private func checkPendingWebDiscard(_ interruption: WebDiscardInterruption) async throws {
+        let gate = ControlledDownloadableMediaAsyncGate()
+        let fixture = try makeControlledCacheFixture(beforeCorruptFileRemoval: { await gate.pause() })
+        addTeardownBlock { await gate.resume() }
+        let item = PlayerMediaDescriptor(
+            collectionId: "web", tokenId: "0", tokenIndex: 0,
+            media: .html(url: URL(string: "https://cdn.lil.org/player/test/0.html")!, fileExtension: "html")
+        )
+        let location = fixture.layout.location(for: item)
+        let url = location.mediaURL
+        let original = Data(" ".utf8)
+        let replacement = Data("<html><body>Replacement</body></html>".utf8)
+        let metadata = Data("sidecar".utf8)
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        try original.write(to: url)
+        try metadata.write(to: location.metadataURL)
+        let known = await fixture.cache.existingFileURL(for: item)
+        XCTAssertEqual(known, url)
+        let generation = try XCTUnwrap(fixture.cache.fileGeneration(for: url))
+        let failed = await PlayerMediaFileVersion.load(fileURL: url, descriptor: item).withGeneration(generation)
+        let discard = Task { await fixture.cache.discardFailedWebMedia(failed) }
+        defer { discard.cancel() }
+        try await waitForControlledEvent("web discard before disk removal") { await gate.waitUntilPaused() }
+        var lease: DownloadableMediaFileLease?
+        defer { lease?.release() }
+        switch interruption {
+        case .replaced:
+            try replacement.write(to: url, options: .atomic)
+            XCTAssertEqual(fixture.cache.fileGeneration(for: url), generation)
+        case .cancelled:
+            discard.cancel()
+        case .leased:
+            lease = fixture.cache.fileLease(for: item)
+        }
+        await gate.resume()
+        await discard.value
+        XCTAssertEqual(try Data(contentsOf: url), interruption == .replaced ? replacement : original)
+        XCTAssertEqual(try Data(contentsOf: location.metadataURL), metadata)
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), url)
+        XCTAssertEqual(fixture.cache.fileGeneration(for: url), generation)
+    }
+
     func testCancelledRemovalCannotRestoreGenerationOfMissingFile() async throws {
         try await verifyFileRediscovery(cancelRemovalAfterMiss: true)
     }
@@ -3778,7 +3872,11 @@ extension DownloadableMediaCacheTests {
                 let lookup = await fixture.cache.existingFileURL(for: alias)
                 XCTAssertNil(lookup)
             }
-            if let blocker { try await freeDownloadSlot(blocker, in: fixture) }
+            if let blocker {
+                let aliasKey = fixture.layout.cacheKey(for: alias)
+                XCTAssertEqual(fixture.cache.fileState(forKey: aliasKey), .blocked)
+                try await freeDownloadSlot(blocker, in: fixture)
+            }
             await gate.resume()
             await fulfillment(of: [retained], timeout: 2)
             if let queuedAlias {
@@ -4633,6 +4731,1138 @@ extension DownloadableMediaCacheTests {
         coordinator.clear()
     }
 
+    func testPlayerUsesRemoteMediaAfterWindowFailureAndRejectsLateFallbackAfterRecovery() async throws {
+        try await checkWindowFallback(remoteSucceeds: false)
+    }
+
+    func testRemoteImageAndVideoPreserveZoomWhenReplacingThumbnail() async throws {
+        try await checkWindowFallback(remoteSucceeds: true)
+    }
+
+    private func checkWindowFallback(remoteSucceeds: Bool) async throws {
+        for isVideo in [false, true] {
+            let fixture = try makeControlledCacheFixture()
+            let window = try isVideo ? playerVideoWindow() : playerGIFWindow()
+            let item = window.currentDescriptor
+            let renderer = PageMediaRendererSpy()
+            let preview = makeImage(.gray)
+            var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: fixture.cache)
+            dependencies.thumbnailDescriptor = { _ in self.makeDescriptor(name: "preview", collectionId: "web", tokenIndex: 0) }
+            dependencies.cachedImage = { _ in preview }
+            var metrics: PlayerPageMediaCoordinator.ContentMetrics?
+            var policy: PlayerPageMediaCoordinator.ReplacementPolicy?
+            var zoomed = false
+            let coordinator = PlayerPageMediaCoordinator(
+                renderer: renderer, dependencies: dependencies,
+                onContentMetrics: {
+                    metrics = $0
+                    policy = $1
+                },
+                hasActiveZoomTransform: { zoomed }
+            )
+            defer { coordinator.clear() }
+            fixture.cache.prepareWindow(window, ownerId: UUID())
+            if isVideo { coordinator.render(.downloadable(.init(item))) }
+            try await waitForControlledEvent("window transfer") {
+                await fixture.downloader.waitForStartedRequestCount(1)
+            }
+            XCTAssertTrue(renderer.inlineContents.isEmpty)
+            let first = await fixture.downloader.startedRequest(at: 0)
+            await fixture.downloader.fail(requestID: first.id, reason: .invalidResponse)
+            try await waitForDownloadToFinish(item, in: fixture.cache)
+            if !isVideo { coordinator.render(.downloadable(.init(item))) }
+            try await waitForControlledEvent("remote fallback") { @MainActor in
+                while renderer.inlineContents.isEmpty {
+                    try Task.checkCancellation()
+                    await Task.yield()
+                }
+            }
+            XCTAssertTrue(renderer.displayedImages.last === preview)
+            let remote = try XCTUnwrap(renderer.inlineContents.first)
+            XCTAssertEqual(remote.html, PlayerMediaRequest(item).fallbackHTML)
+            let failed = await fixture.downloader.snapshot()
+            XCTAssertEqual(failed.startedRequestIDs, [first.id])
+            if remoteSucceeds {
+                XCTAssertEqual(metrics, .staticImage(preview.size))
+                zoomed = true
+                let presented = await remote.succeed()
+                XCTAssertTrue(presented)
+                XCTAssertEqual(metrics, .viewport)
+                XCTAssertEqual(policy, .preserveActiveZoom)
+                XCTAssertNil(renderer.retry)
+                continue
+            }
+            await remote.fail()
+            let retry = try XCTUnwrap(renderer.retry)
+            retry()
+            retry()
+            try await waitForControlledEvent("explicit retry") {
+                await fixture.downloader.waitForStartedRequestCount(2)
+            }
+            let second = await fixture.downloader.startedRequest(at: 1)
+            let local = expectation(description: "Local media replaces the failed fallback")
+            renderer.onLocalContent = { local.fulfill() }
+            let downloaded = await fixture.downloader.succeed(requestID: second.id, data: Data([1]))
+            XCTAssertTrue(downloaded)
+            await fulfillment(of: [local], timeout: 3)
+            let stale = await remote.succeed()
+            XCTAssertFalse(stale)
+            let accepted = await renderer.localContents.last?.succeed()
+            XCTAssertEqual(accepted, true)
+            let complete = await fixture.downloader.snapshot()
+            XCTAssertEqual(complete.startedRequestIDs, [first.id, second.id])
+        }
+    }
+
+    func testLocalVideoFailureDuringReplacementPreparationResumesFromNewGeneration() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let cache = fixture.cache
+        let window = try playerVideoWindow()
+        let item = window.currentDescriptor
+        let owner = UUID()
+        let location = fixture.layout.location(for: item)
+        let movie = try await PlayerVideoFixture.make(frameCount: 36)
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        try movie.write(to: location.mediaURL)
+        let indexed = await cache.existingFileURL(for: item)
+        XCTAssertEqual(indexed, location.mediaURL)
+        let originalGeneration = try XCTUnwrap(cache.fileGeneration(for: location.mediaURL))
+        cache.prepareWindow(window, ownerId: owner)
+        try await cache.waitForWindowWorkForTesting()
+
+        let gate = ControlledDownloadableMediaAsyncGate()
+        addTeardownBlock { await gate.resume() }
+        var awaitingReplacement = true
+        let media = PlayerLocalMedia.Sources.live(cache: cache, fitsHTMLToViewport: false) { url, descriptor in
+            if awaitingReplacement, cache.fileGeneration(for: url) != originalGeneration {
+                awaitingReplacement = false
+                await gate.pause()
+                XCTAssertFalse(Task.isCancelled)
+            }
+            return await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
+        }
+        let renderer = PageMediaRendererSpy()
+        let initial = expectation(description: "Original video requested")
+        let measured = expectation(description: "Original video metadata loaded")
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, dependencies: .init(
+                thumbnailDescriptor: { _ in nil }, cachedImage: { _ in nil },
+                image: { _, _ in nil }, imageSize: { _ in nil }, media: media
+            ),
+            onContentMetrics: { _, policy in
+                if policy == .deferWhileZooming, renderer.localContents.count == 1 { measured.fulfill() }
+            },
+            hasActiveZoomTransform: { false }
+        )
+        defer { player.clear() }
+        renderer.onLocalContent = { initial.fulfill() }
+        player.render(.downloadable(.init(item)))
+        await fulfillment(of: [initial, measured], timeout: 5)
+        let playing = try await XCTUnwrap(renderer.localContents.first).succeed()
+        XCTAssertTrue(playing)
+        let originalFailure = try XCTUnwrap(renderer.onVideoFailure)
+
+        let replacement = expectation(description: "New local video requested")
+        renderer.onLocalContent = { replacement.fulfill() }
+        try FileManager.default.removeItem(at: location.mediaURL)
+        cache.prepareWindow(window, ownerId: owner)
+        try await waitForControlledEvent("replacement transfer") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let transfer = await fixture.downloader.startedRequest(at: 0)
+        let saved = await fixture.downloader.succeed(requestID: transfer.id, data: movie)
+        XCTAssertTrue(saved)
+        try await waitForControlledEvent("reading replacement metadata") { await gate.waitUntilPaused() }
+        let generation = try XCTUnwrap(cache.fileGeneration(for: location.mediaURL))
+        XCTAssertNotEqual(generation, originalGeneration)
+        originalFailure(.init(position: 3.5, isStall: false))
+        originalFailure(.init(position: 4, isStall: false))
+        await gate.resume()
+        await fulfillment(of: [replacement], timeout: 3)
+        let current = try XCTUnwrap(renderer.localContents.last)
+        XCTAssertEqual(current.html, DownloadableTokenHTML.createVideoHTML(
+            videoURL: location.mediaURL.absoluteString, startTime: 3.5
+        ))
+        let resumed = await current.succeed()
+        XCTAssertTrue(resumed)
+        originalFailure(.init(position: 4, isStall: false))
+        XCTAssertEqual(renderer.localContents.count, 2)
+        XCTAssertTrue(renderer.inlineContents.isEmpty)
+        XCTAssertNil(renderer.retry)
+        let transfers = await fixture.downloader.snapshot()
+        XCTAssertEqual(transfers.startedRequestIDs, [transfer.id])
+    }
+
+    func testStallDownloadKeepsARecoveredStreamPlaying() async throws {
+        try await checkPlayerVideoRecovery(.recovered)
+    }
+
+    func testStallDownloadResumesAtTheLatestPlaybackError() async throws {
+        try await checkPlayerVideoRecovery(.streamError)
+    }
+
+    func testStreamErrorRestoresCachedPreviewWhileStallDownloadContinues() async throws {
+        try await checkPlayerVideoRecovery(.streamError, zoomedPreview: makeImage(.gray))
+    }
+
+    func testStallReacquiresEvictedVideoAtTheStalledPosition() async throws {
+        try await checkPlayerVideoRecovery(.evictedFile)
+    }
+
+    func testStreamErrorReacquiresEvictedVideoAtTheFailedPosition() async throws {
+        try await checkPlayerVideoRecovery(.evictedOnError, zoomedPreview: makeImage(.gray))
+    }
+
+    func testStreamErrorOnlyReplacesPreviouslyFailedVideoIfMissing() async throws {
+        for evicted in [false, true] {
+            let fixture = try makeControlledCacheFixture()
+            let window = try playerVideoWindow()
+            let item = window.currentDescriptor
+            let url = try await indexMediaFile(for: item, in: fixture)
+            fixture.cache.prepareWindow(window, ownerId: UUID())
+            try await fixture.cache.waitForWindowWorkForTesting()
+            let renderer = PageMediaRendererSpy()
+            let player = mediaPlayer(cache: fixture.cache, renderer: renderer)
+            defer { player.clear() }
+            let initial = expectation(description: "Original cached video")
+            renderer.onLocalContent = { initial.fulfill() }
+            player.render(.downloadable(.init(item)))
+            await fulfillment(of: [initial], timeout: 3)
+            let original = try XCTUnwrap(renderer.localContents.first)
+            await original.fail()
+            let remote = try XCTUnwrap(renderer.inlineContents.first)
+            let playing = await remote.succeed()
+            XCTAssertTrue(playing)
+            if evicted { try FileManager.default.removeItem(at: url) }
+            XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), url)
+            try XCTUnwrap(renderer.onVideoFailure)(.init(position: 2, isStall: false))
+            try await waitForControlledEvent("Replacement or Retry") { @MainActor in
+                while renderer.retry == nil && !fixture.cache.hasScheduledFileWorkForTesting(for: item) {
+                    try Task.checkCancellation()
+                    await Task.yield()
+                }
+            }
+            XCTAssertEqual(renderer.localContents.count, 1)
+            XCTAssertEqual(renderer.retry == nil, evicted)
+            XCTAssertEqual(fixture.cache.hasScheduledFileWorkForTesting(for: item), evicted)
+            if evicted {
+                try await waitForControlledEvent("Video replacement") {
+                    await fixture.downloader.waitForStartedRequestCount(1)
+                }
+                let replacement = expectation(description: "Replacement resumed")
+                renderer.onLocalContent = { replacement.fulfill() }
+                let transfer = await fixture.downloader.startedRequest(at: 0)
+                let saved = await fixture.downloader.succeed(requestID: transfer.id, data: Data([1]))
+                XCTAssertTrue(saved)
+                await fulfillment(of: [replacement], timeout: 3)
+                XCTAssertEqual(renderer.localContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+                    videoURL: url.absoluteString, startTime: 2
+                ))
+            }
+        }
+    }
+
+    func testStallReusesCachedVideoWithoutAnotherTransfer() async throws {
+        try await checkPlayerVideoRecovery(.cachedFile)
+    }
+
+    func testStallPreservesZoomWhenSwitchingFromStreamToCachedVideo() async throws {
+        try await checkPlayerVideoRecovery(.cachedFile, zoomedPreview: makeImage(.gray))
+    }
+
+    func testFailedStallDownloadAllowsOneManualRetryAtTheStalledPosition() async throws {
+        try await checkPlayerVideoRecovery(.manualRetry)
+    }
+
+    private enum VideoRecoveryOutcome {
+        case recovered, streamError, evictedFile, evictedOnError, cachedFile, manualRetry
+    }
+
+    private func playerWindow(for item: PlayerMediaDescriptor) throws -> PlayerDownloadableMediaWindow {
+        try XCTUnwrap(PlayerMediaWindowBuilder { _, _ in item }.makeWindow(
+            context: .init(collectionId: item.collectionId, tokenIndex: 0, tokenCount: 1),
+            direction: .forward, capacity: .limited
+        ))
+    }
+
+    private func playerGIFWindow() throws -> PlayerDownloadableMediaWindow {
+        try playerWindow(for: makeAnimatedDescriptor(name: "motion", collectionId: "web", tokenIndex: 0))
+    }
+
+    private func playerVideoWindow() throws -> PlayerDownloadableMediaWindow {
+        try playerWindow(for: PlayerMediaDescriptor(
+            collectionId: "web", tokenId: "0", tokenIndex: 0,
+            media: .video(url: URL(string: "https://cdn.lil.org/player/test/0.mp4")!, fileExtension: "mp4")
+        ))
+    }
+
+    private func checkPlayerVideoRecovery(_ outcome: VideoRecoveryOutcome, zoomedPreview: UIImage? = nil) async throws {
+        let fixture = try makeControlledCacheFixture()
+        let window = try playerVideoWindow()
+        let item = window.currentDescriptor
+        let renderer = PageMediaRendererSpy()
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: fixture.cache)
+        let thumbnail = makeDescriptor(name: "preview", collectionId: "web", tokenIndex: 0)
+        dependencies.thumbnailDescriptor = { _ in zoomedPreview == nil ? nil : thumbnail }
+        dependencies.cachedImage = { _ in zoomedPreview }
+        var zoomed = false
+        var restoredPreview = false
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, dependencies: dependencies,
+            onContentMetrics: { metrics, policy in
+                guard zoomed, let zoomedPreview else { return }
+                XCTAssertNotEqual(policy, .reset)
+                if metrics == .staticImage(zoomedPreview.size) {
+                    XCTAssertEqual(policy, .preserveActiveZoom)
+                    restoredPreview = true
+                }
+            },
+            hasActiveZoomTransform: { zoomed }
+        )
+        defer { player.clear() }
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        player.render(.downloadable(.init(item)))
+        func transfer(_ index: Int) async throws -> UUID {
+            try await waitForControlledEvent("video transfer \(index)") {
+                await fixture.downloader.waitForStartedRequestCount(index + 1)
+            }
+            return await fixture.downloader.startedRequest(at: index).id
+        }
+        let initial = try await transfer(0)
+        await fixture.downloader.fail(requestID: initial, reason: .invalidResponse)
+        try await waitForControlledEvent("video fallback") { @MainActor in
+            while renderer.inlineContents.isEmpty {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        let playing = try await XCTUnwrap(renderer.inlineContents.first).succeed()
+        XCTAssertTrue(playing)
+        zoomed = zoomedPreview != nil
+        let evicted = outcome == .evictedFile || outcome == .evictedOnError
+        if evicted || outcome == .cachedFile {
+            let url = try await indexMediaFile(for: item, in: fixture)
+            if evicted {
+                try FileManager.default.removeItem(at: url)
+                XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), url)
+            }
+        }
+        let finished = expectation(description: "Recovery completed")
+        let offeredRetry = outcome == .manualRetry ? expectation(description: "Stall rechecked") : nil
+        renderer.onStallCheck = { position, complete in
+            XCTAssertNotEqual(outcome, .streamError)
+            XCTAssertNotEqual(outcome, .evictedOnError)
+            XCTAssertEqual(position, 3.5)
+            complete(outcome == .recovered ? nil : position)
+            if outcome == .recovered { finished.fulfill() }
+            offeredRetry?.fulfill()
+        }
+        renderer.onLocalContent = { finished.fulfill() }
+        let interrupted = try XCTUnwrap(renderer.onVideoFailure)
+        let interruption = PlayerVideoInterruption(position: 3.5, isStall: outcome != .evictedOnError)
+        let previousImages = renderer.displayedImages.count
+        interrupted(interruption)
+        interrupted(interruption)
+        if outcome != .cachedFile {
+            var attempt = try await transfer(1)
+            XCTAssertNil(renderer.retry)
+            if outcome == .evictedOnError {
+                XCTAssertEqual(renderer.displayedImages.count, previousImages + 1)
+                XCTAssertTrue(renderer.displayedImages.last === zoomedPreview)
+            }
+            if let offeredRetry {
+                await fixture.downloader.fail(requestID: attempt, reason: .invalidResponse)
+                await fulfillment(of: [offeredRetry], timeout: 3)
+                let retry = try XCTUnwrap(renderer.retry)
+                retry()
+                retry()
+                renderer.onVideoProgress?()
+                attempt = try await transfer(2)
+            } else if outcome == .streamError {
+                XCTAssertEqual(renderer.displayedImages.count, previousImages)
+                try XCTUnwrap(renderer.onVideoFailure)(.init(position: 7, isStall: false))
+                if let zoomedPreview {
+                    XCTAssertEqual(renderer.displayedImages.count, previousImages + 1)
+                    XCTAssertTrue(renderer.displayedImages.last === zoomedPreview)
+                }
+                XCTAssertNil(renderer.retry)
+            }
+            let saved = await fixture.downloader.succeed(requestID: attempt, data: Data([1]))
+            XCTAssertTrue(saved)
+        }
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertEqual(restoredPreview, zoomed)
+        if outcome == .recovered {
+            XCTAssertTrue(renderer.localContents.isEmpty)
+            XCTAssertNil(renderer.retry)
+        } else {
+            let url = try XCTUnwrap(fixture.cache.knownLocalFileURL(for: item))
+            XCTAssertEqual(renderer.localContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+                videoURL: url.absoluteString, startTime: outcome == .streamError ? 7 : 3.5
+            ))
+        }
+        XCTAssertEqual(renderer.inlineContents.count, 1)
+        let transfers = await fixture.downloader.snapshot()
+        let expectedTransfers = switch outcome {
+        case .cachedFile: 1
+        case .manualRetry: 3
+        default: 2
+        }
+        XCTAssertEqual(transfers.startedRequestIDs.count, expectedTransfers)
+    }
+
+    private func playerHTMLWindow() throws -> PlayerDownloadableMediaWindow {
+        try playerWindow(for: PlayerMediaDescriptor(
+            collectionId: "web", tokenId: "0", tokenIndex: 0,
+            media: .html(url: URL(string: "https://cdn.lil.org/player/test/0.html")!, fileExtension: "html")
+        ))
+    }
+
+    private func indexMediaFile(
+        for item: PlayerMediaDescriptor, in fixture: ControlledCacheFixture, data: Data = Data([0])
+    ) async throws -> URL {
+        let location = fixture.layout.location(for: item)
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        try data.write(to: location.mediaURL)
+        let indexed = await fixture.cache.existingFileURL(for: item)
+        XCTAssertEqual(indexed, location.mediaURL)
+        return location.mediaURL
+    }
+
+    private func cachedHTMLPage(in fixture: ControlledCacheFixture) async throws -> (
+        item: PlayerMediaDescriptor, window: PlayerDownloadableMediaWindow, version: PlayerMediaFileVersion
+    ) {
+        let window = try playerHTMLWindow()
+        let item = window.currentDescriptor
+        let url = try await indexMediaFile(for: item, in: fixture, data: Data("<html><body>Original</body></html>".utf8))
+        let generation = try XCTUnwrap(fixture.cache.fileGeneration(for: url))
+        let version = await PlayerMediaFileVersion.load(fileURL: url, descriptor: item).withGeneration(generation)
+        return (item, window, version)
+    }
+
+    private func mediaPlayer(
+        cache: DownloadableMediaCache, renderer: PageMediaRendererSpy,
+        fileVersion: @escaping (URL, PlayerMediaDescriptor) async -> PlayerMediaFileVersion = PlayerMediaFileVersion.load
+    ) -> PlayerPageMediaCoordinator {
+        PlayerPageMediaCoordinator(
+            renderer: renderer,
+            dependencies: .init(
+                thumbnailDescriptor: { _ in nil }, cachedImage: { _ in nil },
+                image: { _, _ in nil }, imageSize: { _ in nil },
+                media: .live(cache: cache, fitsHTMLToViewport: false, fileVersion: fileVersion)
+            ),
+            onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+        )
+    }
+
+    func testInitialHTMLLoadReacquiresFileEvictedDuringPreparation() async throws {
+        try await checkHTMLEviction(.initialPreparation)
+    }
+
+    func testInitialHTMLLoadOffersRetryIfReplacementAlsoDisappears() async throws {
+        try await checkHTMLEviction(.initialPreparation, evictReplacement: true)
+    }
+
+    func testHTMLRetryRemainsAvailableWhenReconnectDropsBeforeWindowCommit() async throws {
+        let network = PlayerMediaNetwork()
+        let fixture = try makeControlledCacheFixture(network: network)
+        let cache = fixture.cache
+        let window = try playerHTMLWindow()
+        let item = window.currentDescriptor
+        let disk = ControlledDownloadableMediaAsyncGate()
+        let commit = ControlledDownloadableMediaAsyncGate()
+        addTeardownBlock {
+            await disk.resume()
+            await commit.resume()
+        }
+        let checked = expectation(description: "Page checked disk during reconnect")
+        checked.assertForOverFulfill = false
+        let live = PlayerLocalMedia.Sources.live(cache: cache, fitsHTMLToViewport: false)
+        let media = PlayerLocalMedia.Sources(
+            cache: cache, knownFile: live.knownFile,
+            existingFile: { descriptor in
+                await disk.pause()
+                let url = await live.existingFile(descriptor)
+                checked.fulfill()
+                return url
+            },
+            fileVersion: live.fileVersion, videoSize: live.videoSize, document: live.document
+        )
+        let renderer = PageMediaRendererSpy()
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer,
+            dependencies: .init(
+                thumbnailDescriptor: { _ in nil }, cachedImage: { _ in nil },
+                image: { _, _ in nil }, imageSize: { _ in nil }, media: media
+            ),
+            onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+        )
+        defer { player.clear() }
+
+        cache.prepareWindow(window, ownerId: UUID())
+        try await cache.waitForWindowWorkForTesting()
+        try await waitForControlledEvent("offline transfer") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        player.render(.downloadable(.init(item)))
+        try await waitForControlledEvent("page disk check") { await disk.waitUntilPaused() }
+        let first = await fixture.downloader.startedRequest(at: 0)
+        await fixture.downloader.fail(requestID: first.id)
+        try await waitForDownloadToFinish(item, in: cache)
+        XCTAssertEqual(cache.windowDownloadFailure(for: item), .transport)
+
+        cache.beforeWindowAvailabilityCommitForTesting = { await commit.pause() }
+        network.updatePath(status: .satisfied, restricted: true)
+        try await waitForControlledEvent("reconnect snapshot") { await commit.waitUntilPaused() }
+        await disk.resume()
+        await fulfillment(of: [checked], timeout: 3)
+        XCTAssertNil(cache.windowDownloadFailure(for: item))
+        XCTAssertNil(renderer.retry)
+        network.updatePath(status: .unsatisfied, restricted: true)
+        await commit.resume()
+        try await cache.waitForWindowWorkForTesting()
+        try await waitForControlledEvent("Retry after dropped reconnect") { @MainActor in
+            while renderer.retry == nil {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        XCTAssertFalse(cache.hasScheduledFileWorkForTesting(for: item))
+        let failed = await fixture.downloader.snapshot()
+        XCTAssertEqual(failed.startedRequestIDs, [first.id])
+
+        try XCTUnwrap(renderer.retry)()
+        try await waitForControlledEvent("manual retry") {
+            await fixture.downloader.waitForStartedRequestCount(2)
+        }
+        let retry = await fixture.downloader.startedRequest(at: 1)
+        let rendered = expectation(description: "Recovered HTML")
+        renderer.onLocalContent = { rendered.fulfill() }
+        let saved = await fixture.downloader.succeed(requestID: retry.id, data: Data("<body>Recovered</body>".utf8))
+        XCTAssertTrue(saved)
+        await fulfillment(of: [rendered], timeout: 3)
+        let accepted = await renderer.localContents.last?.succeed()
+        XCTAssertEqual(accepted, true)
+    }
+
+    func testReconnectedHTMLLoadReacquiresFileEvictedBeforePresentation() async throws {
+        try await checkReconnectedFileEviction(.beforePresentation, in: playerHTMLWindow())
+    }
+
+    func testReconnectedHTMLLoadReacquiresFileEvictedDuringFirstMetadataRead() async throws {
+        try await checkReconnectedFileEviction(.firstRead, in: playerHTMLWindow())
+    }
+
+    func testReconnectedHTMLLoadOffersRetryIfReplacementAlsoDisappears() async throws {
+        try await checkReconnectedFileEviction(.bothReads, in: playerHTMLWindow())
+    }
+
+    private func gifData() throws -> Data {
+        try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+    }
+
+    func testReconnectedGIFReacquiresEvictedFileOnlyOnceAfterFallbackFails() async throws {
+        let gif = try gifData()
+        try await checkReconnectedFileEviction(.firstRead, in: playerGIFWindow(), mediaData: gif)
+        try await checkReconnectedFileEviction(.bothReads, in: playerGIFWindow(), mediaData: gif)
+    }
+
+    func testReconnectedVideoReacquiresEvictedFileOnlyOnceAfterFallbackFails() async throws {
+        let video = try await PlayerVideoFixture.make()
+        try await checkReconnectedFileEviction(.firstRead, in: playerVideoWindow(), mediaData: video)
+        try await checkReconnectedFileEviction(.bothReads, in: playerVideoWindow(), mediaData: video)
+    }
+
+    func testGIFReconnectWhileRemoteFallbackIsPending() async throws {
+        try await checkPendingFallback(in: playerGIFWindow(), data: gifData())
+    }
+
+    func testVideoReconnectWhileRemoteFallbackIsPending() async throws {
+        let video = try await PlayerVideoFixture.make()
+        try await checkPendingFallback(in: playerVideoWindow(), data: video)
+    }
+
+    private enum PendingFallbackOutcome: CaseIterable {
+        case localRecovery, remotePlayback, bothFail, remoteAfterReplacementFailure
+    }
+
+    private func checkPendingFallback(in window: PlayerDownloadableMediaWindow, data: Data) async throws {
+        for outcome in PendingFallbackOutcome.allCases {
+            let network = PlayerMediaNetwork()
+            let fixture = try makeControlledCacheFixture(network: network)
+            let item = window.currentDescriptor
+            let renderer = PageMediaRendererSpy()
+            let gate = ControlledDownloadableMediaAsyncGate()
+            addTeardownBlock { await gate.resume() }
+            let read = expectation(description: "First metadata read completed")
+            var firstRead = true
+            let player = mediaPlayer(cache: fixture.cache, renderer: renderer) { url, descriptor in
+                if firstRead {
+                    firstRead = false
+                    await gate.pause()
+                    XCTAssertEqual(Task.isCancelled, outcome == .remotePlayback)
+                    do { try FileManager.default.removeItem(at: url) }
+                    catch { XCTFail(error.localizedDescription) }
+                    read.fulfill()
+                }
+                return await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
+            }
+            defer { player.clear() }
+            func transfer(_ index: Int) async throws -> UUID {
+                try await waitForControlledEvent("Transfer \(index) for \(outcome)") {
+                    await fixture.downloader.waitForStartedRequestCount(index + 1)
+                }
+                return await fixture.downloader.startedRequest(at: index).id
+            }
+
+            let fallback = expectation(description: "Remote fallback requested")
+            renderer.onInlineContent = { fallback.fulfill() }
+            fixture.cache.prepareWindow(window, ownerId: UUID())
+            player.render(.downloadable(.init(item)))
+            let initial = try await transfer(0)
+            await fixture.downloader.fail(requestID: initial)
+            await fulfillment(of: [fallback], timeout: 3)
+            let remote = try XCTUnwrap(renderer.inlineContents.first)
+            network.updatePath(status: .satisfied, restricted: true)
+            let reconnected = try await transfer(1)
+            let saved = await fixture.downloader.succeed(requestID: reconnected, data: data)
+            XCTAssertTrue(saved)
+            try await waitForControlledEvent("Reconnected metadata read") { await gate.waitUntilPaused() }
+
+            switch outcome {
+            case .localRecovery, .bothFail:
+                await remote.fail()
+            case .remotePlayback:
+                let accepted = await remote.succeed()
+                XCTAssertTrue(accepted)
+            case .remoteAfterReplacementFailure:
+                break
+            }
+            XCTAssertNil(renderer.retry)
+            await gate.resume()
+            await fulfillment(of: [read], timeout: 3)
+            if outcome != .remotePlayback {
+                let replacement = try await transfer(2)
+                XCTAssertNil(renderer.retry)
+                if outcome == .localRecovery {
+                    let rendered = expectation(description: "Replacement rendered")
+                    renderer.onLocalContent = { rendered.fulfill() }
+                    let restored = await fixture.downloader.succeed(requestID: replacement, data: data)
+                    XCTAssertTrue(restored)
+                    await fulfillment(of: [rendered], timeout: 3)
+                    let accepted = await renderer.localContents.last?.succeed()
+                    XCTAssertEqual(accepted, true)
+                } else {
+                    await fixture.downloader.fail(requestID: replacement)
+                    if outcome == .bothFail {
+                        try await waitForControlledEvent("Retry after both failures") { @MainActor in
+                            while renderer.retry == nil {
+                                try Task.checkCancellation()
+                                await Task.yield()
+                            }
+                        }
+                    } else {
+                        try await waitForDownloadToFinish(item, in: fixture.cache)
+                        let accepted = await remote.succeed()
+                        XCTAssertTrue(accepted)
+                    }
+                }
+            }
+            let snapshot = await fixture.downloader.snapshot()
+            XCTAssertEqual(snapshot.startedRequestIDs.count, outcome == .remotePlayback ? 2 : 3)
+            XCTAssertEqual(renderer.inlineContents.count, 1)
+            XCTAssertEqual(renderer.localContents.count, outcome == .localRecovery ? 1 : 0)
+            XCTAssertEqual(renderer.retry != nil, outcome == .bothFail)
+        }
+    }
+
+    private enum ReconnectedFileEviction {
+        case beforePresentation, firstRead, bothReads
+    }
+
+    private func checkReconnectedFileEviction(
+        _ eviction: ReconnectedFileEviction, in window: PlayerDownloadableMediaWindow, mediaData: Data? = nil
+    ) async throws {
+        let network = PlayerMediaNetwork()
+        let fixture = try makeControlledCacheFixture(network: network)
+        let item = window.currentDescriptor
+        let renderer = PageMediaRendererSpy()
+        var evictOnRead = eviction != .beforePresentation
+        let player = mediaPlayer(cache: fixture.cache, renderer: renderer) { url, descriptor in
+            if evictOnRead {
+                evictOnRead = false
+                XCTAssertNil(renderer.retry)
+                do { try FileManager.default.removeItem(at: url) }
+                catch { XCTFail(error.localizedDescription) }
+            }
+            return await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
+        }
+        defer { player.clear() }
+
+        func transfer(_ index: Int) async throws -> UUID {
+            try await waitForControlledEvent("Media transfer \(index)") {
+                await fixture.downloader.waitForStartedRequestCount(index + 1)
+            }
+            let request = await fixture.downloader.startedRequest(at: index)
+            XCTAssertEqual(request.sourceURL, item.url)
+            return request.id
+        }
+        @MainActor func waitForRetry(afterAttempt attempt: Int) async throws {
+            if item.webMediaKind != .htmlDocument {
+                try await waitForControlledEvent("Remote fallback") { @MainActor in
+                    while renderer.inlineContents.count < attempt {
+                        try Task.checkCancellation()
+                        await Task.yield()
+                    }
+                }
+                await renderer.inlineContents[attempt - 1].fail()
+            }
+            try await waitForControlledEvent("Media retry prompt") { @MainActor in
+                while renderer.retry == nil {
+                    try Task.checkCancellation()
+                    await Task.yield()
+                }
+            }
+        }
+        @MainActor func deliver(_ text: String, for id: UUID) async {
+            let data = mediaData ?? Data("<body>\(text)</body>".utf8)
+            let saved = await fixture.downloader.succeed(requestID: id, data: data)
+            XCTAssertTrue(saved)
+        }
+        @MainActor func render(_ text: String, for id: UUID) async throws -> PageMediaRendererSpy.MediaContent {
+            let rendered = expectation(description: text)
+            renderer.onLocalContent = { rendered.fulfill() }
+            defer { renderer.onLocalContent = nil }
+            await deliver(text, for: id)
+            await fulfillment(of: [rendered], timeout: 3)
+            let content = try XCTUnwrap(renderer.localContents.last)
+            if let mediaData {
+                let url = try XCTUnwrap(fixture.cache.knownLocalFileURL(for: item))
+                XCTAssertEqual(try Data(contentsOf: url), mediaData)
+            } else {
+                XCTAssertTrue(content.html.contains(text))
+            }
+            return content
+        }
+
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        player.render(.downloadable(.init(item)))
+        let first = try await transfer(0)
+        await fixture.downloader.fail(requestID: first)
+        try await waitForRetry(afterAttempt: 1)
+        let previousRetry = try XCTUnwrap(renderer.retry)
+        network.updatePath(status: .satisfied, restricted: true)
+        let second = try await transfer(1)
+        if eviction == .beforePresentation {
+            _ = try await render("Reconnected", for: second)
+            let url = try XCTUnwrap(fixture.cache.knownLocalFileURL(for: item))
+            let generation = try XCTUnwrap(fixture.cache.fileGeneration(for: url))
+            let version = await PlayerMediaFileVersion.load(fileURL: url, descriptor: item)
+            await fixture.cache.discardFailedWebMedia(version.withGeneration(generation))
+        } else {
+            await deliver("Reconnected", for: second)
+        }
+        let replacement = try await transfer(2)
+        XCTAssertFalse(evictOnRead)
+        XCTAssertNil(renderer.retry)
+        let clears = renderer.clearCount
+        previousRetry()
+        XCTAssertEqual(renderer.clearCount, clears)
+        if let recovered = renderer.localContents.first {
+            let stale = await recovered.succeed()
+            XCTAssertFalse(stale)
+        }
+        if eviction == .bothReads {
+            evictOnRead = true
+            await deliver("Replacement", for: replacement)
+            try await waitForRetry(afterAttempt: 2)
+            XCTAssertFalse(evictOnRead)
+            XCTAssertTrue(renderer.localContents.isEmpty)
+        } else {
+            let current = try await render("Reacquired", for: replacement)
+            let accepted = await current.succeed()
+            XCTAssertTrue(accepted)
+            XCTAssertNil(renderer.retry)
+        }
+        let snapshot = await fixture.downloader.snapshot()
+        XCTAssertEqual(snapshot.startedRequestIDs, [first, second, replacement])
+    }
+
+    func testManualHTMLRetryReacquiresFileEvictedAfterNavigationFailure() async throws {
+        try await checkHTMLEviction(.beforeRetry)
+    }
+
+    func testManualHTMLRetryReacquiresFileEvictedDuringPreparation() async throws {
+        try await checkHTMLEviction(.retryPreparation)
+    }
+
+    func testManualHTMLRetryOffersRetryAgainIfReplacementAlsoDisappears() async throws {
+        try await checkHTMLEviction(.retryPreparation, evictReplacement: true)
+    }
+
+    private enum HTMLEviction {
+        case initialPreparation, beforeRetry, retryPreparation
+    }
+
+    private func checkHTMLEviction(_ eviction: HTMLEviction, evictReplacement: Bool = false) async throws {
+        let fixture = try makeControlledCacheFixture()
+        let (item, window, version) = try await cachedHTMLPage(in: fixture)
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        try await fixture.cache.waitForWindowWorkForTesting()
+        let renderer = PageMediaRendererSpy()
+        var evictOnRead = eviction == .initialPreparation
+        let player = mediaPlayer(cache: fixture.cache, renderer: renderer) { url, descriptor in
+            if evictOnRead {
+                evictOnRead = false
+                XCTAssertEqual(fixture.cache.knownLocalFileURL(for: descriptor), url)
+                do { try FileManager.default.removeItem(at: url) }
+                catch { XCTFail(error.localizedDescription) }
+            }
+            return await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
+        }
+        defer { player.clear() }
+        let rendered = eviction == .initialPreparation ? nil : expectation(description: "Original document requested")
+        renderer.onLocalContent = { rendered?.fulfill() }
+        player.render(.downloadable(.init(item)))
+        if let rendered {
+            await fulfillment(of: [rendered], timeout: 3)
+            renderer.onLocalContent = nil
+            let original = try XCTUnwrap(renderer.localContents.first)
+            _ = await original.complete(.navigationFailed)
+            let retry = try XCTUnwrap(renderer.retry)
+            renderer.retry = nil
+            if eviction == .beforeRetry {
+                try FileManager.default.removeItem(at: version.fileURL)
+                XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), version.fileURL)
+            } else {
+                evictOnRead = true
+            }
+            retry()
+            retry()
+        }
+
+        try await waitForControlledEvent("HTML replacement transfer") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let request = await fixture.downloader.startedRequest(at: 0)
+        XCTAssertEqual(request.sourceURL, item.url)
+        let originalCount = eviction == .initialPreparation ? 0 : 1
+        XCTAssertEqual(renderer.localContents.count, originalCount)
+        XCTAssertNil(renderer.retry)
+        XCTAssertFalse(evictOnRead)
+        evictOnRead = evictReplacement
+        let saved = await fixture.downloader.succeed(
+            requestID: request.id, data: Data("<html><body>Reacquired</body></html>".utf8)
+        )
+        XCTAssertTrue(saved)
+        try await waitForControlledEvent("HTML replacement result") { @MainActor in
+            while renderer.localContents.count == originalCount && renderer.retry == nil {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        XCTAssertFalse(evictOnRead)
+        if evictReplacement {
+            XCTAssertEqual(renderer.localContents.count, originalCount)
+            XCTAssertNotNil(renderer.retry)
+        } else {
+            let current = try XCTUnwrap(renderer.localContents.last)
+            XCTAssertTrue(current.html.contains("Reacquired"))
+            let accepted = await current.succeed()
+            XCTAssertTrue(accepted)
+            XCTAssertEqual(renderer.localContents.count, originalCount + 1)
+            XCTAssertNil(renderer.retry)
+        }
+        let snapshot = await fixture.downloader.snapshot()
+        XCTAssertEqual(snapshot.startedRequestIDs, [request.id])
+    }
+
+    func testPageOpenedDuringWebDiscardPresentsPreservedReplacement() async throws {
+        let gate = ControlledDownloadableMediaAsyncGate()
+        let fixture = try makeControlledCacheFixture(beforeCorruptFileRemoval: { await gate.pause() })
+        addTeardownBlock { await gate.resume() }
+        let (item, window, version) = try await cachedHTMLPage(in: fixture)
+        let discard = Task { await fixture.cache.discardFailedWebMedia(version) }
+        defer { discard.cancel() }
+        try await waitForControlledEvent("web discard before disk removal") { await gate.waitUntilPaused() }
+        try Data("<html><body>Preserved replacement</body></html>".utf8).write(to: version.fileURL, options: .atomic)
+        let renderer = PageMediaRendererSpy()
+        let player = mediaPlayer(cache: fixture.cache, renderer: renderer)
+        defer { player.clear() }
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        let rendered = expectation(description: "Preserved document rendered after cleanup")
+        renderer.onLocalContent = { rendered.fulfill() }
+        player.render(.downloadable(.init(item)))
+        try await fixture.cache.waitForWindowWorkForTesting()
+        XCTAssertTrue(renderer.localContents.isEmpty)
+        XCTAssertNil(fixture.cache.knownLocalFileURL(for: item))
+
+        let available = XCTNSNotificationExpectation(
+            name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, notificationCenter: fixture.notificationCenter
+        )
+        available.handler = { [cache = fixture.cache] note in
+            note.object as? DownloadableMediaCacheFileAvailabilityChange == .becameAvailable &&
+                cache.fileAvailabilityChange(note, affects: item)
+        }
+        await gate.resume()
+        await discard.value
+        await fulfillment(of: [available, rendered], timeout: 3, enforceOrder: true)
+        try await waitForDownloadToFinish(item, in: fixture.cache)
+        let current = try XCTUnwrap(renderer.localContents.first)
+        XCTAssertTrue(current.html.contains("Preserved replacement"))
+        let accepted = await current.succeed()
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(renderer.localContents.count, 1)
+        XCTAssertNil(renderer.retry)
+        let snapshot = await fixture.downloader.snapshot()
+        XCTAssertTrue(snapshot.startedRequestIDs.isEmpty)
+    }
+
+    private func visibleViews(in parent: UIView) -> [UIView] {
+        parent.subviews.filter { !$0.isHidden && $0.alpha > 0 }.flatMap { [$0] + visibleViews(in: $0) }
+    }
+
+    func testCachedThumbnailStaysVisibleWhileReplacingAnEvictedFile() async throws {
+        for window in try [playerHTMLWindow(), playerGIFWindow(), playerVideoWindow()] {
+            let fixture = try makeControlledCacheFixture()
+            let item = window.currentDescriptor
+            let url = try await indexMediaFile(for: item, in: fixture)
+            let thumbnail = makeDescriptor(name: "preview", collectionId: item.collectionId, tokenIndex: item.tokenIndex)
+            let preview = makeImage(.gray)
+            fixture.cache.installDecodedImageForTesting(preview, for: thumbnail)
+            var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: fixture.cache)
+            dependencies.thumbnailDescriptor = { _ in thumbnail }
+            let view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            let player = PlayerPageMediaCoordinator(
+                renderer: FullscreenTokenMediaRenderer(containerView: view), dependencies: dependencies,
+                onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+            )
+            let owner = UUID()
+            defer {
+                player.clear()
+                fixture.cache.clearActiveWindow(ownerId: owner)
+                fixture.cache.cancelAllDownloads()
+            }
+            try FileManager.default.removeItem(at: url)
+            fixture.cache.prepareWindow(window, ownerId: owner)
+            XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), url)
+            player.render(.downloadable(.init(item)))
+            try await waitForControlledEvent("Player requested the missing file") { @MainActor in
+                while fixture.cache.fileDemandCountForTesting(for: item) == 0 {
+                    try Task.checkCancellation()
+                    await Task.yield()
+                }
+                await fixture.downloader.waitForStartedRequestCount(1)
+            }
+            XCTAssertTrue(visibleViews(in: view).contains { ($0 as? UIImageView)?.image === preview }, item.url.absoluteString)
+            if item.webMediaKind == .htmlDocument {
+                let request = await fixture.downloader.startedRequest(at: 0)
+                await fixture.downloader.fail(requestID: request.id, reason: .invalidResponse)
+                try await waitForControlledEvent("HTML retry prompt") { @MainActor in
+                    while !self.visibleViews(in: view).contains(where: { $0.accessibilityIdentifier == "artwork.retry" }) {
+                        try Task.checkCancellation()
+                        await Task.yield()
+                    }
+                }
+                XCTAssertTrue(visibleViews(in: view).contains { ($0 as? UIImageView)?.image === preview })
+            }
+        }
+    }
+
+    func testProtectedHTMLWindowFailureOffersOneDirectRetryAndRecovers() async throws {
+        try await checkProtectedHTMLWindowFailure(latePreview: nil)
+    }
+
+    func testProtectedHTMLWindowFailureKeepsLateThumbnailBehindRetry() async throws {
+        try await checkProtectedHTMLWindowFailure(latePreview: makeImage(.gray))
+    }
+
+    private func checkProtectedHTMLWindowFailure(latePreview: UIImage?) async throws {
+        let fixture = try makeControlledCacheFixture()
+        let item = PlayerMediaDescriptor(
+            collectionId: "protected", tokenId: "0", tokenIndex: 0,
+            media: .html(url: URL(string: "https://cdn.lil.org/player/test/0.html")!, fileExtension: "html")
+        )
+        let window = try XCTUnwrap(PlayerMediaWindowBuilder { _, _ in item }.makeWindow(
+            context: PlayerTokenContext(collectionId: item.collectionId, tokenIndex: 0, tokenCount: 1),
+            direction: .forward, capacity: .limited
+        ))
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        @MainActor func retryButton() -> UIButton? {
+            visibleViews(in: view).first { $0.accessibilityIdentifier == "artwork.retry" } as? UIButton
+        }
+
+        let gate = ControlledDownloadableMediaAsyncGate()
+        addTeardownBlock { await gate.resume() }
+        let thumbnail = makeDescriptor(name: "preview", collectionId: item.collectionId, tokenIndex: item.tokenIndex)
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: fixture.cache)
+        dependencies.thumbnailDescriptor = { _ in latePreview == nil ? nil : thumbnail }
+        dependencies.image = { descriptor, _ in
+            XCTAssertEqual(descriptor, thumbnail)
+            await gate.pause()
+            XCTAssertFalse(Task.isCancelled)
+            return latePreview
+        }
+        let displayed = latePreview.map { _ in expectation(description: "Late preview displayed") }
+        let coordinator = PlayerPageMediaCoordinator(
+            renderer: FullscreenTokenMediaRenderer(containerView: view),
+            dependencies: dependencies, onContentMetrics: { metrics, policy in
+                guard let latePreview, metrics == .staticImage(latePreview.size) else { return }
+                XCTAssertEqual(policy, .preserveActiveZoom)
+                displayed?.fulfill()
+            }, hasActiveZoomTransform: { false }
+        )
+        defer { coordinator.clear() }
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        coordinator.render(.downloadable(.init(item)))
+        try await waitForControlledEvent("window fetch") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        XCTAssertNil(retryButton())
+        XCTAssertEqual(fixture.cache.fileDemandCountForTesting(for: item), 0)
+        if latePreview != nil {
+            try await waitForControlledEvent("thumbnail request") { await gate.waitUntilPaused() }
+        }
+        let first = await fixture.downloader.startedRequest(at: 0)
+        await fixture.downloader.fail(requestID: first.id)
+        try await waitForControlledEvent("protected artwork retry prompt") { @MainActor in
+            while retryButton() == nil {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        XCTAssertTrue(visibleViews(in: view).contains { ($0 as? UILabel)?.text == Strings.artworkUnavailable })
+        let failed = await fixture.downloader.snapshot()
+        XCTAssertEqual(failed.startedRequestIDs, [first.id])
+
+        let retry = try XCTUnwrap(retryButton())
+        if let latePreview, let displayed {
+            await gate.resume()
+            await fulfillment(of: [displayed], timeout: 3)
+            XCTAssertTrue(visibleViews(in: view).contains { ($0 as? UIImageView)?.image === latePreview })
+            XCTAssertTrue(retryButton() === retry)
+            let frontmostView = try XCTUnwrap(view.subviews.last)
+            XCTAssertTrue(retry.isDescendant(of: frontmostView))
+        }
+        retry.sendActions(for: .touchUpInside)
+        try await waitForControlledEvent("direct HTML retry") {
+            await fixture.downloader.waitForStartedRequestCount(2)
+        }
+        fixture.notificationCenter.post(name: .downloadableMediaWindowDownloadDidFail, object: item)
+        XCTAssertNil(retryButton())
+        XCTAssertEqual(fixture.cache.fileDemandCountForTesting(for: item), 1)
+        let second = await fixture.downloader.startedRequest(at: 1)
+        XCTAssertEqual(second.sourceURL, item.url)
+        let html = Data("<!doctype html><html><body>Recovered artwork</body></html>".utf8)
+        let success = await fixture.downloader.succeed(requestID: second.id, data: html)
+        XCTAssertTrue(success)
+        try await waitForControlledEvent("recovered local HTML") { @MainActor in
+            while !coordinator.isShowingLocalMedia {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        XCTAssertNil(retryButton())
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), fixture.layout.location(for: item).mediaURL)
+        let recovered = await fixture.downloader.snapshot()
+        XCTAssertEqual(recovered.startedRequestIDs, [first.id, second.id])
+    }
+
+    func testPlaybackFailureReportsOnlySettledAttemptsAndClearsDuringDirectRetry() async throws {
+        let network = PlayerMediaNetwork()
+        let fixture = try makeControlledCacheFixture(network: network)
+        let item = makeAnimatedDescriptor(name: "window", collectionId: "web", tokenIndex: 0)
+        let owner = UUID()
+        let window = try XCTUnwrap(PlayerMediaWindowBuilder { _, _ in item }.makeWindow(
+            context: PlayerTokenContext(collectionId: item.collectionId, tokenIndex: 0, tokenCount: 1),
+            direction: .forward, capacity: .limited
+        ))
+        let failures = OSAllocatedUnfairLock(initialState: [PlayerMediaFileResolver.Failure]())
+        let observer = fixture.notificationCenter.addObserver(
+            forName: .downloadableMediaWindowDownloadDidFail, object: nil, queue: nil
+        ) { [cache = fixture.cache] note in
+            XCTAssertEqual(note.object as? PlayerMediaDescriptor, item)
+            MainActor.assumeIsolated {
+                guard let failure = cache.windowDownloadFailure(for: item) else {
+                    return XCTFail("Failure must be readable when published")
+                }
+                XCTAssertFalse(cache.hasForegroundWorkForTesting(for: item))
+                failures.withLock { $0.append(failure) }
+            }
+        }
+        defer { fixture.notificationCenter.removeObserver(observer) }
+
+        fixture.cache.prepareWindow(window, ownerId: owner)
+        try await waitForControlledEvent("offline download") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let first = await fixture.downloader.startedRequest(at: 0)
+        network.updatePath(status: .satisfied, restricted: true)
+        try await fixture.cache.waitForWindowWorkForTesting()
+        await fixture.downloader.fail(requestID: first.id)
+        try await waitForControlledEvent("automatic retry") {
+            await fixture.downloader.waitForStartedRequestCount(2)
+        }
+        XCTAssertNil(fixture.cache.windowDownloadFailure(for: item))
+        XCTAssertTrue(failures.withLock { $0.isEmpty })
+
+        let retry = await fixture.downloader.startedRequest(at: 1)
+        await fixture.downloader.fail(requestID: retry.id)
+        try await waitForDownloadToFinish(item, in: fixture.cache)
+        XCTAssertEqual(failures.withLock { $0 }, [.transport])
+        XCTAssertEqual(fixture.cache.windowDownloadFailure(for: item), .transport)
+
+        let direct = Task { await fixture.cache.file(for: item) }
+        try await waitForControlledEvent("direct retry") {
+            await fixture.downloader.waitForStartedRequestCount(3)
+        }
+        XCTAssertNil(fixture.cache.windowDownloadFailure(for: item))
+        let request = await fixture.downloader.startedRequest(at: 2)
+        await fixture.downloader.fail(requestID: request.id, reason: .invalidResponse)
+        let result = try await waitForControlledTaskValue(direct, event: "direct retry failure")
+        XCTAssertNil(result)
+        XCTAssertEqual(failures.withLock { $0 }, [.transport, .unavailable])
+        XCTAssertEqual(fixture.cache.windowDownloadFailure(for: item), .unavailable)
+
+        fixture.cache.clearActiveWindow(ownerId: owner)
+        XCTAssertNil(fixture.cache.windowDownloadFailure(for: item))
+    }
+
+    func testPlaybackFailureIgnoresCancellationAndLateLeasedTransfer() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let item = makeAnimatedDescriptor(name: "late", collectionId: "web", tokenIndex: 0)
+        let owner = UUID()
+        let window = try XCTUnwrap(PlayerMediaWindowBuilder { _, _ in item }.makeWindow(
+            context: PlayerTokenContext(collectionId: item.collectionId, tokenIndex: 0, tokenCount: 1),
+            direction: .forward, capacity: .limited
+        ))
+        let observer = fixture.notificationCenter.addObserver(
+            forName: .downloadableMediaWindowDownloadDidFail, object: nil, queue: nil
+        ) { _ in XCTFail("Cancelled or obsolete work should not trigger fallback") }
+        defer { fixture.notificationCenter.removeObserver(observer) }
+
+        fixture.cache.prepareWindow(window, ownerId: owner)
+        try await waitForControlledEvent("initial download") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let first = await fixture.downloader.startedRequest(at: 0)
+        await fixture.downloader.fail(requestID: first.id, reason: .cancelled)
+        try await waitForDownloadToFinish(item, in: fixture.cache)
+        XCTAssertNil(fixture.cache.windowDownloadFailure(for: item))
+
+        fixture.cache.prepareWindow(window, ownerId: owner)
+        try await waitForControlledEvent("leased download") {
+            await fixture.downloader.waitForStartedRequestCount(2)
+        }
+        let second = await fixture.downloader.startedRequest(at: 1)
+        let lease = fixture.cache.fileLease(for: item)
+        defer { lease.release() }
+        fixture.cache.clearActiveWindow(ownerId: owner)
+        await fixture.downloader.fail(requestID: second.id, reason: .staging)
+        try await waitForDownloadToFinish(item, in: fixture.cache)
+        XCTAssertNil(fixture.cache.windowDownloadFailure(for: item))
+    }
+
     func testRestrictedReconnectRetriesFailedPlaybackWithinTheSameBudget() async throws {
         let network = PlayerMediaNetwork()
         let fixture = try makeControlledCacheFixture(network: network)
@@ -4643,8 +5873,10 @@ extension DownloadableMediaCacheTests {
         let first = await fixture.downloader.startedRequest(at: 0)
         await fixture.downloader.fail(requestID: first.id)
         try await waitForDownloadToFinish(current, in: fixture.cache)
+        XCTAssertEqual(fixture.cache.windowDownloadFailure(for: current), .transport)
 
         network.updatePath(status: .satisfied, restricted: true)
+        XCTAssertNil(fixture.cache.windowDownloadFailure(for: current))
         try await waitForControlledEvent("same-budget retry") {
             await fixture.downloader.waitForStartedRequestCount(2)
         }

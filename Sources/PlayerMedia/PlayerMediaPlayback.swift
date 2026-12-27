@@ -14,6 +14,7 @@ public nonisolated struct PlayerMediaPlayback<Version: Equatable & Sendable>: Se
     public enum Source: Equatable, Sendable {
         case local
         case waitingForFile
+        case failed(UUID)
         case fallback(UUID)
         case remote(UUID)
         case interrupted(UUID, PlayerVideoInterruption)
@@ -46,10 +47,15 @@ public nonisolated struct PlayerMediaPlayback<Version: Equatable & Sendable>: Se
         }
     }
 
+    public var versionToDiscard: Version? {
+        guard case let .media(version) = failure else { return nil }
+        return version
+    }
+
     public var remoteID: UUID? {
         switch source {
         case let .fallback(id), let .remote(id), let .interrupted(id, _): id
-        case .local, .waitingForFile: nil
+        case .local, .waitingForFile, .failed: nil
         }
     }
 
@@ -67,6 +73,19 @@ public nonisolated struct PlayerMediaPlayback<Version: Equatable & Sendable>: Se
 
     public mutating func waitForFile() {
         source = .waitingForFile
+    }
+
+    public mutating func offerRetry() -> UUID {
+        let id = UUID()
+        source = .failed(id)
+        return id
+    }
+
+    public mutating func retry(_ id: UUID) -> Bool {
+        guard source == .failed(id) else { return false }
+        failure = nil
+        source = .local
+        return true
     }
 
     public mutating func beginFallback(_ selection: PlayerMediaSelection) -> PlayerMediaPresentation.Fallback {

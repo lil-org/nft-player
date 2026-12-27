@@ -383,6 +383,14 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         }
     }
 
+    func observeVideoStartupStall(_ onStall: @escaping @MainActor () -> Void) {
+        contentLoadCoordinator.whenCurrentHTMLCommits { [weak self] in
+            self?.observePlayerVideoFailure { interruption in
+                if interruption?.isStall == true { onStall() }
+            }
+        }
+    }
+
     func invalidateRequestedContent() {
         invalidateRequestedContent(preservingDependencyRequest: false)
     }
@@ -411,6 +419,10 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         cancelArtworkLoad()
         contentLoadCoordinator.prepareForStopLoading()
         super.stopLoading()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        contentLoadCoordinator.didCommit(navigation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -3,6 +3,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import PlayerMedia
 import PlayerPlayback
 import PlayerSync
 
@@ -1397,7 +1398,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
     }
 
     private func beginZoomedPagingPanIfNeeded(_ gesture: UIPanGestureRecognizer) {
-        guard currentPage?.isZoomed == true,
+        guard currentPage?.requiresZoomEdgeForPaging == true,
               let scrollView = pagingScrollView(for: gesture) else {
             return
         }
@@ -1409,7 +1410,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
 
     private func updateZoomedPagingPanLock(for gesture: UIPanGestureRecognizer) {
         guard let currentPage,
-              currentPage.isZoomed,
+              currentPage.requiresZoomEdgeForPaging,
               let scrollView = pagingScrollView(for: gesture) else {
             return
         }
@@ -1471,7 +1472,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
     }
 }
 
-private final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelegate {
+final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelegate {
 
     private struct DeferredZoomContentLayout {
         let layout: VisionPlayerZoomContentLayout
@@ -1481,6 +1482,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     private let playerModel: VisionPlayerModel
     private let zoomScrollView = VisionPlayerZoomScrollView()
     private let zoomContentView = UIView()
+    private var retryView: UIView?
     private lazy var hostingController: UIHostingController<VisionPlayerPageHostView> = {
         UIHostingController(rootView: makeRootView())
     }()
@@ -1490,15 +1492,19 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     private var zoomContentLayout: VisionPlayerZoomContentLayout = .viewport
     private var deferredZoomContentLayout: DeferredZoomContentLayout?
     private var laidOutZoomViewportSize: CGSize = .zero
-    private var currentVideoSizeIdentity: VisionVideoSizeIdentity?
-    private var currentVideoSizeRequest: PlayerMediaMetadata.FileVersion?
-    private var videoSizeLoad: VisionVideoSizeLoad?
+    private let videoVersions = PlayerMediaFileVersions(
+        knownFile: DownloadableMediaCache.shared.knownLocalFileURL(for:),
+        generation: DownloadableMediaCache.shared.fileGeneration(for:)
+    )
+    private var currentVideoSizeIdentity: VisionMediaSizeRequest?
+    private var currentVideoVersion: PlayerMediaMetadata.FileVersion?
+    private var videoSizeLoad: Task<Void, Never>?
     private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
     private(set) var pagePosition: PlayerPagePosition
     private(set) var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
     private(set) var ownsDownloadableMediaWindow: Bool
-    var isZoomed: Bool {
-        zoomScrollView.isZoomed
+    var requiresZoomEdgeForPaging: Bool {
+        retryView == nil && zoomScrollView.isZoomed
     }
 
     init(
@@ -1540,7 +1546,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
 
         if laidOutZoomViewportSize != viewportSize {
             laidOutZoomViewportSize = viewportSize
-            if isZoomed {
+            if zoomScrollView.isZoomed {
                 resetZoom(animated: false)
             }
             updateZoomContentFrame(resetOffset: true)
@@ -1564,6 +1570,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
         }
 
         let resetsContent = forceRefresh || self.pagePosition != pagePosition
+        if resetsContent || didBecomeDownloadableMediaWindowOwner { setRetryAction(nil) }
         if resetsContent {
             clearVideoZoomContentLayout()
             resetZoomForReuse()
@@ -1598,18 +1605,32 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
                 || media.token.fullCollectionId == playerModel.currentToken.fullCollectionId,
             renderGeneration: renderGeneration,
             mediaRefreshGeneration: mediaRefreshGeneration,
+            onRetryChange: { [weak self, renderGeneration, pagePosition] retry in
+                guard let self, self.renderGeneration == renderGeneration, self.pagePosition == pagePosition else { return }
+                self.setRetryAction(retry)
+            },
             onZoomContentLayoutChange: { [weak self] layout, generation in
                 self?.setZoomContentLayout(layout, from: generation)
             },
-            onVideoZoomContentLayoutRequest: { [weak self] descriptor, fileURL, generation, availabilityGeneration in
-                self?.requestVideoZoomContentLayout(
-                    descriptor: descriptor,
-                    fileURL: fileURL,
-                    from: generation,
-                    availabilityGeneration: availabilityGeneration
-                )
+            onVideoZoomContentLayoutRequest: { [weak self] request in
+                self?.requestVideoZoomContentLayout(request)
             }
         )
+    }
+
+    func setRetryAction(_ retry: (() -> Void)?) {
+        retryView?.removeFromSuperview()
+        retryView = nil
+        guard let retry else { return }
+        let overlay = UIHostingConfiguration {
+            PlayerMediaRetryView(retry: retry)
+        }
+        .margins(.all, 0)
+        .makeContentView()
+        overlay.frame = view.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(overlay)
+        retryView = overlay
     }
 
     func setOwnsDownloadableMediaWindow(
@@ -1694,7 +1715,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended else { return }
+        guard gesture.state == .ended, retryView == nil else { return }
 
         let location = gesture.location(in: view)
         if shouldIgnoreDoubleTap(location, view.bounds) {
@@ -1708,7 +1729,7 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
         guard isViewLoaded else { return }
         guard zoomScrollView.bounds.width > 0, zoomScrollView.bounds.height > 0 else { return }
 
-        if isZoomed {
+        if zoomScrollView.isZoomed {
             resetZoom(animated: true)
             return
         }
@@ -1848,93 +1869,73 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     }
 
     private func updateZoomInteraction() {
-        let shouldActivateZoomInteraction = isZoomed
+        let shouldActivateZoomInteraction = zoomScrollView.isZoomed
         if zoomScrollView.panGestureRecognizer.isEnabled != shouldActivateZoomInteraction {
             zoomScrollView.panGestureRecognizer.isEnabled = shouldActivateZoomInteraction
         }
     }
 
-    private func requestVideoZoomContentLayout(
-        descriptor: CollectionCatalogDownloadableMediaDescriptor,
-        fileURL: URL,
-        from generation: Int,
-        availabilityGeneration: Int
-    ) {
-        guard generation == renderGeneration else { return }
-
-        let identity = VisionVideoSizeIdentity(
-            descriptor: descriptor,
-            fileURL: fileURL,
-            generation: generation,
-            availabilityGeneration: availabilityGeneration
-        )
-        guard videoSizeLoad?.identity != identity,
-              currentVideoSizeIdentity != identity else {
-            return
-        }
-        cancelVideoSizeLoad()
+    private func requestVideoZoomContentLayout(_ identity: VisionMediaSizeRequest) {
+        guard identity.generation == renderGeneration, currentVideoSizeIdentity != identity else { return }
+        clearVideoZoomContentLayout()
+        guard identity.isCurrent else { return }
         currentVideoSizeIdentity = identity
-        let task = Task(priority: .utility) { [weak self, fileURL, identity] in
-            let request = await PlayerMediaMetadata.FileVersion.load(
-                fileURL: fileURL,
-                descriptor: descriptor
-            )
-            guard !Task.isCancelled,
-                  let self,
-                  self.renderGeneration == generation,
-                  self.videoSizeLoad?.identity == identity else {
+        videoSizeLoad = Task(priority: .utility) { [weak self, videoVersions] in
+            let url = identity.revision.url
+            let version = await videoVersions.readVersion(at: url, for: identity.descriptor)
+            guard !Task.isCancelled, let self, self.currentVideoSizeIdentity == identity,
+                  self.renderGeneration == identity.generation else { return }
+            guard let version, version.revision == identity.revision else {
+                self.clearVideoZoomContentLayout()
                 return
             }
 
-            self.currentVideoSizeRequest = request
-            if let cachedSize = self.cachedVideoSizes[request] {
+            self.currentVideoVersion = version
+            if let cachedSize = self.cachedVideoSizes[version] {
                 self.videoSizeLoad = nil
-                self.applyVideoSizeIfCurrent(cachedSize, for: request)
+                self.applyVideoSizeIfCurrent(cachedSize, for: version)
                 return
             }
 
-            let size = await DownloadableMediaVideoLayout.displaySize(at: fileURL)
-            let currentRequest = await PlayerMediaMetadata.FileVersion.load(
-                fileURL: fileURL,
-                descriptor: descriptor
-            )
-            guard !Task.isCancelled,
-                  self.videoSizeLoad?.identity == identity else {
-                return
-            }
+            let size = await DownloadableMediaVideoLayout.displaySize(at: url)
+            guard !Task.isCancelled, self.currentVideoSizeIdentity == identity else { return }
+            let latest = await videoVersions.readVersion(at: url, for: identity.descriptor)
+            guard !Task.isCancelled, self.currentVideoSizeIdentity == identity,
+                  self.renderGeneration == identity.generation else { return }
 
             self.videoSizeLoad = nil
-            guard currentRequest == request else {
-                self.currentVideoSizeIdentity = nil
-                self.requestVideoZoomContentLayout(
-                    descriptor: descriptor,
-                    fileURL: fileURL,
-                    from: generation,
-                    availabilityGeneration: availabilityGeneration
-                )
+            guard let latest, latest.revision == identity.revision else {
+                self.clearVideoZoomContentLayout()
                 return
             }
-            guard let size else { return }
+            guard latest == version else {
+                self.clearVideoZoomContentLayout()
+                self.requestVideoZoomContentLayout(identity)
+                return
+            }
+            guard let size else {
+                self.setZoomContentLayout(.viewport, from: identity.generation)
+                return
+            }
 
-            self.cachedVideoSizes.insert(size, for: request)
-            self.applyVideoSizeIfCurrent(size, for: request)
+            self.cachedVideoSizes.insert(size, for: version)
+            self.applyVideoSizeIfCurrent(size, for: version)
         }
-
-        videoSizeLoad = VisionVideoSizeLoad(identity: identity, task: task)
     }
 
     private func applyCachedCurrentVideoSizeIfAvailable() {
-        guard let currentVideoSizeRequest,
-              let cachedSize = cachedVideoSizes[currentVideoSizeRequest] else {
+        guard let currentVideoVersion,
+              let cachedSize = cachedVideoSizes[currentVideoVersion] else {
             return
         }
 
-        applyVideoSizeIfCurrent(cachedSize, for: currentVideoSizeRequest)
+        applyVideoSizeIfCurrent(cachedSize, for: currentVideoVersion)
     }
 
-    private func applyVideoSizeIfCurrent(_ size: CGSize, for request: PlayerMediaMetadata.FileVersion) {
-        guard currentVideoSizeRequest == request,
-              DownloadableMediaCache.shared.knownLocalFileURL(for: request.descriptor) == request.fileURL,
+    private func applyVideoSizeIfCurrent(_ size: CGSize, for version: PlayerMediaMetadata.FileVersion) {
+        guard currentVideoVersion == version,
+              let identity = currentVideoSizeIdentity, identity.generation == renderGeneration,
+              identity.revision == version.revision, identity.isCurrent,
               !zoomScrollView.isZoomed,
               !zoomScrollView.isZooming else {
             return
@@ -1946,12 +1947,12 @@ private final class VisionPlayerPageHostController: UIViewController, UIScrollVi
     private func clearVideoZoomContentLayout() {
         deferredZoomContentLayout = nil
         currentVideoSizeIdentity = nil
-        currentVideoSizeRequest = nil
+        currentVideoVersion = nil
         cancelVideoSizeLoad()
     }
 
     private func cancelVideoSizeLoad() {
-        videoSizeLoad?.task.cancel()
+        videoSizeLoad?.cancel()
         videoSizeLoad = nil
     }
 
@@ -2044,13 +2045,9 @@ private struct VisionPlayerPageHostView: View {
     let allowsDependencyDownloads: Bool
     let renderGeneration: Int
     let mediaRefreshGeneration: Int
+    let onRetryChange: ((() -> Void)?) -> Void
     let onZoomContentLayoutChange: (VisionPlayerZoomContentLayout, Int) -> Void
-    let onVideoZoomContentLayoutRequest: (
-        CollectionCatalogDownloadableMediaDescriptor,
-        URL,
-        Int,
-        Int
-    ) -> Void
+    let onVideoZoomContentLayoutRequest: (VisionMediaSizeRequest) -> Void
 
     var body: some View {
         VisionPlayerMediaView(
@@ -2059,6 +2056,7 @@ private struct VisionPlayerPageHostView: View {
             allowsDependencyDownloads: allowsDependencyDownloads,
             mediaRefreshGeneration: mediaRefreshGeneration,
             layoutGeneration: renderGeneration,
+            onRetryChange: onRetryChange,
             onZoomContentLayoutChange: onZoomContentLayoutChange,
             onVideoZoomContentLayoutRequest: onVideoZoomContentLayoutRequest
         )
@@ -2075,13 +2073,9 @@ private struct VisionPlayerMediaView: View {
     let allowsDependencyDownloads: Bool
     let mediaRefreshGeneration: Int
     let layoutGeneration: Int
+    let onRetryChange: ((() -> Void)?) -> Void
     let onZoomContentLayoutChange: (VisionPlayerZoomContentLayout, Int) -> Void
-    let onVideoZoomContentLayoutRequest: (
-        CollectionCatalogDownloadableMediaDescriptor,
-        URL,
-        Int,
-        Int
-    ) -> Void
+    let onVideoZoomContentLayoutRequest: (VisionMediaSizeRequest) -> Void
 
     @State private var loader = PlayerMediaLoader()
 
@@ -2095,11 +2089,16 @@ private struct VisionPlayerMediaView: View {
             .onChange(of: mediaRefreshGeneration) { _, _ in
                 renderCurrentContent()
             }
+            .onChange(of: retryAttempt, initial: true) { [weak loader, onRetryChange] _, attempt in
+                guard let attempt else { return onRetryChange(nil) }
+                onRetryChange { loader?.retry(attempt) }
+            }
             .task { await loader.observeFileAvailability() }
             .task(id: request) {
                 await updateZoom(for: request)
             }
             .onDisappear {
+                onRetryChange(nil)
                 loader.reset()
                 onZoomContentLayoutChange(.viewport, layoutGeneration)
             }
@@ -2135,12 +2134,18 @@ private struct VisionPlayerMediaView: View {
                         imagePreload: preload
                     )
                 }
-            case .loading:
+            case .loading, .unavailable:
                 Color.black
             }
         } else if case let .web(source) = media.token.content {
             VisionWebView(source: source, allowsDependencyDownloads: allowsDependencyDownloads)
         }
+    }
+
+    private var retryAttempt: PlayerMediaLoader.Retry? {
+        guard let descriptor = media.descriptor,
+              case let .unavailable(attempt) = loader.content(for: descriptor) else { return nil }
+        return attempt
     }
 
     private var renderKey: VisionPlayerRenderKey {
@@ -2189,7 +2194,7 @@ private struct VisionPlayerMediaView: View {
 
     private enum ZoomRequest: Equatable {
         case layout(VisionPlayerZoomContentLayout, Int)
-        case file(CollectionCatalogDownloadableMediaDescriptor, URL, Int)
+        case file(VisionMediaSizeRequest)
     }
 
     private var zoomRequest: ZoomRequest {
@@ -2202,30 +2207,31 @@ private struct VisionPlayerMediaView: View {
                 let layout = page.viewportSize.map(VisionPlayerZoomContentLayout.intrinsicMediaSize) ?? .viewport
                 return .layout(layout, layoutGeneration)
             }
-            return .file(descriptor, page.fileURL, loader.fileAvailabilityGeneration)
-        case .loading, .fallback:
+            return .file(VisionMediaSizeRequest(
+                descriptor: descriptor,
+                revision: page.revision,
+                generation: layoutGeneration,
+                availabilityGeneration: loader.fileAvailabilityGeneration
+            ))
+        case .loading, .fallback, .unavailable:
             return .layout(.viewport, layoutGeneration)
         }
     }
 
     private func updateZoom(for request: ZoomRequest) async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, request == zoomRequest else { return }
         switch request {
         case let .layout(layout, generation):
             onZoomContentLayoutChange(layout, generation)
-        case let .file(descriptor, url, generation):
-            let cache = DownloadableMediaCache.shared
-            guard cache.knownLocalFileURL(for: descriptor) == url else {
-                onZoomContentLayoutChange(.viewport, layoutGeneration)
+        case let .file(identity):
+            if case .video = identity.descriptor.media {
+                onVideoZoomContentLayoutRequest(identity)
                 return
             }
-            if case .video = descriptor.media {
-                onVideoZoomContentLayoutRequest(descriptor, url, layoutGeneration, generation)
-                return
-            }
-            let size = await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: true)
-            guard !Task.isCancelled, request == zoomRequest else { return }
-            if let size, cache.knownLocalFileURL(for: descriptor) == url {
+            guard identity.isCurrent else { return }
+            let size = await PlayerMediaMetadata.imageSize(at: identity.revision.url, allowSVGFallback: true)
+            guard !Task.isCancelled, request == zoomRequest, identity.isCurrent else { return }
+            if let size {
                 onZoomContentLayoutChange(.intrinsicMediaSize(size), layoutGeneration)
             } else {
                 onZoomContentLayoutChange(.viewport, layoutGeneration)
@@ -2243,16 +2249,17 @@ private struct VisionPlayerRenderKey: Hashable {
     let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
 }
 
-nonisolated private struct VisionVideoSizeIdentity: Hashable, Sendable {
+nonisolated private struct VisionMediaSizeRequest: Hashable, Sendable {
     let descriptor: CollectionCatalogDownloadableMediaDescriptor
-    let fileURL: URL
+    let revision: PlayerMediaFileRevision
     let generation: Int
     let availabilityGeneration: Int
-}
 
-private struct VisionVideoSizeLoad {
-    let identity: VisionVideoSizeIdentity
-    let task: Task<Void, Never>
+    @MainActor var isCurrent: Bool {
+        let cache = DownloadableMediaCache.shared
+        return cache.knownLocalFileURL(for: descriptor) == revision.url
+            && cache.fileGeneration(for: revision.url) == revision.generation
+    }
 }
 
 enum VisionPlayerPrewarmer {

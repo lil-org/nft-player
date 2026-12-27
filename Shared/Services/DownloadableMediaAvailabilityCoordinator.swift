@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMedia
 
 @MainActor
 final class DownloadableMediaAvailabilityCoordinator {
@@ -7,7 +8,7 @@ final class DownloadableMediaAvailabilityCoordinator {
     private let store: DownloadableMediaDiskStore
     private let eviction: DownloadableMediaEviction
     private var knownFiles: DownloadableMediaFileIndex
-    private var corruptRemovals = [String: (path: String, generation: UInt64, token: DownloadableMediaFileRemovalToken)]()
+    private var corruptRemovals = [String: (path: String, token: DownloadableMediaFileRemovalToken)]()
     private var windowTask: Task<Void, Never>?
     private var windowGeneration: UInt64 = 0
 
@@ -201,12 +202,11 @@ final class DownloadableMediaAvailabilityCoordinator {
     }
 #endif
 
-    func isRemovingCorruptFile(forKey key: String) -> Bool {
-        corruptRemovals[key] != nil
-    }
-
-    func isRemovingCorruptFile(generation: UInt64) -> Bool {
-        corruptRemovals.values.contains { $0.generation == generation }
+    func isRemovingCorruptFile(forKey key: String, unindexedURL: @autoclosure () -> URL?) -> Bool {
+        if corruptRemovals[key] != nil { return true }
+        guard !corruptRemovals.isEmpty, let url = knownFiles[key] ?? unindexedURL() else { return false }
+        let path = store.layout.diskPath(for: url)
+        return corruptRemovals.values.contains { $0.path == path }
     }
 
     func cancelCorruptRemovals(atPath path: String) {
@@ -221,11 +221,12 @@ final class DownloadableMediaAvailabilityCoordinator {
 
     @discardableResult
     func removeCorruptFile(
-        at location: DownloadableMediaDiskLocation, ifGeneration generation: UInt64
+        at location: DownloadableMediaDiskLocation, ifGeneration generation: UInt64,
+        matching version: PlayerMediaFileVersion? = nil
     ) async -> DownloadableMediaFileRemovalToken.RemovalResult? {
-        let token = DownloadableMediaFileRemovalToken()
+        let token = DownloadableMediaFileRemovalToken(expectedVersion: version)
         let path = store.layout.diskPath(for: location.mediaURL)
-        corruptRemovals.updateValue((path, generation, token), forKey: location.key)?.token.cancel()
+        corruptRemovals.updateValue((path, token), forKey: location.key)?.token.cancel()
 #if DEBUG && os(iOS)
         if let pause = beforeCorruptFileRemovalForTesting {
             beforeCorruptFileRemovalForTesting = nil

@@ -56,6 +56,7 @@ public final class PlayerMediaPresentation {
 
     public enum Outcome: Equatable, Sendable {
         case presented(CGSize?)
+        case navigationFailed
         case failed
         case stale
 
@@ -97,14 +98,14 @@ public final class PlayerMediaPresentation {
         phase = .checking
         task = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let outcome = loaded ? await probe() : .failed
+            let outcome = loaded ? await probe() : .navigationFailed
             guard !Task.isCancelled, self?.phase == .checking else { return }
             defer { self?.task = nil }
             switch outcome {
             case .stale:
                 self?.phase = .awaitingNavigation
                 return
-            case .failed:
+            case .navigationFailed, .failed:
                 self?.phase = .failed
             case .presented:
                 self?.phase = .presented
@@ -197,11 +198,13 @@ extension PlayerMediaPresentation {
         ) { result in
             defer { callback.finish() }
             guard case let .success(value) = result else {
-                callback.yield(kind == nil ? .stale : .failed)
+                callback.yield(kind == nil ? .stale : .navigationFailed)
                 return
             }
             if value as? String == "stale" {
                 callback.yield(.stale)
+            } else if value as? String == "navigationFailed" {
+                callback.yield(.navigationFailed)
             } else if let size = value as? [String: Double],
                       let width = size["width"], let height = size["height"], width > 0, height > 0 {
                 callback.yield(.presented(CGSize(width: width, height: height)))
@@ -220,7 +223,8 @@ extension PlayerMediaPresentation {
         : document.getElementById("\(PlayerMediaDescriptor.WebMediaKind.image.elementID)")
         ?? document.getElementById("\(PlayerMediaDescriptor.WebMediaKind.video.elementID)")
         ?? document.getElementById("\(PlayerMediaDescriptor.WebMediaKind.htmlDocument.elementID)");
-    if ((elementID && !element) || element?.error) return null;
+    if (elementID && !element) return "navigationFailed";
+    if (element?.error) return null;
     const source = expectedURL || element?.getAttribute("src");
     function isCurrent() {
         return document.getElementById(element.id) === element && element.getAttribute("src") === source;
@@ -270,7 +274,9 @@ extension PlayerMediaPresentation {
             try {
                 await element.play();
             } catch (error) {
-                if (error.name !== "AbortError" || element.error) return null;
+                if (!isCurrent()) return "stale";
+                if (element.error) return null;
+                if (error?.name !== "AbortError") return "navigationFailed";
             }
         }
         do {
@@ -287,11 +293,11 @@ extension PlayerMediaPresentation {
         return { width: element.videoWidth, height: element.videoHeight };
     }
     if (element instanceof HTMLIFrameElement) {
-        if (!element.srcdoc) return null;
+        if (!element.srcdoc) return "navigationFailed";
         if (!elementID) {
             if (!element.dataset.artworkPresented && !await waitFor("artworkPresented")) return null;
         } else {
-            if (element.contentDocument?.readyState !== "complete" && !await waitFor("load")) return null;
+            if (element.contentDocument?.readyState !== "complete" && !await waitFor("load")) return "navigationFailed";
             await painted();
         }
         if (!isCurrent()) return "stale";

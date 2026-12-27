@@ -43,12 +43,8 @@ public nonisolated enum PlayerMediaHTML {
         baseURL: String,
         includesViewportSizeInDocument: Bool = true
     ) async -> Document? {
-        guard let documentHTML = try? String(contentsOf: fileURL, encoding: .utf8) else {
-            return nil
-        }
-#if os(macOS)
-        guard documentHTML.contains(where: { !$0.isWhitespace }) else { return nil }
-#endif
+        guard let documentHTML = try? String(contentsOf: fileURL, encoding: .utf8),
+              documentHTML.contains(where: { !$0.isWhitespace }) else { return nil }
         let viewportSize = rootSVGViewBoxSize(in: documentHTML)
         return Document(
             html: createInlineHTMLDocumentHTML(

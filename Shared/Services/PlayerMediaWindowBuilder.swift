@@ -11,7 +11,7 @@ final class PlayerMediaNetwork {
     private var bytesPerSecond: Double?
     private var lastSample: TimeInterval = 0
     private(set) var connectionID: UUID?
-    var onPathChange: ((PlayerMediaWindowBuilder.Capacity, Bool) -> Void)?
+    var onPathChange: ((PlayerMediaWindowBuilder.Capacity, _ previousConnectionID: UUID?) -> Void)?
 
     init(monitor: NWPathMonitor? = nil) {
         self.monitor = monitor
@@ -32,13 +32,13 @@ final class PlayerMediaNetwork {
 
     func updatePath(status: NWPath.Status, restricted: Bool) {
         guard self.status != status || self.restricted != restricted else { return }
-        let reconnected = self.status != .satisfied && status == .satisfied
+        let previousConnectionID = connectionID
         self.status = status
         self.restricted = restricted
-        if reconnected { connectionID = UUID() }
+        if status == .satisfied, connectionID == nil { connectionID = UUID() }
         if status != .satisfied { connectionID = nil }
         bytesPerSecond = nil
-        onPathChange?(capacity, reconnected)
+        onPathChange?(capacity, previousConnectionID)
     }
 
     func recordTransfer(bytes: Int64, seconds: TimeInterval) {

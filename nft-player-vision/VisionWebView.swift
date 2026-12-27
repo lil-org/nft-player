@@ -276,6 +276,10 @@ final class VisionPlayerWebView: WKWebView {
         } completion: { [weak self, weak presentation = document.presentation] outcome in
             guard let self, let presentation, mediaDocument?.presentation === presentation else { return }
             guard outcome.isPresented else {
+                if outcome == .navigationFailed, let onLocalFailure {
+                    onLocalFailure(.navigation)
+                    return
+                }
                 guard kind == .video else {
                     onMediaFailure(0)
                     return

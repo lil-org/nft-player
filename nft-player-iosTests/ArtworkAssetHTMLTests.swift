@@ -59,6 +59,20 @@ extension ArtworkAssetHTMLTests {
         case beforeParsing, whilePending, afterFailure
     }
 
+    func testIncompleteDocumentWrapperIsANavigationFailure() async throws {
+        let view = webView()
+        defer { view.stopLoading() }
+        view.loadHTMLString(DownloadableTokenHTML.createHTMLDocumentPlaceholder(), baseURL: nil)
+        try await waitUntil {
+            try await view.evaluateJavaScript("!!document.getElementById('tokenDocument')") as? Bool == true
+        }
+        let emptyFrame = await PlayerMediaPresentation.probe(view, kind: .htmlDocument)
+        XCTAssertEqual(emptyFrame, .navigationFailed)
+        _ = try await view.evaluateJavaScript("document.getElementById('tokenDocument').remove()")
+        let missingFrame = await PlayerMediaPresentation.probe(view, kind: .htmlDocument)
+        XCTAssertEqual(missingFrame, .navigationFailed)
+    }
+
     func testImageWithDimensionsStillRequiresSuccessfulDecode() async throws {
         let view = webView()
         defer { view.stopLoading() }

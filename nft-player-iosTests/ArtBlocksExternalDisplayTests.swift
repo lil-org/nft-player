@@ -570,6 +570,316 @@ extension ArtBlocksExternalDisplayTests {
         }
     }
 
+    func testPlayerFallbackDefersNeighborUntilCurrentDocumentLoads() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "fallback", tokenId: "0", tokenIndex: 0,
+            media: .animatedImage(url: URL(string: "https://cdn.lil.org/player/test/0.gif")!, fileExtension: "gif")
+        )
+        let neighbor = DownloadableMediaDescriptor(
+            collectionId: item.collectionId, tokenId: "1", tokenIndex: 1,
+            media: .animatedImage(url: URL(string: "data:image/gif;base64,\(Self.animatedGIF)")!, fileExtension: "gif")
+        )
+        let window = try playerWindow()
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let renderer = FullscreenTokenMediaRenderer(containerView: view)
+        renderer.prepareDownloadableWebView()
+        view.layoutIfNeeded()
+        let web = try XCTUnwrap(view.subviews.compactMap { $0 as? WKWebView }.first)
+        web.configuration.userContentController.addUserScript(WKUserScript(source: """
+            const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+            Object.defineProperty(HTMLImageElement.prototype, "src", {
+                get: src.get,
+                set(url) {
+                    if (this.id !== "tokenImage") window.preloadState = document.readyState;
+                    src.set.call(this, url === "\(item.url.absoluteString)" ? "data:image/gif;base64,\(Self.animatedGIF)" : url);
+                }
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in }
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: cache)
+        dependencies.thumbnailDescriptor = { _ in
+            DownloadableMediaDescriptor(
+                collectionId: item.collectionId, tokenId: item.tokenId, tokenIndex: item.tokenIndex,
+                media: .staticImage(url: URL(string: "https://cdn.lil.org/player/test/thumbs/0.webp")!, fileExtension: "webp"),
+                purpose: .collectionBrowserThumbnail
+            )
+        }
+        dependencies.cachedImage = { _ in preview }
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, dependencies: dependencies,
+            onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+        )
+        defer {
+            player.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let playback = try XCTUnwrap(PlayerMediaWindowBuilder { _, _ in item }.makeWindow(
+            context: .init(collectionId: item.collectionId, tokenIndex: 0, tokenCount: 1), direction: .forward
+        ))
+        cache.prepareWindow(playback, ownerId: UUID())
+        player.render(.downloadable(.init(item, adjacent: neighbor)))
+        try await waitUntil { await downloader.requests.count == 1 }
+        let image = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertTrue(image.image === preview && !image.isHidden)
+        await downloader.fail(0)
+        try await waitUntil {
+            guard image.isHidden, !web.isHidden else { return false }
+            let next = try await web.evaluateJavaScript("window.__downloadableTokenImagePreloads?.at(-1)?.url")
+            return next as? String == neighbor.url.absoluteString
+        }
+        let state = try await web.evaluateJavaScript("window.preloadState")
+        XCTAssertEqual(state as? String, "complete")
+    }
+
+    func testPlayerRetriesDeniedAutoplayWithoutDiscardingCachedVideo() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = try videoWithThumbnail()
+        let data = try await PlayerVideoFixture.make(frameCount: 30)
+        let file = try await cacheFile(data, for: item, cache: cache, downloader: downloader)
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in }
+        cache.installDecodedImageForTesting(preview, for: CollectionCatalog.collectionBrowseThumbnailDescriptor(for: item))
+
+        let window = try playerWindow()
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let renderer = FullscreenTokenMediaRenderer(containerView: view)
+        renderer.prepareDownloadableWebView()
+        view.layoutIfNeeded()
+        let web = try XCTUnwrap(view.subviews.compactMap { $0 as? WKWebView }.first)
+        let scripts = web.configuration.userContentController
+        scripts.addUserScript(WKUserScript(source: """
+            HTMLVideoElement.prototype.play = function() {
+                if (this.readyState < 2 || !this.videoWidth || this.error) return Promise.resolve();
+                this.pause();
+                return Promise.reject(new DOMException("Not allowed", "NotAllowedError"));
+            };
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, dependencies: .live(cache: cache),
+            onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+        )
+        defer {
+            player.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        player.render(.downloadable(.init(item)))
+        let retry = try await waitForPlayerRetry(in: view)
+        let image = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertTrue(image.image === preview && !image.isHidden)
+        scripts.removeAllUserScripts()
+        retry.sendActions(for: .touchUpInside)
+        try await waitUntil {
+            guard image.isHidden, !web.isHidden else { return false }
+            let source = try await web.evaluateJavaScript("""
+                !tokenVideo.error && !tokenVideo.paused && tokenVideo.currentTime > 0 && tokenVideo.getAttribute("src")
+                """)
+            return source as? String == file.fileURL.absoluteString
+        }
+        XCTAssertNil(retryButton(in: view))
+        XCTAssertEqual(try Data(contentsOf: file.fileURL), data)
+        XCTAssertEqual(cache.fileGeneration(for: file.fileURL), file.generation)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), [item.url])
+    }
+
+    func testPlayerReloadsVideoReplacedAtSamePathDuringPresentation() async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = try videoWithThumbnail()
+        let original = try await PlayerVideoFixture.make(frameCount: 36)
+        let replacement = try await PlayerVideoFixture.make(frameCount: 72)
+        let file = try await cacheFile(original, for: item, cache: cache, downloader: downloader)
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in }
+        cache.installDecodedImageForTesting(preview, for: CollectionCatalog.collectionBrowseThumbnailDescriptor(for: item))
+
+        let window = try playerWindow()
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let renderer = FullscreenTokenMediaRenderer(containerView: view)
+        renderer.prepareDownloadableWebView()
+        view.layoutIfNeeded()
+        let web = try XCTUnwrap(view.subviews.compactMap { $0 as? WKWebView }.first)
+        let scripts = web.configuration.userContentController
+        scripts.addUserScript(WKUserScript(source: """
+            window.heldPlayback = new Promise(() => {});
+            HTMLVideoElement.prototype.play = function() {
+                HTMLMediaElement.prototype.play.call(this).catch(() => {});
+                if (document.readyState === "complete") window.presentationPending = true;
+                return window.heldPlayback;
+            };
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        var measured = false
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, dependencies: .live(cache: cache),
+            onContentMetrics: { _, policy in if policy == .deferWhileZooming { measured = true } },
+            hasActiveZoomTransform: { false }
+        )
+        defer {
+            player.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        player.render(.downloadable(.init(item)))
+        try await waitUntil {
+            guard measured else { return false }
+            return try await web.evaluateJavaScript("""
+                window.presentationPending && Math.abs(tokenVideo.duration - 6) < 0.25 && tokenVideo.currentTime > 0
+                """) as? Bool == true
+        }
+        let image = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertTrue(image.image === preview && !image.isHidden)
+        scripts.removeAllUserScripts()
+        await cache.discardFailedWebMedia(file)
+        try await waitUntil { await downloader.requests.count == 2 }
+        try await downloader.complete(1, data: replacement)
+        try await waitUntil {
+            guard image.isHidden, !web.isHidden else { return false }
+            let source = try await web.evaluateJavaScript("""
+                !tokenVideo.paused && tokenVideo.currentTime > 0 && tokenVideo.getAttribute("src")
+                """)
+            return source as? String == file.fileURL.absoluteString
+        }
+        let duration = try await web.evaluateJavaScript("tokenVideo.duration")
+        XCTAssertEqual(try XCTUnwrap(duration as? Double), 12, accuracy: 0.25)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: file.fileURL))
+        XCTAssertNotEqual(generation, file.generation)
+        XCTAssertNil(retryButton(in: view))
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), [item.url, item.url])
+    }
+
+    func testPlayerCanRetryWhenVideoStallsBeforeFirstFrame() async throws {
+        let window = try playerWindow()
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let renderer = FullscreenTokenMediaRenderer(containerView: view)
+        renderer.prepareDownloadableWebView()
+        view.layoutIfNeeded()
+        let web = try XCTUnwrap(view.subviews.compactMap { $0 as? WKWebView }.first)
+        let scripts = web.configuration.userContentController
+        scripts.addUserScript(WKUserScript(source: """
+            Object.defineProperty(HTMLVideoElement.prototype, "src", {
+              set() {
+                Object.defineProperties(this, {
+                  paused: { value: false },
+                  readyState: { value: HTMLMediaElement.HAVE_METADATA }
+                });
+                this.play = () => new Promise(() => {});
+              }
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let data = try await PlayerVideoFixture.make(frameCount: 30)
+        let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,\(data.base64EncodedString())"))
+        let item = DownloadableMediaDescriptor(
+            collectionId: "startup", tokenId: "0", tokenIndex: 0,
+            media: .video(url: url, fileExtension: "mp4")
+        )
+        var didPresent = false
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, onContentMetrics: { _, _ in didPresent = true }, hasActiveZoomTransform: { false }
+        )
+        defer {
+            player.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        player.render(.downloadable(.init(item)))
+        let retry = try await waitForPlayerRetry(in: view)
+        let stalled = try await web.evaluateJavaScript("!!tokenVideo.confirmedStall && tokenVideo.currentTime === 0")
+        XCTAssertEqual(stalled as? Bool, true)
+        XCTAssertFalse(didPresent)
+        scripts.removeAllUserScripts()
+        retry.sendActions(for: .touchUpInside)
+        try await waitUntil {
+            guard didPresent else { return false }
+            return try await web.evaluateJavaScript("!tokenVideo.paused && tokenVideo.currentTime > 0") as? Bool == true
+        }
+        XCTAssertNil(retryButton(in: view))
+    }
+
+    func testStalledPlayerOffersRetryAndDismissesItWhenStreamingResumes() async throws {
+        try await checkStalledPlayer(streamFails: false)
+    }
+
+    func testStalledPlayerRestoresPreviewWhenStreamFailsDuringDownload() async throws {
+        try await checkStalledPlayer(streamFails: true)
+    }
+
+    private func checkStalledPlayer(streamFails: Bool) async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = try videoWithThumbnail()
+        let data = try await PlayerVideoFixture.make(frameCount: 90)
+        let window = try playerWindow()
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let renderer = FullscreenTokenMediaRenderer(containerView: view)
+        renderer.prepareDownloadableWebView()
+        view.layoutIfNeeded()
+        let web = try XCTUnwrap(view.subviews.compactMap { $0 as? WKWebView }.first)
+        let source = "data:video/mp4;base64,\(data.base64EncodedString())"
+        web.configuration.userContentController.addUserScript(WKUserScript(
+            source: VideoPreview.remoteScript(item: item, remoteSource: source),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        _ = try await web.evaluateJavaScript("document.readyState")
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in }
+        cache.installDecodedImageForTesting(preview, for: CollectionCatalog.collectionBrowseThumbnailDescriptor(for: item))
+        var didPresent = false
+        let player = PlayerPageMediaCoordinator(
+            renderer: renderer, dependencies: .live(cache: cache),
+            onContentMetrics: { metrics, _ in
+                if metrics == .viewport { didPresent = true }
+            },
+            hasActiveZoomTransform: { false }
+        )
+        defer {
+            player.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let builder = PlayerMediaWindowBuilder { _, index in index == item.tokenIndex ? item : nil }
+        let playback = try XCTUnwrap(builder.makeWindow(
+            context: .init(collectionId: item.collectionId, tokenIndex: item.tokenIndex, tokenCount: 2),
+            direction: .forward
+        ))
+        cache.prepareWindow(playback, ownerId: UUID())
+        player.render(.downloadable(.init(item)))
+        try await waitUntil { await downloader.requests.count == 1 }
+        await downloader.fail(0)
+        try await waitUntil {
+            view.layoutIfNeeded()
+            return didPresent
+        }
+        _ = try await web.evaluateJavaScript("window.originalVideo = tokenVideo; true")
+        let position = try await simulateStall(in: web, recovers: false)
+        try await waitUntil { await downloader.requests.count == 2 }
+        let image = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertTrue(image.isHidden)
+        if streamFails {
+            _ = try await web.evaluateJavaScript("tokenVideo.src = 'data:video/mp4;base64,AAAA'; true")
+            try await waitUntil { !image.isHidden && image.image === preview }
+            XCTAssertNil(retryButton(in: view))
+        }
+        await downloader.fail(1)
+        let retry = try await waitForPlayerRetry(in: view)
+        if streamFails {
+            XCTAssertTrue(!image.isHidden && image.image === preview)
+            let frontmost = try XCTUnwrap(view.subviews.last)
+            XCTAssertTrue(retry.isDescendant(of: frontmost))
+            let requests = await downloader.requests
+            XCTAssertEqual(requests.map(\.sourceURL), [item.url, item.url])
+            return
+        }
+        try await resumeStalledVideo(web, at: position)
+        try await waitUntil { self.retryButton(in: view) == nil }
+        let nextStall = try await simulateStall(in: web, recovers: false)
+        try await waitUntil { await downloader.requests.count == 3 }
+        try await downloader.complete(2, data: data)
+        try await waitUntil { cache.knownLocalFileURL(for: item) != nil }
+        let file = try XCTUnwrap(cache.knownLocalFileURL(for: item))
+        try await checkPlayback(in: web, source: file.absoluteString, startingAt: nextStall)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.map(\.sourceURL), Array(repeating: item.url, count: 3))
+    }
+
     func testExternalVideoResumesRemotelyAfterLocalPlaybackFails() async throws {
         try await withVideoPreview { video in
             video.installRemoteVideo()
@@ -663,7 +973,13 @@ extension ArtBlocksExternalDisplayTests {
         }
 
         func installRemoteVideo(rejectPlay: Bool = false) {
-            installScript("""
+            installScript(Self.remoteScript(item: item, remoteSource: remoteSource, rejectPlay: rejectPlay))
+        }
+
+        static func remoteScript(
+            item: DownloadableMediaDescriptor, remoteSource: String, rejectPlay: Bool = false
+        ) -> String {
+            """
             document.addEventListener("playing", event => {
               window.firstPlaybackTime = event.target.currentTime;
             }, { capture: true, once: true });
@@ -686,7 +1002,7 @@ extension ArtBlocksExternalDisplayTests {
                 mediaSource.set.call(this, remote ? fixture : url);
               }
             });
-            """)
+            """
         }
     }
 
@@ -789,7 +1105,11 @@ extension ArtBlocksExternalDisplayTests {
             """, contentWorld: .page)
         let position = try XCTUnwrap(stalled as? Double)
         try await Task.sleep(for: .milliseconds(2500))
-        guard recovers else { return position }
+        if recovers { try await resumeStalledVideo(web, at: position) }
+        return position
+    }
+
+    private func resumeStalledVideo(_ web: WKWebView, at position: Double) async throws {
         _ = try await web.callAsyncJavaScript("""
             delete tokenVideo.paused;
             delete tokenVideo.readyState;
@@ -801,7 +1121,6 @@ extension ArtBlocksExternalDisplayTests {
                 window.originalVideo === tokenVideo && !tokenVideo.paused && tokenVideo.currentTime > \(position + 1)
                 """) as? Bool == true
         }
-        return position
     }
 #endif
 
@@ -1006,7 +1325,9 @@ extension ArtBlocksExternalDisplayTests {
         try await waitUntil { await downloader.requests.count > index }
         try await downloader.complete(index, data: data)
         let file = await load.value
-        return try await .load(fileURL: XCTUnwrap(file), descriptor: item)
+        let url = try XCTUnwrap(file)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: url))
+        return await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: item).withGeneration(generation)
     }
 
     func testImagePreloadFollowsBackwardAndWidgetOrderWithoutReloading() async throws {
@@ -1122,6 +1443,94 @@ extension ArtBlocksExternalDisplayTests {
             guard stack.isHidden else { return false }
             return try await fixture.isShowingHTML("recovered")
         }
+    }
+
+    private func playerWindow() throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.isHidden = false
+        return window
+    }
+
+    private func retryButton(in parent: UIView) -> UIButton? {
+        guard !parent.isHidden, !(parent is WKWebView) else { return nil }
+        if parent.accessibilityIdentifier == "artwork.retry" { return parent as? UIButton }
+        for child in parent.subviews {
+            if let button = retryButton(in: child) { return button }
+        }
+        return nil
+    }
+
+    private func waitForPlayerRetry(in view: UIView) async throws -> UIButton {
+        try await waitUntil {
+            view.layoutIfNeeded()
+            return self.retryButton(in: view) != nil
+        }
+        return try XCTUnwrap(retryButton(in: view))
+    }
+
+    func testPlayerRetriesWrapperWriteWithoutDiscardingCachedHTML() async throws {
+        try await verifyPlayerHTMLRetry(.wrapperWrite)
+    }
+
+    func testPlayerReplacesBlankCachedHTMLOnRetry() async throws {
+        try await verifyPlayerHTMLRetry(.blankArtwork)
+    }
+
+    private enum HTMLFailure {
+        case wrapperWrite, blankArtwork
+    }
+
+    private func verifyPlayerHTMLRetry(_ failure: HTMLFailure) async throws {
+        let (cache, downloader) = try htmlCache()
+        let item = DownloadableMediaDescriptor(
+            collectionId: "protected", tokenId: "0", tokenIndex: 0,
+            media: .html(url: URL(string: "https://cdn.lil.org/player/test/0.html")!, fileExtension: "html")
+        )
+        let artwork = Data("<html><body data-token='ready'>Offline artwork</body></html>".utf8)
+        let initial = failure == .wrapperWrite ? artwork : Data(" \t\r\n".utf8)
+        let file = try await cacheFile(initial, for: item, cache: cache, downloader: downloader)
+        let directory = cache.webViewHTMLDirectoryURL
+        let blocker = directory.deletingLastPathComponent()
+            .appendingPathComponent(directory.lastPathComponent, isDirectory: false)
+        if failure == .wrapperWrite { try Data([0]).write(to: blocker) }
+
+        let window = try playerWindow()
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: cache)
+        dependencies.thumbnailDescriptor = { _ in nil }
+        let player = PlayerPageMediaCoordinator(
+            renderer: FullscreenTokenMediaRenderer(containerView: view), dependencies: dependencies,
+            onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+        )
+        defer {
+            player.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        player.render(.downloadable(.init(item)))
+        let retry = try await waitForPlayerRetry(in: view)
+        XCTAssertEqual(try Data(contentsOf: file.fileURL), initial)
+        if failure == .wrapperWrite { try FileManager.default.removeItem(at: blocker) }
+        retry.sendActions(for: .touchUpInside)
+        if failure == .blankArtwork {
+            try await waitUntil { await downloader.requests.count == 2 }
+            try await downloader.complete(1, data: artwork)
+        }
+        try await waitUntil {
+            view.layoutIfNeeded()
+            guard let web = view.subviews.compactMap({ $0 as? WKWebView }).first, !web.isHidden else { return false }
+            return try await web.evaluateJavaScript(
+                "document.querySelector('#tokenDocument')?.contentDocument?.body?.dataset.token === 'ready'"
+            ) as? Bool == true
+        }
+        XCTAssertNil(retryButton(in: view))
+        XCTAssertEqual(try Data(contentsOf: file.fileURL), artwork)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests.count, failure == .wrapperWrite ? 1 : 2)
+        XCTAssertEqual(cache.fileGeneration(for: file.fileURL) == file.generation, failure == .wrapperWrite)
     }
 
     func testTerraformsKeepsProtectedCachedHTMLWhenTemporaryFileCannotBeWritten() async throws {
