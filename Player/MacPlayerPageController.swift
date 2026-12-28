@@ -266,7 +266,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         defer { isSyncingSelectionFromModel = false }
 
         let token = playerModel.currentToken
-        guard let tokenContext = CollectionCatalog.tokenContext(for: token) else {
+        guard let tokenContext = playerModel.currentContext else {
             displayFallbackToken(token)
             return
         }
@@ -496,7 +496,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         isSyncingSelectionFromModel = true
         defer { isSyncingSelectionFromModel = false }
 
-        guard let context = CollectionCatalog.tokenContext(for: playerModel.currentToken) else {
+        guard let context = playerModel.currentContext else {
             displayFallbackToken(playerModel.currentToken)
             return
         }
@@ -1184,9 +1184,9 @@ private final class MacPlayerPageViewController: NSViewController {
         switch (mode, token.media) {
         case (.transitionDestination, .staticImage), (.transitionDestination, .animatedImage), (.preview, .animatedImage):
             let next = position.advanced(by: direction.adjacentOffset)
-            adjacent = CollectionCatalog.downloadableMediaDescriptor(
-                for: dataSource?.collectionTokenContext(pagePosition: next)
-            )
+            adjacent = dataSource?.collectionTokenContext(pagePosition: next).flatMap {
+                dataSource?.source?.mediaDescriptor(at: $0.tokenIndex)
+            }
         default:
             adjacent = window?.adjacentDescriptor
         }
@@ -1194,7 +1194,8 @@ private final class MacPlayerPageViewController: NSViewController {
             token,
             mode: mode,
             downloadableMediaWindow: window,
-            adjacentDescriptor: adjacent
+            adjacentDescriptor: adjacent,
+            source: dataSource?.source
         )
     }
 

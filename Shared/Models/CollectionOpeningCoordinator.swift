@@ -34,24 +34,28 @@ struct CollectionOpeningCoordinator {
 #if os(macOS) || os(tvOS)
     typealias Destination = PlayerModel
 #else
-    nonisolated struct Destination: Sendable {
-        let collectionId: String
+    typealias Destination = PlaybackRequest
+#endif
+
+    nonisolated struct PlaybackRequest: Sendable {
+        let source: CollectionCatalog.Source
         let progress: PlayerViewingProgress?
         let widgetTokenInsertion: PlayerWidgetTokenInsertion?
 
+        var collectionId: String { source.id }
+
         @MainActor
         func preparedConfig() -> PlayerPlaybackConfiguration {
-            .prepared(collectionId: collectionId, progress: progress, widgetTokenInsertion: widgetTokenInsertion)
+            .prepared(source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion)
         }
     }
-#endif
 
     struct Dependencies {
         let progressStore: any CollectionProgressStoring
         let flushPersistenceUpdates: @MainActor () async -> Void
-        let prepareCollection: @MainActor (String) async throws -> Void
+        let prepareCollection: @MainActor (String) async throws -> PreparedCollection?
         let makeWidgetTokenInsertion: @MainActor (
-            String, String, PlayerViewingProgress?
+            CollectionCatalog.Source, String, PlayerViewingProgress?
         ) -> PlayerWidgetTokenInsertion?
 
         static let live = Dependencies(
@@ -97,7 +101,7 @@ struct CollectionOpeningCoordinator {
         present: @escaping @MainActor (Destination) -> Void,
         discard: @escaping PlayerPresentationRequestGate.PresentationOperation = {}
     ) async -> Bool {
-        guard !collectionId.isEmpty, await preparation.prepare(
+        guard !collectionId.isEmpty, let source = await preparation.prepare(
             collectionId: collectionId,
             operation: dependencies.prepareCollection,
             isCurrent: { isCurrent },
@@ -115,7 +119,7 @@ struct CollectionOpeningCoordinator {
             }
         ) else { return false }
 
-        guard let opening = await resolve(collectionId: collectionId, intent: intent),
+        guard let opening = await resolve(source: source, intent: intent),
               isCurrent else { return false }
         return gate.commit(
             request,
@@ -126,25 +130,27 @@ struct CollectionOpeningCoordinator {
     }
 
     private func destination(
-        collectionId: String,
+        source: CollectionCatalog.Source,
         progress: PlayerViewingProgress? = nil,
         widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
     ) -> Destination {
+        let request = PlaybackRequest(source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion)
 #if os(macOS) || os(tvOS)
         let playback = PlayerPlaybackSession(
-            config: .prepared(collectionId: collectionId, progress: progress, widgetTokenInsertion: widgetTokenInsertion),
-            tracker: dependencies.progressStore.makeViewingSessionTracker(for: collectionId)
+            config: request.preparedConfig(),
+            tracker: dependencies.progressStore.makeViewingSessionTracker(for: source.id)
         )
         return PlayerModel(playback: playback)
 #else
-        return Destination(collectionId: collectionId, progress: progress, widgetTokenInsertion: widgetTokenInsertion)
+        return request
 #endif
     }
 
     private func resolve(
-        collectionId: String,
+        source: CollectionCatalog.Source,
         intent: Intent
     ) async -> (destination: Destination, persist: PlayerPersistenceUpdates.Operation)? {
+        let collectionId = source.id
         let progressStore = dependencies.progressStore
         await dependencies.flushPersistenceUpdates()
         guard isCurrent else { return nil }
@@ -156,15 +162,15 @@ struct CollectionOpeningCoordinator {
             guard let opening else {
                 let saved = await progressStore.progress(collectionId: collectionId)
                 guard isCurrent else { return nil }
-                let insertion = dependencies.makeWidgetTokenInsertion(collectionId, tokenId, saved)
+                let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, saved)
                 return (destination(
-                    collectionId: collectionId,
+                    source: source,
                     progress: insertion == nil ? saved : nil,
                     widgetTokenInsertion: insertion
                 ), {})
             }
-            if let insertion = dependencies.makeWidgetTokenInsertion(collectionId, tokenId, opening.progress) {
-                let destination = destination(collectionId: collectionId, widgetTokenInsertion: insertion)
+            if let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, opening.progress) {
+                let destination = destination(source: source, widgetTokenInsertion: insertion)
                 return (destination, {
                     await progressStore.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
                 })
@@ -180,7 +186,7 @@ struct CollectionOpeningCoordinator {
         }
         guard isCurrent else { return nil }
 
-        let destination = destination(collectionId: collectionId, progress: progress)
+        let destination = destination(source: source, progress: progress)
 #if os(macOS) || os(tvOS)
         let persist = destination.prepareOpeningUpdate()
 #else

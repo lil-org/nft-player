@@ -53,7 +53,7 @@ final class PlayerModel {
             baseTitle = Strings.nftPlayer
         }
 
-        guard let tokenContext = CollectionCatalog.tokenContext(for: token) else {
+        guard let tokenContext = playback.source?.context(for: token) else {
             return baseTitle
         }
 
@@ -94,7 +94,7 @@ final class PlayerModel {
     }
 
     var currentContext: PlayerTokenContext? {
-        CollectionCatalog.tokenContext(for: currentToken)
+        playback.source?.context(for: currentToken)
     }
 
     var isCurrentCollectionComplete: Bool {
@@ -144,23 +144,15 @@ final class PlayerModel {
         tokenIndex: Int,
         hasViewedToEnd: Bool
     ) -> PlayerViewingPosition? {
-        guard !suppressesUnresolvedInitialProgress, !collectionId.isEmpty else { return nil }
-        let tokenCount = CollectionCatalog.tokenCount(specificCollectionId: collectionId)
-        guard tokenCount > 0,
-              (0..<tokenCount).contains(tokenIndex),
-              let identity = CollectionCatalog.tokenIdentity(
-                  specificCollectionId: collectionId,
-                  tokenIndex: tokenIndex
-              ) else {
-            return nil
-        }
+        guard !suppressesUnresolvedInitialProgress, let source = playback.source, source.id == collectionId,
+              let identity = source.tokenIdentity(at: tokenIndex) else { return nil }
 
         return PlayerViewingPosition(
             collectionId: collectionId,
             collectionName: identity.collectionName,
             tokenId: identity.tokenId,
             tokenIndex: tokenIndex,
-            tokenCount: tokenCount,
+            tokenCount: source.tokenCount,
             hasViewedToEnd: hasViewedToEnd
         )
     }
@@ -184,11 +176,8 @@ final class PlayerModel {
 
     @discardableResult
     func exitWidgetTokenInsertion(selectingTokenAt tokenIndex: Int) -> Bool {
-        guard let widgetTokenInsertion,
-              let token = CollectionCatalog.generateToken(
-                specificCollectionId: widgetTokenInsertion.collectionId,
-                tokenIndex: tokenIndex
-              ) else { return false }
+        guard widgetTokenInsertion != nil,
+              let token = playback.source?.generateToken(at: tokenIndex) else { return false }
 
         playback.exitWidgetInsertion(anchoringAt: tokenIndex)
         acknowledgeIntentionalViewingPosition()

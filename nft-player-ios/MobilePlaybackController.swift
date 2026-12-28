@@ -82,7 +82,8 @@ enum MobileCollectionBrowseMediaResolver {
     ) -> AspectRatioProfile? {
         guard snapshot.itemCount > 0,
               let profile = MobileCollectionCatalog.collectionBrowseAspectRatioProfile(
-                specificCollectionId: snapshot.collectionId
+                specificCollectionId: snapshot.collectionId,
+                preparedCollection: snapshot.preparedCollection
               ),
               profile.isCompatible(withItemCount: snapshot.itemCount) else {
             return nil
@@ -307,7 +308,17 @@ final class MobilePlaybackSession {
 
         return MobileCollectionCatalog.collectionBrowseThumbnailDescriptor(
             specificCollectionId: context.collectionId,
-            tokenIndex: context.tokenIndex
+            tokenIndex: context.tokenIndex,
+            preparedCollection: playback.preparedCollection
+        )
+    }
+
+    func webGenerativeToken(for token: GeneratedToken) -> CollectionTokens.Item? {
+        guard let source = activePlayback?.source, let context = source.context(for: token) else { return nil }
+        return TokenGenerator.webGenerativeToken(
+            specificCollectionId: source.id,
+            tokenIndex: context.tokenIndex,
+            preparedCollection: source.preparedCollection
         )
     }
 
@@ -492,10 +503,7 @@ final class MobilePlaybackSession {
             return nil
         }
 
-        return MobileCollectionCatalog.downloadableMediaDescriptor(
-            specificCollectionId: context.collectionId,
-            tokenIndex: context.tokenIndex
-        )
+        return playback.source?.mediaDescriptor(at: context.tokenIndex)
     }
 
     func hasNavigationDestination(
@@ -540,10 +548,7 @@ final class MobilePlaybackSession {
                 dataSource: dataSource,
                 pagePosition: pagePosition
               ),
-              let descriptor = MobileCollectionCatalog.downloadableMediaDescriptor(
-                specificCollectionId: context.collectionId,
-                tokenIndex: context.tokenIndex
-              ) else {
+              let descriptor = dataSource.source?.mediaDescriptor(at: context.tokenIndex) else {
             return nil
         }
 
@@ -606,13 +611,8 @@ final class MobilePlaybackSession {
         dataSource: PlayerPlaybackSession,
         pagePosition: PlayerPagePosition
     ) -> PlayerTokenContext? {
-        guard let context = dataSource.collectionTokenContext(pagePosition: pagePosition),
-              MobileCollectionCatalog.hasDownloadableMediaDescriptor(
-                specificCollectionId: context.collectionId
-              ) else {
-            return nil
-        }
-        return context
+        guard dataSource.source?.hasMediaDescriptors == true else { return nil }
+        return dataSource.collectionTokenContext(pagePosition: pagePosition)
     }
 }
 

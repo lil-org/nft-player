@@ -5,7 +5,13 @@ import PlayerMedia
 
 nonisolated enum ArtworkSource: Hashable, Sendable {
     case html(String)
-    case generative(collectionId: String, tokenId: String, tokenIndex: Int, sha256: String)
+    case generative(GenerativeArtwork)
+
+    static func generative(collectionId: String, tokenId: String, tokenIndex: Int, sha256: String) -> Self {
+        .generative(GenerativeArtwork(
+            collectionId: collectionId, tokenId: tokenId, tokenIndex: tokenIndex, sha256: sha256
+        ))
+    }
 
     var isEmpty: Bool {
         if case let .html(html) = self { return html.isEmpty }

@@ -15,8 +15,13 @@ nonisolated extension PlayerMediaWindowBuilder.Position {
 }
 
 extension PlayerMediaWindowBuilder {
-    convenience init() {
-        self.init(resolve: CollectionCatalog.downloadableMediaDescriptor(specificCollectionId:tokenIndex:))
+    convenience init(source: CollectionCatalog.Source? = nil) {
+        self.init { collectionId, index in
+            if let source, source.id == collectionId {
+                return source.mediaDescriptor(at: index)
+            }
+            return CollectionCatalog.downloadableMediaDescriptor(specificCollectionId: collectionId, tokenIndex: index)
+        }
     }
 
     func makeWindow(

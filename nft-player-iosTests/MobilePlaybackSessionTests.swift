@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import XCTest
+import PlayerCatalog
 @_spi(Testing) import PlayerMediaCache
 import PlayerSync
 @testable import nft_player_ios
@@ -245,6 +246,78 @@ extension MobilePlaybackSessionTests {
         _ = session.getToken(pagePosition: .initial)
         _ = session.markViewed(pagePosition: .initial)
         XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testPlaybackAndBrowserUseTheirOwnFilteredManifestAfterEviction() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "terraforms"))
+        let other = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":4,"ids":["901","902","903","904"],"excludedMediaIndices":[0,2],
+         "urlTemplate":{"value":"id","suffix":"?ext=html"}}
+        """.utf8))
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
+        weak var retained: PreparedCollection?
+        var snapshot: PlayerCollectionBrowseSnapshot?
+        var window: PlayerDownloadableMediaWindow?
+        let thumbnails = CollectionBrowseImageSourcesCache()
+        do {
+            let session = PlayerPlaybackSession(config: .init(
+                initialItemId: item.id,
+                initialTokenId: "904",
+                source: .init(id: item.id, preparedCollection: cache.install(tokens, for: item))
+            ))
+            retained = session.preparedCollection
+            cache.install(tokens, for: other)
+            XCTAssertNotNil(retained)
+            XCTAssertEqual(session.getToken(pagePosition: .initial).id, "904")
+            XCTAssertEqual(session.getToken(pagePosition: .initial.advanced(by: -1)).id, "902")
+            XCTAssertEqual(session.progress(pagePosition: .initial)?.tokenIndex, 1)
+            window = session.downloadableMediaWindow(pagePosition: .initial, direction: .backward)
+            XCTAssertEqual(window?.descriptors.map(\.tokenId), ["904", "902"])
+            snapshot = session.collectionBrowseSnapshot()
+        }
+        do {
+            let browser = try XCTUnwrap(snapshot)
+            XCTAssertTrue(browser.preparedCollection === retained)
+            XCTAssertEqual(browser.itemCount, 2)
+            XCTAssertEqual(browser.generateToken(at: 0)?.id, "902")
+            let images = try XCTUnwrap(thumbnails.resolveImageSources(snapshot: browser, tokenIndex: 1))
+            XCTAssertEqual(images.thumbnailDescriptor.tokenId, "904")
+        }
+        snapshot = nil
+        XCTAssertNotNil(retained)
+        XCTAssertEqual(window?.currentDescriptor.tokenId, "904")
+        window = nil
+        XCTAssertNil(retained)
+    }
+
+    func testGenerativePlaybackDoesNotSwitchManifestsWhenAnotherSessionOpens() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        func session(firstId: String) throws -> PlayerPlaybackSession {
+            let tokens = try CollectionTokens(data: Data("""
+            {"version":2,"count":2,"firstId":"\(firstId)","hash":["hash-\(firstId)-0","hash-\(firstId)-1"]}
+            """.utf8))
+            return PlayerPlaybackSession(config: .init(
+                initialItemId: item.id,
+                source: .init(id: item.id, preparedCollection: PreparedCollection(item: item, tokens: tokens))
+            ))
+        }
+        let first = try session(firstId: "700")
+        let second = try session(firstId: "900")
+        let secondToken = second.getToken(pagePosition: .initial)
+        XCTAssertEqual(secondToken.id, "900")
+        let firstToken = first.getToken(pagePosition: .initial.advanced(by: 1))
+        XCTAssertEqual(firstToken.id, "701")
+        let cache = JavaScriptLibraryFixtures.cache
+        let secondDocument = try await ArtworkContentResolver.resolveDocument(secondToken.webSource(), cache: cache)
+        let firstDocument = try await ArtworkContentResolver.resolveDocument(firstToken.webSource(), cache: cache, allowsDownloads: false)
+        XCTAssertTrue(secondDocument.html.contains("hash-900-0"))
+        XCTAssertTrue(firstDocument.html.contains("hash-700-1"))
+        XCTAssertFalse(first.canRender(pagePosition: .initial.advanced(by: 2)))
+        let browser = try XCTUnwrap(first.collectionBrowseSnapshot())
+        XCTAssertEqual(browser.itemCount, 2)
+        let images = try XCTUnwrap(CollectionBrowseImageSourcesCache().resolveImageSources(snapshot: browser, tokenIndex: 0))
+        XCTAssertEqual(images.thumbnailDescriptor.tokenId, "700")
     }
 
     func testRestoringProgressUsesSavedIndexThenTokenIdentity() throws {
@@ -1239,5 +1312,36 @@ extension MobilePlaybackSessionTests {
             group.cancelAll()
             return didStart
         }
+    }
+}
+
+@MainActor
+extension MobilePlaybackSessionTests {
+    func testPrewarmedTokenMatchesOnlyItsPreparedCollectionWithoutRetainingIt() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let tokens = try CollectionTokens(data: Data(#"{"version":2,"count":2,"firstId":"700"}"#.utf8))
+        weak var original: PreparedCollection?
+        let warmed: PlayerTokenPrewarmer.PreparedToken
+        do {
+            let prepared = PreparedCollection(item: item, tokens: tokens)
+            original = prepared
+            let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+            warmed = try XCTUnwrap(PlayerTokenPrewarmer.PreparedToken(source: source, tokenId: "701"))
+            XCTAssertEqual(warmed.token(for: source)?.id, "701")
+            XCTAssertEqual(warmed.token(for: source)?.tokenIndex, 1)
+        }
+        XCTAssertNil(original)
+        let replacement = try CollectionTokens(data: Data(#"{"version":2,"count":2,"firstId":"900"}"#.utf8))
+        let reopened = CollectionCatalog.Source(id: item.id, preparedCollection: PreparedCollection(item: item, tokens: replacement))
+        XCTAssertNil(warmed.token(for: reopened))
+        XCTAssertEqual(reopened.generateToken(at: 1)?.id, "901")
+    }
+
+    func testPrewarmedRangedNativeTokenNeedsNoManifest() throws {
+        let source = CollectionCatalog.Source(id: NativeMetalCardRenderKind.cardNft2.collectionId)
+        XCTAssertNil(source.preparedCollection)
+        let warmed = try XCTUnwrap(PlayerTokenPrewarmer.PreparedToken(source: source, tokenId: nil))
+        XCTAssertEqual(warmed.token(for: source)?.id, "1")
+        XCTAssertEqual(warmed.token(for: source)?.nativeMetalCardRenderKind, .cardNft2)
     }
 }

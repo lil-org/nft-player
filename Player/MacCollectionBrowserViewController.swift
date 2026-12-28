@@ -67,7 +67,8 @@ final class MacCollectionBrowserViewController: NSViewController,
               (0..<snapshot.itemCount).contains(focusedTokenIndex),
               CollectionCatalog.canGenerateToken(
                 specificCollectionId: snapshot.collectionId,
-                tokenIndex: focusedTokenIndex
+                tokenIndex: focusedTokenIndex,
+                preparedCollection: snapshot.preparedCollection
               ) else {
             return nil
         }
@@ -92,7 +93,8 @@ final class MacCollectionBrowserViewController: NSViewController,
         self.snapshot = PlayerCollectionBrowseSnapshot(
             collectionId: session.collectionId,
             itemCount: itemCount,
-            initialTokenIndex: min(max(session.initialTokenIndex, 0), max(itemCount - 1, 0))
+            initialTokenIndex: min(max(session.initialTokenIndex, 0), max(itemCount - 1, 0)),
+            preparedCollection: session.playerModel.playback.preparedCollection
         )
         self.layoutAspectProfile = MobilePlayerBrowserAspectProfile(
             itemCount: 0,
@@ -502,7 +504,8 @@ final class MacCollectionBrowserViewController: NSViewController,
             specificCollectionId: snapshot.collectionId
         )
         if let profile = CollectionCatalog.collectionBrowseAspectRatioProfile(
-            specificCollectionId: snapshot.collectionId
+            specificCollectionId: snapshot.collectionId,
+            preparedCollection: snapshot.preparedCollection
         ), profile.isCompatible(withItemCount: snapshot.itemCount) {
             switch profile {
             case let .uniform(aspectRatio):
@@ -977,10 +980,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         guard allowsUserInteraction,
               descriptor(for: tokenIndex) != nil,
               !snapshot.collectionId.isEmpty,
-              let token = CollectionCatalog.generateToken(
-                specificCollectionId: snapshot.collectionId,
-                tokenIndex: tokenIndex
-              ),
+              let token = snapshot.generateToken(at: tokenIndex),
               !token.id.isEmpty else {
             return nil
         }
@@ -1026,10 +1026,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     @objc private func toggleBookmarkForMenuItem(_ sender: NSMenuItem) {
         guard allowsUserInteraction,
               let action = sender.representedObject as? MacCollectionBrowserBookmarkAction,
-              let token = CollectionCatalog.generateToken(
-                specificCollectionId: snapshot.collectionId,
-                tokenIndex: action.tokenIndex
-              ),
+              let token = snapshot.generateToken(at: action.tokenIndex),
               !token.fullCollectionId.isEmpty,
               !token.id.isEmpty else {
             return
@@ -1044,10 +1041,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     @objc private func viewOnBlockExplorerForMenuItem(_ sender: NSMenuItem) {
         guard allowsUserInteraction,
               let tokenIndex = sender.representedObject as? Int,
-              let url = CollectionCatalog.generateToken(
-                specificCollectionId: snapshot.collectionId,
-                tokenIndex: tokenIndex
-              )?.url else {
+              let url = snapshot.generateToken(at: tokenIndex)?.url else {
             return
         }
         NSWorkspace.shared.open(url)

@@ -158,16 +158,6 @@ final class MacPlayerMediaActions: NSObject {
         }
     }
 
-    struct Target {
-        let token: GeneratedToken
-        let context: PlayerTokenContext?
-    }
-
-    private struct MediaFileRequest {
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor
-        let defaultFileName: String
-    }
-
     private final class CopyMediaRequest {
         let pasteboardChangeCount: Int
         private let lock = NSLock()
@@ -217,15 +207,10 @@ final class MacPlayerMediaActions: NSObject {
 
     private var activeCopyMediaRequest: CopyMediaRequest?
     private var activeSaveTasks = [UUID: Task<Void, Never>]()
-    private let contextProvider: () -> PlayerTokenContext?
-    private let targetProvider: () -> Target?
+    private let targetProvider: () -> GeneratedToken?
     private weak var presentingWindow: NSWindow?
 
-    init(
-        contextProvider: @escaping () -> PlayerTokenContext?,
-        targetProvider: @escaping () -> Target?
-    ) {
-        self.contextProvider = contextProvider
+    init(targetProvider: @escaping () -> GeneratedToken?) {
         self.targetProvider = targetProvider
         super.init()
         Task {
@@ -250,9 +235,11 @@ final class MacPlayerMediaActions: NSObject {
         activeCopyMediaRequest = nil
     }
 
-    var canUseMediaFile: Bool {
-        CollectionCatalog.downloadableMediaDescriptor(for: contextProvider()) != nil
+    private var currentMediaFileRequest: MediaFileRequest? {
+        MediaFileRequest(token: targetProvider())
     }
+
+    var canUseMediaFile: Bool { currentMediaFileRequest != nil }
 
     func makeMoreMenu() -> NSMenu {
         let menu = NSMenu()
@@ -306,13 +293,13 @@ final class MacPlayerMediaActions: NSObject {
     }
 
     @objc func viewOnWeb() {
-        if let url = targetProvider()?.token.url {
+        if let url = targetProvider()?.url {
             NSWorkspace.shared.open(url)
         }
     }
 
     @objc func copyMedia() {
-        guard let request = currentMediaFileRequest() else { return }
+        guard let request = currentMediaFileRequest else { return }
 
         let copyRequest = beginCopyMediaRequest(for: request.descriptor)
         let task = Task { @MainActor [weak self, weak copyRequest] in
@@ -386,7 +373,7 @@ final class MacPlayerMediaActions: NSObject {
     }
 
     @objc func saveMediaAs() {
-        guard let request = currentMediaFileRequest() else { return }
+        guard let request = currentMediaFileRequest else { return }
 
         let savePanel = NSSavePanel()
         savePanel.canCreateDirectories = true
@@ -414,22 +401,6 @@ final class MacPlayerMediaActions: NSObject {
         }
     }
 
-    private func currentMediaFileRequest() -> MediaFileRequest? {
-        guard let target = targetProvider(),
-              let descriptor = CollectionCatalog.downloadableMediaDescriptor(
-                for: target.context
-              ) else {
-            return nil
-        }
-        return MediaFileRequest(
-            descriptor: descriptor,
-            defaultFileName: defaultMediaFileName(
-                for: target.token,
-                descriptor: descriptor
-            )
-        )
-    }
-
     private func beginCopyMediaRequest(
         for descriptor: CollectionCatalogDownloadableMediaDescriptor
     ) -> CopyMediaRequest {
@@ -449,47 +420,55 @@ final class MacPlayerMediaActions: NSObject {
         }
     }
 
-    private func defaultMediaFileName(
-        for token: GeneratedToken,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) -> String {
-        let rawBaseName = [
-            token.displayName,
-            token.displayTokenId,
-            token.id
-        ]
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .first { !$0.isEmpty } ?? "media"
+    struct MediaFileRequest {
+        private let token: GeneratedToken
+        let descriptor: CollectionCatalogDownloadableMediaDescriptor
 
-        let baseName = sanitizedFileNameBase(rawBaseName)
-        let fileExtension = sanitizedFileExtension(descriptor.fileExtension)
-        guard !fileExtension.isEmpty else { return baseName }
-        return "\(baseName).\(fileExtension)"
-    }
+        init?(token: GeneratedToken?) {
+            guard let token, let descriptor = token.downloadableMediaDescriptor else { return nil }
+            self.token = token
+            self.descriptor = descriptor
+        }
 
-    private func sanitizedFileNameBase(_ value: String) -> String {
-        let invalidCharacters = CharacterSet(charactersIn: "/:")
-            .union(.newlines)
-            .union(.controlCharacters)
-        let sanitized = value.unicodeScalars
-            .map { invalidCharacters.contains($0) ? "-" : String($0) }
-            .joined()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseName = sanitized.isEmpty ? "media" : sanitized
-        return String(baseName.prefix(120))
-    }
+        var defaultFileName: String {
+            let rawBaseName = [
+                token.displayName,
+                token.displayTokenId,
+                token.id
+            ]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? "media"
 
-    private func sanitizedFileExtension(_ value: String) -> String {
-        let trimCharacters = CharacterSet(charactersIn: ".")
-            .union(.whitespacesAndNewlines)
-        let invalidCharacters = CharacterSet(charactersIn: "/:")
-            .union(.newlines)
-            .union(.controlCharacters)
-        return value
-            .trimmingCharacters(in: trimCharacters)
-            .unicodeScalars
-            .map { invalidCharacters.contains($0) ? "-" : String($0) }
-            .joined()
+            let baseName = sanitizedFileNameBase(rawBaseName)
+            let fileExtension = sanitizedFileExtension(descriptor.fileExtension)
+            guard !fileExtension.isEmpty else { return baseName }
+            return "\(baseName).\(fileExtension)"
+        }
+
+        private func sanitizedFileNameBase(_ value: String) -> String {
+            let invalidCharacters = CharacterSet(charactersIn: "/:")
+                .union(.newlines)
+                .union(.controlCharacters)
+            let sanitized = value.unicodeScalars
+                .map { invalidCharacters.contains($0) ? "-" : String($0) }
+                .joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseName = sanitized.isEmpty ? "media" : sanitized
+            return String(baseName.prefix(120))
+        }
+
+        private func sanitizedFileExtension(_ value: String) -> String {
+            let trimCharacters = CharacterSet(charactersIn: ".")
+                .union(.whitespacesAndNewlines)
+            let invalidCharacters = CharacterSet(charactersIn: "/:")
+                .union(.newlines)
+                .union(.controlCharacters)
+            return value
+                .trimmingCharacters(in: trimCharacters)
+                .unicodeScalars
+                .map { invalidCharacters.contains($0) ? "-" : String($0) }
+                .joined()
+        }
     }
 
     private func saveMedia(

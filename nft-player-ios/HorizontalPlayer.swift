@@ -1366,12 +1366,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
             return nil
         }
 
-        if TokenGenerator.usesArtBlocksRenderer(collectionId: token.fullCollectionId),
-           let index = CollectionCatalog.tokenContext(for: token)?.tokenIndex {
-            return TokenGenerator.webGenerativeToken(
-                specificCollectionId: token.fullCollectionId,
-                tokenIndex: index
-            )?.aspectRatio
+        if TokenGenerator.usesArtBlocksRenderer(collectionId: token.fullCollectionId) {
+            return playbackSession.webGenerativeToken(for: token)?.aspectRatio
         }
 
         guard let descriptor = playbackSession.collectionBrowseThumbnailDescriptor(
@@ -2149,7 +2145,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     }
 
     private func renderWebContent(_ source: ArtworkSource) {
-        guard case let .generative(collectionId, tokenId, _, _) = source else {
+        guard case let .generative(artwork) = source else {
             setZoomContentLayout(.viewport)
             pageMedia.render(.web(source))
             return
@@ -2158,7 +2154,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             view.layoutIfNeeded()
         }
         setZoomContentLayout(webGenerativeWebContentLayout)
-        mediaRenderer.configureArtBlocksRendering(collectionId: collectionId, tokenId: tokenId)
+        mediaRenderer.configureArtBlocksRendering(collectionId: artwork.collectionId, tokenId: artwork.tokenId)
         pageMedia.render(.web(source, onBegin: { [weak self] in
             self?.mediaContentView.layoutIfNeeded()
         }))

@@ -253,7 +253,8 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         let dependencies = self.dependencies
         let thumbnail = standardThumbnailDescriptor(matching: descriptor)
         let alternatives = thumbnail.map {
-            CollectionCatalog.collectionBrowseImageSources(for: $0).descriptorsByDescendingQuality
+            CollectionCatalog.collectionBrowseImageSources(for: $0, primaryDescriptor: descriptor)
+                .descriptorsByDescendingQuality
         } ?? []
         let preview = bestPreview(cached?.image, alternatives: alternatives)
         if let preview {
@@ -396,7 +397,8 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         let full = thumbnail.flatMap(dependencies.cachedImage)
         if let thumbnail {
             let alternatives = surface == .externalDisplay
-                ? CollectionCatalog.collectionBrowseImageSources(for: thumbnail).descriptorsByDescendingQuality
+                ? CollectionCatalog.collectionBrowseImageSources(for: thumbnail, primaryDescriptor: item.descriptor)
+                    .descriptorsByDescendingQuality
                 : [thumbnail]
             item.preview = bestPreview(full, alternatives: alternatives)
             if surface == .externalDisplay, item.preview == nil {

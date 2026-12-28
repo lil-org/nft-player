@@ -1325,13 +1325,11 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             identifier: indexPath as NSIndexPath,
             previewProvider: nil
         ) { [weak self] _ in
-            guard self?.canSelectBrowserCell(at: indexPath.item) == true else {
+            guard let self, canSelectBrowserCell(at: indexPath.item),
+                  let browseSnapshot, browseSnapshot.collectionId == descriptor.collectionId else {
                 return nil
             }
-            let token = MobileCollectionCatalog.generateToken(
-                specificCollectionId: descriptor.collectionId,
-                tokenIndex: descriptor.tokenIndex
-            )
+            let token = browseSnapshot.generateToken(at: descriptor.tokenIndex)
 
             var children: [UIMenuElement] = [
                 MobilePlayerBookmarkMenuAction(

@@ -407,10 +407,8 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
     }
 
     private func decodedPrimaryImage(tokenIndex: Int) -> NSImage? {
-        guard let descriptor = CollectionCatalog.downloadableMediaDescriptor(
-            specificCollectionId: session.collectionId,
-            tokenIndex: tokenIndex
-        ), descriptor.isStaticImage else {
+        guard let descriptor = session.playerModel.playback.source?.mediaDescriptor(at: tokenIndex),
+              descriptor.isStaticImage else {
             return nil
         }
         return DownloadableMediaCache.shared.sharpestCachedDecodedImageEntry(for: descriptor)?.image

@@ -50,19 +50,12 @@ nonisolated enum ArtworkContentResolver {
     ) async throws -> ArtworkDocument {
         try Task.checkCancellation()
         switch source {
-        case let .generative(collectionId, tokenId, tokenIndex, sha256):
-            guard let source = Script.catalogSource(for: collectionId),
-                  source.dependency?.sha256 == sha256 else {
+        case let .generative(artwork):
+            guard let source = Script.catalogSource(for: artwork.collectionId),
+                  source.dependency?.sha256 == artwork.sha256 else {
                 throw Failure.invalidReference
             }
-            let item = source.item
-            try await CollectionCatalog.prepareCollection(
-                collectionId: item.id, allowsDownloads: allowsDownloads
-            )
-            guard let token = TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: tokenIndex),
-                  token.id == tokenId else {
-                throw Failure.unavailableToken
-            }
+            let token = try await resolveToken(artwork, item: source.item, allowsDownloads: allowsDownloads)
             let script = try await source.load(cache: cache, allowsDownloads: allowsDownloads)
             let document = RawHtmlGenerator.createDocument(script: script, token: token)
             try Task.checkCancellation()
@@ -81,6 +74,21 @@ nonisolated enum ArtworkContentResolver {
             try Task.checkCancellation()
             return inlineDocument(ArtworkAssetPolicy.protectHTML(resolved))
         }
+    }
+
+    private static func resolveToken(
+        _ artwork: GenerativeArtwork, item: SuggestedItem, allowsDownloads: Bool
+    ) async throws -> CollectionTokens.Item {
+        if let token = artwork.token { return token }
+        let prepared = try await CollectionCatalog.prepareCollection(
+            collectionId: item.id, allowsDownloads: allowsDownloads
+        )
+        guard let token = TokenGenerator.webGenerativeToken(
+            specificCollectionId: item.id, tokenIndex: artwork.tokenIndex, preparedCollection: prepared
+        ), token.id == artwork.tokenId else {
+            throw Failure.unavailableToken
+        }
+        return token
     }
 
     private static func inlineDocument(_ html: String) -> ArtworkDocument {

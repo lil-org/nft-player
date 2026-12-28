@@ -23,11 +23,11 @@ final class MacArtBlocksPlayback: NSObject, WKScriptMessageHandler {
     private var pendingPresentation: (() -> Void)?
 
     init?(webView: PlayerWebView, source: ArtworkSource, document: ArtworkDocument) {
-        guard case let .generative(collectionId, tokenId, _, _) = source,
-              TokenGenerator.usesArtBlocksRenderer(collectionId: collectionId) else { return nil }
+        guard case let .generative(artwork) = source,
+              TokenGenerator.usesArtBlocksRenderer(collectionId: artwork.collectionId) else { return nil }
         self.webView = webView
-        self.collectionId = collectionId
-        self.tokenId = tokenId
+        self.collectionId = artwork.collectionId
+        self.tokenId = artwork.tokenId
         self.document = document
         super.init()
         let controller = webView.configuration.userContentController

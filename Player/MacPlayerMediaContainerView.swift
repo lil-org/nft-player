@@ -228,7 +228,8 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         _ token: GeneratedToken,
         mode: MacPlayerMediaRenderMode,
         downloadableMediaWindow: PlayerDownloadableMediaWindow?,
-        adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?
+        adjacentDescriptor: CollectionCatalogDownloadableMediaDescriptor?,
+        source: CollectionCatalog.Source? = nil
     ) {
         isContentSuspended = false
         let tokenChanged = currentToken != token
@@ -266,7 +267,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         }
 
         let previousContext = currentTokenContext
-        let tokenContext = CollectionCatalog.tokenContext(for: token)
+        let tokenContext = (source ?? CollectionCatalog.Source(id: token.fullCollectionId)).context(for: token)
         currentTokenContext = tokenContext
         if tokenChanged, mode == .transitionDestination,
            token.nativeMetalCardRenderKind == nil, token.media?.isStaticImage != true {
@@ -276,7 +277,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
             clearWebMediaContext()
             let thumbnail = tokenContext.flatMap {
                 CollectionCatalog.collectionBrowseThumbnailDescriptor(
-                    specificCollectionId: $0.collectionId, tokenIndex: $0.tokenIndex
+                    specificCollectionId: $0.collectionId, tokenIndex: $0.tokenIndex, preparedCollection: source?.preparedCollection
                 )
             }.flatMap { mediaCache.sharpestCachedDecodedImageEntry(for: $0)?.image }
             showOpeningThumbnail(thumbnail, for: token)
@@ -289,9 +290,11 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
             clearManagedDownloadableMediaWindow()
             renderNativeMetalCard(token, renderKind: kind)
             return
-        case let .web(source):
+        case let .web(artwork):
             clearManagedDownloadableMediaWindow()
-            renderWebContent(source, layout: webGenerativeWebContentLayout(for: token, context: tokenContext))
+            renderWebContent(artwork, layout: webGenerativeWebContentLayout(
+                for: token, context: tokenContext, preparedCollection: source?.preparedCollection
+            ))
             return
         case let .downloadable(media):
             descriptor = media
@@ -717,13 +720,15 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
     /// viewport as before.
     private func webGenerativeWebContentLayout(
         for token: GeneratedToken,
-        context: PlayerTokenContext?
+        context: PlayerTokenContext?,
+        preparedCollection: PreparedCollection?
     ) -> ZoomContentLayout {
         guard let context,
               token.isWebGenerative,
               let aspectRatio = CollectionCatalog.collectionBrowseThumbnailDescriptor(
                 specificCollectionId: context.collectionId,
-                tokenIndex: context.tokenIndex
+                tokenIndex: context.tokenIndex,
+                preparedCollection: preparedCollection
               )?.aspectRatio else {
             return .viewport
         }

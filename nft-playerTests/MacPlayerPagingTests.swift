@@ -18,6 +18,39 @@ private actor PagingTracker: PlayerViewingSessionTracking {
 @MainActor
 extension MacPlayerPagingTests {
 #if DEBUG
+    func testMediaExportKeepsTheSessionRowAfterManifestReplacement() throws {
+        let id = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer")).id
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
+        let original = Data("""
+        {"version":2,"count":3,"firstId":"700","excludedMediaIndices":[0],
+         "name":["Skipped","Current/Art","Focused:Art"],"urlTemplate":{"value":"id","suffix":".png"}}
+        """.utf8)
+        try CollectionCatalog.installPreparedTokens(original, collectionId: id)
+        let model = PlayerModel(collectionId: id, initialProgress: nil)
+
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        let actions = MacPlayerMediaActions { model.currentToken }
+        XCTAssertTrue(actions.canUseMediaFile)
+        let current = try XCTUnwrap(MacPlayerMediaActions.MediaFileRequest(token: model.currentToken))
+        XCTAssertEqual(current.descriptor.tokenId, "701")
+        XCTAssertEqual(current.descriptor.url.lastPathComponent, "701.png")
+        XCTAssertEqual(current.defaultFileName, "Current-Art.png")
+
+        let replacement = Data("""
+        {"version":2,"count":2,"firstId":"900","urlTemplate":{"value":"id","suffix":".gif"}}
+        """.utf8)
+        try CollectionCatalog.installPreparedTokens(replacement, collectionId: id)
+        XCTAssertEqual(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 1)?.id, "901")
+        let focused = model.playback.source?.generateToken(at: 1)
+        let request = try XCTUnwrap(MacPlayerMediaActions.MediaFileRequest(token: focused))
+        XCTAssertEqual(request.descriptor.tokenId, "702")
+        XCTAssertEqual(request.descriptor.url.lastPathComponent, "702.png")
+        XCTAssertEqual(request.defaultFileName, "Focused-Art.png")
+        XCTAssertNil(MacPlayerMediaActions.MediaFileRequest(token: .empty))
+        XCTAssertFalse(MacPlayerMediaActions { nil }.canUseMediaFile)
+    }
+
     func testOnlyRealPagesCanPublishProgressAfterAWidgetOpening() throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)

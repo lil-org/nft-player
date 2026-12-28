@@ -4,6 +4,16 @@ import Foundation
 import PlayerCatalog
 import PlayerPlayback
 
+nonisolated extension PlayerCollectionBrowseSnapshot {
+    func generateToken(at tokenIndex: Int) -> GeneratedToken? {
+        CollectionCatalog.generateToken(
+            specificCollectionId: collectionId,
+            tokenIndex: tokenIndex,
+            preparedCollection: preparedCollection
+        )
+    }
+}
+
 nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
     let smallestThumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     let smallThumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
@@ -118,31 +128,42 @@ nonisolated extension CollectionCatalog {
 
     static func collectionBrowseThumbnailDescriptor(
         specificCollectionId: String,
-        tokenIndex: Int
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection? = nil
     ) -> CollectionCatalogDownloadableMediaDescriptor? {
+        browseDescriptors(
+            specificCollectionId: specificCollectionId, tokenIndex: tokenIndex, preparedCollection: preparedCollection
+        )?.thumbnail
+    }
+
+    private static func browseDescriptors(
+        specificCollectionId: String, tokenIndex: Int, preparedCollection: PreparedCollection?
+    ) -> (thumbnail: CollectionCatalogDownloadableMediaDescriptor, primary: CollectionCatalogDownloadableMediaDescriptor?)? {
         guard SuggestedItemsService.item(id: specificCollectionId)?.hasThumbnails != false else { return nil }
         if let descriptor = generativeThumbnailDescriptor(
             specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
+            tokenIndex: tokenIndex,
+            preparedCollection: preparedCollection
         ) {
-            return descriptor
+            return (descriptor, nil)
         }
 
         if let descriptor = nativeMetalCardThumbnailDescriptor(
             specificCollectionId: specificCollectionId,
             tokenIndex: tokenIndex
         ) {
-            return descriptor
+            return (descriptor, nil)
         }
 
         guard let primaryDescriptor = downloadableMediaDescriptor(
             specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
+            tokenIndex: tokenIndex,
+            preparedCollection: preparedCollection
         ) else {
             return nil
         }
 
-        return standardThumbnailDescriptor(for: primaryDescriptor) ?? primaryDescriptor
+        return (collectionBrowseThumbnailDescriptor(for: primaryDescriptor), primaryDescriptor)
     }
 
     static func collectionBrowseThumbnailDescriptor(
@@ -153,19 +174,22 @@ nonisolated extension CollectionCatalog {
 
     static func collectionBrowseImageSources(
         specificCollectionId: String,
-        tokenIndex: Int
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection? = nil
     ) -> CollectionBrowseImageSources? {
-        guard let thumbnailDescriptor = collectionBrowseThumbnailDescriptor(
+        guard let descriptors = browseDescriptors(
             specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
+            tokenIndex: tokenIndex,
+            preparedCollection: preparedCollection
         ) else {
             return nil
         }
-        return collectionBrowseImageSources(for: thumbnailDescriptor)
+        return collectionBrowseImageSources(for: descriptors.thumbnail, primaryDescriptor: descriptors.primary)
     }
 
     static func collectionBrowseImageSources(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
+        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor,
+        primaryDescriptor: CollectionCatalogDownloadableMediaDescriptor? = nil
     ) -> CollectionBrowseImageSources {
         let smallThumbnailDescriptor = sizedThumbnailDescriptor(
             for: thumbnailDescriptor,
@@ -176,45 +200,30 @@ nonisolated extension CollectionCatalog {
             width: .width140
         )
 
-        let largeDescriptor: CollectionCatalogDownloadableMediaDescriptor
-#if os(iOS) || os(macOS)
-        if let renderKind = NativeMetalCardRenderKind(
-            collectionId: thumbnailDescriptor.collectionId
-        ) {
-            switch renderKind {
-            case .cardNft2, .ponchoDrifella:
-                largeDescriptor = nativeMetalCardStaticMediaDescriptor(
-                    renderKind: renderKind,
-                    tokenIndex: thumbnailDescriptor.tokenIndex
-                ) ?? thumbnailDescriptor
-            }
-        } else {
-            largeDescriptor = standardLargeDescriptor(for: thumbnailDescriptor)
-        }
-#else
-        largeDescriptor = standardLargeDescriptor(for: thumbnailDescriptor)
-#endif
-
         return CollectionBrowseImageSources(
             smallestThumbnailDescriptor: smallestThumbnailDescriptor,
             smallThumbnailDescriptor: smallThumbnailDescriptor,
             thumbnailDescriptor: thumbnailDescriptor,
-            largeDescriptor: largeDescriptor
+            largeDescriptor: largeDescriptor(for: thumbnailDescriptor, primaryDescriptor: primaryDescriptor)
         )
     }
 
-    private static func standardLargeDescriptor(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
+    private static func largeDescriptor(
+        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor,
+        primaryDescriptor: CollectionCatalogDownloadableMediaDescriptor?
     ) -> CollectionCatalogDownloadableMediaDescriptor {
+#if os(iOS) || os(macOS)
+        if let renderKind = NativeMetalCardRenderKind(collectionId: thumbnailDescriptor.collectionId) {
+            return nativeMetalCardStaticMediaDescriptor(
+                renderKind: renderKind,
+                tokenIndex: thumbnailDescriptor.tokenIndex
+            ) ?? thumbnailDescriptor
+        }
+#endif
         guard collectionBrowseMidImagesAvailable(
             specificCollectionId: thumbnailDescriptor.collectionId
         ) else {
-            guard let primaryDescriptor = downloadableMediaDescriptor(
-                specificCollectionId: thumbnailDescriptor.collectionId,
-                tokenIndex: thumbnailDescriptor.tokenIndex
-            ), primaryDescriptor.isStaticImage else {
-                return thumbnailDescriptor
-            }
+            guard let primaryDescriptor, primaryDescriptor.isStaticImage else { return thumbnailDescriptor }
             return primaryDescriptor
         }
 
@@ -349,11 +358,13 @@ nonisolated extension CollectionCatalog {
 
     private static func generativeThumbnailDescriptor(
         specificCollectionId: String,
-        tokenIndex: Int
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection?
     ) -> CollectionCatalogDownloadableMediaDescriptor? {
         guard let token = TokenGenerator.webGenerativeToken(
                 specificCollectionId: specificCollectionId,
-                tokenIndex: tokenIndex
+                tokenIndex: tokenIndex,
+                preparedCollection: preparedCollection
               ),
               let internalSlug = SuggestedItemsService.item(id: specificCollectionId)?.internalSlug,
               !internalSlug.isEmpty else {

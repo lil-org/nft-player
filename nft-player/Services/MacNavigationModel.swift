@@ -52,7 +52,7 @@ final class MacPlayerSession {
         let collectionId = playerModel.widgetTokenInsertion?.collectionId ?? token.fullCollectionId
         self.collectionId = collectionId
         self.collectionName = token.collectionName
-        let tokenCount = CollectionCatalog.tokenCount(specificCollectionId: collectionId)
+        let tokenCount = playerModel.playback.source?.tokenCount ?? 0
         self.tokenCount = tokenCount
         self.supportsCollectionBrowser = !collectionId.isEmpty
             && tokenCount > 0
@@ -61,7 +61,7 @@ final class MacPlayerSession {
 
     var initialTokenIndex: Int {
         playerModel.widgetTokenInsertion?.anchorTokenIndex
-            ?? CollectionCatalog.tokenContext(for: playerModel.currentToken)?.tokenIndex
+            ?? playerModel.currentContext?.tokenIndex
             ?? 0
     }
 
@@ -73,7 +73,7 @@ final class MacPlayerSession {
             return widgetTokenInsertion.anchorTokenIndex
         }
 
-        guard let context = CollectionCatalog.tokenContext(for: playerModel.currentToken),
+        guard let context = playerModel.currentContext,
               context.collectionId == collectionId,
               (0..<tokenCount).contains(context.tokenIndex) else {
             return nil

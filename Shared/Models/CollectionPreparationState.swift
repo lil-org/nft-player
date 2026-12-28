@@ -137,41 +137,42 @@ final class CollectionPreparationState {
     var errorMessage: String?
 
     private var generation = 0
-    private var task: Task<Void, Error>?
+    private var task: Task<PreparedCollection?, Error>?
     private var retryAction: (@MainActor () -> Void)?
 
     func prepare(
         collectionId: String,
-        operation: @escaping @MainActor (String) async throws -> Void = {
+        operation: @escaping @MainActor (String) async throws -> PreparedCollection? = {
             try await CollectionCatalog.prepareCollection(collectionId: $0)
         },
         isCurrent: @MainActor () -> Bool,
         retry: @escaping @MainActor () -> Void
-    ) async -> Bool {
-        guard isCurrent(), !Task.isCancelled else { return false }
+    ) async -> CollectionCatalog.Source? {
+        guard isCurrent(), !Task.isCancelled else { return nil }
         cancel()
         let generation = generation
         isLoading = true
         let task = Task { try await operation(collectionId) }
         self.task = task
         do {
-            try await withTaskCancellationHandler {
+            let preparedCollection = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
             }
-            guard self.generation == generation else { return false }
+            guard self.generation == generation else { return nil }
             self.task = nil
             isLoading = false
-            return isCurrent() && !Task.isCancelled
+            guard isCurrent(), !Task.isCancelled else { return nil }
+            return CollectionCatalog.Source(id: collectionId, preparedCollection: preparedCollection)
         } catch {
-            guard self.generation == generation else { return false }
+            guard self.generation == generation else { return nil }
             self.task = nil
             isLoading = false
-            guard isCurrent(), !Task.isCancelled, !(error is CancellationError) else { return false }
+            guard isCurrent(), !Task.isCancelled, !(error is CancellationError) else { return nil }
             errorMessage = error.localizedDescription
             retryAction = retry
-            return false
+            return nil
         }
     }
 

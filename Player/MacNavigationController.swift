@@ -216,24 +216,19 @@ final class MacNavigationContainerViewController: NSViewController {
         tearDownSession()
         self.sessionId = sessionId
 
-        let mediaActions = MacPlayerMediaActions(
-            contextProvider: { [weak self] in
-                guard let self,
-                      self.sessionId == sessionId,
-                      self.model.session?.id == sessionId else {
-                    return nil
-                }
-                return self.actionTargetContext
-            },
-            targetProvider: { [weak self] in
-                guard let self,
-                      self.sessionId == sessionId,
-                      self.model.session?.id == sessionId else {
-                    return nil
-                }
-                return self.actionTarget
+        let mediaActions = MacPlayerMediaActions { [weak self] in
+            guard let self, self.sessionId == sessionId,
+                  let session = self.model.session, session.id == sessionId else {
+                return nil
             }
-        )
+            let current = session.playerModel.currentToken
+            guard self.currentRoute?.displayMode == .collectionBrowser,
+                  let focus = self.browserViewController?.focusedTokenContext,
+                  focus.tokenIndex != current.tokenIndex else {
+                return current
+            }
+            return session.playerModel.playback.source?.generateToken(at: focus.tokenIndex)
+        }
         mediaActions.updatePresentingWindow(view.window)
         self.mediaActions = mediaActions
 
@@ -268,45 +263,6 @@ final class MacNavigationContainerViewController: NSViewController {
             model?.updateBrowserFocus(tokenIndex: tokenIndex)
         }
         pagerViewController.minimizeHandler = modeController
-    }
-
-    private var actionTargetContext: PlayerTokenContext? {
-        guard let session = model.session,
-              session.id == sessionId else {
-            return nil
-        }
-        guard currentRoute?.displayMode == .collectionBrowser,
-              let focusedTokenContext = browserViewController?.focusedTokenContext else {
-            return CollectionCatalog.tokenContext(for: session.playerModel.currentToken)
-        }
-        return focusedTokenContext
-    }
-
-    private var actionTarget: MacPlayerMediaActions.Target? {
-        guard let session = model.session,
-              session.id == sessionId else {
-            return nil
-        }
-
-        let currentToken = session.playerModel.currentToken
-        let currentTarget = MacPlayerMediaActions.Target(
-            token: currentToken,
-            context: CollectionCatalog.tokenContext(for: currentToken)
-        )
-        guard currentRoute?.displayMode == .collectionBrowser,
-              let focusedTokenContext = browserViewController?.focusedTokenContext else {
-            return currentTarget
-        }
-        guard let focusedToken = CollectionCatalog.generateToken(
-            specificCollectionId: focusedTokenContext.collectionId,
-            tokenIndex: focusedTokenContext.tokenIndex
-        ) else {
-            return nil
-        }
-        return MacPlayerMediaActions.Target(
-            token: focusedToken,
-            context: focusedTokenContext
-        )
     }
 
     private func tearDownSession(removingOffstageChildren: Bool = true) {

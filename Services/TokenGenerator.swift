@@ -3,6 +3,30 @@
 import Foundation
 import PlayerCatalog
 
+nonisolated struct GenerativeArtwork: Hashable, Sendable {
+    let collectionId: String
+    let tokenId: String
+    let tokenIndex: Int
+    let sha256: String
+    let token: CollectionTokens.Item?
+
+    init(collectionId: String, tokenId: String, tokenIndex: Int, sha256: String) {
+        self.collectionId = collectionId
+        self.tokenId = tokenId
+        self.tokenIndex = tokenIndex
+        self.sha256 = sha256
+        token = nil
+    }
+
+    fileprivate init(item: SuggestedItem, token: CollectionTokens.Item, tokenIndex: Int, sha256: String) {
+        collectionId = item.id
+        tokenId = token.id
+        self.tokenIndex = tokenIndex
+        self.sha256 = sha256
+        self.token = token.resolvingAspectRatio(default: item.aspectRatio)
+    }
+}
+
 nonisolated enum TokenGenerator {
     
     private static let cardNft2NativeCollection = RangedNativeCollection(
@@ -63,17 +87,23 @@ nonisolated enum TokenGenerator {
 
     static func webGenerativeToken(
         specificCollectionId: String,
-        tokenIndex: Int
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection? = nil
     ) -> CollectionTokens.Item? {
         guard isWebGenerativeCollection(id: specificCollectionId),
-              let source = tokenSource(specificCollectionId: specificCollectionId, tokenIndex: tokenIndex) else {
+              let source = tokenSource(
+                specificCollectionId: specificCollectionId,
+                tokenIndex: tokenIndex,
+                preparedCollection: preparedCollection
+              ) else {
             return nil
         }
         return source.token.resolvingAspectRatio(default: source.item.aspectRatio)
     }
 
     static func aspectRatioProfile(
-        specificCollectionId: String
+        specificCollectionId: String,
+        preparedCollection: PreparedCollection? = nil
     ) -> AspectRatioProfile? {
         guard !isRangedNativeCollection(specificCollectionId),
               let item = generativeItem(specificCollectionId: specificCollectionId),
@@ -84,7 +114,10 @@ nonisolated enum TokenGenerator {
             isUniform: isUniform,
             defaultAspectRatio: item.aspectRatio
         ) {
-            collectionData(specificCollectionId: specificCollectionId)?.sourceIndex.aspectRatioProfile
+            collectionData(
+                specificCollectionId: specificCollectionId,
+                preparedCollection: preparedCollection
+            )?.sourceIndex.aspectRatioProfile
         }
     }
 
@@ -116,22 +149,31 @@ nonisolated enum TokenGenerator {
         return generativeItem(specificCollectionId: specificCollectionId)?.manifestTokenCount ?? 0
     }
 
-    static func tokenIndex(specificCollectionId: String, tokenId: String) -> Int? {
+    static func tokenIndex(
+        specificCollectionId: String,
+        tokenId: String,
+        preparedCollection: PreparedCollection? = nil
+    ) -> Int? {
         if isRangedNativeCollection(specificCollectionId) {
             guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
             return collection.tokenIndex(for: tokenId)
         }
-        return collectionData(specificCollectionId: specificCollectionId)?.sourceIndex.index(for: tokenId)
+        return collectionData(
+            specificCollectionId: specificCollectionId,
+            preparedCollection: preparedCollection
+        )?.sourceIndex.index(for: tokenId)
     }
 
 #if os(macOS)
     static func tokenIdentity(
         specificCollectionId: String,
-        tokenIndex: Int
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection? = nil
     ) -> (collectionName: String, tokenId: String)? {
         guard let source = tokenSource(
             specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
+            tokenIndex: tokenIndex,
+            preparedCollection: preparedCollection
         ) else {
             return nil
         }
@@ -139,10 +181,15 @@ nonisolated enum TokenGenerator {
     }
 #endif
 
-    static func generateToken(specificCollectionId: String, tokenIndex: Int) -> GeneratedToken? {
+    static func generateToken(
+        specificCollectionId: String,
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection? = nil
+    ) -> GeneratedToken? {
         guard let source = tokenSource(
             specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
+            tokenIndex: tokenIndex,
+            preparedCollection: preparedCollection
         ) else {
             return nil
         }
@@ -170,7 +217,8 @@ nonisolated enum TokenGenerator {
 
     private static func tokenSource(
         specificCollectionId: String,
-        tokenIndex: Int
+        tokenIndex: Int,
+        preparedCollection: PreparedCollection?
     ) -> (token: CollectionTokens.Item, item: SuggestedItem)? {
         if isRangedNativeCollection(specificCollectionId) {
             guard let collection = activeRangedNativeCollection(
@@ -183,7 +231,10 @@ nonisolated enum TokenGenerator {
             return (token, item)
         }
 
-        guard let collectionData = collectionData(specificCollectionId: specificCollectionId),
+        guard let collectionData = collectionData(
+            specificCollectionId: specificCollectionId,
+            preparedCollection: preparedCollection
+        ),
               let token = collectionData.sourceIndex.token(at: tokenIndex) else {
             return nil
         }
@@ -204,9 +255,12 @@ nonisolated enum TokenGenerator {
         return CollectionTokens.Item(id: String(tokenIndex + 1), name: nil, hash: nil)
     }
 
-    private static func collectionData(specificCollectionId: String) -> SuggestedItemsService.PreparedCollection? {
+    private static func collectionData(
+        specificCollectionId: String,
+        preparedCollection: PreparedCollection?
+    ) -> PreparedCollection? {
         guard canGenerate(id: specificCollectionId) else { return nil }
-        return SuggestedItemsService.preparedCollection(id: specificCollectionId)
+        return SuggestedItemsService.preparedCollection(id: specificCollectionId, preferring: preparedCollection)
     }
 
     private static func generativeItem(specificCollectionId: String) -> SuggestedItem? {
@@ -221,9 +275,8 @@ nonisolated enum TokenGenerator {
             content = .nativeCard(kind)
         } else {
             guard let sha256 = metadata.sha256 else { return nil }
-            content = .web(.generative(
-                collectionId: item.id, tokenId: token.id, tokenIndex: tokenIndex, sha256: sha256
-            ))
+            let artwork = GenerativeArtwork(item: item, token: token, tokenIndex: tokenIndex, sha256: sha256)
+            content = .web(.generative(artwork))
         }
         let projectId = item.scriptProjectId
         let cleanId = (token.id.hasPrefix(projectId) && token.id != projectId) ? String(token.id.dropFirst(projectId.count).drop(while: { $0 == "0" })) : token.id

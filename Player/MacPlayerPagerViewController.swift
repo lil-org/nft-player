@@ -213,10 +213,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
         playerModel.cancelPendingCollectionRestart()
         guard !pageController.isTransitionInFlight,
               !session.collectionId.isEmpty,
-              let token = CollectionCatalog.generateToken(
-                specificCollectionId: session.collectionId,
-                tokenIndex: snapshot.tokenIndex
-              ) else {
+              let token = playerModel.playback.source?.generateToken(at: snapshot.tokenIndex) else {
             return false
         }
         playerModel.acknowledgeIntentionalViewingPosition()
@@ -232,7 +229,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     }
 
     var currentTokenIndex: Int? {
-        CollectionCatalog.tokenContext(for: playerModel.currentToken)?.tokenIndex
+        playerModel.currentContext?.tokenIndex
     }
 
     var isPageTransitionInFlight: Bool {

@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 import XCTest
 import PlayerMedia
+import PlayerCatalog
 @testable import nft_player_ios
 
 nonisolated final class PersistentArtworkDependencyLoadingTests: CollectionTokenFixtureTestCase {}
@@ -73,10 +74,12 @@ extension ArtworkContentResolverTests {
             XCTAssertEqual(first.content, repeated.content, item.name)
             let source = try first.webSource()
             XCTAssertTrue(ArtworkContentResolver.requiresPreparation(source), item.name)
-            XCTAssertEqual(source, .generative(
-                collectionId: item.id, tokenId: first.id, tokenIndex: 0,
-                sha256: try XCTUnwrap(item.scriptDependency).sha256
-            ))
+            guard case let .generative(artwork) = source else { return XCTFail(item.name) }
+            XCTAssertEqual(artwork.collectionId, item.id)
+            XCTAssertEqual(artwork.tokenId, first.id)
+            XCTAssertEqual(artwork.tokenIndex, 0)
+            XCTAssertEqual(artwork.sha256, try XCTUnwrap(item.scriptDependency).sha256)
+            XCTAssertEqual(artwork.token, TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: 0))
             XCTAssertTrue(TokenGenerator.needsArtworkPreparation(collectionId: item.id), item.name)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: SuggestedItemsService.bundle.bundleURL.appendingPathComponent("Scripts").path))
@@ -266,6 +269,19 @@ extension ArtworkContentResolverTests {
         urls = await probe.urls
         XCTAssertEqual(urls, preparedURLs)
         XCTAssertEqual(urls.count, 2)
+    }
+
+    func testReferenceWithoutCapturedRowResolvesItsMatchingCatalogToken() async throws {
+        let item = try item()
+        let generated = try token(item, index: 1)
+        let reference = ArtworkSource.generative(
+            collectionId: item.id, tokenId: generated.id, tokenIndex: 1,
+            sha256: try XCTUnwrap(item.scriptDependency).sha256
+        )
+        let cache = JavaScriptLibraryFixtures.makeCache(rootURL: root())
+        let original = try await ArtworkContentResolver.resolve(generated.webSource(), cache: cache)
+        let resolved = try await ArtworkContentResolver.resolve(reference, cache: cache, allowsDownloads: false)
+        XCTAssertEqual(resolved, original)
     }
 
     func testInvalidReferenceOrSourceVersionCannotStartDownload() async throws {

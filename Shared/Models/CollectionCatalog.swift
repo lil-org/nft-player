@@ -70,6 +70,8 @@ nonisolated struct CollectionCatalogItem: Hashable, Identifiable, Sendable {
     }
 }
 
+typealias PreparedCollection = SuggestedItemsService.PreparedCollection
+
 typealias CollectionCatalogDownloadableMediaPurpose = PlayerMediaDescriptor.Purpose
 typealias CollectionCatalogDownloadableMediaDescriptor = PlayerMediaDescriptor
 
@@ -104,18 +106,19 @@ nonisolated enum CollectionCatalog {
         case notCached
     }
 
+    @discardableResult
     @concurrent
     static func prepareCollection(
         collectionId: String,
         allowsDownloads: Bool = true,
         cache: PersistentCollectionTokenCache = .shared
-    ) async throws {
+    ) async throws -> PreparedCollection? {
         try Task.checkCancellation()
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
             throw PreparationFailure.unknownCollection
         }
-        guard let expectedCount = item.manifestTokenCount else { return }
-        guard SuggestedItemsService.preparedCollection(id: item.id) == nil else { return }
+        guard let expectedCount = item.manifestTokenCount else { return nil }
+        if let prepared = SuggestedItemsService.preparedCollection(id: item.id) { return prepared }
         let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
         let manifest: CompactTokenManifest
         if allowsDownloads {
@@ -127,14 +130,15 @@ nonisolated enum CollectionCatalog {
             manifest = cached
         }
         try Task.checkCancellation()
-        SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
+        return SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
     }
 
-    static func installPreparedTokens(_ data: Data, collectionId: String) throws {
+    @discardableResult
+    static func installPreparedTokens(_ data: Data, collectionId: String) throws -> PreparedCollection {
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
             throw PreparationFailure.unknownCollection
         }
-        try SuggestedItemsService.installTokens(CollectionTokens(data: data), for: item)
+        return try SuggestedItemsService.installTokens(CollectionTokens(data: data), for: item)
     }
 
 #if DEBUG
@@ -157,16 +161,94 @@ nonisolated enum CollectionCatalog {
         }
     }
 
-    static func tokenCount(specificCollectionId: String) -> Int {
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.tokenCount(collectionId: specificCollectionId)
+    nonisolated struct Source: Hashable, Sendable {
+        let id: String
+        let preparedCollection: PreparedCollection?
+        private let downloadable: DownloadableCollectionIndexItem?
+        let tokenCount: Int
+
+        init(id: String, preparedCollection: PreparedCollection? = nil) {
+            self.id = id
+            self.preparedCollection = SuggestedItemsService.preparedCollection(id: id, preferring: preparedCollection)
+            downloadable = DownloadableCollectionService.collection(id: id)
+            if let downloadable {
+                tokenCount = self.preparedCollection?.downloadableIndex.tokens.count ?? downloadable.tokenCount
+            } else if let prepared = self.preparedCollection, prepared.item.manifestTokenCount != nil,
+                      TokenGenerator.canGenerate(id: id) {
+                tokenCount = prepared.sourceIndex.tokens.count
+            } else {
+                tokenCount = TokenGenerator.tokenCount(specificCollectionId: id)
+            }
         }
-        return TokenGenerator.tokenCount(specificCollectionId: specificCollectionId)
+
+        var hasMediaDescriptors: Bool {
+            downloadable != nil || CollectionCatalog.isDescriptorBackedNativeCollection(id)
+        }
+
+        func tokenIndex(for tokenId: String) -> Int? {
+            if downloadable != nil {
+                return preparedCollection?.downloadableIndex.index(for: tokenId)
+            }
+            return TokenGenerator.tokenIndex(specificCollectionId: id, tokenId: tokenId, preparedCollection: preparedCollection)
+        }
+
+        func generateToken(at index: Int) -> GeneratedToken? {
+            if let downloadable {
+                guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
+                return DownloadableCollectionService.generateToken(collection: downloadable, token: token, tokenIndex: index)
+            }
+            return TokenGenerator.generateToken(specificCollectionId: id, tokenIndex: index, preparedCollection: preparedCollection)
+        }
+
+        func mediaDescriptor(at index: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
+            if let downloadable {
+                guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
+                return DownloadableCollectionService.mediaDescriptor(collection: downloadable, token: token, tokenIndex: index)
+            }
+            return CollectionCatalog.descriptorBackedNativeMediaDescriptor(specificCollectionId: id, tokenIndex: index)
+        }
+
+        func canGenerateToken(at index: Int) -> Bool {
+            guard index >= 0 else { return false }
+            return index < tokenCount && (downloadable == nil || mediaDescriptor(at: index) != nil)
+        }
+
+        func context(for token: GeneratedToken) -> PlayerTokenContext? {
+            guard !id.isEmpty, token.fullCollectionId == id, !token.id.isEmpty,
+                  let index = token.tokenIndex ?? tokenIndex(for: token.id),
+                  (0..<tokenCount).contains(index) else { return nil }
+            return PlayerTokenContext(collectionId: id, tokenIndex: index, tokenCount: tokenCount)
+        }
+
+        func restorationResolution(tokenId: String?, tokenIndex: Int?) -> PlayerCollectionRestorationResolution {
+            PlayerCollectionScrollPolicy.restorationResolution(
+                savedIndex: tokenIndex,
+                tokenIdIndex: tokenId.flatMap { self.tokenIndex(for: $0) },
+                itemCount: tokenCount,
+                hasRequestedPosition: tokenId != nil || tokenIndex != nil,
+                isIndexAvailable: canGenerateToken
+            )
+        }
+
+#if os(macOS)
+        func tokenIdentity(at index: Int) -> (collectionName: String, tokenId: String)? {
+            guard canGenerateToken(at: index) else { return nil }
+            if let downloadable {
+                guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
+                return (downloadable.name, token.id)
+            }
+            return TokenGenerator.tokenIdentity(specificCollectionId: id, tokenIndex: index, preparedCollection: preparedCollection)
+        }
+#endif
+    }
+
+    static func tokenCount(specificCollectionId: String) -> Int {
+        Source(id: specificCollectionId).tokenCount
     }
 
     static func canOpenCollection(specificCollectionId: String) -> Bool {
         guard SuggestedItemsService.isCollectionAvailableOnCurrentPlatform(id: specificCollectionId) else { return false }
-        if let tokenCount = DownloadableCollectionService.indexedTokenCount(collectionId: specificCollectionId) {
+        if let tokenCount = DownloadableCollectionService.collection(id: specificCollectionId)?.tokenCount {
             return tokenCount > 0
         }
         return TokenGenerator.canGenerate(id: specificCollectionId)
@@ -176,49 +258,12 @@ nonisolated enum CollectionCatalog {
         DownloadableCollectionService.hasCollection(id: specificCollectionId)
     }
 
-    static func hasDownloadableMediaDescriptor(specificCollectionId: String) -> Bool {
-        DownloadableCollectionService.hasCollection(id: specificCollectionId)
-            || isDescriptorBackedNativeCollection(specificCollectionId)
-    }
-
     static func tokenIndex(specificCollectionId: String, tokenId: String) -> Int? {
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.tokenIndex(collectionId: specificCollectionId, tokenId: tokenId)
-        }
-        return TokenGenerator.tokenIndex(specificCollectionId: specificCollectionId, tokenId: tokenId)
+        Source(id: specificCollectionId).tokenIndex(for: tokenId)
     }
 
     static func tokenContext(for token: GeneratedToken) -> PlayerTokenContext? {
-        guard !token.fullCollectionId.isEmpty,
-              !token.id.isEmpty,
-              let tokenIndex = token.tokenIndex ?? tokenIndex(
-                specificCollectionId: token.fullCollectionId,
-                tokenId: token.id
-              ) else {
-            return nil
-        }
-
-        let tokenCount = tokenCount(specificCollectionId: token.fullCollectionId)
-        guard (0..<tokenCount).contains(tokenIndex) else { return nil }
-        return PlayerTokenContext(
-            collectionId: token.fullCollectionId,
-            tokenIndex: tokenIndex,
-            tokenCount: tokenCount
-        )
-    }
-
-    static func restorationResolution(
-        collectionId: String,
-        tokenId: String?,
-        tokenIndex: Int?
-    ) -> PlayerCollectionRestorationResolution {
-        PlayerCollectionScrollPolicy.restorationResolution(
-            savedIndex: tokenIndex,
-            tokenIdIndex: tokenId.flatMap { Self.tokenIndex(specificCollectionId: collectionId, tokenId: $0) },
-            itemCount: tokenCount(specificCollectionId: collectionId),
-            hasRequestedPosition: tokenId != nil || tokenIndex != nil,
-            isIndexAvailable: { canGenerateToken(specificCollectionId: collectionId, tokenIndex: $0) }
-        )
+        Source(id: token.fullCollectionId).context(for: token)
     }
 
     static func widgetTokenInsertion(
@@ -226,26 +271,32 @@ nonisolated enum CollectionCatalog {
         widgetTokenId: String,
         progress: PlayerViewingProgress?
     ) -> PlayerWidgetTokenInsertion? {
+        widgetTokenInsertion(source: Source(id: collectionId), widgetTokenId: widgetTokenId, progress: progress)
+    }
+
+    static func widgetTokenInsertion(
+        source: Source, widgetTokenId: String, progress: PlayerViewingProgress?
+    ) -> PlayerWidgetTokenInsertion? {
+        let collectionId = source.id
         guard allItems.contains(where: { $0.id == collectionId }),
-              let insertedTokenIndex = tokenIndex(specificCollectionId: collectionId, tokenId: widgetTokenId),
-              let insertedToken = generateToken(specificCollectionId: collectionId, tokenIndex: insertedTokenIndex) else {
+              let insertedTokenIndex = source.tokenIndex(for: widgetTokenId),
+              let insertedToken = source.generateToken(at: insertedTokenIndex) else {
             return nil
         }
 
-        let tokenCount = tokenCount(specificCollectionId: collectionId)
+        let tokenCount = source.tokenCount
         guard tokenCount > 0 else { return nil }
 
         let matchingProgress = progress.flatMap {
             $0.collectionId == collectionId ? $0 : nil
         }
-        let anchorResolution = restorationResolution(
-            collectionId: collectionId,
+        let anchorResolution = source.restorationResolution(
             tokenId: matchingProgress?.tokenId,
             tokenIndex: matchingProgress?.tokenIndex
         )
         guard let anchorTokenIndex = anchorResolution.tokenIndex else { return nil }
 
-        guard let anchorToken = generateToken(specificCollectionId: collectionId, tokenIndex: anchorTokenIndex) else {
+        guard let anchorToken = source.generateToken(at: anchorTokenIndex) else {
             return nil
         }
 
@@ -266,11 +317,10 @@ nonisolated enum CollectionCatalog {
         )
     }
 
-    static func generateToken(specificCollectionId: String, tokenIndex: Int) -> GeneratedToken? {
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.generateToken(collectionId: specificCollectionId, tokenIndex: tokenIndex)
-        }
-        return TokenGenerator.generateToken(specificCollectionId: specificCollectionId, tokenIndex: tokenIndex)
+    static func generateToken(
+        specificCollectionId: String, tokenIndex: Int, preparedCollection: PreparedCollection? = nil
+    ) -> GeneratedToken? {
+        Source(id: specificCollectionId, preparedCollection: preparedCollection).generateToken(at: tokenIndex)
     }
 
     static func collectionWebURL(specificCollectionId: String) -> URL? {
@@ -286,46 +336,16 @@ nonisolated enum CollectionCatalog {
         return TokenGenerator.collectionWebURL(specificCollectionId: specificCollectionId)
     }
 
-    static func canGenerateToken(specificCollectionId: String, tokenIndex: Int) -> Bool {
-        guard tokenIndex >= 0 else { return false }
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.mediaDescriptor(collectionId: specificCollectionId, tokenIndex: tokenIndex) != nil
-        }
-        return tokenIndex < TokenGenerator.tokenCount(specificCollectionId: specificCollectionId)
+    static func canGenerateToken(
+        specificCollectionId: String, tokenIndex: Int, preparedCollection: PreparedCollection? = nil
+    ) -> Bool {
+        Source(id: specificCollectionId, preparedCollection: preparedCollection).canGenerateToken(at: tokenIndex)
     }
 
-#if os(macOS)
-    static func tokenIdentity(
-        specificCollectionId: String,
-        tokenIndex: Int
-    ) -> (collectionName: String, tokenId: String)? {
-        guard canGenerateToken(
-            specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
-        ) else {
-            return nil
-        }
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.tokenIdentity(
-                collectionId: specificCollectionId,
-                tokenIndex: tokenIndex
-            )
-        }
-        return TokenGenerator.tokenIdentity(
-            specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
-        )
-    }
-#endif
-
-    static func downloadableMediaDescriptor(specificCollectionId: String, tokenIndex: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.mediaDescriptor(collectionId: specificCollectionId, tokenIndex: tokenIndex)
-        }
-        return descriptorBackedNativeMediaDescriptor(
-            specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex
-        )
+    static func downloadableMediaDescriptor(
+        specificCollectionId: String, tokenIndex: Int, preparedCollection: PreparedCollection? = nil
+    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+        Source(id: specificCollectionId, preparedCollection: preparedCollection).mediaDescriptor(at: tokenIndex)
     }
 
     static func collectionBrowseMidImagesAvailable(
@@ -335,15 +355,19 @@ nonisolated enum CollectionCatalog {
     }
 
     static func collectionBrowseAspectRatioProfile(
-        specificCollectionId: String
+        specificCollectionId: String, preparedCollection: PreparedCollection? = nil
     ) -> AspectRatioProfile? {
-        if DownloadableCollectionService.hasCollection(id: specificCollectionId) {
-            return DownloadableCollectionService.aspectRatioProfile(
-                collectionId: specificCollectionId
-            )
+        if let collection = DownloadableCollectionService.collection(id: specificCollectionId) {
+            let source = Source(id: specificCollectionId, preparedCollection: preparedCollection)
+            if let index = source.preparedCollection?.downloadableIndex { return index.aspectRatioProfile }
+            return CollectionTokenMetadata.aspectRatioProfile(
+                count: collection.tokenCount,
+                isUniform: collection.hasUniformAspectRatio,
+                defaultAspectRatio: collection.aspectRatio
+            ) { nil }
         }
         if let profile = TokenGenerator.aspectRatioProfile(
-            specificCollectionId: specificCollectionId
+            specificCollectionId: specificCollectionId, preparedCollection: preparedCollection
         ) {
             return profile
         }
@@ -484,59 +508,13 @@ nonisolated private enum DownloadableCollectionService {
         index.collectionById[collectionId]?.hasMid ?? true
     }
 
-    static func tokenCount(collectionId: String) -> Int {
-        guard let collection = index.collectionById[collectionId] else { return 0 }
-        return tokenData(collectionId: collectionId)?.tokens.count ?? collection.tokenCount
+    static func collection(id: String) -> DownloadableCollectionIndexItem? {
+        index.collectionById[id]
     }
 
-    static func indexedTokenCount(collectionId: String) -> Int? {
-        index.collectionById[collectionId]?.tokenCount
-    }
-
-    static func tokenIndex(collectionId: String, tokenId: String) -> Int? {
-        tokenData(collectionId: collectionId)?.index(for: tokenId)
-    }
-
-    private static func tokenSource(
-        collectionId: String,
-        tokenIndex: Int
-    ) -> (
-        collection: DownloadableCollectionIndexItem,
-        token: CollectionTokens.Item
-    )? {
-        guard let collection = index.collectionById[collectionId],
-              let tokenData = tokenData(collectionId: collectionId),
-              let token = tokenData.token(at: tokenIndex) else {
-            return nil
-        }
-        return (collection, token)
-    }
-
-#if os(macOS)
-    static func tokenIdentity(
-        collectionId: String,
-        tokenIndex: Int
-    ) -> (collectionName: String, tokenId: String)? {
-        guard let source = tokenSource(
-            collectionId: collectionId,
-            tokenIndex: tokenIndex
-        ) else {
-            return nil
-        }
-        return (source.collection.name, source.token.id)
-    }
-#endif
-
-    static func generateToken(collectionId: String, tokenIndex: Int) -> GeneratedToken? {
-        guard let source = tokenSource(
-            collectionId: collectionId,
-            tokenIndex: tokenIndex
-        ) else {
-            return nil
-        }
-        let collection = source.collection
-        let token = source.token
-
+    static func generateToken(
+        collection: DownloadableCollectionIndexItem, token: CollectionTokens.Item, tokenIndex: Int
+    ) -> GeneratedToken? {
         guard let descriptor = mediaDescriptor(collection: collection, token: token, tokenIndex: tokenIndex) else {
             return nil
         }
@@ -561,17 +539,7 @@ nonisolated private enum DownloadableCollectionService {
         )
     }
 
-    static func mediaDescriptor(collectionId: String, tokenIndex: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
-        guard let source = tokenSource(
-            collectionId: collectionId,
-            tokenIndex: tokenIndex
-        ) else {
-            return nil
-        }
-        return mediaDescriptor(collection: source.collection, token: source.token, tokenIndex: tokenIndex)
-    }
-
-    private static func mediaDescriptor(
+    static func mediaDescriptor(
         collection: DownloadableCollectionIndexItem,
         token: CollectionTokens.Item,
         tokenIndex: Int
@@ -587,22 +555,6 @@ nonisolated private enum DownloadableCollectionService {
             media: media,
             aspectRatio: token.resolvedAspectRatio(collection: collection)
         )
-    }
-
-    static func aspectRatioProfile(
-        collectionId: String
-    ) -> AspectRatioProfile? {
-        guard let collection = index.collectionById[collectionId] else { return nil }
-        if let cachedTokenData = tokenData(collectionId: collectionId) {
-            return cachedTokenData.aspectRatioProfile
-        }
-        return CollectionTokenMetadata.aspectRatioProfile(
-            count: collection.tokenCount,
-            isUniform: collection.hasUniformAspectRatio,
-            defaultAspectRatio: collection.aspectRatio
-        ) {
-            tokenData(collectionId: collectionId)?.aspectRatioProfile
-        }
     }
 
     private static func displayTokenId(
@@ -649,10 +601,6 @@ nonisolated private enum DownloadableCollectionService {
             collectionAddress: collection.address,
             tokenId: blockExplorerTokenId
         )
-    }
-
-    private static func tokenData(collectionId: String) -> CollectionTokenIndex? {
-        SuggestedItemsService.preparedCollection(id: collectionId)?.downloadableIndex
     }
 
     private static func loadIndex() -> DownloadableCollectionsIndex {

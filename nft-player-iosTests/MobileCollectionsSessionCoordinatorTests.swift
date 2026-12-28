@@ -652,6 +652,7 @@ extension MobileCollectionsSessionCoordinatorTests {
                 cancelled.fulfill()
             }
             try Task.checkCancellation()
+            return nil
         })
         let url = try widgetURL(collectionId: item.id, tokenId: "widget-token")
         let task = try XCTUnwrap(fixture.coordinator.handleOpenURL(url))
@@ -685,6 +686,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             prepareCollection: { _ in
                 await preparations.next()
                 try Task.checkCancellation()
+                return nil
             }
         )
         let url = try widgetURL(collectionId: item.id, tokenId: insertion.insertedToken.id)
@@ -718,6 +720,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             prepareCollection: { _ in
                 await preparations.next()
                 try Task.checkCancellation()
+                return nil
             }
         )
         let firstURL = try widgetURL(collectionId: items[0].id, tokenId: "first-token")
@@ -752,6 +755,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let store = CoordinatorProgressStore()
         let fixture = try makeFixture(store: store, prepareCollection: { _ in
             await preparations.next()
+            return nil
         })
         await fixture.coordinator.refreshViewingProgress(id: 0)
 
@@ -789,6 +793,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             attempts += 1
             if attempts == 1 { throw URLError(.notConnectedToInternet) }
             await retryPreparation.next()
+            return nil
         })
 
         let openTask = fixture.coordinator.requestResumeViewing(progress)
@@ -826,6 +831,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             attempts += 1
             if attempts == 1 { throw URLError(.notConnectedToInternet) }
             await retry.next()
+            return nil
         })
 
         let opened = await fixture.coordinator.requestResumeViewing(original).value
@@ -849,6 +855,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let store = CoordinatorProgressStore()
         let fixture = try makeFixture(store: store, prepareCollection: { _ in
             await preparations.next()
+            return nil
         })
         let task = fixture.coordinator.requestCollectionOpen(collectionId: item.id)
         await assertWaiterCount(1, in: preparations)
@@ -872,6 +879,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(store: CoordinatorProgressStore(), prepareCollection: { id in
             if id == items[0].id { await preparations.next() }
+            return nil
         })
         let firstTask = fixture.coordinator.requestCollectionOpen(collectionId: items[0].id)
         await assertWaiterCount(1, in: preparations)
@@ -898,6 +906,7 @@ extension MobileCollectionsSessionCoordinatorTests {
                 attempts += 1
                 if attempts == 1 { throw URLError(.notConnectedToInternet) }
                 await preparations.next()
+                return nil
             }
         )
         await fixture.coordinator.refreshViewingProgress(id: 0)
@@ -923,6 +932,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(store: CoordinatorProgressStore(), prepareCollection: { id in
             if id == items[0].id { await preparations.next() }
+            return nil
         })
         await fixture.coordinator.refreshViewingProgress(id: 0)
         let url = try widgetURL(collectionId: items[0].id, tokenId: "widget-token")
@@ -1033,6 +1043,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(store: CoordinatorProgressStore(), prepareCollection: { _ in
             await preparations.next()
+            return nil
         })
         let task = fixture.coordinator.requestCollectionOpen(collectionId: item.id, transition: .instant)
         let destination = try XCTUnwrap(fixture.coordinator.openingDestination)
@@ -1100,6 +1111,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(store: CoordinatorProgressStore(), prepareCollection: { id in
             if id == items[0].id { await preparations.next() }
+            return nil
         })
         let firstTask = fixture.coordinator.requestCollectionOpen(collectionId: items[0].id, transition: .instant)
         let root = UIHostingController(rootView: Color.black)
@@ -1189,6 +1201,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(store: CoordinatorProgressStore(), prepareCollection: { _ in
             await preparations.next()
+            return nil
         })
         let first = fixture.coordinator.requestCollectionOpen(collectionId: items[0].id)
         let oldDestination = try XCTUnwrap(fixture.coordinator.openingDestination)
@@ -1231,6 +1244,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             let preparations = CoordinatorValueQueue<Void>()
             let fixture = try makeFixture(store: CoordinatorProgressStore(), prepareCollection: { _ in
                 await preparations.next()
+                return nil
             })
             let task = fixture.coordinator.requestCollectionOpen(collectionId: item.id, transition: .instant)
             let root = UIHostingController(rootView: Color.black)
@@ -1304,7 +1318,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
         defer {
-            XCTAssertNoThrow(try CollectionCatalog.installPreparedTokens(data, collectionId: item.id))
+            XCTAssertNoThrow(try CollectionTokenFixtures.restore(data, collectionId: item.id))
         }
         let downloads = CoordinatorValueQueue<Void>()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1313,8 +1327,10 @@ extension MobileCollectionsSessionCoordinatorTests {
             await downloads.next()
             return (data, 200)
         })
+        let flushes = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(
             store: CoordinatorProgressStore(progressByCollectionId: [item.id: progress]),
+            flushQueue: flushes,
             collectionItems: [item],
             prepareCollection: { id in
                 try await CollectionCatalog.prepareCollection(collectionId: id, cache: cache)
@@ -1329,15 +1345,21 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertTrue(fixture.recorder.preparedRequests.isEmpty)
 
         await downloads.send(())
+        await assertWaiterCount(1, in: flushes)
+        weak var prepared = SuggestedItemsService.preparedCollection(id: item.id)
+        XCTAssertEqual(
+            CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: tokenIndex)?.id,
+            token.id
+        )
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+        await flushes.send(())
         let didOpen = await task.value
         XCTAssertTrue(didOpen)
         let config = try XCTUnwrap(fixture.coordinator.playerConfig)
         XCTAssertEqual(config.initialTokenId, token.id)
         XCTAssertEqual(config.initialTokenIndex, tokenIndex)
-        XCTAssertEqual(
-            CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: tokenIndex)?.id,
-            token.id
-        )
+        XCTAssertNotNil(prepared)
+        XCTAssertTrue(config.source?.preparedCollection === prepared)
     }
 #endif
 
@@ -1361,7 +1383,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         prewarmCollectionIds: [String] = ["prewarm"],
         flushQueue: CoordinatorValueQueue<Void>? = nil,
         collectionItems: [MobileCollectionItem]? = nil,
-        prepareCollection: @escaping @MainActor (String) async throws -> Void = { _ in }
+        prepareCollection: @escaping @MainActor (String) async throws -> PreparedCollection? = { _ in nil }
     ) throws -> CoordinatorFixture {
         let items = try collectionItems ?? firstCollectionItems(count: 2)
         let widgetState = WidgetLaunchPresentationState()
@@ -1377,10 +1399,10 @@ extension MobileCollectionsSessionCoordinatorTests {
                     }
                 },
                 prepareCollection: prepareCollection,
-                makeWidgetTokenInsertion: { collectionId, tokenId, progress in
+                makeWidgetTokenInsertion: { source, tokenId, progress in
                     recorder.widgetRequests.append(
                         CoordinatorWidgetRequest(
-                            collectionId: collectionId,
+                            collectionId: source.id,
                             tokenId: tokenId,
                             progress: progress
                         )
@@ -1393,13 +1415,7 @@ extension MobileCollectionsSessionCoordinatorTests {
                 recorder.preparedRequests.append(
                     CoordinatorPreparedRequest(request: request)
                 )
-                return MobilePlayerConfig(
-                    initialItemId: request.collectionId,
-                    initialTokenId: request.progress?.tokenId,
-                    initialTokenIndex: request.progress?.tokenIndex,
-                    continueViewingCollectionId: request.collectionId,
-                    widgetTokenInsertion: request.widgetTokenInsertion
-                )
+                return request.preparedConfig()
             },
             schedulePlayerPrewarm: { progress, collectionIds in
                 recorder.prewarmRequests.append(

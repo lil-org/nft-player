@@ -532,11 +532,7 @@ struct MobilePlayerView: View {
         }
 
         if TokenGenerator.usesArtBlocksRenderer(collectionId: currentToken.fullCollectionId) {
-            guard let tokenIndex = CollectionCatalog.tokenContext(for: currentToken)?.tokenIndex,
-                  let token = TokenGenerator.webGenerativeToken(
-                    specificCollectionId: currentToken.fullCollectionId,
-                    tokenIndex: tokenIndex
-                  ) else { return false }
+            guard let token = playbackSession.webGenerativeToken(for: currentToken) else { return false }
             return token.id == currentToken.id
                 && token.aspectRatio != nil
         }

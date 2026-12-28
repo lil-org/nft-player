@@ -3,6 +3,17 @@ import PlayerCatalog
 import XCTest
 
 final class CollectionTokensTests: XCTestCase {
+    func testDerivedLookupDoesNotRetainItsManifestIndex() throws {
+        let tokens = try CollectionTokens(data: Data(#"{"version":2,"count":2,"ids":["a","b"]}"#.utf8))
+        weak var released: CollectionTokenIndex?
+        do {
+            let index = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: nil)
+            released = index
+            XCTAssertEqual(index.index(for: "b"), 1)
+        }
+        XCTAssertNil(released)
+    }
+
     func testFilteredIndexKeepsOriginalTemplatePositionsAndRatioOverridesAfterEncoding() throws {
         let data = Data("""
         {"version":2,"count":4,"ids":["a","b","a","a"],"excludedMediaIndices":[0,3],

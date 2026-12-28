@@ -11,7 +11,8 @@ extension PlayerSessionPersistenceTests {
     private func open(
         _ intent: CollectionOpeningCoordinator.Intent,
         savedIndex: Int,
-        withUnreadableHistory: Bool = false
+        withUnreadableHistory: Bool = false,
+        evictWhileOpening: Bool = false
     ) async throws -> (PlayerModel, PlayerViewingProgressStore) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
         let suite = UUID().uuidString
@@ -40,7 +41,12 @@ extension PlayerSessionPersistenceTests {
             gate: PlayerPresentationRequestGate(),
             dependencies: .init(
                 progressStore: store,
-                flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+                flushPersistenceUpdates: {
+                    if evictWhileOpening {
+                        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+                    }
+                    await PlayerPersistenceUpdates.flush()
+                },
                 prepareCollection: { try await CollectionCatalog.prepareCollection(collectionId: $0, allowsDownloads: false) },
                 makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
             )
@@ -63,6 +69,22 @@ extension PlayerSessionPersistenceTests {
         XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
         XCTAssertEqual(model.currentToken.tokenIndex, 3)
         XCTAssertNil(model.currentProgress)
+    }
+
+    func testWidgetOpeningRetainsManifestWhenEvictedBeforeProgressLookup() async throws {
+        for unreadable in [false, true] {
+            let (model, _) = try await open(
+                .widget(tokenId: "3"), savedIndex: 2,
+                withUnreadableHistory: unreadable, evictWhileOpening: true
+            )
+            let expectedAnchor = unreadable ? 0 : 2
+            XCTAssertNotNil(model.playback.preparedCollection)
+            XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+            XCTAssertEqual(model.currentToken.tokenIndex, 3)
+            XCTAssertEqual(model.widgetTokenInsertion?.anchorTokenIndex, expectedAnchor)
+            XCTAssertTrue(model.navigate(.forward))
+            XCTAssertEqual(model.currentToken.tokenIndex, expectedAnchor)
+        }
     }
 
     func testOpeningAndRestartUseTheInjectedStore() async throws {

@@ -262,6 +262,51 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
+    func testThumbnailCacheSeparatesSameSizeManifestsWithoutRetainingThem() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        func snapshot(firstId: String) throws -> PlayerCollectionBrowseSnapshot {
+            let tokens = try CollectionTokens(data: Data("""
+            {"version":2,"count":2,"firstId":"\(firstId)"}
+            """.utf8))
+            return PlayerCollectionBrowseSnapshot(
+                collectionId: item.id,
+                itemCount: tokens.items.count,
+                initialTokenIndex: 0,
+                preparedCollection: PreparedCollection(item: item, tokens: tokens)
+            )
+        }
+
+        let cache = CollectionBrowseImageSourcesCache(maximumCachedImageSourceCount: 1)
+        let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
+        weak var firstManifest: PreparedCollection?
+        weak var secondManifest: PreparedCollection?
+        do {
+            let first = try snapshot(firstId: "700")
+            let second = try snapshot(firstId: "900")
+            firstManifest = first.preparedCollection
+            secondManifest = second.preparedCollection
+            let firstWindow = await planner.makeWindow(for: isolatedPlannerRequest(snapshot: first, tokenIndex: 0))
+            XCTAssertEqual(firstWindow?.currentDescriptor.tokenId, "700")
+            XCTAssertNil(cache.cachedImageSources(snapshot: second, tokenIndex: 0))
+
+            let secondWindow = await planner.makeWindow(for: isolatedPlannerRequest(snapshot: second, tokenIndex: 0))
+            XCTAssertEqual(secondWindow?.currentDescriptor.tokenId, "900")
+            XCTAssertNil(cache.cachedImageSources(snapshot: first, tokenIndex: 0))
+
+            let previous = cache.resolveImageSources(snapshot: first, tokenIndex: 0)
+            XCTAssertEqual(previous?.thumbnailDescriptor.tokenId, "700")
+            XCTAssertEqual(cache.cachedImageSources(snapshot: second, tokenIndex: 0)?.thumbnailDescriptor.tokenId, "900")
+            XCTAssertEqual(cache.cachedImageSourceCount, 2)
+
+            let restored = await planner.makeWindow(for: isolatedPlannerRequest(snapshot: first, tokenIndex: 0))
+            XCTAssertEqual(restored?.currentDescriptor.tokenId, "700")
+            XCTAssertNil(cache.cachedImageSources(snapshot: second, tokenIndex: 0))
+        }
+        XCTAssertNil(firstManifest)
+        XCTAssertNil(secondManifest)
+        XCTAssertEqual(cache.cachedImageSourceCount, 1)
+    }
+
     func testSnapshotChangeRetainsInFlightPlannerPublication() async {
         let staleResolutionStarted = expectation(
             description: "Stale image source resolution started"

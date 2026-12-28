@@ -80,7 +80,7 @@ public nonisolated struct AspectRatioProfileBuilder: Sendable {
 
 public nonisolated final class CollectionTokenIndex: Sendable {
     private struct Lookup: Sendable {
-        let owner: CollectionTokenIndex
+        weak var owner: CollectionTokenIndex?
         let indices: [String: Int]
         let aspectRatioProfile: AspectRatioProfile?
 
@@ -149,7 +149,7 @@ public nonisolated final class CollectionTokenIndex: Sendable {
 
 public nonisolated struct CollectionTokens: Codable, Sendable {
     
-    public struct Item: Codable, Equatable, Sendable {
+    public struct Item: Codable, Hashable, Sendable {
         public let id: String
         public let name: String?
         public let urlSuffix: String?

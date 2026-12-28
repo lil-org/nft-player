@@ -11,7 +11,6 @@ struct TvPlayerView: View {
     @State private var isChromeVisible = false
     @State private var hasDependencyFailure = false
     @State private var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
-    @State private var mediaWindowBuilder = PlayerMediaWindowBuilder()
     @State private var bookmarkHUDState: TvBookmarkHUDState?
 
     var body: some View {
@@ -68,12 +67,12 @@ struct TvPlayerView: View {
     }
 
     private func mediaView(for token: GeneratedToken) -> some View {
-        let context = CollectionCatalog.tokenContext(for: token)
+        let context = playerModel.currentContext
         return TvPlayerMediaView(
             token: token,
             context: context,
             preferredPrefetchDirection: preferredPrefetchDirection,
-            mediaWindowBuilder: mediaWindowBuilder,
+            mediaWindowBuilder: playerModel.playback.mediaWindowBuilder,
             onDependencyFailureChange: { failed in
                 guard playerModel.currentToken == token else { return }
                 hasDependencyFailure = failed

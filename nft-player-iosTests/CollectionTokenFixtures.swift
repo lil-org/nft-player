@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 import PlayerCatalog
 import PlayerSync
@@ -24,16 +25,30 @@ nonisolated enum CollectionTokenFixtures {
         )
     }
 
+    private static let retained = OSAllocatedUnfairLock(initialState: [String: SuggestedItemsService.PreparedCollection]())
+
+    private static func install(_ data: Data, collectionId: String) throws {
+        let collection = try CollectionCatalog.installPreparedTokens(data, collectionId: collectionId)
+        retained.withLock { $0[collection.item.id] = collection }
+    }
+
     private static let preparation = Result<Void, Error> {
         for item in SuggestedItemsService.allItems where item.manifestTokenCount != nil {
             guard let url = url(collectionId: item.id) else { throw Failure.missingManifest(item.resourceName) }
-            try CollectionCatalog.installPreparedTokens(Data(contentsOf: url), collectionId: item.id)
+            try install(Data(contentsOf: url), collectionId: item.id)
         }
     }
 
     static func prepareAll() throws {
         try preparation.get()
     }
+
+#if DEBUG
+    static func restore(_ data: Data, collectionId: String) throws {
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: collectionId)
+        try install(data, collectionId: collectionId)
+    }
+#endif
 }
 
 nonisolated class CollectionTokenFixtureTestCase: XCTestCase {
@@ -85,8 +100,7 @@ extension CollectionTokenColdPreparationTests {
     }
 
     private func restore(_ fixture: Fixture) {
-        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id)
-        XCTAssertNoThrow(try CollectionCatalog.installPreparedTokens(fixture.data, collectionId: fixture.item.id))
+        XCTAssertNoThrow(try CollectionTokenFixtures.restore(fixture.data, collectionId: fixture.item.id))
     }
 
     private func directory() throws -> URL {
@@ -111,6 +125,41 @@ extension CollectionTokenColdPreparationTests {
             XCTAssertEqual(media.tokenId, expected.id)
             XCTAssertEqual(media.url.absoluteString, "https://cdn.lil.org/player/fidenza/thumbs/\(index).webp")
         }
+    }
+
+    func testDefaultBrowserSnapshotsBindEachManifestAndRetryColdLookups() throws {
+        let fixture = try fixture()
+        let id = fixture.item.id
+        defer { restore(fixture) }
+        func snapshot() -> PlayerCollectionBrowseSnapshot {
+            PlayerCollectionBrowseSnapshot(collectionId: id, itemCount: 2, initialTokenIndex: 0)
+        }
+
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        let cold = snapshot()
+        let cache = CollectionBrowseImageSourcesCache()
+        XCTAssertNil(cache.resolveImageSources(snapshot: cold, tokenIndex: 0))
+        XCTAssertEqual(cache.cachedImageSourceCount, 0)
+
+        let first = try CollectionCatalog.installPreparedTokens(
+            Data(#"{"version":2,"count":2,"firstId":"700"}"#.utf8), collectionId: id
+        )
+        let original = snapshot()
+        XCTAssertTrue(original.preparedCollection === first)
+        XCTAssertEqual(cache.resolveImageSources(snapshot: cold, tokenIndex: 0)?.thumbnailDescriptor.tokenId, "700")
+        XCTAssertEqual(cache.cachedImageSources(snapshot: original, tokenIndex: 0)?.thumbnailDescriptor.tokenId, "700")
+
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        try CollectionCatalog.installPreparedTokens(
+            Data(#"{"version":2,"count":2,"firstId":"900"}"#.utf8), collectionId: id
+        )
+        let replacement = snapshot()
+        XCTAssertNil(cache.cachedImageSources(snapshot: replacement, tokenIndex: 0))
+        XCTAssertNil(cache.cachedImageSources(snapshot: cold, tokenIndex: 0))
+        XCTAssertEqual(cache.resolveImageSources(snapshot: replacement, tokenIndex: 0)?.thumbnailDescriptor.tokenId, "900")
+        XCTAssertEqual(cache.cachedImageSources(snapshot: cold, tokenIndex: 0)?.thumbnailDescriptor.tokenId, "900")
+        XCTAssertEqual(cache.resolveImageSources(snapshot: original, tokenIndex: 1)?.thumbnailDescriptor.tokenId, "701")
+        XCTAssertEqual(original.generateToken(at: 0)?.id, "700")
     }
 
     func testColdPreparationDownloadsAndInstallsCanonicalTokenModels() async throws {
@@ -290,6 +339,79 @@ extension CollectionTokenColdPreparationTests {
     }
 }
 #endif
+
+nonisolated final class PreparedCollectionCacheTests: XCTestCase {
+    private func item(_ slug: String) throws -> SuggestedItem {
+        try XCTUnwrap(SuggestedItemsService.item(resourceName: slug))
+    }
+
+    private func tokens() throws -> CollectionTokens {
+        try CollectionTokens(data: Data(#"{"version":2,"count":1,"firstId":"0"}"#.utf8))
+    }
+
+    func testLookupRefreshesRecencyAndEvictsUnusedCollection() throws {
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 2)
+        let first = try item("fidenza")
+        let second = try item("nouns")
+        let third = try item("terraforms")
+        let tokens = try tokens()
+        cache.install(tokens, for: first)
+        cache.install(tokens, for: second)
+        XCTAssertNotNil(cache.collection(id: first.id))
+        cache.install(tokens, for: third)
+        XCTAssertNil(cache.collection(id: second.id))
+        XCTAssertNotNil(cache.collection(id: first.id))
+        XCTAssertNotNil(cache.collection(id: third.id))
+    }
+
+    func testLiveCollectionRemainsDiscoverableAndCanBeReleasedAfterEviction() throws {
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
+        let first = try item("fidenza")
+        let second = try item("nouns")
+        let tokens = try tokens()
+        var active: SuggestedItemsService.PreparedCollection? = cache.install(tokens, for: first)
+        cache.install(tokens, for: second)
+        XCTAssertTrue(cache.collection(id: first.id) === active)
+        XCTAssertNil(cache.collection(id: second.id))
+        cache.install(tokens, for: second)
+        XCTAssertTrue(cache.install(tokens, for: first) === active)
+        cache.install(tokens, for: second)
+        active = nil
+        XCTAssertNil(cache.collection(id: first.id))
+    }
+
+    func testConcurrentInstallsShareOneInstance() async throws {
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
+        let item = try item("fidenza")
+        let tokens = try tokens()
+        let collections = await withTaskGroup(of: SuggestedItemsService.PreparedCollection.self) { group in
+            for _ in 0..<32 {
+                group.addTask { cache.install(tokens, for: item) }
+            }
+            var results = Set<SuggestedItemsService.PreparedCollection>()
+            for await collection in group { results.insert(collection) }
+            return results
+        }
+        XCTAssertEqual(collections.count, 1)
+        XCTAssertTrue(cache.collection(id: item.id) === collections.first)
+    }
+
+#if DEBUG
+    func testResetForgetsBothRecentAndLiveCollections() throws {
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
+        let item = try item("fidenza")
+        let tokens = try tokens()
+        let active = cache.install(tokens, for: item)
+        cache.install(tokens, for: try self.item("nouns"))
+        cache.remove(id: item.id)
+        XCTAssertNil(cache.collection(id: item.id))
+        weak var replacement: SuggestedItemsService.PreparedCollection? = cache.install(tokens, for: item)
+        XCTAssertFalse(replacement === active)
+        cache.remove(id: item.id)
+        XCTAssertNil(replacement)
+    }
+#endif
+}
 
 nonisolated extension GeneratedToken {
     func webSource() throws -> ArtworkSource {

@@ -6,7 +6,8 @@ import PlayerCatalog
 
 nonisolated enum SuggestedItemsService {
 
-    final class PreparedCollection: Sendable {
+    nonisolated final class PreparedCollection: Hashable, Sendable {
+        let identity = UUID()
         let item: SuggestedItem
         let tokens: CollectionTokens
         let sourceIndex: CollectionTokenIndex
@@ -21,6 +22,73 @@ nonisolated enum SuggestedItemsService {
                 defaultAspectRatio: item.aspectRatio
             )
         }
+
+        static func == (lhs: PreparedCollection, rhs: PreparedCollection) -> Bool {
+            lhs === rhs
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(ObjectIdentifier(self))
+        }
+    }
+
+    nonisolated final class PreparedCollectionCache: Sendable {
+        private struct Reference: Sendable {
+            weak var collection: PreparedCollection?
+        }
+
+        private struct State: Sendable {
+            let capacity: Int
+            var entries = [String: Reference]()
+            var recent = [PreparedCollection]()
+
+            mutating func promote(_ collection: PreparedCollection) {
+                guard recent.last !== collection else { return }
+                if let index = recent.firstIndex(where: { $0 === collection }) {
+                    recent.remove(at: index)
+                }
+                recent.append(collection)
+                if recent.count > capacity {
+                    recent.removeFirst()
+                    entries = entries.filter { $0.value.collection != nil }
+                }
+            }
+        }
+
+        private let state: OSAllocatedUnfairLock<State>
+
+        init(capacity: Int) {
+            precondition(capacity > 0)
+            state = OSAllocatedUnfairLock(initialState: State(capacity: capacity))
+        }
+
+        func collection(id: String) -> PreparedCollection? {
+            state.withLock { state in
+                guard let collection = state.entries[id]?.collection else { return nil }
+                state.promote(collection)
+                return collection
+            }
+        }
+
+        @discardableResult
+        func install(_ tokens: CollectionTokens, for item: SuggestedItem) -> PreparedCollection {
+            let id = item.id
+            return state.withLock { state in
+                let collection = state.entries[id]?.collection ?? PreparedCollection(item: item, tokens: tokens)
+                state.entries[id] = Reference(collection: collection)
+                state.promote(collection)
+                return collection
+            }
+        }
+
+#if DEBUG
+        func remove(id: String) {
+            state.withLock { state in
+                guard let collection = state.entries.removeValue(forKey: id)?.collection else { return }
+                state.recent.removeAll { $0 === collection }
+            }
+        }
+#endif
     }
 
     private struct Snapshot: Sendable {
@@ -76,7 +144,7 @@ nonisolated enum SuggestedItemsService {
     }
 
     static let bundle = Bundle.main
-    private static let preparedCollections = OSAllocatedUnfairLock(initialState: [String: PreparedCollection]())
+    private static let preparedCollections = PreparedCollectionCache(capacity: 8)
 
     static func resourceURL(_ name: String) -> URL? {
         bundle.url(forResource: name, withExtension: "json")
@@ -151,8 +219,9 @@ nonisolated enum SuggestedItemsService {
         return artistSlugs.compactMap { snapshot.artistsBySlug[$0] }
     }
     
-    static func preparedCollection(id: String) -> PreparedCollection? {
-        preparedCollections.withLock { $0[id] }
+    static func preparedCollection(id: String, preferring prepared: PreparedCollection? = nil) -> PreparedCollection? {
+        if let prepared, prepared.item.id == id { return prepared }
+        return preparedCollections.collection(id: id)
     }
 
     static func cachedTokens(collectionId: String) -> CollectionTokens? {
@@ -162,15 +231,13 @@ nonisolated enum SuggestedItemsService {
 
 #if DEBUG
     static func removePreparedTokens(collectionId: String) {
-        _ = preparedCollections.withLock { $0.removeValue(forKey: collectionId) }
+        preparedCollections.remove(id: collectionId)
     }
 #endif
 
-    static func installTokens(_ tokens: CollectionTokens, for item: SuggestedItem) {
-        let id = item.id
-        preparedCollections.withLock { cache in
-            if cache[id] == nil { cache[id] = PreparedCollection(item: item, tokens: tokens) }
-        }
+    @discardableResult
+    static func installTokens(_ tokens: CollectionTokens, for item: SuggestedItem) -> PreparedCollection {
+        preparedCollections.install(tokens, for: item)
     }
 
     static func scriptItem(collectionId: String) -> SuggestedItem? {

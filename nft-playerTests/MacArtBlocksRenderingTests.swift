@@ -23,6 +23,39 @@ extension MacArtBlocksRenderingTests {
         }
     }
 
+    func testRenderedArtworkKeepsTheSelectedRowAfterItsManifestIsReleased() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "pool_party"))
+        let (catalogSource, _) = try artBlocksArtwork(in: item, index: 0)
+        guard case let .generative(catalog) = catalogSource else { return XCTFail("Expected a web token") }
+
+        func source(hash: String, parameter: String) throws -> ArtworkSource {
+            let data = Data("""
+            {"version":2,"count":1,"ids":["\(catalog.tokenId)"],"hash":["\(hash)"],
+             "contractParameters":[{"version":"\(parameter)"}]}
+            """.utf8)
+            let prepared = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+            let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+            let session = PlayerPlaybackSession(config: .init(initialItemId: item.id, source: source))
+            guard case let .web(artwork) = session.getToken(pagePosition: .initial).content else {
+                throw ArtworkContentResolver.Failure.unavailableToken
+            }
+            return artwork
+        }
+
+        let hash = "0x" + String(repeating: "a", count: 64)
+        let first = try source(hash: hash, parameter: "first-row")
+        let second = try source(hash: hash, parameter: "second-row")
+        XCTAssertNotEqual(first, second)
+        let cache = JavaScriptLibraryFixtures.cache
+        let secondHTML = try await ArtworkContentResolver.resolve(second, cache: cache)
+        XCTAssertTrue(secondHTML.contains(hash))
+        XCTAssertTrue(secondHTML.contains("second-row"))
+        let firstHTML = try await ArtworkContentResolver.resolve(first, cache: cache, allowsDownloads: false)
+        XCTAssertTrue(firstHTML.contains(hash))
+        XCTAssertTrue(firstHTML.contains("first-row"))
+        XCTAssertFalse(firstHTML.contains("second-row"))
+    }
+
     func testArtBlocksPlaybackInPlayerWebView() async throws {
         let environment = ProcessInfo.processInfo.environment
         let selection: [SuggestedItem]
@@ -92,9 +125,9 @@ extension MacArtBlocksRenderingTests {
                     XCTFail("\(label) did not present (\(state)). \(details)")
                     break
                 }
-                if case let .generative(collectionId, tokenId, _, _) = source {
-                    XCTAssertEqual(probe.document?["collectionId"] as? String, collectionId, label)
-                    XCTAssertEqual(probe.document?["tokenId"] as? String, tokenId, label)
+                if case let .generative(artwork) = source {
+                    XCTAssertEqual(probe.document?["collectionId"] as? String, artwork.collectionId, label)
+                    XCTAssertEqual(probe.document?["tokenId"] as? String, artwork.tokenId, label)
                     XCTAssertNotNil(probe.document?["generation"] as? String, label)
                 }
                 if profile?.fixedResolution == false {
@@ -320,9 +353,11 @@ func artBlocksArtwork(in item: SuggestedItem, index: Int) throws -> (ArtworkSour
         throw ArtworkContentResolver.Failure.invalidReference
     }
     let dependency = try XCTUnwrap(item.scriptDependency, item.resourceName)
-    XCTAssertEqual(
-        source, .generative(collectionId: item.id, tokenId: artwork.id, tokenIndex: index, sha256: dependency.sha256),
-        item.resourceName
-    )
+    guard case let .generative(reference) = source else { throw ArtworkContentResolver.Failure.invalidReference }
+    XCTAssertEqual(reference.collectionId, item.id)
+    XCTAssertEqual(reference.tokenId, artwork.id)
+    XCTAssertEqual(reference.tokenIndex, index)
+    XCTAssertEqual(reference.sha256, dependency.sha256)
+    XCTAssertEqual(reference.token, artwork)
     return (source, try XCTUnwrap(artwork.aspectRatio, item.resourceName))
 }

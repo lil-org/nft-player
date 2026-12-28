@@ -1,3 +1,4 @@
+import Foundation
 import PlayerCatalog
 import PlayerMediaCache
 import PlayerPlayback
@@ -80,15 +81,37 @@ nonisolated protocol CollectionBrowseThumbnailWindowPlanning: Sendable {
     ) async -> PlayerDownloadableMediaWindow?
 }
 
+private nonisolated extension PlayerCollectionBrowseSnapshot {
+    func resolvedForThumbnails() -> Self? {
+        guard preparedCollection == nil,
+              SuggestedItemsService.item(id: collectionId)?.manifestTokenCount != nil else { return self }
+        guard let prepared = SuggestedItemsService.preparedCollection(id: collectionId) else { return nil }
+        return Self(
+            collectionId: collectionId, itemCount: itemCount, initialTokenIndex: initialTokenIndex,
+            preparedCollection: prepared
+        )
+    }
+}
+
 nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
-    private struct Key: Hashable, Sendable {
+    private struct CollectionKey: Hashable, Sendable {
         let collectionId: String
         let itemCount: Int
+        let preparedIdentity: UUID?
+
+        init(_ snapshot: PlayerCollectionBrowseSnapshot) {
+            collectionId = snapshot.collectionId
+            itemCount = snapshot.itemCount
+            preparedIdentity = snapshot.preparedCollection?.identity
+        }
+    }
+
+    private struct Key: Hashable, Sendable {
+        let collection: CollectionKey
         let tokenIndex: Int
 
         init(_ snapshot: PlayerCollectionBrowseSnapshot, _ tokenIndex: Int) {
-            collectionId = snapshot.collectionId
-            itemCount = snapshot.itemCount
+            collection = CollectionKey(snapshot)
             self.tokenIndex = tokenIndex
         }
     }
@@ -104,14 +127,12 @@ nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
         var recent = [Key: Entry]()
         var oldest: Key?
         var newest: Key?
-        var visible: (snapshot: PlayerCollectionBrowseSnapshot, range: ClosedRange<Int>?)?
+        var visible: (collection: CollectionKey, range: ClosedRange<Int>)?
         var visibleOverflow = [Key: Entry]()
 
         func isVisible(_ key: Key) -> Bool {
             guard let visible else { return false }
-            return key.collectionId == visible.snapshot.collectionId
-                && key.itemCount == visible.snapshot.itemCount
-                && visible.range?.contains(key.tokenIndex) == true
+            return key.collection == visible.collection && visible.range.contains(key.tokenIndex)
         }
 
         mutating func lookup(_ key: Key) -> Entry? {
@@ -169,7 +190,8 @@ nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
         ) -> CollectionBrowseImageSources? = {
             CollectionCatalog.collectionBrowseImageSources(
                 specificCollectionId: $0.collectionId,
-                tokenIndex: $1
+                tokenIndex: $1,
+                preparedCollection: $0.preparedCollection
             )
         }
     ) {
@@ -181,7 +203,8 @@ nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
         CollectionBrowseImageSourcesCache { snapshot, tokenIndex in
             guard let descriptor = CollectionCatalog.collectionBrowseThumbnailDescriptor(
                 specificCollectionId: snapshot.collectionId,
-                tokenIndex: tokenIndex
+                tokenIndex: tokenIndex,
+                preparedCollection: snapshot.preparedCollection
             ), PlayerCollectionBrowserSupport.isAvailable(for: descriptor) else {
                 return nil
             }
@@ -201,7 +224,7 @@ nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
         tokenRange: ClosedRange<Int>?
     ) {
         storage.withLock { state in
-            state.visible = (snapshot, tokenRange)
+            state.visible = tokenRange.map { (CollectionKey(snapshot), $0) }
             state.visibleOverflow = state.visibleOverflow.filter { state.isVisible($0.key) }
         }
     }
@@ -210,7 +233,8 @@ nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
         snapshot: PlayerCollectionBrowseSnapshot,
         tokenIndex: Int
     ) -> CollectionBrowseImageSources? {
-        guard snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
+        guard let snapshot = snapshot.resolvedForThumbnails(),
+              snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
         let key = Key(snapshot, tokenIndex)
         let (cached, revision) = storage.withLock { ($0.lookup(key), $0.revision) }
         if let cached { return cached.sources }
@@ -228,7 +252,8 @@ nonisolated final class CollectionBrowseImageSourcesCache: Sendable {
         snapshot: PlayerCollectionBrowseSnapshot?,
         tokenIndex: Int
     ) -> CollectionBrowseImageSources? {
-        guard let snapshot, snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
+        guard let snapshot = snapshot?.resolvedForThumbnails(),
+              snapshot.pagePosition(forTokenIndex: tokenIndex) != nil else { return nil }
         let key = Key(snapshot, tokenIndex)
         return storage.withLock { $0.lookup(key)?.sources }
     }
@@ -248,8 +273,8 @@ actor CollectionBrowseThumbnailWindowPlanner: CollectionBrowseThumbnailWindowPla
     func makeWindow(
         for request: CollectionBrowseThumbnailWindowPlanRequest
     ) async -> PlayerDownloadableMediaWindow? {
-        let snapshot = request.snapshot
-        guard !Task.isCancelled, snapshot.pagePosition(forTokenIndex: request.tokenIndex) != nil else {
+        guard !Task.isCancelled, let snapshot = request.snapshot.resolvedForThumbnails(),
+              snapshot.pagePosition(forTokenIndex: request.tokenIndex) != nil else {
             return nil
         }
         imageSourcesCache.retainVisibleImageSources(

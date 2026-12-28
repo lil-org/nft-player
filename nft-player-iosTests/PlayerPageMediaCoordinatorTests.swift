@@ -201,6 +201,57 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.displayedImages.last?.cgImage?.width, 640)
     }
 
+    func testPlanetPeppaPreviewsUseTheRequestedOriginalInsteadOfTheGlobalRow() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "planet_peppa"))
+        let manifest = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id))
+        try CollectionCatalog.installPreparedTokens(Data(contentsOf: manifest), collectionId: item.id)
+        let global = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
+            specificCollectionId: item.id, tokenIndex: 0
+        ))
+        let url = global.url.deletingLastPathComponent().appendingPathComponent("replacement.webp")
+        let requested = DownloadableMediaDescriptor(
+            collectionId: item.id, tokenId: "replacement", tokenIndex: 0,
+            media: .staticImage(url: url, fileExtension: "webp")
+        )
+        let animated = DownloadableMediaDescriptor(
+            collectionId: item.id, tokenId: requested.tokenId, tokenIndex: 0,
+            media: .animatedImage(url: url.deletingPathExtension().appendingPathExtension("gif"), fileExtension: "gif")
+        )
+        let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: requested)
+        XCTAssertTrue(thumbnail.isCollectionBrowserThumbnail)
+        XCTAssertEqual(thumbnail, CollectionCatalog.collectionBrowseThumbnailDescriptor(for: animated))
+        XCTAssertEqual(CollectionCatalog.collectionBrowseImageSources(for: thumbnail).largeDescriptor, thumbnail)
+        let cache = DownloadableMediaCache.shared
+        let originalPreview = testImage(width: 480)
+        let thumbnailImage = testImage(width: 260)
+        cache.installDecodedImageForTesting(testImage(width: 800), for: global)
+        cache.installDecodedImageForTesting(originalPreview, for: requested, variant: .playbackPreview)
+        cache.installDecodedImageForTesting(thumbnailImage, for: thumbnail)
+        defer {
+            cache.removeDecodedImageForTesting(for: global)
+            cache.removeDecodedImageForTesting(for: requested, variant: .playbackPreview)
+            cache.removeDecodedImageForTesting(for: thumbnail)
+        }
+
+        func preview(
+            for descriptor: DownloadableMediaDescriptor, on surface: PlayerPageMediaCoordinator.Surface
+        ) -> UIImage? {
+            let renderer = PageMediaRendererSpy()
+            let coordinator = PlayerPageMediaCoordinator(
+                renderer: renderer, dependencies: .live(cache: cache), surface: surface,
+                onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
+            )
+            defer { coordinator.clear() }
+            coordinator.render(.downloadable(.init(descriptor), cached: .init(
+                image: testImage(width: 140), variant: .downsampled(maxPixelWidth: 140)
+            )))
+            return renderer.displayedImages.last
+        }
+
+        XCTAssertTrue(preview(for: requested, on: .player) === originalPreview)
+        XCTAssertTrue(preview(for: animated, on: .externalDisplay) === thumbnailImage)
+    }
+
     func testSharpestCachedImageSurvivesOriginalLoadFailure() async throws {
         try await checkOfflineUpgrade(onDisk: false)
     }

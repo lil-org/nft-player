@@ -11,11 +11,35 @@ enum PlayerTokenPrewarmer {
         let tokenId: String?
     }
 
+    nonisolated struct PreparedToken: Sendable {
+        private let collectionIdentity: UUID?
+        private let token: GeneratedToken
+
+        init?(source: CollectionCatalog.Source, tokenId: String?) {
+            let index: Int
+            if let tokenId {
+                guard let requestedIndex = source.tokenIndex(for: tokenId) else { return nil }
+                index = requestedIndex
+            } else {
+                index = 0
+            }
+            guard let token = source.generateToken(at: index) else { return nil }
+            self.token = token
+            collectionIdentity = source.preparedCollection?.identity
+        }
+
+        func token(for source: CollectionCatalog.Source) -> GeneratedToken? {
+            guard token.fullCollectionId == source.id,
+                  collectionIdentity == source.preparedCollection?.identity else { return nil }
+            return token
+        }
+    }
+
     private static let maximumLaunchTokenPrewarmCount = 2
 
     private static var didScheduleLaunchPrewarm = false
     private static var requestedKeys = Set<TokenKey>()
-    private static var prewarmedTokens = [TokenKey: GeneratedToken]()
+    private static var prewarmedTokens = [TokenKey: PreparedToken]()
 
     static func scheduleAfterLaunch(continueViewingProgress: PlayerViewingProgress?, initialCollectionIds: [String]) {
         guard !didScheduleLaunchPrewarm else { return }
@@ -59,16 +83,9 @@ enum PlayerTokenPrewarmer {
         }
     }
 
-    static func preparedToken(initialCollectionId: String?, initialTokenId: String?) -> GeneratedToken? {
-        guard let key = tokenKey(collectionId: initialCollectionId, tokenId: initialTokenId) else {
-            return nil
-        }
-        return prewarmedTokens[key]
-    }
-
-    private static func tokenKey(collectionId: String?, tokenId: String?) -> TokenKey? {
-        guard let collectionId else { return nil }
-        return TokenKey(collectionId: collectionId, tokenId: tokenId)
+    static func preparedToken(for source: CollectionCatalog.Source, initialTokenId: String?) -> GeneratedToken? {
+        let key = TokenKey(collectionId: source.id, tokenId: initialTokenId)
+        return prewarmedTokens[key]?.token(for: source)
     }
 
     private static func requestTokenPrewarm(_ key: TokenKey) async {
@@ -85,22 +102,15 @@ enum PlayerTokenPrewarmer {
     }
 
     @concurrent
-    private static func generateToken(for key: TokenKey) async -> GeneratedToken? {
+    private static func generateToken(for key: TokenKey) async -> PreparedToken? {
+        let prepared: PreparedCollection?
         do {
-            try await CollectionCatalog.prepareCollection(collectionId: key.collectionId, allowsDownloads: false)
+            prepared = try await CollectionCatalog.prepareCollection(collectionId: key.collectionId, allowsDownloads: false)
         } catch {
             return nil
         }
-        let tokenIndex: Int
-        if let tokenId = key.tokenId {
-            guard let requestedTokenIndex = CollectionCatalog.tokenIndex(specificCollectionId: key.collectionId, tokenId: tokenId) else {
-                return nil
-            }
-            tokenIndex = requestedTokenIndex
-        } else {
-            tokenIndex = 0
-        }
-        return CollectionCatalog.generateToken(specificCollectionId: key.collectionId, tokenIndex: tokenIndex)
+        let source = CollectionCatalog.Source(id: key.collectionId, preparedCollection: prepared)
+        return PreparedToken(source: source, tokenId: key.tokenId)
     }
 
     private static func shouldPrewarm(_ key: TokenKey) -> Bool {

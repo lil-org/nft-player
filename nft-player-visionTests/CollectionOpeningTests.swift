@@ -22,7 +22,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
             isCurrent: { true },
             retry: { retried = true }
         )
-        XCTAssertFalse(prepared)
+        XCTAssertNil(prepared)
         XCTAssertGreaterThan(contentSize().height, 0)
         preparation.retry()
         XCTAssertTrue(retried)
