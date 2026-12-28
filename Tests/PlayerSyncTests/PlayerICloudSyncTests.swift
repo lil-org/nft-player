@@ -1,4 +1,5 @@
 import CloudKit
+import os
 import XCTest
 @_spi(Testing) @testable import PlayerSync
 
@@ -14,7 +15,7 @@ private typealias TestApplication = UIApplication
 final class PlayerICloudSyncTests: XCTestCase {
     private let bookmarks = Data(#"{"collection":{"local":{"bookmarkedAt":100}}}"#.utf8)
 
-    private typealias Results = PlayerICloudSync.RecordResults
+    private typealias Results = PlayerCloudRecords.RecordResults
 
     @MainActor
     private final class Cloud {
@@ -26,8 +27,8 @@ final class PlayerICloudSyncTests: XCTestCase {
         var saves: [[CKRecord]] = []
         var failures: [String] = []
 
-        var client: PlayerICloudSync.Client {
-            PlayerICloudSync.Client(
+        var client: PlayerCloudRecords.Client {
+            PlayerCloudRecords.Client(
                 accountStatus: { try self.accountQuery?() ?? self.status },
                 fetch: { ids in
                     self.fetches.append(ids)
@@ -496,26 +497,158 @@ final class PlayerICloudSyncTests: XCTestCase {
         XCTAssertNil(polling.interval)
     }
 
+    private func flush(_ sync: PlayerICloudSync) async {
+        let flushed = expectation(description: "Synced all pending changes")
+        sync.flushPendingChanges { flushed.fulfill() }
+        await fulfillment(of: [flushed], timeout: 2)
+    }
+
+    func testCancellationAfterRemoteCommitReportsChangeWithoutUploading() async throws {
+        let suite = UUID().uuidString
+        let store = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let sync = try makeSync(suite: suite, progressStore: store)
+        let page = PlayerViewingProgress(
+            collectionId: "other", collectionName: "Other", tokenId: "remote",
+            tokenIndex: 4, tokenCount: 10, updatedAt: Date(timeIntervalSinceReferenceDate: 200)
+        )
+        let remote = try record(for: .viewingProgress, data: JSONEncoder().encode([page.collectionId: page]))
+        cloud.fetch = { _ in [remote.recordID: .success(remote)] }
+        let task = Task { @MainActor in await sync.syncDomains([.viewingProgress]) }
+        let observer = NotificationCenter.default.addObserver(
+            forName: .playerViewingProgressDidChange, object: nil, queue: nil
+        ) { _ in task.cancel() }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let result = await task.value
+        let saved = await store.progress(collectionId: page.collectionId)
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertEqual(saved, page)
+        XCTAssertTrue(result.didChange)
+        XCTAssertTrue(cloud.saves.isEmpty)
+    }
+
+    func testRemoteViewingBatchPublishesOneCompleteSnapshotWithoutSchedulingAnotherSync() async throws {
+        let suite = UUID().uuidString
+        let store = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let sync = try makeSync(suite: suite, progressStore: store)
+        let before = await store.progressSnapshot()
+        XCTAssertTrue(before.recentContinueViewingProgresses.isEmpty)
+        let page = PlayerViewingProgress(
+            collectionId: "collection", collectionName: "Collection", tokenId: "remote",
+            tokenIndex: 4, tokenCount: 10, updatedAt: Date(timeIntervalSinceReferenceDate: 200)
+        )
+        let list = PlayerContinueViewingState(entries: [.init(collectionId: page.collectionId, updatedAt: page.updatedAt)])
+        let server = try legacyResponse([
+            record(for: .viewingProgress, data: JSONEncoder().encode([page.collectionId: page])),
+            record(for: .continueViewingState, data: JSONEncoder().encode(list)),
+            record(data: bookmarks)
+        ])
+        cloud.fetch = { _ in server }
+        let snapshots = OSAllocatedUnfairLock(initialState: [PlayerViewingProgressSnapshot]())
+        let observer = NotificationCenter.default.addObserver(
+            forName: .playerViewingProgressDidChange, object: nil, queue: nil
+        ) { _ in
+            var reader = ViewingStorage(defaults: UserDefaults(suiteName: suite)!)
+            try? reader.refresh()
+            let snapshot = reader.snapshot()
+            snapshots.withLock { $0.append(snapshot) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        await flush(sync)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs])
+        XCTAssertTrue(cloud.saves.isEmpty)
+        let after = await store.progressSnapshot()
+        XCTAssertEqual(after.recentContinueViewingProgresses, [page])
+        XCTAssertEqual(after.percentagesByCollectionId, [page.collectionId: 50])
+        let repeated = await sync.syncDomains(allDomains)
+        XCTAssertFalse(repeated.didChange)
+        XCTAssertEqual(snapshots.withLock { $0 }, [after])
+    }
+
+    func testLocalStoreEditsScheduleOnlyTheirOwnCoordinatorAndChangedDomains() async throws {
+        let suite = UUID().uuidString
+        let progressStore = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let sync = try makeSync(suite: suite, progressStore: progressStore, bookmarksStore: bookmarksStore)
+        let otherCloud = Cloud()
+        let other = try makeSync(cloud: otherCloud)
+        await flush(sync)
+        await flush(other)
+        XCTAssertEqual(otherCloud.fetches, [allFetchIDs])
+        let snapshot = legacyResponse(try XCTUnwrap(cloud.saves.first))
+        cloud.fetch = { _ in snapshot }
+        for client in [cloud, otherCloud] {
+            client.fetches.removeAll()
+            client.saves.removeAll()
+        }
+
+        let page = PlayerViewingProgress(
+            collectionId: "collection", collectionName: "Collection", tokenId: "next",
+            tokenIndex: 2, tokenCount: 10, updatedAt: Date(timeIntervalSinceReferenceDate: 200)
+        )
+        await progressStore.markViewed(page, expectedCollectionId: page.collectionId)
+        await flush(other)
+        XCTAssertTrue(otherCloud.fetches.isEmpty)
+        XCTAssertTrue(otherCloud.saves.isEmpty)
+        await flush(sync)
+        let viewingIDs = [id(.viewingProgress), id(.continueViewingState)]
+        XCTAssertEqual(cloud.fetches, [viewingIDs])
+
+        await bookmarksStore.toggleBookmark(collectionId: page.collectionId, tokenId: page.tokenId)
+        await flush(other)
+        XCTAssertTrue(otherCloud.fetches.isEmpty)
+        XCTAssertTrue(otherCloud.saves.isEmpty)
+        await flush(sync)
+        XCTAssertEqual(cloud.fetches, [viewingIDs, [id(.bookmarks), probe]])
+        XCTAssertEqual(cloud.saves.map { $0.map(\.recordID) }, [viewingIDs, [id(.bookmarks)]])
+    }
+
+    func testClockRepairsOnReadScheduleOnlyRepairedDomains() async throws {
+        defer { PlayerSyncLogicalClock.resetForTesting() }
+        let suite = UUID().uuidString
+        let progressStore = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let sync = try makeSync(suite: suite, progressStore: progressStore, bookmarksStore: bookmarksStore) { delay in
+            XCTAssertEqual(delay, 1.5)
+        }
+        await flush(sync)
+        let viewing = expectation(description: "Synced repaired viewing history")
+        let bookmarks = expectation(description: "Synced repaired bookmarks")
+        let viewingIDs = [id(.viewingProgress), id(.continueViewingState)]
+        let bookmarkIDs = [id(.bookmarks), probe]
+        cloud.fetch = { ids in
+            if ids == viewingIDs { viewing.fulfill() }
+            if ids == bookmarkIDs { bookmarks.fulfill() }
+            return Dictionary(uniqueKeysWithValues: ids.map { ($0, .failure(CKError(.unknownItem))) })
+        }
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(
+            Date(timeIntervalSinceReferenceDate: -PlayerSyncTimestampPolicy.maximumFutureSkew)
+        )
+        _ = await progressStore.progressSnapshot()
+        await fulfillment(of: [viewing], timeout: 2)
+        await flush(sync)
+        _ = try await bookmarksStore.readBookmark(collectionId: "collection", tokenId: "local")
+        await fulfillment(of: [bookmarks], timeout: 2)
+        await flush(sync)
+        XCTAssertEqual(cloud.fetches, [allFetchIDs, viewingIDs, bookmarkIDs])
+    }
+
     func testQueuedFullSyncPreservesActivityUntilTheNextPoll() async throws {
         let sync = try makeSync()
         func queueAllDomains() {
             sync.scheduleLocalSync(for: [.viewingProgress, .continueViewingState])
-            sync.playerBookmarksDidChange()
-        }
-        func flush() async {
-            let flushed = expectation(description: "Synced all pending changes")
-            sync.flushPendingChanges { flushed.fulfill() }
-            await fulfillment(of: [flushed], timeout: 2)
+            sync.scheduleLocalSync(for: [.bookmarks])
         }
 
         sync.start()
-        await flush()
+        await flush(sync)
         let records = try XCTUnwrap(cloud.saves.first)
         let snapshot = legacyResponse(records)
         cloud.fetch = { _ in snapshot }
         for _ in 0..<3 {
             queueAllDomains()
-            await flush()
+            await flush(sync)
         }
         XCTAssertEqual(sync.polling.interval, 300)
 
@@ -528,13 +661,13 @@ final class PlayerICloudSyncTests: XCTestCase {
         }
         let previousFetches = cloud.fetches.count
         queueAllDomains()
-        await flush()
+        await flush(sync)
         XCTAssertEqual(cloud.fetches.count, previousFetches + 2)
         XCTAssertEqual(cloud.saves.count, 1)
         XCTAssertEqual(sync.polling.interval, 60)
 
         queueAllDomains()
-        await flush()
+        await flush(sync)
         XCTAssertEqual(sync.polling.interval, 120)
     }
 
@@ -613,7 +746,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         let sync = try makeSync()
         sync.start()
         notifications.post(name: TestApplication.didBecomeActiveNotification, object: nil)
-        sync.playerBookmarksDidChange()
+        sync.scheduleLocalSync(for: [.bookmarks])
         let flushed = expectation(description: "Initial and subsequent changes synced")
         sync.flushPendingChanges { flushed.fulfill() }
         await fulfillment(of: [flushed], timeout: 2)
@@ -664,7 +797,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         weak var scheduler: PlayerICloudSync?
         let sync = try makeSync { delay in
             if delay == 5 {
-                scheduler?.playerBookmarksDidChange()
+                scheduler?.scheduleLocalSync(for: [.bookmarks])
                 defer { if Task.isCancelled { cancelled.fulfill() } }
                 try await Task.sleep(for: .seconds(30))
             } else {
@@ -724,7 +857,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         }
         cloud.save = { [weak sync, weak cloud] records in
             cloud?.save = nil
-            sync?.playerBookmarksDidChange()
+            sync?.scheduleLocalSync(for: [.bookmarks])
             return Dictionary(uniqueKeysWithValues: records.map { ($0.recordID, .success($0)) })
         }
         sync.start()
@@ -815,10 +948,13 @@ final class PlayerICloudSyncTests: XCTestCase {
 
     private func makeSync(
         suite: String = "PlayerICloudSyncTests-\(UUID().uuidString)",
+        progressStore: PlayerViewingProgressStore? = nil,
         bookmarksStore: PlayerBookmarksStore? = nil,
         continueViewing: PlayerContinueViewingState? = nil,
+        cloud: Cloud? = nil,
         waitForSync: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) throws -> PlayerICloudSync {
+        let cloud = cloud ?? self.cloud
         addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let progress = PlayerViewingProgress(
@@ -835,7 +971,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         }
         defaults.set(bookmarks, forKey: PlayerSyncDomain.bookmarks.key)
         return PlayerICloudSync(
-            progressStore: PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!),
+            progressStore: progressStore ?? PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!),
             bookmarksStore: bookmarksStore ?? PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!),
             client: cloud.client,
             notificationCenter: notifications,

@@ -272,6 +272,7 @@ public actor PlayerViewingProgressStore {
     private typealias ProgressByCollectionId = ViewingStorage.Records
 
     public static let shared = PlayerViewingProgressStore()
+    nonisolated let localChanges = PlayerStoreChanges()
 
     private static let progressSyncDomain = PlayerSyncDomain.viewingProgress
     private static let continueViewingSyncDomain = PlayerSyncDomain.continueViewingState
@@ -365,19 +366,7 @@ public actor PlayerViewingProgressStore {
     }
 
     public func progressSnapshot() -> PlayerViewingProgressSnapshot {
-        let (progressByCollectionId, list): (ProgressByCollectionId, PlayerContinueViewingState?) = access(or: ([:], nil)) {
-            (storage.progress, storage.continueViewing)
-        }
-        let viewedToEndCollectionIds = Set(progressByCollectionId.compactMap { collectionId, progress in
-            progress.hasBeenViewedToEnd ? collectionId : nil
-        })
-        let recentContinueViewingProgresses = recentContinueViewingProgresses(in: progressByCollectionId, state: list)
-        return PlayerViewingProgressSnapshot(
-            progressByCollectionId: progressByCollectionId,
-            percentagesByCollectionId: progressByCollectionId.mapValues(\.percent),
-            viewedToEndCollectionIds: viewedToEndCollectionIds,
-            recentContinueViewingProgresses: recentContinueViewingProgresses
-        )
+        access(or: .empty) { storage.snapshot() }
     }
 
     public func progress(collectionId: String) -> PlayerViewingProgress? {
@@ -474,20 +463,49 @@ public actor PlayerViewingProgressStore {
         }
     }
 
+    enum RemoteRecord: Sendable {
+        case progress(Data?)
+        case continueViewing(Data?)
+    }
+
+    func mergeViewingBatch(_ records: [RemoteRecord]) -> [PlayerSyncDomain: Result<PlayerSyncMergeResult, Error>] {
+        var results = [PlayerSyncDomain: Result<PlayerSyncMergeResult, Error>]()
+        var changed = false
+        for record in records {
+            guard !Task.isCancelled else { break }
+            let result = Result { try merge(record, onChange: { changed = true }) }
+            switch record {
+            case .progress: results[.viewingProgress] = result
+            case .continueViewing: results[.continueViewingState] = result
+            }
+        }
+        if changed { Self.publishChange() }
+        return results
+    }
+
+    private func merge(_ record: RemoteRecord, onChange: () -> Void) throws -> PlayerSyncMergeResult {
+        try access(onChange: onChange) {
+            switch record {
+            case let .progress(data):
+                guard let data else {
+                    try replaceQuarantinedRemoteProgress(with: [:])
+                    return .ignored
+                }
+                guard let progress = decodeProgress(from: data),
+                      progress.allSatisfy({ $0.key == $0.value.collectionId }) else { return .ignored }
+                return try mergeRemoteProgress(progress)
+            case let .continueViewing(data):
+                return try mergeRemoteContinueViewing(data)
+            }
+        }
+    }
+
     @_spi(Testing) public func mergeSyncedProgressData(_ data: Data?) async -> PlayerSyncMergeResult {
         (try? mergeCloudProgressData(data)) ?? .ignored
     }
 
     func mergeCloudProgressData(_ data: Data?) throws -> PlayerSyncMergeResult {
-        try access {
-            guard let data else {
-                try replaceQuarantinedRemoteProgress(with: [:])
-                return .ignored
-            }
-            guard let decodedRemoteProgress = decodeProgress(from: data),
-                  decodedRemoteProgress.allSatisfy({ $0.key == $0.value.collectionId }) else { return .ignored }
-            return try mergeRemoteProgress(decodedRemoteProgress)
-        }
+        try merge(.progress(data), onChange: Self.publishChange)
     }
 
     private func mergeRemoteProgress(_ decodedRemoteProgress: ProgressByCollectionId) throws -> PlayerSyncMergeResult {
@@ -521,7 +539,7 @@ public actor PlayerViewingProgressStore {
     }
 
     func mergeCloudContinueViewingStateData(_ data: Data?) throws -> PlayerSyncMergeResult {
-        try access { try mergeRemoteContinueViewing(data) }
+        try merge(.continueViewing(data), onChange: Self.publishChange)
     }
 
     private func mergeRemoteContinueViewing(_ data: Data?) throws -> PlayerSyncMergeResult {
@@ -600,23 +618,9 @@ public actor PlayerViewingProgressStore {
         userDefaults.removeObject(forKey: Self.quarantinedProgressKey)
         userDefaults.removeObject(forKey: Self.quarantinedContinueViewingEntriesKey)
         userDefaults.removeObject(forKey: Self.quarantinedContinueViewingClearKey)
-        NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
+        Self.publishChange()
     }
 #endif
-
-    private func recentContinueViewingProgresses(
-        in progressByCollectionId: ProgressByCollectionId, state: PlayerContinueViewingState?
-    ) -> [PlayerViewingProgress] {
-        guard let state else { return [] }
-        return state.entries.compactMap { entry -> PlayerViewingProgress? in
-            guard !entry.isRemoved,
-                  let progress = progressByCollectionId[entry.collectionId],
-                  !progress.hasBeenViewedToEnd else {
-                return nil
-            }
-            return progress
-        }
-    }
 
     private func decodeProgress(from data: Data?) -> ProgressByCollectionId? {
         guard let data else { return nil }
@@ -661,8 +665,12 @@ public actor PlayerViewingProgressStore {
         case read, sync, edit
     }
 
+    private static func publishChange() {
+        NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
+    }
+
     private func transaction<Result>(
-        _ mode: Access, _ operation: () throws -> Result
+        _ mode: Access, onChange: () -> Void, _ operation: () throws -> Result
     ) throws -> (Result, Set<PlayerSyncDomain>) {
         do {
             typealias Domains = Set<PlayerSyncDomain>
@@ -680,9 +688,7 @@ public actor PlayerViewingProgressStore {
                 }
                 return (value, changes, mode == .edit ? changes : repairs)
             }
-            if !changes.isEmpty {
-                NotificationCenter.default.post(name: .playerViewingProgressDidChange, object: nil)
-            }
+            if !changes.isEmpty { onChange() }
             return (result, sync)
         } catch {
             storage.invalidate()
@@ -695,17 +701,17 @@ public actor PlayerViewingProgressStore {
         (try? access(.read, operation)) ?? fallback
     }
 
-    private func access<Result>(_ mode: Access = .sync, _ operation: () throws -> Result) throws -> Result {
-        let (result, repairs) = try transaction(mode, operation)
-        if !repairs.isEmpty {
-            Task { @MainActor in PlayerICloudSync.shared.scheduleLocalSync(for: repairs) }
-        }
+    private func access<Result>(
+        _ mode: Access = .sync, onChange: () -> Void = publishChange, _ operation: () throws -> Result
+    ) throws -> Result {
+        let (result, repairs) = try transaction(mode, onChange: onChange, operation)
+        if !repairs.isEmpty { localChanges.reportRepair(repairs) }
         return result
     }
 
     private func commitLocalChanges<Result>(or fallback: Result, _ update: () -> Result) async -> Result {
-        guard let (result, domains) = try? transaction(.edit, update) else { return fallback }
-        if !domains.isEmpty { await PlayerICloudSync.shared.scheduleLocalSync(for: domains) }
+        guard let (result, domains) = try? transaction(.edit, onChange: Self.publishChange, update) else { return fallback }
+        if !domains.isEmpty { await localChanges.send(domains) }
         return result
     }
 

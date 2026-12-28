@@ -107,7 +107,9 @@ Each job copies tracked files and nonignored edits, including new source files. 
 
 [ViewingStorage](Sources/PlayerSync/ViewingStorage.swift) saves all positions and Continue Viewing in one UserDefaults value. It encodes the current position and recent list separately inside that value, so ordinary page turns can reuse the bytes for older history. Switching collections or changing earlier entries rebuilds those bytes.
 
-A local page turn saves the position and Continue Viewing together in one atomic update. During sync, the player merges each CloudKit record in a separate transaction. If one fetch changes both viewing progress and Continue Viewing, observers can receive two notifications.
+A local page turn saves the position and Continue Viewing together in one atomic update. During sync, the viewing store commits each record independently and sends one notification after applying a batch of changes. A failed write leaves other successful changes visible. Windows share a cached progress snapshot until the positions or recent list change.
+
+The viewing and bookmark stores report committed local edits and repairs to [PlayerICloudSync](Sources/PlayerSync/PlayerICloudSync.swift), which schedules uploads, retries and foreground refreshes. [PlayerCloudSyncEngine](Sources/PlayerSync/PlayerCloudSyncEngine.swift) coordinates merges and conflict retries. [PlayerCloudRecords](Sources/PlayerSync/PlayerCloudRecords.swift) handles CloudKit requests and record validation.
 
 On first use the player imports the original JSON records. It removes matching originals only after reading back the saved snapshot. If migration fails, the original positions remain readable. Damaged progress blocks edits and uploads until it can be read again. Collections and widget tokens can still open, and Continue Viewing can fall back to the position selected in the app.
 
@@ -127,7 +129,7 @@ Inline saves store bookmarks and their rejected versions in one defaults value s
 
 [BookmarkPartitions](Sources/PlayerSync/BookmarkPartitions.swift) keeps small histories in the original version 1 record. A history over 128 KiB, or a multi-entry record rejected for size, splits into 16 children using a stable hash of collection and token IDs. Only overflowing children split further. New bookmarks must fit the 512 KiB single-entry limit, including both IDs and room for a later deletion. The CloudKit record type, field names, and deletion history stay intact.
 
-[PlayerICloudSync](Sources/PlayerSync/PlayerICloudSync.swift) applies the readable parent first. It checks child zero for interrupted splits, including under unchanged leaves. A reader adopts a split only after validating every child. During a first upload, retries keep the local snapshot until a server root exists. A writer reserves missing intermediate parents, uploads changed leaves, then publishes version 2 routing markers from the bottom up. A broken published branch stops bookmark sync until the entire snapshot is readable. CloudKit change tags allow reuse of unchanged records.
+[BookmarkPartitionSync](Sources/PlayerSync/BookmarkPartitionSync.swift) applies the readable parent first. It checks child zero for interrupted splits, including under unchanged leaves. A reader adopts a split only after validating every child. During a first upload, retries keep the local snapshot until a server root exists. A writer reserves missing intermediate parents, uploads changed leaves, then publishes version 2 routing markers from the bottom up. A broken published branch stops bookmark sync until the entire snapshot is readable. CloudKit change tags allow reuse of unchanged records.
 
 #### tvOS storage
 

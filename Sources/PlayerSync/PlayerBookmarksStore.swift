@@ -106,6 +106,7 @@ public actor PlayerBookmarksStore {
         initialState: SnapshotState()
     )
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player", category: "Bookmarks")
+    nonisolated let localChanges = PlayerStoreChanges()
     private var storage: BookmarkStorage
     private let updatesSharedSnapshot: Bool
     private var latest = Date.distantPast
@@ -277,7 +278,7 @@ public actor PlayerBookmarksStore {
             if repair || migrate {
                 do {
                     try storage.save(records, rejected: contents.rejected)
-                    if repair { scheduleBookmarksSync() }
+                    if repair { localChanges.reportRepair([.bookmarks]) }
                 } catch {
                     Self.logger.error("Failed to persist bookmarks: \(error.localizedDescription)")
                     if repair {
@@ -320,10 +321,6 @@ public actor PlayerBookmarksStore {
         }
     }
 
-    private func scheduleBookmarksSync() {
-        Task { @MainActor in PlayerICloudSync.shared.playerBookmarksDidChange() }
-    }
-
     private func applyBookmark(_ edit: PlayerBookmark, to target: Target) async -> Bool {
         let collection = target.collectionId, id = target.tokenId
         guard var records = try? load() else { return lastKnown[collection]?[id]?.isDeleted == false }
@@ -340,7 +337,7 @@ public actor PlayerBookmarksStore {
         } catch {
             return existing?.isDeleted == false
         }
-        await PlayerICloudSync.shared.playerBookmarksDidChange()
+        await localChanges.send([.bookmarks])
         return isBookmarked(collectionId: collection, tokenId: id)
     }
 

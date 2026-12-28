@@ -104,6 +104,73 @@ final class ViewingStorageTests: XCTestCase {
         XCTAssertTrue(saved.recentContinueViewingProgresses.isEmpty)
     }
 
+    func testCachedSnapshotTracksListOnlyAndPositionOnlyEditsAndOtherWriters() async {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = open()
+        let a = position("A", 1), b = position("B", 2)
+        await store.save(a)
+        let initial = await store.progressSnapshot()
+        XCTAssertTrue(initial.recentContinueViewingProgresses.isEmpty)
+
+        await store.setContinueViewingCollectionId("A")
+        let listed = await store.progressSnapshot()
+        XCTAssertEqual(listed.recentContinueViewingProgresses, [a])
+
+        await store.save(position("A", 19))
+        let finished = await store.progressSnapshot()
+        XCTAssertEqual(finished.percentagesByCollectionId["A"], 100)
+        XCTAssertEqual(finished.viewedToEndCollectionIds, ["A"])
+        XCTAssertTrue(finished.recentContinueViewingProgresses.isEmpty)
+
+        await open().markViewed(b, expectedCollectionId: "B")
+        let refreshed = await store.progressSnapshot()
+        XCTAssertEqual(refreshed.progress(collectionId: "B"), b)
+        XCTAssertEqual(refreshed.recentContinueViewingProgresses, [b])
+    }
+
+    func testCachedSnapshotRechecksTimestampsAfterClockCorrection() async {
+        defer {
+            PlayerSyncLogicalClock.resetForTesting()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let store = open()
+        let a = position("A", 1)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(a.updatedAt)
+        await store.markViewed(a, expectedCollectionId: "A")
+        let before = await store.progressSnapshot()
+        XCTAssertEqual(before.recentContinueViewingProgresses, [a])
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(
+            a.updatedAt.addingTimeInterval(-PlayerSyncTimestampPolicy.maximumFutureSkew - 1)
+        )
+        let corrected = await store.progressSnapshot()
+        XCTAssertEqual(corrected.progress(collectionId: "A")?.updatedAt, .distantPast)
+        XCTAssertEqual(corrected.recentContinueViewingProgresses.first?.updatedAt, .distantPast)
+    }
+
+    func testViewingBatchPublishesSuccessfulListOnceAfterFailedPositionWrite() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = position("A", 1), b = position("B", 2)
+        await open().save(a)
+        let store = PlayerViewingProgressStore(userDefaults: InterruptedDefaults(suiteName: suite)!)
+        let events = OSAllocatedUnfairLock(initialState: 0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .playerViewingProgressDidChange, object: nil, queue: nil
+        ) { _ in events.withLock { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let results = await store.mergeViewingBatch([
+            .progress(try JSONEncoder().encode(["B": b])),
+            .continueViewing(try JSONEncoder().encode(list(a)))
+        ])
+        XCTAssertThrowsError(try results[.viewingProgress]?.get())
+        XCTAssertEqual(try results[.continueViewingState]?.get(), .localChanged)
+        XCTAssertEqual(events.withLock { $0 }, 1)
+        let saved = await open().progressSnapshot()
+        XCTAssertNil(saved.progress(collectionId: "B"))
+        XCTAssertEqual(saved.recentContinueViewingProgresses, [a])
+    }
+
     func testPageTurnsReuseHistoryAndSyncReconstructsAllPositionsAndEarlierEntries() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let recorder = RecordingDefaults(domain: suite)

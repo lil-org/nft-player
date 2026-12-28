@@ -4,6 +4,22 @@ import Foundation
 import os
 import Synchronization
 
+@MainActor
+final class PlayerStoreChanges {
+    typealias Handler = @MainActor (Set<PlayerSyncDomain>) -> Void
+    var onCommit: Handler?
+
+    nonisolated init() {}
+
+    func send(_ domains: Set<PlayerSyncDomain>) {
+        onCommit?(domains)
+    }
+
+    nonisolated func reportRepair(_ domains: Set<PlayerSyncDomain>) {
+        Task { @MainActor in send(domains) }
+    }
+}
+
 nonisolated enum PlayerSyncTimestampPolicy {
     static let maximumFutureSkew: TimeInterval = 24 * 60 * 60
     static let invalidLocalTimestamp = Date.distantPast

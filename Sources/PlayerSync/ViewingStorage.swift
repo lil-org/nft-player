@@ -22,6 +22,7 @@ nonisolated struct ViewingStorage {
     private var legacy = [String: Data]()
     private var currentID: String?
     private var encodedHistory: Data?
+    private var cachedSnapshot: PlayerViewingProgressSnapshot?
     private var latestTimestamp = Date.distantPast
     private(set) var progress = Records()
     private(set) var continueViewing: PlayerContinueViewingState?
@@ -86,6 +87,7 @@ nonisolated struct ViewingStorage {
 
     mutating func setProgress(_ record: PlayerViewingProgress, for id: String) {
         guard record != progress[id] else { return }
+        cachedSnapshot = nil
         if currentID != id { encodedHistory = nil }
         currentID = id
         progress[id] = record
@@ -95,12 +97,30 @@ nonisolated struct ViewingStorage {
 
     mutating func setContinueViewing(_ state: PlayerContinueViewingState) {
         guard state != continueViewing else { return }
+        cachedSnapshot = nil
         if state.earlierEntries != continueViewing?.earlierEntries || state.earlierRemovals != continueViewing?.earlierRemovals {
             encodedHistory = nil
         }
         continueViewing = state
         observe(state)
         changedDomains.insert(.continueViewingState)
+    }
+
+    mutating func snapshot() -> PlayerViewingProgressSnapshot {
+        if let cachedSnapshot { return cachedSnapshot }
+        let recent = continueViewing?.entries.compactMap { entry -> PlayerViewingProgress? in
+            guard !entry.isRemoved, let position = progress[entry.collectionId],
+                  !position.hasBeenViewedToEnd else { return nil }
+            return position
+        } ?? []
+        let snapshot = PlayerViewingProgressSnapshot(
+            progressByCollectionId: progress,
+            percentagesByCollectionId: progress.mapValues(\.percent),
+            viewedToEndCollectionIds: Set(progress.compactMap { $1.hasBeenViewedToEnd ? $0 : nil }),
+            recentContinueViewingProgresses: recent
+        )
+        cachedSnapshot = snapshot
+        return snapshot
     }
 
     private mutating func observe(_ state: PlayerContinueViewingState) {

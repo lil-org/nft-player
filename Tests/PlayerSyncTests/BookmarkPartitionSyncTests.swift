@@ -26,11 +26,11 @@ final class BookmarkPartitionSyncTests: XCTestCase {
             return copy
         }
 
-        var client: PlayerICloudSync.Client {
-            PlayerICloudSync.Client(
+        var client: PlayerCloudRecords.Client {
+            PlayerCloudRecords.Client(
                 accountStatus: { .available },
                 fetch: { ids in
-                    var results = PlayerICloudSync.RecordResults()
+                    var results = PlayerCloudRecords.RecordResults()
                     for id in ids {
                         self.downloads.append(id.recordName)
                         if id.recordName == self.failedFetch {
@@ -45,7 +45,7 @@ final class BookmarkPartitionSyncTests: XCTestCase {
                 },
                 save: { changes in
                     self.saves.append(changes.map(\.recordID.recordName))
-                    var results = PlayerICloudSync.RecordResults()
+                    var results = PlayerCloudRecords.RecordResults()
                     for record in changes {
                         let id = record.recordID
                         if self.rejectedLargeRecords.contains(id.recordName),
@@ -79,7 +79,7 @@ final class BookmarkPartitionSyncTests: XCTestCase {
                 },
                 metadata: { ids in
                     self.probes.append(ids.map(\.recordName))
-                    var results = PlayerICloudSync.RecordResults()
+                    var results = PlayerCloudRecords.RecordResults()
                     for id in ids {
                         if id.recordName == self.failedFetch {
                             results[id] = .failure(CKError(.networkFailure))
