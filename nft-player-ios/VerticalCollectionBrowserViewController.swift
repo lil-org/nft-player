@@ -14,23 +14,14 @@ enum MobilePlayerCollectionBrowserDisplayPreparationResult: Equatable {
 }
 
 final class VerticalCollectionBrowserViewController: UIViewController,
+    CollectionBrowserGridHost,
     UICollectionViewDataSource,
     UICollectionViewDelegate {
 
     private struct PreparedTransition {
         let preparation: PlayerCollectionBrowsePreparation
-        let contentOffset: CGPoint
-        let layoutSize: CGSize
-        let layoutDisplayScale: CGFloat
-        let layoutWindowSafeAreaInsets: UIEdgeInsets
-        let verticalContentOffsetRange: ClosedRange<CGFloat>
-        let browseSnapshot: PlayerCollectionBrowseSnapshot?
-        let scrollCoordinatorSnapshot:
-            MobilePlayerCollectionBrowserScrollCoordinator.Snapshot
-        let imagePipelineSnapshot:
-            MobilePlayerCollectionBrowserImagePipeline.Snapshot
-        let layoutAspectState: MobilePlayerCollectionBrowserLayoutAspectState
-        let layoutAspectSampleTokenIndex: Int?
+        let viewport: CollectionBrowserViewport.Snapshot
+        let imagePipelineSnapshot: MobilePlayerCollectionBrowserImagePipeline.Snapshot
     }
 
     private struct PendingDisplayPreparation {
@@ -41,25 +32,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         ) -> Void
     }
 
-    private struct WindowSafeAreaState {
-        let insets: UIEdgeInsets
-    }
-
-    private struct LayoutAspectSample {
-        let index: Int
-        let size: CGSize
-        let usesNativeMetalCardCornerMask: Bool
-    }
-
-    private struct WindowSafeAreaLayoutUpdate {
-        let insetsToCapture: UIEdgeInsets?
-        let clearsPendingRefresh: Bool
-        let requiresLayoutRefresh: Bool
-    }
-
     private static let cellReuseIdentifier = "MobilePlayerCollectionBrowserCell"
-    private static let boundaryEpsilon: CGFloat = 0.75
-    private static let verticalContentMargin: CGFloat = 0
     private static let signposter = OSSignposter(
         subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player",
         category: "CollectionBrowserScroll"
@@ -80,18 +53,14 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 #endif
 
-    private let browserCollectionLayout = MobilePlayerCollectionBrowserLayout()
+    private let viewport: CollectionBrowserViewport
     private let imagePipeline = MobilePlayerCollectionBrowserImagePipeline()
-    private let scrollCoordinator =
-        MobilePlayerCollectionBrowserScrollCoordinator()
-    private let gridModeCoordinator:
-        MobilePlayerCollectionBrowserGridModeCoordinator
-    private let imageSourcesCache: CollectionBrowseImageSourcesCache
-    private lazy var collectionView: MobilePlayerCollectionBrowserCollectionView = {
-        let collectionView = MobilePlayerCollectionBrowserCollectionView(
-            frame: .zero,
-            collectionViewLayout: browserCollectionLayout
-        )
+    private let gridModeCoordinator: MobilePlayerCollectionBrowserGridModeCoordinator
+    private var scrollCoordinator: MobilePlayerCollectionBrowserScrollCoordinator { viewport.scroll }
+    private var collectionView: MobilePlayerCollectionBrowserCollectionView { viewport.collectionView }
+
+    private func configureCollectionView() {
+        let collectionView = viewport.collectionView
         collectionView.backgroundColor = .clear
         collectionView.isOpaque = false
         collectionView.alwaysBounceVertical = true
@@ -115,7 +84,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                     wasScrollMotionActive: false
                 )
             }
-            let wasScrollMotionActive = self.isScrollMotionActive
+            let wasScrollMotionActive = self.scrollCoordinator.isScrollMotionActive
             let interrupted = self.gridModeCoordinator
                 .finalizeInterruptibleSettle()
             self.beginScrollMotion()
@@ -129,13 +98,13 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             guard let self else { return }
             if succeeded {
                 self.gridModeCoordinator.discardTransitionCover()
-                self.scheduleScrollMotionAnimationTimeout()
+                self.scrollCoordinator.scheduleScrollMotionAnimationTimeout()
                 return
             }
             if !attempt.wasScrollMotionActive {
                 self.endScrollMotion()
                 self.prepareCurrentImageWindowIfPossible()
-                self.resumeVisibleBrowserImageLoadsIfNeeded()
+                self.imagePipeline.resumeVisibleImageLoadsIfNeeded()
                 self.gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
             }
             if attempt.interruptedGridModeSettle {
@@ -152,111 +121,16 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         collectionView.onDidApplyImmediateContentOffset = { [weak self] in
             self?.gridModeCoordinator.settleAfterImmediateOffsetIfPossible()
         }
-        return collectionView
-    }()
-    private var browseSnapshot: PlayerCollectionBrowseSnapshot? {
-        didSet {
-            if oldValue?.collectionId != browseSnapshot?.collectionId
-                || oldValue?.itemCount != browseSnapshot?.itemCount {
-                needsLayoutAspectRefreshFromImageSources = false
-            }
-        }
     }
-    private var needsLayoutAspectRefreshFromImageSources = false
-    private var layoutAspectSampleTokenIndex: Int?
+
     private var pendingDisplayPreparation: PendingDisplayPreparation?
-    private var publicationState: PlayerCollectionScrollPublicationState? {
-        get { scrollCoordinator.publicationState }
-        set { scrollCoordinator.publicationState = newValue }
-    }
-    private var hasFinishedInitialPositioning: Bool {
-        get { scrollCoordinator.hasFinishedInitialPositioning }
-        set { scrollCoordinator.hasFinishedInitialPositioning = newValue }
-    }
-    private var isActive: Bool {
-        get { scrollCoordinator.isActive }
-        set {
-            scrollCoordinator.setActive(newValue)
-            imagePipeline.setActive(newValue)
-        }
-    }
-    private var isViewVisible: Bool {
-        get { imagePipeline.isVisible }
-        set { imagePipeline.setVisible(newValue) }
-    }
-    private var isApplyingPosition: Bool {
-        get { scrollCoordinator.isApplyingPosition }
-        set { scrollCoordinator.setApplyingPosition(newValue) }
-    }
-    private var lastLayoutSize = CGSize.zero
-    private var lastLayoutDisplayScale: CGFloat = 0
-    private var focusedTokenIndex: Int? {
-        get { scrollCoordinator.focusedTokenIndex }
-        set { scrollCoordinator.focusedTokenIndex = newValue }
-    }
-    private var forcedFocusedTokenIndex: Int? {
-        get { scrollCoordinator.forcedFocusedTokenIndex }
-        set { scrollCoordinator.forcedFocusedTokenIndex = newValue }
-    }
-    private var retainedFocusFocalBias: PlayerCollectionScrollFocalBias? {
-        get { scrollCoordinator.retainedFocusFocalBias }
-        set { scrollCoordinator.retainedFocusFocalBias = newValue }
-    }
-    private var lastEmittedFocusedTokenIndex: Int? {
-        get { scrollCoordinator.lastEmittedFocusedTokenIndex }
-        set { scrollCoordinator.lastEmittedFocusedTokenIndex = newValue }
-    }
-    private var lastScrollOffsetY: CGFloat? {
-        get { scrollCoordinator.lastScrollOffsetY }
-        set { scrollCoordinator.lastScrollOffsetY = newValue }
-    }
-    private var dragStartContentOffsetY: CGFloat? {
-        get { scrollCoordinator.dragStartContentOffsetY }
-        set { scrollCoordinator.dragStartContentOffsetY = newValue }
-    }
-    private var needsWindowSafeAreaRefresh = false
-    private var isScrollMotionActive: Bool {
-        scrollCoordinator.isScrollMotionActive
-    }
-    private(set) var lastPrefetchDirection:
-        DownloadableMediaCache.PrefetchDirection {
-        get { scrollCoordinator.lastPrefetchDirection }
-        set { scrollCoordinator.setPrefetchDirection(newValue) }
+    private var browseSnapshot: PlayerCollectionBrowseSnapshot? { viewport.browseSnapshot }
+    var hasPreparedTransition: Bool { preparedTransition != nil }
+    var lastPrefetchDirection: DownloadableMediaCache.PrefetchDirection {
+        scrollCoordinator.lastPrefetchDirection
     }
     private var preparedTransition: PreparedTransition?
-    private var layoutAspectState = MobilePlayerCollectionBrowserLayoutAspectState(
-        aspectProfile: MobilePlayerBrowserAspectProfile(
-            itemCount: 0,
-            uniformImageSize: CGSize(width: 1, height: 1)
-        ),
-        placeholders: .sampled(PlayerMediaPlaceholderSpec(aspectRatio: nil))
-    )
-    private var layoutWindowSafeAreaInsets = UIEdgeInsets.zero
-    private var hasCapturedLayoutWindowSafeAreaInsets = false
     private var scrollSessionSignpost: OSSignpostIntervalState?
-
-    private var configuredColumnCount: Int {
-        browserCollectionLayout.browserLayout?.columnCount ?? 0
-    }
-
-    private var configuredPrefetchStride: Int {
-        browserCollectionLayout.browserLayout?.prefetchStride
-            ?? MobilePlayerBrowserLayout.defaultColumnCount
-    }
-
-    private var requiredImageQuality: CollectionBrowseImageQuality {
-        gridMode.requiredImageQuality
-    }
-
-    private var browserImageDecodeVariant: DownloadableMediaImageDecodeVariant {
-        guard let browserLayout = browserCollectionLayout.browserLayout else {
-            return .full
-        }
-        return MobilePlayerCollectionBrowserGridImageDecodeVariant.resolve(
-            for: browserLayout,
-            displayScale: currentLayoutDisplayScale
-        )
-    }
 
     init(
         playbackSession: MobilePlaybackSession,
@@ -271,102 +145,13 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             (any GridTransitionFrameDriving)? = nil
     ) {
         self.playbackSession = playbackSession
-        self.imageSourcesCache = playbackSession.thumbnailPlanner.imageSourcesCache
+        viewport = CollectionBrowserViewport(imageSourcesCache: playbackSession.thumbnailPlanner.imageSourcesCache)
         self.gridModeCoordinator =
             MobilePlayerCollectionBrowserGridModeCoordinator(
                 commitSnapshotFactory: gridModeCommitSnapshotFactory,
                 frameDriver: gridTransitionFrameDriver
             )
         super.init(nibName: nil, bundle: nil)
-        imagePipeline.configure(contentAccess: .init(
-            visibleIndexPaths: { [weak self] in
-                self?.collectionView.indexPathsForVisibleItems ?? []
-            },
-            cell: { [weak self] indexPath in
-                self?.collectionView.cellForItem(at: indexPath)
-                    as? MobilePlayerCollectionBrowserCell
-            },
-            visibleCells: { [weak self] in
-                self?.visibleBrowserCells ?? []
-            },
-            viewportRenderCells: { [weak self] tokenIndex in
-                self?.gridModeCoordinator.viewportRenderCells(at: tokenIndex) ?? []
-            },
-            collectionID: { [weak self] in
-                self?.browseSnapshot?.collectionId
-            },
-            requiredImageQuality: { [weak self] in
-                self?.requiredImageQuality ?? .large
-            },
-            imageDecodeVariant: { [weak self] in
-                self?.browserImageDecodeVariant ?? .full
-            },
-            baseColumnCount: { [weak self] in
-                self?.gridMode.columnCount ?? 0
-            },
-            configuredPrefetchStride: { [weak self] in
-                self?.configuredPrefetchStride
-                    ?? MobilePlayerBrowserLayout.defaultColumnCount
-            },
-            configuredColumnCount: { [weak self] in
-                self?.configuredColumnCount ?? 0
-            },
-            isRendererActive: { [weak self] in
-                self?.gridModeCoordinator.isRendererActive == true
-            },
-            isApplyingPosition: { [weak self] in
-                self?.isApplyingPosition == true
-            },
-            isPreparedTransitionActive: { [weak self] in
-                self?.preparedTransition != nil
-            },
-            isForegroundActive: { [weak self] in
-                self?.collectionView.window?.windowScene?.activationState
-                    == .foregroundActive
-            },
-            projectedTokenRange: { [weak self] tokenIndex, direction, distance in
-                self?.projectedBrowserTokenRange(
-                    around: tokenIndex,
-                    direction: direction,
-                    refreshDistance: distance
-                )
-            },
-            prepareThumbnailWindow: {
-                [weak self] preparation, shouldApply, completion in
-                guard let self else {
-                    completion(.superseded)
-                    return
-                }
-                self.playbackSession.prepareCollectionBrowseThumbnailWindow(
-                    snapshot: self.browseSnapshot,
-                    centeredAt: preparation.tokenIndex,
-                    direction: preparation.direction,
-                    prefetchStride: preparation.prefetchStride,
-                    columnCount: preparation.columnCount,
-                    quality: preparation.quality,
-                    requiredTokenRange: preparation.requiredTokenRange,
-                    visibleTokenRange: preparation.visibleTokenRange,
-                    isFileOnly: preparation.isFileOnly,
-                    decodeVariant: preparation.decodeVariant,
-                    displayedHigherQualityThumbnailTokenIndices:
-                        preparation
-                            .displayedHigherQualityThumbnailTokenIndices,
-                    displayedLargeTokenIndices:
-                        preparation.displayedLargeTokenIndices,
-                    locallyAvailableLargeTokenIndices:
-                        preparation.locallyAvailableLargeTokenIndices,
-                    shouldApply: shouldApply,
-                    completion: completion
-                )
-            },
-            cancelThumbnailWindowPreparation: { [weak self] in
-                self?.playbackSession
-                    .cancelPendingCollectionBrowseThumbnailWindowPreparation()
-            },
-            thumbnailWindowPreparationDidFinish: { [weak self] in
-                self?.handlePreparedImageSources()
-            }
-        ))
         scrollCoordinator.configure(contentAccess: .init(
             pagePosition: { [weak self] tokenIndex in
                 self?.browseSnapshot?.pagePosition(forTokenIndex: tokenIndex)
@@ -391,12 +176,37 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     private func configureGridModeCoordinator() {
+        imagePipeline.configure(contentAccess: .init(
+            viewport: viewport,
+            viewportRenderCells: { [weak gridModeCoordinator] in
+                gridModeCoordinator?.viewportRenderCells(at: $0) ?? []
+            },
+            isRendererActive: { [weak gridModeCoordinator] in gridModeCoordinator?.isRendererActive == true },
+            isPreparedTransitionActive: { [weak self] in self?.hasPreparedTransition == true },
+            prepareThumbnailWindow: {
+                [weak self] request, shouldApply, completion in
+                guard let self else {
+                    completion(.superseded)
+                    return
+                }
+                self.playbackSession.prepareCollectionBrowseThumbnailWindow(
+                    request,
+                    snapshot: self.browseSnapshot,
+                    shouldApply: shouldApply,
+                    completion: completion
+                )
+            },
+            cancelThumbnailWindowPreparation: { [weak self] in
+                self?.playbackSession
+                    .cancelPendingCollectionBrowseThumbnailWindowPreparation()
+            },
+            thumbnailWindowPreparationDidFinish: { [weak self] in
+                self?.handlePreparedImageSources()
+            }
+        ))
+
         gridModeCoordinator.configure(
-            collectionView: collectionView,
-            viewportView: view,
-            collectionLayout: browserCollectionLayout,
-            scrollCoordinator: scrollCoordinator,
-            imagePipeline: imagePipeline,
+            viewport: viewport, viewportView: view, imagePipeline: imagePipeline, host: self,
             rendererContentAccess: .init(
                 configureCell: { [weak self] cell, indexPath, configuration in
                     self?.configureBrowserCell(
@@ -414,95 +224,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                     self?.browserContentIdentity(forTokenIndex: $0)
                 },
                 imageSources: { [weak self] in
-                    self?.browseImageSources(forTokenIndex: $0)
-                }
-            ),
-            currentState: { [unowned self] in
-                .init(
-                    browseSnapshot: browseSnapshot,
-                    layoutAspectState: layoutAspectState,
-                    isActive: isActive,
-                    isViewVisible: isViewVisible,
-                    isApplyingPosition: isApplyingPosition,
-                    hasFinishedInitialPositioning:
-                        hasFinishedInitialPositioning,
-                    focusedTokenIndex: focusedTokenIndex,
-                    forcedFocusedTokenIndex: forcedFocusedTokenIndex,
-                    isScrollMotionActive: isScrollMotionActive,
-                    needsWindowSafeAreaRefresh:
-                        needsWindowSafeAreaRefresh,
-                    hasPreparedTransition: preparedTransition != nil,
-                    currentLayoutDisplayScale: currentLayoutDisplayScale,
-                    layoutWindowSafeAreaInsets:
-                        layoutWindowSafeAreaInsets
-                )
-            },
-            layoutOperations: .init(
-                makeLayoutAspectState: {
-                    [unowned self] snapshot, columnCount,
-                    focusedTokenIndex, aspectRatioProfile in
-                    makeLayoutAspectState(
-                        snapshot: snapshot,
-                        columnCount: columnCount,
-                        focusedTokenIndex: focusedTokenIndex,
-                        aspectRatioProfile: aspectRatioProfile
-                    )
-                },
-                makeBrowserLayout: { [unowned self] aspectProfile in
-                    makeBrowserLayout(aspectProfile: aspectProfile)
-                },
-                installCollectionLayout: { [unowned self] layout in
-                    installCollectionLayout(layout)
-                },
-                centerContent: { [unowned self] tokenIndex in
-                    centerContent(on: tokenIndex)
-                },
-                currentAnchorTokenIndex: { [unowned self] in
-                    currentAnchorTokenIndex()
-                },
-                currentFocalPoint: { [unowned self] in
-                    currentFocalPoint()
-                },
-                retainFocusedTokenIndex: { [unowned self] tokenIndex in
-                    retainFocusedTokenIndex(tokenIndex)
-                }
-            ),
-            browserEffects: .init(
-                setBrowseSnapshot: { [weak self] snapshot in
-                    self?.browseSnapshot = snapshot
-                },
-                setLayoutAspectState: { [weak self] state in
-                    self?.layoutAspectState = state
-                },
-                updateLayoutAspectProfile: {
-                    [weak self] snapshot, focusedTokenIndex, columnCount in
-                    self?.updateLayoutAspectProfile(
-                        snapshot: snapshot,
-                        focusedTokenIndex: focusedTokenIndex,
-                        columnCount: columnCount
-                    )
-                },
-                configureCollectionLayout: { [weak self] in
-                    self?.configureCollectionLayout()
-                },
-                endScrollMotionAndResetDragState: { [weak self] in
-                    self?.endScrollMotionAndResetDragState()
-                },
-                settleCurrentPosition: { [weak self] in
-                    self?.settleCurrentPosition()
-                },
-                prepareCurrentImageWindowIfPossible: { [weak self] in
-                    self?.prepareCurrentImageWindowIfPossible()
-                },
-                settleAfterApplyingPendingWindowSafeAreaRefresh: {
-                    [weak self] in
-                    self?.settleAfterApplyingPendingWindowSafeAreaRefresh()
-                },
-                reloadVisibleCells: { [weak self] in
-                    self?.reloadVisibleCells()
-                },
-                browseImageSources: { [weak self] tokenIndex in
-                    self?.browseImageSources(forTokenIndex: tokenIndex)
+                    self?.viewport.imageSources(at: $0)
                 }
             )
         )
@@ -535,6 +257,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             controller.view.setNeedsLayout()
         }
 
+        configureCollectionView()
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collectionView)
         NSLayoutConstraint.activate([
@@ -594,7 +317,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             return
         }
         applyPendingLayoutAspectRefreshIfPossible(preparesImageWindow: false)
-        resumeVisibleBrowserImageLoadsIfNeeded()
+        imagePipeline.resumeVisibleImageLoadsIfNeeded()
         prepareCurrentImageWindowIfPossible()
         gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
     }
@@ -602,7 +325,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     @objc private func downloadableMediaCacheFileAvailabilityDidChange(
         _ notification: Notification
     ) {
-        refreshVisibleCachedImagesIfNeeded(notification: notification)
+        imagePipeline.handleCacheNotification(notification)
     }
 
     @objc private func downloadableMediaCacheDecodedImageDidBecomeAvailable(
@@ -614,108 +337,28 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        let viewportSize = view.bounds.size
-        let sizeChanged = lastLayoutSize != .zero && lastLayoutSize != viewportSize
-        let displayScale = currentLayoutDisplayScale
-        let displayScaleChanged = lastLayoutDisplayScale > 0
-            && lastLayoutDisplayScale != displayScale
-        let previousImageDecodeVariant = browserCollectionLayout.browserLayout
-            .map {
-                MobilePlayerCollectionBrowserGridImageDecodeVariant.resolve(
-                    for: $0,
-                    displayScale: lastLayoutDisplayScale > 0
-                        ? lastLayoutDisplayScale
-                        : displayScale
-                )
-            } ?? .full
-        let windowSafeAreaLayoutUpdate = resolveWindowSafeAreaLayoutUpdate(
-            state: currentWindowSafeAreaState,
-            sizeChanged: sizeChanged
-        )
-        let geometryChanged = sizeChanged || displayScaleChanged
-            || windowSafeAreaLayoutUpdate.requiresLayoutRefresh
-        let interruptedGridModeAnchorTokenIndex: Int?
-        switch gridModeCoordinator.prepareForGeometryChange(geometryChanged) {
-        case let .ready(anchorTokenIndex):
-            interruptedGridModeAnchorTokenIndex = anchorTokenIndex
+        let update = viewport.layoutUpdate()
+        let anchor: Int?
+        switch gridModeCoordinator.prepareForGeometryChange(update.geometryChanged) {
+        case let .ready(index):
+            anchor = index
         case .retryAfterInteractionFinishes:
             view.setNeedsLayout()
             return
         }
-        let previousLayoutWindowSafeAreaInsets = layoutWindowSafeAreaInsets
-        let previousContentOffset = collectionView.contentOffset
-        let previousVerticalContentOffsetRange = verticalContentOffsetRange
-
-        if let insets = windowSafeAreaLayoutUpdate.insetsToCapture {
-            captureLayoutWindowSafeAreaInsets(insets)
-        }
-        if windowSafeAreaLayoutUpdate.clearsPendingRefresh {
-            needsWindowSafeAreaRefresh = false
-        }
-        let transition = MobilePlayerBrowserLayout.viewportTransition(
-            previousViewportSize: lastLayoutSize,
-            viewportSize: viewportSize,
-            needsGeometryRefresh:
-                displayScaleChanged
-                    || windowSafeAreaLayoutUpdate.requiresLayoutRefresh,
-            displayScale: displayScale,
-            topContentInset:
-                Self.verticalContentMargin + layoutWindowSafeAreaInsets.top,
-            bottomContentInset:
-                Self.verticalContentMargin + layoutWindowSafeAreaInsets.bottom,
-            aspectProfile: layoutAspectState.aspectProfile,
-            forcedTokenIndex: forcedFocusedTokenIndex,
-            interactionAnchorTokenIndex:
-                interruptedGridModeAnchorTokenIndex,
-            focusedTokenIndex: focusedTokenIndex
+        let geometryChanged = viewport.applyLayout(
+            update, interactionAnchor: anchor, install: gridModeCoordinator.installCollectionLayout
         )
-        let wasApplyingPosition = isApplyingPosition
-        if transition.needsLayout {
-            isApplyingPosition = true
-            if let browserLayout = transition.layout {
-                installCollectionLayout(browserLayout)
-            }
-            collectionView.layoutIfNeeded()
-        }
-
-        if transition.geometryChanged,
-           !transition.needsInitialLayout {
-            if sizeChanged || displayScaleChanged,
-               let retainedFocus = transition.retainedFocusTokenIndex {
-                centerContent(on: retainedFocus)
-                retainFocusedTokenIndex(retainedFocus)
-                focusedTokenIndex = retainedFocus
-            } else if windowSafeAreaLayoutUpdate.requiresLayoutRefresh {
-                restoreContentPositionAfterSafeAreaChange(
-                    previousContentOffset: previousContentOffset,
-                    previousTopContentInset:
-                        previousLayoutWindowSafeAreaInsets.top,
-                    previousVerticalContentOffsetRange:
-                        previousVerticalContentOffsetRange,
-                    retainedFocusTokenIndex:
-                        transition.retainedFocusTokenIndex
-                )
-            }
-        }
-        if transition.needsLayout {
-            lastScrollOffsetY = collectionView.contentOffset.y
-        }
-        isApplyingPosition = wasApplyingPosition
-        lastLayoutSize = viewportSize
-        lastLayoutDisplayScale = displayScale
-
-        guard isActive else { return }
-        if previousImageDecodeVariant != browserImageDecodeVariant {
+        guard scrollCoordinator.isActive else { return }
+        if update.previousDecodeVariant != viewport.decodeVariant {
             imagePipeline.resetThumbnailWindow()
             reloadVisibleCells()
         }
-        let hadFinishedInitialPositioning = hasFinishedInitialPositioning
+        let wasPositioned = scrollCoordinator.hasFinishedInitialPositioning
         performInitialPositioningIfNeeded()
-        if hadFinishedInitialPositioning,
-           transition.geometryChanged,
-           !isApplyingPosition {
+        if wasPositioned, geometryChanged, !scrollCoordinator.isApplyingPosition {
             settleCurrentPosition()
-        } else if windowSafeAreaLayoutUpdate.clearsPendingRefresh {
+        } else if update.capturedInsets != nil {
             gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
         }
     }
@@ -723,22 +366,22 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         gridModeCoordinator.cancelGeometryPrewarming()
-        needsWindowSafeAreaRefresh = true
+        viewport.needsSafeAreaRefresh = true
         view.setNeedsLayout()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        isViewVisible = true
+        imagePipeline.setVisible(true)
         applyPendingLayoutAspectRefreshIfPossible(preparesImageWindow: false)
-        resumeVisibleBrowserImageLoadsIfNeeded()
+        imagePipeline.resumeVisibleImageLoadsIfNeeded()
         prepareCurrentImageWindowIfPossible()
         gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        isViewVisible = false
+        imagePipeline.setVisible(false)
         let completion = detachPendingDisplayPreparation()
         gridModeCoordinator.interruptInteractionIfNeeded()
         endScrollMotionAndResetDragState()
@@ -749,7 +392,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
 
     var currentPagePosition: PlayerPagePosition? {
         guard let browseSnapshot,
-              let tokenIndex = forcedFocusedTokenIndex ?? focusedTokenIndex else {
+              let tokenIndex = scrollCoordinator.forcedFocusedTokenIndex ?? scrollCoordinator.focusedTokenIndex else {
             return nil
         }
         return browseSnapshot.pagePosition(forTokenIndex: tokenIndex)
@@ -791,7 +434,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         if active {
             loadViewIfNeeded()
         }
-        guard isActive != active else {
+        guard scrollCoordinator.isActive != active else {
             if active {
                 performInitialPositioningIfNeeded()
             }
@@ -810,13 +453,14 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             gridModeCoordinator.cancelGeometryPrewarming()
             flushSettledPosition()
             endScrollMotionAndResetDragState()
-            cancelScheduledScrollUpdate()
-            cancelPendingFocusPublication(resetLastPublicationTime: true)
+            scrollCoordinator.cancelScheduledScrollUpdate()
+            scrollCoordinator.cancelPendingFocusPublication(resetLastPublicationTime: true)
             imagePipeline.resetThumbnailWindow()
             imagePipeline.cancelVisibleCellImageLoads()
         }
 
-        isActive = active
+        scrollCoordinator.setActive(active)
+        imagePipeline.setActive(active)
         collectionView.isScrollEnabled = active
         collectionView.isUserInteractionEnabled = active
         collectionView.scrollsToTop = active
@@ -827,13 +471,13 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             reloadVisibleCells()
             performInitialPositioningIfNeeded()
             applyPendingLayoutAspectRefreshIfPossible(preparesImageWindow: false)
-            if hasFinishedInitialPositioning {
+            if scrollCoordinator.hasFinishedInitialPositioning {
                 observeCurrentAnchor(
                     focusCadence: .immediate,
                     preparesThumbnailWindow: true,
                     forcesThumbnailWindow: true
                 )
-                publishSettledTokenIfNeeded()
+                scrollCoordinator.settle(hasViewedToEnd: viewport.hasViewedToEnd)
             }
             gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
         }
@@ -853,29 +497,21 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         let supersededCompletion = detachPendingDisplayPreparation()
         let generation = scrollCoordinator.beginPositioning()
         guard isValid(preparation) else {
-            isApplyingPosition = false
+            scrollCoordinator.setApplyingPosition(false)
             cancelPreparedTransition()
             supersededCompletion?(.superseded)
             completion(.unavailable)
             return
         }
-        endScrollMotionAndResetDragState()
-
-        if let preparedTransition,
-           preparedTransition.preparation != preparation {
-            restorePreparedTransition(preparedTransition)
-        }
-        if preparedTransition == nil {
-            preparedTransition = makePreparedTransition(for: preparation)
-        }
-        layoutAspectSampleTokenIndex = preparation.focusedTokenIndex
+        stageTransition(for: preparation)
+        viewport.sampleTokenIndex = preparation.focusedTokenIndex
         pendingDisplayPreparation = PendingDisplayPreparation(
             generation: generation,
-            startedActive: isActive,
+            startedActive: scrollCoordinator.isActive,
             completion: completion
         )
 
-        isApplyingPosition = true
+        scrollCoordinator.setApplyingPosition(true)
         let snapshotChanged = applyBrowseSnapshotIfNeeded(
             preparation.snapshot,
             sampledAround: preparation.focusedTokenIndex
@@ -886,14 +522,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             snapshotChanged: snapshotChanged
         )
 
-        if forcePosition
-            || snapshotChanged
-            || !isTokenFullyVisible(preparation.focusedTokenIndex) {
-            centerContent(on: preparation.focusedTokenIndex)
-        }
-        retainFocusedTokenIndex(preparation.focusedTokenIndex)
-        focusedTokenIndex = preparation.focusedTokenIndex
-        collectionView.layoutIfNeeded()
+        viewport.position(at: preparation.focusedTokenIndex, forceCenter: forcePosition || snapshotChanged)
 
         Task { @MainActor [weak self] in
             await Task.yield()
@@ -906,21 +535,21 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             guard self.scrollCoordinator
                 .isCurrentPositioningGeneration(generation),
                   self.browseSnapshot == preparation.snapshot,
-                  !self.isScrollMotionActive,
+                  !self.scrollCoordinator.isScrollMotionActive,
                   !self.gridModeCoordinator.hasInteractionState else {
                 self.cancelPendingDisplayPreparation()
                 return
             }
             self.pendingDisplayPreparation = nil
             self.scrollCoordinator.finishPositioning()
-            if self.isActive {
+            if self.scrollCoordinator.isActive {
                 self.preparedTransition = nil
             }
             self.applyPendingLayoutAspectRefreshIfPossible(
                 preparesImageWindow: false
             )
-            self.resumeVisibleBrowserImageLoadsIfNeeded()
-            self.prepareThumbnailWindow(
+            self.imagePipeline.resumeVisibleImageLoadsIfNeeded()
+            self.imagePipeline.prepareThumbnailWindow(
                 around: preparation.focusedTokenIndex,
                 direction: self.lastPrefetchDirection,
                 force: true
@@ -934,8 +563,8 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                 completion(.superseded)
                 return
             }
-            if publishWhenStable, self.isActive {
-                self.publishSettledTokenIfNeeded()
+            if publishWhenStable, self.scrollCoordinator.isActive {
+                self.scrollCoordinator.settle(hasViewedToEnd: self.viewport.hasViewedToEnd)
             }
             self.gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
             completion(.prepared)
@@ -968,8 +597,8 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     func canCommitPreparedDisplay(
         _ preparation: PlayerCollectionBrowsePreparation
     ) -> Bool {
-        !isActive
-            && !isApplyingPosition
+        !scrollCoordinator.isActive
+            && !scrollCoordinator.isApplyingPosition
             && browseSnapshot == preparation.snapshot
             && preparedTransition?.preparation == preparation
     }
@@ -1002,7 +631,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     func cancelPendingDisplayPreparation() {
         let completion = detachPendingDisplayPreparation()
         if let preparedTransition {
-            if isActive {
+            if scrollCoordinator.isActive {
                 self.preparedTransition = nil
             } else {
                 restorePreparedTransition(preparedTransition)
@@ -1012,7 +641,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     func canSelectItem(at location: CGPoint, in coordinateView: UIView) -> Bool {
-        guard isActive, !gridModeCoordinator.hasInteractionState else {
+        guard scrollCoordinator.isActive, !gridModeCoordinator.hasInteractionState else {
             return false
         }
         let point = collectionView.convert(location, from: coordinateView)
@@ -1052,38 +681,19 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         loadViewIfNeeded()
         gridModeCoordinator.interruptInteractionIfNeeded()
         guard isValid(preparation) else { return nil }
-        endScrollMotionAndResetDragState()
+        stageTransition(for: preparation)
 
-        if let preparedTransition,
-           preparedTransition.preparation != preparation {
-            restorePreparedTransition(preparedTransition)
-        }
-
-        if preparedTransition == nil {
-            preparedTransition = makePreparedTransition(for: preparation)
-        }
-
-        cancelScheduledScrollUpdate()
-        cancelPendingFocusPublication(resetLastPublicationTime: false)
-        isApplyingPosition = true
+        scrollCoordinator.cancelScheduledScrollUpdate()
+        scrollCoordinator.cancelPendingFocusPublication(resetLastPublicationTime: false)
+        scrollCoordinator.setApplyingPosition(true)
         let snapshotChanged = applyBrowseSnapshotIfNeeded(
             preparation.snapshot,
             sampledAround: preparation.focusedTokenIndex
         )
-        publicationState = PlayerCollectionScrollPublicationState(
-            initialIndex: preparation.focusedTokenIndex
-        )
-        hasFinishedInitialPositioning = false
-        lastEmittedFocusedTokenIndex = nil
+        scrollCoordinator.resetInitialPositioning(at: preparation.focusedTokenIndex, resetsLastEmittedFocus: true)
         imagePipeline.resetThumbnailWindow()
-        if snapshotChanged
-            || !isTokenFullyVisible(preparation.focusedTokenIndex) {
-            centerContent(on: preparation.focusedTokenIndex)
-        }
-        retainFocusedTokenIndex(preparation.focusedTokenIndex)
-        focusedTokenIndex = preparation.focusedTokenIndex
-        collectionView.layoutIfNeeded()
-        isApplyingPosition = false
+        viewport.position(at: preparation.focusedTokenIndex, forceCenter: snapshotChanged)
+        scrollCoordinator.setApplyingPosition(false)
         guard let selection = transitionSelection(
             tokenIndex: preparation.focusedTokenIndex
         ) else {
@@ -1107,102 +717,32 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         ) != nil
     }
 
-    private func makePreparedTransition(
-        for preparation: PlayerCollectionBrowsePreparation
-    ) -> PreparedTransition {
-        PreparedTransition(
+    private func stageTransition(for preparation: PlayerCollectionBrowsePreparation) {
+        endScrollMotionAndResetDragState()
+        if let preparedTransition, preparedTransition.preparation != preparation {
+            restorePreparedTransition(preparedTransition)
+        }
+        guard preparedTransition == nil else { return }
+        preparedTransition = PreparedTransition(
             preparation: preparation,
-            contentOffset: collectionView.contentOffset,
-            layoutSize: collectionView.bounds.size,
-            layoutDisplayScale: lastLayoutDisplayScale > 0
-                ? lastLayoutDisplayScale
-                : currentLayoutDisplayScale,
-            layoutWindowSafeAreaInsets: layoutWindowSafeAreaInsets,
-            verticalContentOffsetRange: verticalContentOffsetRange,
-            browseSnapshot: browseSnapshot,
-            scrollCoordinatorSnapshot: scrollCoordinator.snapshot(),
-            imagePipelineSnapshot: imagePipeline.snapshot(),
-            layoutAspectState: layoutAspectState,
-            layoutAspectSampleTokenIndex: layoutAspectSampleTokenIndex
+            viewport: viewport.snapshot(),
+            imagePipelineSnapshot: imagePipeline.snapshot()
         )
     }
 
     private func restorePreparedTransition(_ preparedTransition: PreparedTransition) {
         self.preparedTransition = nil
         gridModeCoordinator.resetGeometryState()
-        cancelScheduledScrollUpdate()
-        cancelPendingFocusPublication(resetLastPublicationTime: false)
-        isApplyingPosition = true
-
-        browseSnapshot = preparedTransition.browseSnapshot
-        layoutAspectState = preparedTransition.layoutAspectState
-        layoutAspectSampleTokenIndex =
-            preparedTransition.layoutAspectSampleTokenIndex
-        imagePipeline.cancelVisibleCellImageLoads()
-        imagePipeline.resetVisibleCellTracking()
-        collectionView.reloadData()
-        configureCollectionLayout()
-        collectionView.layoutIfNeeded()
-
-        let layoutSizeAndScaleUnchanged =
-            preparedTransition.layoutSize == collectionView.bounds.size
-            && preparedTransition.layoutDisplayScale
-                == currentLayoutDisplayScale
-        let canRestoreExactGeometry =
-            layoutSizeAndScaleUnchanged
-            && preparedTransition.layoutWindowSafeAreaInsets
-                == layoutWindowSafeAreaInsets
-            && preparedTransition.verticalContentOffsetRange
-                == verticalContentOffsetRange
-        if layoutSizeAndScaleUnchanged {
-            let restoredContentOffset = canRestoreExactGeometry
-                ? preparedTransition.contentOffset
-                : contentOffsetAfterSafeAreaChange(
-                    previousContentOffset: preparedTransition.contentOffset,
-                    previousTopContentInset:
-                        preparedTransition.layoutWindowSafeAreaInsets.top,
-                    previousVerticalContentOffsetRange:
-                        preparedTransition.verticalContentOffsetRange
-                )
-            collectionView.setContentOffset(
-                restoredContentOffset,
-                animated: false
-            )
-        } else if let focusedTokenIndex = preparedTransition
-            .scrollCoordinatorSnapshot.forcedFocusedTokenIndex
-            ?? preparedTransition.scrollCoordinatorSnapshot.focusedTokenIndex {
-            centerContent(on: focusedTokenIndex)
-        } else {
-            collectionView.setContentOffset(clampedContentOffset(preparedTransition.contentOffset), animated: false)
-        }
-        collectionView.layoutIfNeeded()
-        imagePipeline.reconcileVisibleCells()
-
-        let scrollSnapshot = preparedTransition.scrollCoordinatorSnapshot
-        let restoredRetainedFocusFocalBias: PlayerCollectionScrollFocalBias?
-        if let forcedFocusedTokenIndex = scrollSnapshot.forcedFocusedTokenIndex {
-            if canRestoreExactGeometry {
-                restoredRetainedFocusFocalBias =
-                    scrollSnapshot.retainedFocusFocalBias
-                    ?? makeFocalBias(for: forcedFocusedTokenIndex)
-            } else {
-                restoredRetainedFocusFocalBias =
-                    makeFocalBias(for: forcedFocusedTokenIndex)
-            }
-        } else {
-            restoredRetainedFocusFocalBias = canRestoreExactGeometry
-                ? scrollSnapshot.retainedFocusFocalBias
-                : nil
-        }
-        scrollCoordinator.restore(
-            scrollSnapshot,
-            retainedFocusFocalBias: restoredRetainedFocusFocalBias,
-            lastScrollOffsetY: canRestoreExactGeometry
-                ? scrollSnapshot.lastScrollOffsetY
-                : collectionView.contentOffset.y
-        )
+        scrollCoordinator.cancelScheduledScrollUpdate()
+        scrollCoordinator.cancelPendingFocusPublication(resetLastPublicationTime: false)
+        viewport.restore(preparedTransition.viewport, reload: {
+            imagePipeline.cancelVisibleCellImageLoads()
+            imagePipeline.resetVisibleCellTracking()
+            collectionView.reloadData()
+            gridModeCoordinator.configureCollectionLayout()
+        }, reconcile: imagePipeline.reconcileVisibleCells)
         imagePipeline.restore(preparedTransition.imagePipelineSnapshot)
-        isApplyingPosition = false
+        scrollCoordinator.setApplyingPosition(false)
         gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
     }
 
@@ -1223,15 +763,15 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     func flushSettledPosition() {
-        guard isActive else { return }
+        guard scrollCoordinator.isActive else { return }
         gridModeCoordinator.interruptInteractionIfNeeded()
-        cancelScheduledScrollUpdate()
+        scrollCoordinator.cancelScheduledScrollUpdate()
         observeCurrentAnchor(
             focusCadence: .immediate,
             preparesThumbnailWindow: false,
             forcesThumbnailWindow: false
         )
-        scrollCoordinator.finalFlush(hasViewedToEnd: hasViewedToEnd)
+        scrollCoordinator.finalFlush(hasViewedToEnd: viewport.hasViewedToEnd)
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -1296,7 +836,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         _ collectionView: UICollectionView,
         shouldSelectItemAt indexPath: IndexPath
     ) -> Bool {
-        isActive
+        scrollCoordinator.isActive
             && !gridModeCoordinator.hasInteractionState
             && canSelectBrowserCell(at: indexPath.item)
     }
@@ -1310,12 +850,10 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         contextMenuConfigurationForItemAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard isActive,
+        guard scrollCoordinator.isActive,
               !gridModeCoordinator.hasInteractionState,
               canSelectBrowserCell(at: indexPath.item),
-              let descriptor = browseImageSources(
-                forTokenIndex: indexPath.item
-              )?.thumbnailDescriptor,
+              let descriptor = viewport.imageSources(at: indexPath.item)?.thumbnailDescriptor,
               !descriptor.collectionId.isEmpty,
               !descriptor.tokenId.isEmpty else {
             return nil
@@ -1405,20 +943,20 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         let completion = detachPendingDisplayPreparation()
         gridModeCoordinator.prepareForDragging()
-        cancelScrollMotionAnimationTimeout()
+        scrollCoordinator.cancelScrollMotionAnimationTimeout()
         if scrollCoordinator.beginDrag(
             contentOffsetY: scrollView.contentOffset.y,
             clampedContentOffsetY:
-                clampedVerticalContentOffsetY(scrollView.contentOffset.y)
+                collectionView.clampedVerticalContentOffsetY(scrollView.contentOffset.y)
         ) {
             beginScrollSessionSignpost()
             imagePipeline.setScrollMotionActive(true)
             gridModeCoordinator.dragDidBeginScrollMotion()
-            demoteVisibleBrowserImageLoadsIfNeeded()
+            imagePipeline.demoteVisibleImageLoadsIfNeeded()
             prepareCurrentImageWindowIfPossible()
         }
-        let verticalRange = verticalContentOffsetRange
-        if verticalRange.upperBound - verticalRange.lowerBound <= Self.boundaryEpsilon,
+        let verticalRange = collectionView.verticalContentOffsetRange
+        if verticalRange.upperBound - verticalRange.lowerBound <= CollectionBrowserViewport.boundaryEpsilon,
            scrollCoordinator.markCurrentDragAcknowledged() {
             playbackSession.acknowledgeIntentionalViewingPosition()
         }
@@ -1432,25 +970,25 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         let previousOffsetY = scrollCoordinator.observeContentOffset(
             scrollView.contentOffset.y
         )
-        guard isActive,
-              hasFinishedInitialPositioning,
-              !isApplyingPosition else {
+        guard scrollCoordinator.isActive,
+              scrollCoordinator.hasFinishedInitialPositioning,
+              !scrollCoordinator.isApplyingPosition else {
             return
         }
-        releaseRetainedFocusForOutwardPullIfNeeded(scrollView)
+        viewport.releaseRetainedFocusForOutwardPullIfNeeded(scrollView)
         acknowledgeIntentionalScrollIfNeeded(scrollView)
         if let previousOffsetY {
             let offsetDelta = PlayerCollectionScrollPolicy.boundedContentOffsetDelta(
                 previousOffsetY: previousOffsetY,
                 currentOffsetY: scrollView.contentOffset.y,
-                validRange: verticalContentOffsetRange
+                validRange: collectionView.verticalContentOffsetRange
             )
             _ = scrollCoordinator.updatePrefetchDirection(
                 offsetDelta: offsetDelta,
-                epsilon: Self.boundaryEpsilon
+                epsilon: CollectionBrowserViewport.boundaryEpsilon
             )
         }
-        scheduleScrollUpdate()
+        scrollCoordinator.scheduleScrollUpdate()
         if gridModeObservation.settlesAfterImmediateOffset {
             gridModeCoordinator.settleAfterImmediateOffsetIfPossible()
         }
@@ -1475,7 +1013,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         guard !scrollView.isTracking,
               !scrollView.isDragging,
               !scrollView.isDecelerating,
-              dragStartContentOffsetY == nil else {
+              scrollCoordinator.dragStartContentOffsetY == nil else {
             return
         }
         endScrollMotion()
@@ -1483,22 +1021,22 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-        guard isActive else { return false }
+        guard scrollCoordinator.isActive else { return false }
         let interruptedGridModeSettle = gridModeCoordinator
             .finalizeInterruptibleSettle()
         guard !gridModeCoordinator.hasInteractionState else { return false }
         endScrollMotionAndResetDragState()
         let hasScrollMotion =
             scrollView.contentOffset.y
-                > verticalContentOffsetRange.lowerBound + Self.boundaryEpsilon
+                > collectionView.verticalContentOffsetRange.lowerBound + CollectionBrowserViewport.boundaryEpsilon
         if hasScrollMotion {
             beginScrollMotion()
             gridModeCoordinator.discardTransitionCover()
-            scheduleScrollMotionAnimationTimeout()
+            scrollCoordinator.scheduleScrollMotionAnimationTimeout()
         }
-        retainFocusedTokenIndex(nil)
-        cancelScheduledScrollUpdate()
-        lastScrollOffsetY = scrollView.contentOffset.y
+        viewport.retainFocus(nil)
+        scrollCoordinator.cancelScheduledScrollUpdate()
+        scrollCoordinator.lastScrollOffsetY = scrollView.contentOffset.y
         if interruptedGridModeSettle, !hasScrollMotion {
             gridModeCoordinator.settleAfterImmediateOffsetIfPossible()
         }
@@ -1515,181 +1053,13 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     ) -> Bool {
         let snapshotChanged = browseSnapshot != snapshot
         if snapshotChanged {
-            applyBrowseSnapshot(
+            gridModeCoordinator.applyBrowseSnapshot(
                 snapshot,
                 sampledAround: focusedTokenIndex,
                 gridMode: gridMode
             )
         }
         return snapshotChanged
-    }
-
-    private func applyBrowseSnapshot(
-        _ snapshot: PlayerCollectionBrowseSnapshot?,
-        sampledAround focusedTokenIndex: Int?,
-        gridMode: MobileCollectionBrowserGridMode
-    ) {
-        if browseSnapshot?.collectionId != snapshot?.collectionId
-            || browseSnapshot?.itemCount != snapshot?.itemCount {
-            layoutAspectSampleTokenIndex = focusedTokenIndex
-                ?? snapshot?.initialTokenIndex
-        }
-        gridModeCoordinator.applyBrowseSnapshot(
-            snapshot,
-            sampledAround: focusedTokenIndex,
-            gridMode: gridMode
-        )
-    }
-
-    private func updateLayoutAspectProfile(
-        snapshot: PlayerCollectionBrowseSnapshot?,
-        focusedTokenIndex: Int?,
-        columnCount: Int
-    ) {
-        let defaultSize = CGSize(width: 1, height: 1)
-        guard let snapshot,
-              snapshot.itemCount > 0 else {
-            layoutAspectState = MobilePlayerCollectionBrowserLayoutAspectState(
-                aspectProfile: MobilePlayerBrowserAspectProfile(
-                    itemCount: 0,
-                    uniformImageSize: defaultSize,
-                    columnCount: columnCount
-                ),
-                placeholders: .sampled(PlayerMediaPlaceholderSpec(aspectRatio: nil))
-            )
-            return
-        }
-
-        let aspectRatioProfile = MobileCollectionBrowseMediaResolver
-            .collectionBrowseAspectRatioProfile(snapshot: snapshot)
-        let aspectState = makeLayoutAspectState(
-            snapshot: snapshot,
-            columnCount: columnCount,
-            focusedTokenIndex: focusedTokenIndex,
-            aspectRatioProfile: aspectRatioProfile
-        )
-        layoutAspectState = aspectState
-    }
-
-    private func makeLayoutAspectState(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        columnCount: Int,
-        focusedTokenIndex: Int?,
-        aspectRatioProfile: AspectRatioProfile?
-    ) -> MobilePlayerCollectionBrowserLayoutAspectState {
-        if let aspectRatioProfile {
-            return MobilePlayerCollectionBrowserLayoutAspectState(
-                aspectProfile: makeLayoutAspectProfile(
-                    snapshot: snapshot,
-                    columnCount: columnCount,
-                    aspectRatioProfile: aspectRatioProfile
-                ),
-                placeholders: .catalog(
-                    aspectRatioProfile,
-                    usesNativeMetalCardCornerMask: NativeMetalCardRenderKind(collectionId: snapshot.collectionId) != nil
-                )
-            )
-        }
-        let sampleState = makeLayoutAspectSamples(
-            snapshot: snapshot,
-            focusedTokenIndex: focusedTokenIndex
-        )
-        let layoutFallbackSize = sampleState.samples
-            .map(\.size)
-            .max {
-                $0.height / $0.width < $1.height / $1.width
-            }
-            ?? CGSize(width: 1, height: 1)
-        return MobilePlayerCollectionBrowserLayoutAspectState(
-            aspectProfile: MobilePlayerBrowserAspectProfile(
-                itemCount: snapshot.itemCount,
-                uniformImageSize: layoutFallbackSize,
-                columnCount: columnCount
-            ),
-            placeholders: .sampled(makeLayoutFallbackSpec(
-                focus: sampleState.focus,
-                samples: sampleState.samples
-            ))
-        )
-    }
-
-    private func makeLayoutAspectSamples(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        focusedTokenIndex: Int?
-    ) -> (focus: Int, samples: [LayoutAspectSample]) {
-        guard snapshot.itemCount > 0 else { return (0, []) }
-        let sampleCount = min(
-            snapshot.itemCount,
-            MobilePlayerBrowserLayout.maximumAspectSampleCount
-        )
-        let focus = min(max(focusedTokenIndex ?? snapshot.initialTokenIndex, 0), snapshot.itemCount - 1)
-        let firstIndex = min(
-            max(focus - sampleCount / 2, 0),
-            snapshot.itemCount - sampleCount
-        )
-        let sampleRange = firstIndex..<(firstIndex + sampleCount)
-        let samples = sampleRange.compactMap { tokenIndex -> LayoutAspectSample? in
-            guard let descriptor = layoutImageSources(
-                snapshot: snapshot,
-                tokenIndex: tokenIndex
-            )?.thumbnailDescriptor else {
-                return nil
-            }
-            let size = PlayerCollectionBrowserSupport.fallbackImageSize(for: descriptor)
-            guard size.width.isFinite,
-                  size.height.isFinite,
-                  size.width > 0,
-                  size.height > 0 else {
-                return nil
-            }
-            return LayoutAspectSample(
-                index: tokenIndex,
-                size: size,
-                usesNativeMetalCardCornerMask:
-                    descriptor.usesNativeMetalCardPresentation
-            )
-        }
-        return (focus, samples)
-    }
-
-    private func makeLayoutFallbackSpec(
-        focus: Int,
-        samples: [LayoutAspectSample]
-    ) -> PlayerMediaPlaceholderSpec {
-        let nearestSample = samples.min { lhs, rhs in
-            let lhsDistance = abs(lhs.index - focus)
-            let rhsDistance = abs(rhs.index - focus)
-            return lhsDistance == rhsDistance
-                ? lhs.index < rhs.index
-                : lhsDistance < rhsDistance
-        }
-        return PlayerMediaPlaceholderSpec(
-            aspectSize: nearestSample?.size ?? CGSize(width: 1, height: 1),
-            usesNativeMetalCardCornerMask:
-                nearestSample?.usesNativeMetalCardCornerMask ?? false
-        )
-    }
-
-    private func makeLayoutAspectProfile(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        columnCount: Int,
-        aspectRatioProfile: AspectRatioProfile
-    ) -> MobilePlayerBrowserAspectProfile {
-        switch aspectRatioProfile {
-        case let .uniform(aspectRatio):
-            return MobilePlayerBrowserAspectProfile(
-                itemCount: snapshot.itemCount,
-                uniformImageSize: aspectRatio.size,
-                columnCount: columnCount
-            )
-        case let .variable(aspectRatios):
-            return MobilePlayerBrowserAspectProfile(
-                heightToWidthRatios: aspectRatios.map {
-                    CGFloat($0.height) / CGFloat($0.width)
-                },
-                columnCount: columnCount
-            )
-        }
     }
 
     private func reloadBrowseSnapshot(resetPublicationState: Bool) {
@@ -1708,9 +1078,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                updatedItemCount: newSnapshot.itemCount,
                updatedInitialTokenIndex: newSnapshot.initialTokenIndex,
                lastPublishedTokenIndex:
-                   publicationState?.lastPublishedTokenIndex
+                   scrollCoordinator.publicationState?.lastPublishedTokenIndex
            ) {
-            browseSnapshot = newSnapshot
+            viewport.browseSnapshot = newSnapshot
             return
         }
 
@@ -1718,27 +1088,22 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             savedIndex: newSnapshot?.initialTokenIndex,
             itemCount: newSnapshot?.itemCount ?? 0
         )
-        applyBrowseSnapshot(
+        gridModeCoordinator.applyBrowseSnapshot(
             newSnapshot,
             sampledAround: restorationIndex,
             gridMode: gridMode
         )
 
-        publicationState = restorationIndex.map {
-            PlayerCollectionScrollPublicationState(initialIndex: $0)
-        }
-        hasFinishedInitialPositioning = false
-        focusedTokenIndex = restorationIndex
-        retainFocusedTokenIndex(restorationIndex)
-        lastEmittedFocusedTokenIndex = nil
+        scrollCoordinator.resetInitialPositioning(at: restorationIndex, resetsLastEmittedFocus: true)
+        viewport.retainFocus(restorationIndex)
         imagePipeline.resetThumbnailWindow()
-        cancelPendingFocusPublication(resetLastPublicationTime: true)
+        scrollCoordinator.cancelPendingFocusPublication(resetLastPublicationTime: true)
     }
 
     private func performInitialPositioningIfNeeded() {
         guard pendingDisplayPreparation == nil,
-              !hasFinishedInitialPositioning,
-              lastLayoutSize != .zero,
+              !scrollCoordinator.hasFinishedInitialPositioning,
+              viewport.lastLayoutSize != .zero,
               let browseSnapshot,
               let targetTokenIndex = PlayerCollectionScrollPolicy.restorationIndex(
                 savedIndex: browseSnapshot.initialTokenIndex,
@@ -1749,313 +1114,27 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             return
         }
 
-        isApplyingPosition = true
-        centerContent(on: targetTokenIndex)
-        retainFocusedTokenIndex(targetTokenIndex)
-        focusedTokenIndex = targetTokenIndex
-        collectionView.layoutIfNeeded()
-        isApplyingPosition = false
-        hasFinishedInitialPositioning = true
-        publicationState?.finishInitialPositioning()
-        publicationState?.observeCandidate(targetTokenIndex)
-        publishFocus(tokenIndex: targetTokenIndex, cadence: .immediate)
-        publishSettledTokenIfNeeded()
-        prepareThumbnailWindow(around: targetTokenIndex, direction: .forward, force: true)
+        scrollCoordinator.setApplyingPosition(true)
+        viewport.position(at: targetTokenIndex, forceCenter: true)
+        scrollCoordinator.finishPositioning()
+        scrollCoordinator.observe(tokenIndex: targetTokenIndex, focusCadence: .immediate)
+        scrollCoordinator.settle(hasViewedToEnd: viewport.hasViewedToEnd)
+        imagePipeline.prepareThumbnailWindow(around: targetTokenIndex, direction: .forward, force: true)
         gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
-    }
-
-    private func configureCollectionLayout() {
-        guard let browserLayout = makeBrowserLayout(
-            aspectProfile: layoutAspectState.aspectProfile
-        ) else {
-            return
-        }
-
-        installCollectionLayout(browserLayout)
-    }
-
-    private func makeBrowserLayout(
-        aspectProfile: MobilePlayerBrowserAspectProfile
-    ) -> MobilePlayerBrowserLayout? {
-        let viewportSize = view.bounds.size
-        guard viewportSize.width > 0, viewportSize.height > 0 else { return nil }
-
-        return MobilePlayerBrowserLayout(
-            viewportSize: viewportSize,
-            displayScale: currentLayoutDisplayScale,
-            topContentInset:
-                Self.verticalContentMargin + layoutWindowSafeAreaInsets.top,
-            bottomContentInset:
-                Self.verticalContentMargin + layoutWindowSafeAreaInsets.bottom,
-            aspectProfile: aspectProfile
-        )
-    }
-
-    private func installCollectionLayout(
-        _ browserLayout: MobilePlayerBrowserLayout
-    ) {
-        let thumbnailWindowCadenceChanged =
-            configuredPrefetchStride != browserLayout.prefetchStride
-                || configuredColumnCount != browserLayout.columnCount
-        browserCollectionLayout.browserLayout = browserLayout
-        if thumbnailWindowCadenceChanged {
-            imagePipeline.resetThumbnailWindow()
-        }
-        collectionView.scrollIndicatorInsets = UIEdgeInsets(
-            top: layoutWindowSafeAreaInsets.top,
-            left: 0,
-            bottom: layoutWindowSafeAreaInsets.bottom,
-            right: 0
-        )
-        gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
-    }
-
-    private func captureLayoutWindowSafeAreaInsets(_ safeAreaInsets: UIEdgeInsets) {
-        layoutWindowSafeAreaInsets = UIEdgeInsets(
-            top: safeAreaInsets.top.isFinite ? max(safeAreaInsets.top, 0) : 0,
-            left: 0,
-            bottom: safeAreaInsets.bottom.isFinite ? max(safeAreaInsets.bottom, 0) : 0,
-            right: 0
-        )
-        hasCapturedLayoutWindowSafeAreaInsets = true
-    }
-
-    private func resolveWindowSafeAreaLayoutUpdate(
-        state: WindowSafeAreaState?,
-        sizeChanged: Bool
-    ) -> WindowSafeAreaLayoutUpdate {
-        guard let state else {
-            return WindowSafeAreaLayoutUpdate(
-                insetsToCapture: nil,
-                clearsPendingRefresh: false,
-                requiresLayoutRefresh: false
-            )
-        }
-
-        let needsInitialCapture = !hasCapturedLayoutWindowSafeAreaInsets
-        let isScrollInteractionActive = isScrollMotionActive
-        let canEvaluatePendingRefresh =
-            needsWindowSafeAreaRefresh
-            && !isScrollInteractionActive
-        let shouldCaptureInsets =
-            sizeChanged || needsInitialCapture || canEvaluatePendingRefresh
-        let resolvedInsets = shouldCaptureInsets
-            ? UIEdgeInsets(
-                top: sizeChanged || needsInitialCapture
-                    ? state.insets.top
-                    : layoutWindowSafeAreaInsets.top,
-                left: 0,
-                bottom: state.insets.bottom,
-                right: 0
-            )
-            : nil
-        let insetsChanged =
-            resolvedInsets.map { $0 != layoutWindowSafeAreaInsets } == true
-
-        return WindowSafeAreaLayoutUpdate(
-            insetsToCapture: resolvedInsets,
-            clearsPendingRefresh: shouldCaptureInsets,
-            requiresLayoutRefresh:
-                needsInitialCapture
-                    || (!sizeChanged && insetsChanged)
-        )
-    }
-
-    private var currentWindowSafeAreaState: WindowSafeAreaState? {
-        guard let window = collectionView.window else { return nil }
-
-        let safeAreaInsets = collectionView.safeAreaInsets
-
-        let displayScale = window.screen.scale
-        func pixelAligned(_ value: CGFloat) -> CGFloat {
-            let sanitizedValue = value.isFinite ? max(value, 0) : 0
-            guard displayScale.isFinite, displayScale > 0 else {
-                return sanitizedValue
-            }
-            return (sanitizedValue * displayScale).rounded() / displayScale
-        }
-
-        return WindowSafeAreaState(
-            insets: UIEdgeInsets(
-                top: pixelAligned(safeAreaInsets.top),
-                left: 0,
-                bottom: pixelAligned(safeAreaInsets.bottom),
-                right: 0
-            )
-        )
-    }
-
-    private var currentLayoutDisplayScale: CGFloat {
-        let traitScale = traitCollection.displayScale
-        if traitScale.isFinite, traitScale > 0 {
-            return traitScale
-        }
-        let windowScale = view.window?.screen.scale ?? 0
-        return windowScale.isFinite && windowScale > 0 ? windowScale : 3
-    }
-
-    private func restoreContentPositionAfterSafeAreaChange(
-        previousContentOffset: CGPoint,
-        previousTopContentInset: CGFloat,
-        previousVerticalContentOffsetRange: ClosedRange<CGFloat>,
-        retainedFocusTokenIndex: Int?
-    ) {
-        let restoredContentOffset = contentOffsetAfterSafeAreaChange(
-            previousContentOffset: previousContentOffset,
-            previousTopContentInset: previousTopContentInset,
-            previousVerticalContentOffsetRange:
-                previousVerticalContentOffsetRange
-        )
-        let appliedOffsetDeltaY =
-            restoredContentOffset.y - previousContentOffset.y
-        collectionView.setContentOffset(restoredContentOffset, animated: false)
-        scrollCoordinator.adjustDragStartContentOffset(
-            by: appliedOffsetDeltaY
-        )
-
-        retainFocusedTokenIndex(retainedFocusTokenIndex)
-        if let retainedFocusTokenIndex {
-            focusedTokenIndex = retainedFocusTokenIndex
-        }
-    }
-
-    private func contentOffsetAfterSafeAreaChange(
-        previousContentOffset: CGPoint,
-        previousTopContentInset: CGFloat,
-        previousVerticalContentOffsetRange: ClosedRange<CGFloat>
-    ) -> CGPoint {
-        let restoredContentOffsetY =
-            MobilePlayerBrowserLayout.contentOffsetYAfterSafeAreaChange(
-                previousContentOffsetY: previousContentOffset.y,
-                previousRange: previousVerticalContentOffsetRange,
-                updatedRange: verticalContentOffsetRange,
-                topContentInsetDelta:
-                    layoutWindowSafeAreaInsets.top
-                        - previousTopContentInset,
-                boundaryEpsilon: Self.boundaryEpsilon
-            )
-        return clampedContentOffset(
-            CGPoint(
-                x: previousContentOffset.x,
-                y: restoredContentOffsetY
-            )
-        )
-    }
-
-    private func centerContent(on tokenIndex: Int) {
-        guard let browseSnapshot,
-              (0..<browseSnapshot.itemCount).contains(tokenIndex) else {
-            return
-        }
-
-        collectionView.layoutIfNeeded()
-        let indexPath = IndexPath(item: tokenIndex, section: 0)
-        guard let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(at: indexPath) else {
-            collectionView.scrollToItem(
-                at: indexPath,
-                at: .centeredVertically,
-                animated: false
-            )
-            return
-        }
-
-        let proposedOffsetY: CGFloat
-        if let focalGeometry {
-            proposedOffsetY = focalGeometry.contentOffsetY(
-                anchoringFocalY: attributes.frame.midY
-            )
-        } else {
-            proposedOffsetY = attributes.frame.midY - collectionView.bounds.height / 2
-        }
-        collectionView.setContentOffset(
-            clampedContentOffset(CGPoint(x: 0, y: proposedOffsetY)),
-            animated: false
-        )
-    }
-
-    private var canonicalContentOffsetX: CGFloat {
-        -collectionView.adjustedContentInset.left
-    }
-
-    private func clampedContentOffset(_ contentOffset: CGPoint) -> CGPoint {
-        return CGPoint(
-            x: canonicalContentOffsetX,
-            y: clampedVerticalContentOffsetY(contentOffset.y)
-        )
-    }
-
-    private func clampedVerticalContentOffsetY(_ contentOffsetY: CGFloat) -> CGFloat {
-        let verticalRange = verticalContentOffsetRange
-        return min(max(contentOffsetY, verticalRange.lowerBound), verticalRange.upperBound)
-    }
-
-    private var verticalContentOffsetRange: ClosedRange<CGFloat> {
-        let minimumOffsetY = -collectionView.adjustedContentInset.top
-        let maximumOffsetY = max(
-            minimumOffsetY,
-            collectionView.contentSize.height
-                - collectionView.bounds.height
-                + collectionView.adjustedContentInset.bottom
-        )
-        return minimumOffsetY...maximumOffsetY
-    }
-
-    private var hasViewedToEnd: Bool {
-        guard let browseSnapshot,
-              browseSnapshot.itemCount > 0,
-              let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
-                at: IndexPath(item: browseSnapshot.itemCount - 1, section: 0)
-              ) else {
-            return false
-        }
-        return PlayerCollectionScrollPolicy.hasViewedToEnd(
-            finalItemFrame: attributes.frame,
-            viewport: collectionView.bounds,
-            maximumContentOffsetY: verticalContentOffsetRange.upperBound,
-            epsilon: Self.boundaryEpsilon
-        )
-    }
-
-    private func isTokenFullyVisible(_ tokenIndex: Int) -> Bool {
-        let indexPath = IndexPath(item: tokenIndex, section: 0)
-        guard let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(at: indexPath) else {
-            return false
-        }
-        return PlayerCollectionScrollPolicy.isItemFullyVisible(
-            frame: attributes.frame,
-            viewport: collectionView.bounds,
-            epsilon: Self.boundaryEpsilon
-        )
-    }
-
-    private func releaseRetainedFocusForOutwardPullIfNeeded(_ scrollView: UIScrollView) {
-        guard forcedFocusedTokenIndex != nil else { return }
-        let verticalRange = verticalContentOffsetRange
-        guard verticalRange.upperBound - verticalRange.lowerBound > Self.boundaryEpsilon else {
-            return
-        }
-        let contentOffsetY = scrollView.contentOffset.y
-        let isOutwardPull = contentOffsetY < verticalRange.lowerBound - Self.boundaryEpsilon
-            || contentOffsetY > verticalRange.upperBound + Self.boundaryEpsilon
-        guard isOutwardPull else { return }
-        retainFocusedTokenIndex(nil)
     }
 
     private func acknowledgeIntentionalScrollIfNeeded(_ scrollView: UIScrollView) {
-        let currentContentOffsetY = clampedVerticalContentOffsetY(scrollView.contentOffset.y)
+        let currentContentOffsetY = collectionView.clampedVerticalContentOffsetY(scrollView.contentOffset.y)
         guard scrollCoordinator.acknowledgeIntentionalScrollIfNeeded(
             clampedContentOffsetY: currentContentOffsetY,
-            epsilon: Self.boundaryEpsilon
+            epsilon: CollectionBrowserViewport.boundaryEpsilon
         ) else { return }
         playbackSession.acknowledgeIntentionalViewingPosition()
     }
 
-    private func endScrollMotionAndResetDragState() {
+    func endScrollMotionAndResetDragState() {
         endScrollMotion()
         scrollCoordinator.resetDragState()
-        if needsWindowSafeAreaRefresh {
-            view.setNeedsLayout()
-        }
     }
 
     private func beginScrollMotion() {
@@ -2065,7 +1144,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         beginScrollSessionSignpost()
         imagePipeline.setScrollMotionActive(true)
         gridModeCoordinator.cancelGeometryPrewarming()
-        demoteVisibleBrowserImageLoadsIfNeeded()
+        imagePipeline.demoteVisibleImageLoadsIfNeeded()
         prepareCurrentImageWindowIfPossible()
     }
 
@@ -2074,7 +1153,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         endScrollSessionSignpost()
         imagePipeline.setScrollMotionActive(false)
         imagePipeline.cancelDenseGridImageRefreshes()
-        if needsWindowSafeAreaRefresh {
+        if viewport.needsSafeAreaRefresh {
             view.setNeedsLayout()
         }
     }
@@ -2091,164 +1170,25 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         }
     }
 
-    private func cancelScrollMotionAnimationTimeout() {
-        scrollCoordinator.cancelScrollMotionAnimationTimeout()
-    }
-
-    private func scheduleScrollMotionAnimationTimeout() {
-        scrollCoordinator.scheduleScrollMotionAnimationTimeout()
-    }
-
     private func handleScrollMotionAnimationTimeout() {
         endScrollMotion()
         settleAfterApplyingPendingWindowSafeAreaRefresh()
     }
 
-    private func settleAfterApplyingPendingWindowSafeAreaRefresh() {
-        guard !isApplyingPosition else { return }
-        if needsWindowSafeAreaRefresh,
-           let currentAnchorTokenIndex = currentAnchorTokenIndex() {
-            focusedTokenIndex = currentAnchorTokenIndex
+    func settleAfterApplyingPendingWindowSafeAreaRefresh() {
+        guard !scrollCoordinator.isApplyingPosition else { return }
+        if viewport.needsSafeAreaRefresh,
+           let anchor = viewport.currentAnchorTokenIndex() {
+            scrollCoordinator.focusedTokenIndex = anchor
         }
         let previousSettlementGeneration = scrollCoordinator.settlementGeneration
-        if needsWindowSafeAreaRefresh {
+        if viewport.needsSafeAreaRefresh {
             view.setNeedsLayout()
         }
         view.layoutIfNeeded()
         if scrollCoordinator.settlementGeneration == previousSettlementGeneration {
             settleCurrentPosition()
         }
-    }
-
-    private func currentAnchorTokenIndex() -> Int? {
-        guard let browseSnapshot,
-              let browserLayout = browserCollectionLayout.browserLayout else {
-            return nil
-        }
-
-        let candidateIndex = browserLayout.anchorItemIndex(
-            near: currentFocalPoint(),
-            in: collectionView.bounds
-        )
-        let resolvedIndex = PlayerCollectionScrollPolicy.resolvedAnchorIndex(
-            retainedIndex: forcedFocusedTokenIndex,
-            candidateIndex: candidateIndex,
-            itemCount: browseSnapshot.itemCount,
-            configuredColumnCount: configuredColumnCount
-        )
-        if forcedFocusedTokenIndex != nil,
-           resolvedIndex != forcedFocusedTokenIndex {
-            forcedFocusedTokenIndex = nil
-        }
-        return resolvedIndex
-    }
-
-    private func retainFocusedTokenIndex(_ tokenIndex: Int?) {
-        forcedFocusedTokenIndex = tokenIndex
-        retainedFocusFocalBias = tokenIndex.flatMap { makeFocalBias(for: $0) }
-    }
-
-    private func currentFocalPoint() -> CGPoint {
-        let viewport = collectionView.bounds
-        guard let focalGeometry else {
-            return CGPoint(x: viewport.midX, y: viewport.midY)
-        }
-
-        let standardFocalPoint = focalGeometry.focalPoint(at: collectionView.contentOffset.y)
-        guard let retainedFocusFocalBias else {
-            return standardFocalPoint
-        }
-
-        let adjustedFocalPoint = retainedFocusFocalBias.adjustedFocalPoint(
-            from: standardFocalPoint,
-            minimumFocalY: focalGeometry.firstItemCenter.y,
-            maximumFocalY: focalGeometry.lastItemCenter.y
-        )
-        if retainedFocusFocalBias.isExpired(
-            at: standardFocalPoint.y,
-            minimumFocalY: focalGeometry.firstItemCenter.y,
-            maximumFocalY: focalGeometry.lastItemCenter.y
-        ) {
-            self.retainedFocusFocalBias = nil
-        }
-        return adjustedFocalPoint
-    }
-
-    private var focalGeometry: PlayerCollectionScrollFocalGeometry? {
-        guard let browseSnapshot,
-              browseSnapshot.itemCount > 0,
-              configuredColumnCount > 0,
-              collectionView.bounds.width > 0,
-              collectionView.bounds.height > 0,
-              let browserLayout = browserCollectionLayout.browserLayout,
-              let firstItemFrame = browserLayout.itemFrame(at: 0),
-              let lastItemFrame = browserLayout.itemFrame(
-                at: browseSnapshot.itemCount - 1
-              ) else {
-            return nil
-        }
-
-        let lastRowFirstIndex = ((browseSnapshot.itemCount - 1) / configuredColumnCount)
-            * configuredColumnCount
-        let lastRowFocalEntryY: CGFloat
-        if lastRowFirstIndex > 0,
-           let previousRowFrame = browserLayout.itemFrame(
-                at: lastRowFirstIndex - configuredColumnCount
-           ) {
-            lastRowFocalEntryY = (
-                previousRowFrame.midY + lastItemFrame.midY
-            ) / 2
-        } else {
-            lastRowFocalEntryY = firstItemFrame.midY
-        }
-
-        let verticalRange = verticalContentOffsetRange
-        return PlayerCollectionScrollFocalGeometry(
-            minimumOffsetY: verticalRange.lowerBound,
-            maximumOffsetY: verticalRange.upperBound,
-            viewportHeight: collectionView.bounds.height,
-            viewportCenterX: collectionView.bounds.midX,
-            firstItemCenter: CGPoint(
-                x: firstItemFrame.midX,
-                y: firstItemFrame.midY
-            ),
-            lastItemCenter: CGPoint(
-                x: lastItemFrame.midX,
-                y: lastItemFrame.midY
-            ),
-            lastRowFocalEntryY: lastRowFocalEntryY
-        )
-    }
-
-    private func makeFocalBias(for tokenIndex: Int) -> PlayerCollectionScrollFocalBias? {
-        guard let focalGeometry,
-              let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
-                at: IndexPath(item: tokenIndex, section: 0)
-              ) else {
-            return nil
-        }
-
-        let contentOffsetY = clampedVerticalContentOffsetY(collectionView.contentOffset.y)
-        let standardFocalPoint = focalGeometry.focalPoint(at: contentOffsetY)
-        let targetCenterY = attributes.frame.midY
-        let rowTravel = max(
-            browserCollectionLayout.browserLayout?
-                .minimumAdjacentRowCenterDistance(
-                    containingItemAt: tokenIndex
-                ) ?? attributes.frame.height + (
-                    browserCollectionLayout.browserLayout?.interItemSpacing
-                        ?? MobilePlayerBrowserLayout.itemSpacing
-                ),
-            1
-        )
-        return PlayerCollectionScrollFocalBias(
-            referenceFocalY: standardFocalPoint.y,
-            deltaY: targetCenterY - standardFocalPoint.y,
-            decayDistance: max(
-                abs(targetCenterY - standardFocalPoint.y),
-                rowTravel
-            )
-        )
     }
 
     private func observeCurrentAnchor(
@@ -2258,13 +1198,13 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         preparesThumbnailWindow: Bool,
         forcesThumbnailWindow: Bool
     ) {
-        guard let tokenIndex = currentAnchorTokenIndex() else { return }
+        guard let tokenIndex = viewport.currentAnchorTokenIndex() else { return }
         scrollCoordinator.observe(
             tokenIndex: tokenIndex,
             focusCadence: focusCadence
         )
         if preparesThumbnailWindow {
-            prepareThumbnailWindow(
+            imagePipeline.prepareThumbnailWindow(
                 around: tokenIndex,
                 direction: lastPrefetchDirection,
                 force: forcesThumbnailWindow
@@ -2272,19 +1212,19 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         }
     }
 
-    private func settleCurrentPosition() {
-        guard isActive else { return }
+    func settleCurrentPosition() {
+        guard scrollCoordinator.isActive else { return }
         scrollCoordinator.beginSettlement()
         applyPendingLayoutAspectRefreshIfPossible(
             preparesImageWindow: false
         )
-        resumeVisibleBrowserImageLoadsIfNeeded()
+        imagePipeline.resumeVisibleImageLoadsIfNeeded()
         observeCurrentAnchor(
             focusCadence: .immediate,
             preparesThumbnailWindow: true,
             forcesThumbnailWindow: true
         )
-        publishSettledTokenIfNeeded()
+        scrollCoordinator.settle(hasViewedToEnd: viewport.hasViewedToEnd)
         gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
     }
 
@@ -2306,46 +1246,19 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     private func settleSelection(at tokenIndex: Int) {
-        guard isActive,
+        guard scrollCoordinator.isActive,
               browseSnapshot?.pagePosition(forTokenIndex: tokenIndex) != nil else {
             return
         }
 
         scrollCoordinator.cancelScheduledScrollUpdate()
-        retainFocusedTokenIndex(tokenIndex)
+        viewport.retainFocus(tokenIndex)
         playbackSession.acknowledgeIntentionalViewingPosition()
         scrollCoordinator.observe(
             tokenIndex: tokenIndex,
             focusCadence: .immediate
         )
-        publishSettledTokenIfNeeded()
-    }
-
-    private func scheduleScrollUpdate() {
-        scrollCoordinator.scheduleScrollUpdate()
-    }
-
-    private func cancelScheduledScrollUpdate() {
-        scrollCoordinator.cancelScheduledScrollUpdate()
-    }
-
-    private func publishFocus(
-        tokenIndex: Int,
-        cadence:
-            MobilePlayerCollectionBrowserScrollCoordinator
-                .FocusPublicationCadence
-    ) {
-        scrollCoordinator.publishFocus(tokenIndex: tokenIndex, cadence: cadence)
-    }
-
-    private func cancelPendingFocusPublication(resetLastPublicationTime: Bool) {
-        scrollCoordinator.cancelPendingFocusPublication(
-            resetLastPublicationTime: resetLastPublicationTime
-        )
-    }
-
-    private func publishSettledTokenIfNeeded() {
-        scrollCoordinator.settle(hasViewedToEnd: hasViewedToEnd)
+        scrollCoordinator.settle(hasViewedToEnd: viewport.hasViewedToEnd)
     }
 
     private func publishSettledPagePosition(
@@ -2362,81 +1275,19 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         ) == true
     }
 
-    private func prepareThumbnailWindow(
-        around tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
-        force: Bool
-    ) {
-        imagePipeline.prepareThumbnailWindow(
-            around: tokenIndex,
-            direction: direction,
-            force: force,
-            configuredPrefetchStride: configuredPrefetchStride,
-            configuredColumnCount: configuredColumnCount,
-            requiredImageQuality: requiredImageQuality
-        )
-    }
-
-    private func prepareCurrentImageWindowIfPossible() {
-        guard isActive,
-              isViewVisible,
+    func prepareCurrentImageWindowIfPossible() {
+        guard scrollCoordinator.isActive,
+              imagePipeline.isVisible,
               collectionView.window?.windowScene?.activationState
                 == .foregroundActive,
-              let tokenIndex = currentAnchorTokenIndex() else {
+              let tokenIndex = viewport.currentAnchorTokenIndex() else {
             return
         }
-        prepareThumbnailWindow(
+        imagePipeline.prepareThumbnailWindow(
             around: tokenIndex,
             direction: lastPrefetchDirection,
             force: true
         )
-    }
-
-    private func projectedBrowserTokenRange(
-        around tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
-        refreshDistance: Int
-    ) -> ClosedRange<Int>? {
-        guard let browseSnapshot,
-              browseSnapshot.itemCount > 0,
-              let browserLayout = browserCollectionLayout.browserLayout else {
-            return nil
-        }
-        let lastTokenIndex = browseSnapshot.itemCount - 1
-        let targetTokenIndex: Int
-        switch direction {
-        case .forward:
-            let target = tokenIndex.addingReportingOverflow(refreshDistance)
-            targetTokenIndex = target.overflow
-                ? lastTokenIndex
-                : min(target.partialValue, lastTokenIndex)
-        case .backward:
-            let target = tokenIndex.subtractingReportingOverflow(refreshDistance)
-            targetTokenIndex = target.overflow
-                ? 0
-                : max(target.partialValue, 0)
-        }
-        guard let targetFrame = browserLayout.itemFrame(at: targetTokenIndex) else {
-            return nil
-        }
-        let projectedContentOffsetY = clampedVerticalContentOffsetY(
-            focalGeometry?.contentOffsetY(anchoringFocalY: targetFrame.midY)
-                ?? targetFrame.midY - collectionView.bounds.height / 2
-        )
-        let projectedViewport = CGRect(
-            x: collectionView.bounds.minX,
-            y: projectedContentOffsetY,
-            width: collectionView.bounds.width,
-            height: collectionView.bounds.height
-        )
-        let candidates = browserLayout.candidateItemIndices(
-            intersecting: projectedViewport
-        )
-        guard let first = candidates.first,
-              let last = candidates.last else {
-            return nil
-        }
-        return first...last
     }
 
     private func transitionSelection(tokenIndex: Int) -> MobilePlayerBrowserTransitionSelection? {
@@ -2477,26 +1328,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             hasLoadedImage: hasLoadedImage,
             frameInWindow: snapshot.frameInWindow,
             snapshotView: snapshot.view,
-            imageDecodeVariant: browserImageDecodeVariant
-        )
-    }
-
-    private func browseImageSources(
-        forTokenIndex tokenIndex: Int
-    ) -> CollectionBrowseImageSources? {
-        imageSourcesCache.cachedImageSources(
-            snapshot: browseSnapshot,
-            tokenIndex: tokenIndex
-        )
-    }
-
-    private func layoutImageSources(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        tokenIndex: Int
-    ) -> CollectionBrowseImageSources? {
-        imageSourcesCache.cachedImageSources(
-            snapshot: snapshot,
-            tokenIndex: tokenIndex
+            imageDecodeVariant: viewport.decodeVariant
         )
     }
 
@@ -2504,104 +1336,34 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         if !gridModeCoordinator.reconcilePublishedImageSources() {
             reconcileVisiblePublishedImageSources()
         }
-        guard case .sampled = layoutAspectState.placeholders else { return }
-        needsLayoutAspectRefreshFromImageSources = true
+        viewport.requestAspectRefresh()
         applyPendingLayoutAspectRefreshIfPossible()
     }
 
     private func applyPendingLayoutAspectRefreshIfPossible(
         preparesImageWindow: Bool = true
     ) {
-        guard needsLayoutAspectRefreshFromImageSources,
-              isActive,
-              isViewVisible,
+        guard viewport.needsAspectRefresh,
+              scrollCoordinator.isActive,
+              imagePipeline.isVisible,
               collectionView.window?.windowScene?.activationState
                 == .foregroundActive,
               pendingDisplayPreparation == nil,
               preparedTransition == nil,
-              !isScrollMotionActive,
-              !isApplyingPosition,
-              !gridModeCoordinator.hasInteractionState,
-              let browseSnapshot else {
+              !scrollCoordinator.isScrollMotionActive,
+              !scrollCoordinator.isApplyingPosition,
+              !gridModeCoordinator.hasInteractionState else { return }
+
+        switch viewport.refreshAspectIfNeeded(configureLayout: gridModeCoordinator.configureCollectionLayout) {
+        case .unchanged:
             return
-        }
-        needsLayoutAspectRefreshFromImageSources = false
-        let nextState = makeLayoutAspectState(
-            snapshot: browseSnapshot,
-            columnCount: gridMode.columnCount,
-            focusedTokenIndex: layoutAspectSampleTokenIndex,
-            aspectRatioProfile: MobileCollectionBrowseMediaResolver
-                .collectionBrowseAspectRatioProfile(
-                    snapshot: browseSnapshot
-                )
-        )
-        guard nextState != layoutAspectState else { return }
-        let geometryChanged =
-            nextState.aspectProfile != layoutAspectState.aspectProfile
-        guard geometryChanged else {
-            layoutAspectState = nextState
+        case .placeholders:
             reloadVisibleCells()
-            return
+        case .geometry:
+            reloadVisibleCells()
+            if preparesImageWindow { prepareCurrentImageWindowIfPossible() }
+            gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
         }
-        let anchorTokenIndex = currentAnchorTokenIndex()
-        let focalPoint = currentFocalPoint()
-        let layoutAnchor: (
-            tokenIndex: Int,
-            relativeY: CGFloat,
-            viewportY: CGFloat
-        )?
-        if let anchorTokenIndex,
-           let anchorFrame = browserCollectionLayout.browserLayout?
-            .itemFrame(at: anchorTokenIndex) {
-            let relativeY = MobilePlayerBrowserGridTransition.anchorRelativeY(
-                contentY: focalPoint.y,
-                itemFrame: anchorFrame
-            )
-            let anchorY = MobilePlayerBrowserGridTransition.anchorY(
-                itemFrame: anchorFrame,
-                relativeY: relativeY
-            )
-            layoutAnchor = (
-                tokenIndex: anchorTokenIndex,
-                relativeY: relativeY,
-                viewportY: anchorY - collectionView.contentOffset.y
-            )
-        } else {
-            layoutAnchor = nil
-        }
-        layoutAspectState = nextState
-        isApplyingPosition = true
-        configureCollectionLayout()
-        collectionView.layoutIfNeeded()
-        if let layoutAnchor,
-           let anchorFrame = browserCollectionLayout.browserLayout?
-            .itemFrame(at: layoutAnchor.tokenIndex) {
-            let contentOffsetY = MobilePlayerBrowserGridTransition
-                .targetContentOffsetY(
-                    anchorFrame: anchorFrame,
-                    anchorRelativeY: layoutAnchor.relativeY,
-                    anchorViewportY: layoutAnchor.viewportY
-                )
-            collectionView.setContentOffset(
-                clampedContentOffset(CGPoint(
-                    x: canonicalContentOffsetX,
-                    y: contentOffsetY
-                )),
-                animated: false
-            )
-            if forcedFocusedTokenIndex != nil {
-                retainFocusedTokenIndex(layoutAnchor.tokenIndex)
-            }
-            focusedTokenIndex = layoutAnchor.tokenIndex
-        }
-        collectionView.layoutIfNeeded()
-        lastScrollOffsetY = collectionView.contentOffset.y
-        isApplyingPosition = false
-        reloadVisibleCells()
-        if preparesImageWindow {
-            prepareCurrentImageWindowIfPossible()
-        }
-        gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
     }
 
     private func browserContentIdentity(
@@ -2631,7 +1393,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             cell.prepareForGridModePhantomReuse()
             return
         }
-        let imageSources = browseImageSources(forTokenIndex: indexPath.item)
+        let imageSources = viewport.imageSources(at: indexPath.item)
         imagePipeline.configure(
             cell: cell,
             tokenIndex: indexPath.item,
@@ -2646,7 +1408,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
                     itemCount: browseSnapshot?.itemCount ?? 0,
                     imageSources: imageSources,
                     requiredImageQuality: resolvedRequiredImageQuality,
-                    missingDescriptorFallbackSpec: layoutAspectState.placeholderSpec(at: indexPath.item),
+                    missingDescriptorFallbackSpec: viewport.aspectState.placeholderSpec(at: indexPath.item),
                     imageLoadPolicy: resolvedImageLoadPolicy,
                     fadesFirstImage: gridModeCoordinator.fadesFirstImage,
                     allowsLocalLargeImageUpgrade: allowsLocalLargeImageUpgrade
@@ -2658,7 +1420,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         )
     }
 
-    private func reloadVisibleCells() {
+    func reloadVisibleCells() {
         for indexPath in collectionView.indexPathsForVisibleItems {
             guard let cell = collectionView.cellForItem(at: indexPath) as? MobilePlayerCollectionBrowserCell else {
                 continue
@@ -2672,27 +1434,11 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             guard let cell = collectionView.cellForItem(at: indexPath)
                 as? MobilePlayerCollectionBrowserCell,
                   !cell.hasImageSources(tokenIndex: indexPath.item),
-                  browseImageSources(forTokenIndex: indexPath.item) != nil else {
+                  viewport.imageSources(at: indexPath.item) != nil else {
                 continue
             }
             configureBrowserCell(cell, at: indexPath)
         }
-    }
-
-    private func refreshVisibleCachedImagesIfNeeded(notification: Notification) {
-        imagePipeline.handleCacheNotification(notification)
-    }
-
-    private var visibleBrowserCells: [MobilePlayerCollectionBrowserCell] {
-        collectionView.visibleCells.compactMap { $0 as? MobilePlayerCollectionBrowserCell }
-    }
-
-    private func demoteVisibleBrowserImageLoadsIfNeeded() {
-        imagePipeline.demoteVisibleImageLoadsIfNeeded()
-    }
-
-    private func resumeVisibleBrowserImageLoadsIfNeeded() {
-        imagePipeline.resumeVisibleImageLoadsIfNeeded()
     }
 
 #if DEBUG
@@ -2713,7 +1459,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     var isScrollMotionActiveForTesting: Bool {
-        isScrollMotionActive
+        scrollCoordinator.isScrollMotionActive
     }
 
     var hasPendingGridModeGeometryPrewarmForTesting: Bool {
@@ -2738,7 +1484,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     func expireScrollMotionAnimationForTesting() {
-        guard isScrollMotionActive else { return }
+        guard scrollCoordinator.isScrollMotionActive else { return }
         endScrollMotion()
         settleAfterApplyingPendingWindowSafeAreaRefresh()
     }
@@ -2750,11 +1496,11 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     func browseImageSourcesForTesting(
         tokenIndex: Int
     ) -> CollectionBrowseImageSources? {
-        browseImageSources(forTokenIndex: tokenIndex)
+        viewport.imageSources(at: tokenIndex)
     }
 
     var cachedImageSourceCountForTesting: Int {
-        imageSourcesCache.cachedImageSourceCount
+        viewport.imageSourcesCache.cachedImageSourceCount
     }
 #endif
 

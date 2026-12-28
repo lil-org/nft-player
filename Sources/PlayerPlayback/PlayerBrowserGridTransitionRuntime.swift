@@ -78,6 +78,36 @@ public nonisolated struct PlayerBrowserGridTransitionRuntime: Sendable {
             expiredCoverGeneration
         }
 
+        public var needsRendererFrame: Bool {
+            effects.contains {
+                switch $0 {
+                case .installPlane, .renderZoom, .renderSettle,
+                     .renderInteractionFade, .coverPlaneChange, .commitPlane:
+                    true
+                default:
+                    false
+                }
+            }
+        }
+
+        public var commitsPlane: Bool {
+            effects.contains {
+                if case .commitPlane = $0 { return true }
+                return false
+            }
+        }
+
+        public var rendersGeometry: Bool {
+            effects.contains {
+                switch $0 {
+                case .renderZoom, .renderSettle: true
+                default: false
+                }
+            }
+        }
+
+        public var effectQueue: EffectQueue { EffectQueue(effects) }
+
         var isEmpty: Bool {
             effects.isEmpty
                 && appliedPinchFrame == nil
@@ -91,6 +121,65 @@ public nonisolated struct PlayerBrowserGridTransitionRuntime: Sendable {
             }
             if let expiredCoverGeneration = other.expiredCoverGeneration {
                 self.expiredCoverGeneration = expiredCoverGeneration
+            }
+        }
+    }
+
+    public struct EffectQueue: Sendable {
+        private var pending: ArraySlice<InteractionEffect>
+        public private(set) var succeeded = true
+        public private(set) var needsVisibleCellReload = false
+
+        fileprivate init(_ effects: [InteractionEffect]) {
+            pending = effects[...]
+        }
+
+        public var current: InteractionEffect? { pending.first }
+
+        public mutating func acknowledge(
+            in runtime: inout PlayerBrowserGridTransitionRuntime,
+            succeeded effectSucceeded: Bool = true,
+            at timestamp: TimeInterval
+        ) {
+            guard let effect = pending.popFirst() else { return }
+            guard effectSucceeded else {
+                let recovery = runtime.coordinator.handle(.rendererFailed)
+                let retriesDirectly = recovery.contains { effect in
+                    if case .applyMode = effect { return true }
+                    return false
+                }
+                succeeded = succeeded && retriesDirectly
+                pending = recovery.isEmpty
+                    ? [.resetRenderer, .finishInteraction(settlesPosition: false)]
+                    : recovery[...]
+                return
+            }
+
+            runtime.recordRendererEffect(effect, at: timestamp)
+            switch effect {
+            case .startDisplayLink, .stopDisplayLink, .startInteractionFadeTicks, .stopInteractionFadeTicks:
+                prepend(runtime.acknowledgeTimingEffect(effect, at: timestamp).effects)
+            case .commitPlane, .applyMode:
+                needsVisibleCellReload = true
+                prepend(runtime.coordinator.handle(.rendererSucceeded))
+            case .discardPlane:
+                prepend(runtime.coordinator.handle(.rendererSucceeded))
+            case .resetRenderer:
+                needsVisibleCellReload = true
+            case .reconcileMedia, .finishInteraction:
+                needsVisibleCellReload = false
+            case .beginInteraction, .coverPlaneChange, .selectionHaptic,
+                 .installPlane, .renderZoom, .renderSettle, .renderInteractionFade:
+                break
+            }
+        }
+
+        private mutating func prepend(_ effects: [InteractionEffect]) {
+            guard !effects.isEmpty else { return }
+            if pending.isEmpty {
+                pending = effects[...]
+            } else {
+                pending.insert(contentsOf: effects, at: pending.startIndex)
             }
         }
     }

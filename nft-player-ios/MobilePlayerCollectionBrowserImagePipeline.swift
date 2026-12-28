@@ -6,7 +6,27 @@ import PlayerCatalog
 import PlayerPlayback
 
 @MainActor
+protocol CollectionBrowserImageViewport {
+    var visibleIndexPaths: [IndexPath] { get }
+    var visibleCells: [MobilePlayerCollectionBrowserCell] { get }
+    var collectionID: String? { get }
+    var requiredImageQuality: CollectionBrowseImageQuality { get }
+    var decodeVariant: DownloadableMediaImageDecodeVariant { get }
+    var baseColumnCount: Int { get }
+    var configuredPrefetchStride: Int { get }
+    var configuredColumnCount: Int { get }
+    var isApplyingPosition: Bool { get }
+    var isForegroundActive: Bool { get }
+    func cell(at indexPath: IndexPath) -> MobilePlayerCollectionBrowserCell?
+    func projectedBrowserTokenRange(
+        around tokenIndex: Int, direction: DownloadableMediaCache.PrefetchDirection, refreshDistance: Int
+    ) -> ClosedRange<Int>?
+}
+
+@MainActor
 final class MobilePlayerCollectionBrowserImagePipeline {
+    typealias ThumbnailWindowRequest = CollectionBrowseThumbnailWindowRequest
+
     struct Snapshot: Equatable {
         let lastThumbnailWindowRequest: ThumbnailWindowRequest?
         let pendingThumbnailWindowRequest: ThumbnailWindowRequest?
@@ -21,20 +41,6 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         }
     }
 
-    struct ThumbnailWindowRequest: Equatable {
-        let tokenIndex: Int
-        let direction: DownloadableMediaCache.PrefetchDirection
-        let prefetchStride: Int
-        let columnCount: Int
-        let quality: CollectionBrowseImageQuality
-        let displayedHigherQualityThumbnailTokenIndices: Set<Int>
-        let displayedLargeTokenIndices: Set<Int>
-        let locallyAvailableLargeTokenIndices: Set<Int>
-        let isFileOnly: Bool
-        let decodeVariant: DownloadableMediaImageDecodeVariant
-        var transitionTokenRange: ClosedRange<Int>? = nil
-    }
-
     struct TransitionWindow {
         let tokenIndex: Int
         let tokenRange: ClosedRange<Int>
@@ -43,43 +49,13 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         let decodeVariant: DownloadableMediaImageDecodeVariant
     }
 
-    struct ThumbnailWindowPreparation: Equatable {
-        let tokenIndex: Int
-        let direction: DownloadableMediaCache.PrefetchDirection
-        let prefetchStride: Int
-        let columnCount: Int
-        let quality: CollectionBrowseImageQuality
-        let requiredTokenRange: ClosedRange<Int>?
-        let visibleTokenRange: ClosedRange<Int>?
-        let isFileOnly: Bool
-        let decodeVariant: DownloadableMediaImageDecodeVariant
-        let displayedHigherQualityThumbnailTokenIndices: Set<Int>
-        let displayedLargeTokenIndices: Set<Int>
-        let locallyAvailableLargeTokenIndices: Set<Int>
-    }
-
     struct ContentAccess {
-        let visibleIndexPaths: @MainActor () -> [IndexPath]
-        let cell: @MainActor (IndexPath) -> MobilePlayerCollectionBrowserCell?
-        let visibleCells: @MainActor () -> [MobilePlayerCollectionBrowserCell]
+        let viewport: any CollectionBrowserImageViewport
         let viewportRenderCells: @MainActor (Int?) -> [MobilePlayerCollectionBrowserCell]
-        let collectionID: @MainActor () -> String?
-        let requiredImageQuality: @MainActor () -> CollectionBrowseImageQuality
-        let imageDecodeVariant: @MainActor () -> DownloadableMediaImageDecodeVariant
-        let baseColumnCount: @MainActor () -> Int
-        let configuredPrefetchStride: @MainActor () -> Int
-        let configuredColumnCount: @MainActor () -> Int
         let isRendererActive: @MainActor () -> Bool
-        let isApplyingPosition: @MainActor () -> Bool
         let isPreparedTransitionActive: @MainActor () -> Bool
-        let isForegroundActive: @MainActor () -> Bool
-        let projectedTokenRange: @MainActor (
-            Int,
-            DownloadableMediaCache.PrefetchDirection,
-            Int
-        ) -> ClosedRange<Int>?
         let prepareThumbnailWindow: @MainActor (
-            ThumbnailWindowPreparation,
+            ThumbnailWindowRequest,
             @escaping @MainActor () -> Bool,
             @escaping @MainActor (
                 MobileCollectionBrowseThumbnailWindowPreparationResult
@@ -103,18 +79,6 @@ final class MobilePlayerCollectionBrowserImagePipeline {
 
     private(set) var thumbnailWindowMetrics = ThumbnailWindowMetrics()
 #endif
-
-    private struct DisplayedImageWindowState {
-        let higherQualityThumbnailTokenIndices: Set<Int>
-        let tokenIndices: Set<Int>
-        let locallyAvailableTokenIndices: Set<Int>
-
-        static let empty = Self(
-            higherQualityThumbnailTokenIndices: [],
-            tokenIndices: [],
-            locallyAvailableTokenIndices: []
-        )
-    }
 
     private final class DisplayLinkTarget: NSObject {
         weak var pipeline: MobilePlayerCollectionBrowserImagePipeline?
@@ -152,14 +116,14 @@ final class MobilePlayerCollectionBrowserImagePipeline {
     }
 
     var defersDenseGridImageLoading: Bool {
-        contentAccess?.requiredImageQuality().isDenseGridThumbnail == true
+        contentAccess?.viewport.requiredImageQuality.isDenseGridThumbnail == true
             && contentAccess?.isRendererActive() == false
             && isScrollMotionActive
     }
 
     var denseGridImageRefreshBatchSize: Int {
         DenseGridImageRefreshPolicy.batchSize(
-            baseColumnCount: contentAccess?.baseColumnCount() ?? 0
+            baseColumnCount: contentAccess?.viewport.baseColumnCount ?? 0
         )
     }
 
@@ -183,7 +147,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         guard isActive,
               isVisible,
               let contentAccess,
-              contentAccess.isForegroundActive(),
+              contentAccess.viewport.isForegroundActive,
               let request = snapshot.pendingThumbnailWindowRequest
                 ?? snapshot.lastThumbnailWindowRequest else {
             return
@@ -191,11 +155,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         prepareThumbnailWindow(
             around: request.tokenIndex,
             direction: request.direction,
-            force: true,
-            configuredPrefetchStride:
-                contentAccess.configuredPrefetchStride(),
-            configuredColumnCount: contentAccess.configuredColumnCount(),
-            requiredImageQuality: contentAccess.requiredImageQuality()
+            force: true
         )
     }
 
@@ -246,9 +206,9 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         guard !isInvalidated, let contentAccess else { return }
         visibleTokenIndices.removeAll(keepingCapacity: true)
         visibleCellIDsByTokenIndex.removeAll(keepingCapacity: true)
-        for indexPath in contentAccess.visibleIndexPaths()
+        for indexPath in contentAccess.viewport.visibleIndexPaths
         where indexPath.section == 0 {
-            guard let cell = contentAccess.cell(indexPath) else { continue }
+            guard let cell = contentAccess.viewport.cell(at: indexPath) else { continue }
             registerVisibleCell(cell, tokenIndex: indexPath.item)
         }
     }
@@ -265,14 +225,14 @@ final class MobilePlayerCollectionBrowserImagePipeline {
 
     func cancelVisibleCellImageLoads() {
         guard !isInvalidated else { return }
-        contentAccess?.visibleCells().forEach { $0.cancelImageLoad() }
+        contentAccess?.viewport.visibleCells.forEach { $0.cancelImageLoad() }
     }
 
     func suspendRenderedImageLoads() {
         guard !isInvalidated else { return }
         if let contentAccess {
             var cellIDs = Set<ObjectIdentifier>()
-            let cells = contentAccess.visibleCells()
+            let cells = contentAccess.viewport.visibleCells
                 + contentAccess.viewportRenderCells(nil)
             for cell in cells {
                 guard cellIDs.insert(ObjectIdentifier(cell)).inserted else {
@@ -289,9 +249,6 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         around tokenIndex: Int,
         direction: DownloadableMediaCache.PrefetchDirection,
         force: Bool,
-        configuredPrefetchStride: Int,
-        configuredColumnCount: Int,
-        requiredImageQuality: CollectionBrowseImageQuality,
         transitionWindow: TransitionWindow? = nil
     ) {
         guard !isInvalidated,
@@ -300,15 +257,16 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             return
         }
         guard transitionWindow == nil
-            || isActive && isVisible && contentAccess.isForegroundActive() else {
+            || isActive && isVisible && contentAccess.viewport.isForegroundActive else {
             return
         }
-        let prefetchStride = PlayerCollectionBrowseMediaWindowPolicy
-            .normalizedPrefetchStride(configuredPrefetchStride)
-        let columnCount = configuredColumnCount
-        let quality = requiredImageQuality
-        let decodeVariant = transitionWindow?.decodeVariant
-            ?? contentAccess.imageDecodeVariant()
+        let viewport = contentAccess.viewport
+        let prefetchStride = PlayerCollectionBrowseMediaWindowPolicy.normalizedPrefetchStride(
+            transitionWindow?.layout.prefetchStride ?? viewport.configuredPrefetchStride
+        )
+        let columnCount = transitionWindow?.layout.columnCount ?? viewport.configuredColumnCount
+        let quality = transitionWindow?.quality ?? viewport.requiredImageQuality
+        let decodeVariant = transitionWindow?.decodeVariant ?? viewport.decodeVariant
         let isFileOnly = transitionWindow != nil
             || quality.isDenseGridThumbnail && isScrollMotionActive
         let refreshDistance = quality.isDenseGridThumbnail
@@ -373,9 +331,9 @@ final class MobilePlayerCollectionBrowserImagePipeline {
                 contentAccess: contentAccess
             )
         }
-        let displayedImages: DisplayedImageWindowState
+        let displayedImages: ThumbnailWindowRequest.DisplayedImages
         if quality == .large || transitionWindow != nil {
-            displayedImages = .empty
+            displayedImages = .init()
         } else {
             displayedImages = displayedImageWindowState(
                 requiredQuality: quality,
@@ -385,41 +343,16 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             thumbnailWindowMetrics.displayedImageScans += 1
 #endif
         }
-        let displayedHigherQualityThumbnailTokenIndices =
-            quality.isDenseGridThumbnail
-            ? displayedImages.higherQualityThumbnailTokenIndices
-            : []
-        let request = ThumbnailWindowRequest(
-            tokenIndex: tokenIndex,
-            direction: direction,
-            prefetchStride: prefetchStride,
-            columnCount: columnCount,
-            quality: quality,
-            displayedHigherQualityThumbnailTokenIndices:
-                displayedHigherQualityThumbnailTokenIndices,
-            displayedLargeTokenIndices: displayedImages.tokenIndices,
-            locallyAvailableLargeTokenIndices:
-                displayedImages.locallyAvailableTokenIndices,
-            isFileOnly: isFileOnly,
-            decodeVariant: decodeVariant,
-            transitionTokenRange: transitionTokenRange
-        )
         if !force,
            let comparisonRequest,
-           comparisonRequest
-                .displayedHigherQualityThumbnailTokenIndices
-                == displayedHigherQualityThumbnailTokenIndices,
-           comparisonRequest.displayedLargeTokenIndices
-                == displayedImages.tokenIndices,
-           comparisonRequest.locallyAvailableLargeTokenIndices
-                == displayedImages.locallyAvailableTokenIndices,
+           comparisonRequest.displayedImages == displayedImages,
            comparisonRequest.isFileOnly == isFileOnly,
            comparisonRequest.decodeVariant == decodeVariant,
            !shouldRefreshStableWindow {
             return
         }
 
-        let preparation = ThumbnailWindowPreparation(
+        let request = ThumbnailWindowRequest(
             tokenIndex: tokenIndex,
             direction: direction,
             prefetchStride: prefetchStride,
@@ -427,19 +360,15 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             quality: quality,
             requiredTokenRange: requiredTokenRange,
             visibleTokenRange: visibleTokenRange,
-            isFileOnly: isFileOnly,
+            mode: transitionWindow != nil ? .transition : (isFileOnly ? .fileOnly : .decoded),
             decodeVariant: decodeVariant,
-            displayedHigherQualityThumbnailTokenIndices:
-                displayedHigherQualityThumbnailTokenIndices,
-            displayedLargeTokenIndices: displayedImages.tokenIndices,
-            locallyAvailableLargeTokenIndices:
-                displayedImages.locallyAvailableTokenIndices
+            displayedImages: displayedImages
         )
         thumbnailWindowPreparationGeneration &+= 1
         let generation = thumbnailWindowPreparationGeneration
         pendingThumbnailWindowRequest = (generation, request)
         contentAccess.prepareThumbnailWindow(
-            preparation,
+            request,
             { [weak self] in
                 self?.canApplyThumbnailWindowPreparation(
                     generation: generation
@@ -455,8 +384,8 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         )
 #if DEBUG
         thumbnailWindowMetrics.preparations += 1
-        thumbnailWindowMetrics.fileOnlyPreparations += isFileOnly ? 1 : 0
-        let visibleCells = contentAccess.visibleCells()
+        thumbnailWindowMetrics.fileOnlyPreparations += request.isFileOnly ? 1 : 0
+        let visibleCells = contentAccess.viewport.visibleCells
         thumbnailWindowMetrics.visibleCellCount = visibleCells.count
         thumbnailWindowMetrics.emptyVisibleCellCount = visibleCells.filter {
             $0.displayedLargeImageWindowEntry == nil
@@ -480,7 +409,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             && isActive
             && isVisible
             && pendingThumbnailWindowRequest?.generation == generation
-            && contentAccess?.isForegroundActive() == true
+            && contentAccess?.viewport.isForegroundActive == true
     }
 
     private func finishThumbnailWindowPreparation(
@@ -517,7 +446,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         let defersDenseGridImageLoading = self.defersDenseGridImageLoading
         let isForegroundEligible = isActive
             && isVisible
-            && contentAccess?.isForegroundActive() == true
+            && contentAccess?.viewport.isForegroundActive == true
         let participatesInPreparation = isActive
             || contentAccess?.isPreparedTransitionActive() == true
         let requestedImageLoadPolicy = imageLoadPolicy
@@ -539,12 +468,12 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             cell.demoteImageLoadToCachedOnlyIfNeeded(tokenIndex: tokenIndex)
         }
         let resolvedRequiredImageQuality = requiredImageQuality
-            ?? contentAccess?.requiredImageQuality()
+            ?? contentAccess?.viewport.requiredImageQuality
             ?? .large
         apply(
             resolvedRequiredImageQuality,
             resolvedImageLoadPolicy,
-            contentAccess?.imageDecodeVariant() ?? .full
+            contentAccess?.viewport.decodeVariant ?? .full
         )
 
         guard resolvedImageLoadPolicy == .cachedOnly else { return }
@@ -565,7 +494,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         registerVisibleCell(cell, tokenIndex: tokenIndex)
         guard isActive,
               isVisible,
-              contentAccess?.isForegroundActive() == true,
+              contentAccess?.viewport.isForegroundActive == true,
               contentAccess?.isRendererActive() == false else {
             return
         }
@@ -618,7 +547,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             return
         }
         let cache = DownloadableMediaCache.shared
-        let collectionID = contentAccess.collectionID()
+        let collectionID = contentAccess.viewport.collectionID
         if let collectionID,
            !cache.fileAvailabilityChange(
                notification,
@@ -642,11 +571,11 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         if let collectionID,
            let indices = cache.fileAvailabilityTokenIndices(notification, inCollection: collectionID) {
             for index in indices {
-                if let cell = contentAccess.cell(IndexPath(item: index, section: 0)) { update(cell) }
+                if let cell = contentAccess.viewport.cell(at: IndexPath(item: index, section: 0)) { update(cell) }
                 refresh(index)
             }
         } else {
-            contentAccess.visibleCells().forEach(update)
+            contentAccess.viewport.visibleCells.forEach(update)
             refresh(nil)
         }
     }
@@ -658,7 +587,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
               let availability = notification.object
                 as? DownloadableMediaCacheDecodedImageAvailability,
               let contentAccess,
-              contentAccess.collectionID() == availability.collectionId else {
+              contentAccess.viewport.collectionID == availability.collectionId else {
             return
         }
         let indexPath = IndexPath(
@@ -666,7 +595,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
             section: 0
         )
         guard visibleTokenIndices.contains(availability.tokenIndex),
-              let cell = contentAccess.cell(indexPath),
+              let cell = contentAccess.viewport.cell(at: indexPath),
               cell.needsCachedImageRefresh(
                   tokenIndex: availability.tokenIndex
               ) else {
@@ -681,8 +610,8 @@ final class MobilePlayerCollectionBrowserImagePipeline {
               let contentAccess else {
             return
         }
-        for indexPath in contentAccess.visibleIndexPaths() {
-            guard let cell = contentAccess.cell(indexPath) else { continue }
+        for indexPath in contentAccess.viewport.visibleIndexPaths {
+            guard let cell = contentAccess.viewport.cell(at: indexPath) else { continue }
             cell.demoteImageLoadToCachedOnlyIfNeeded(tokenIndex: indexPath.item)
             if cell.needsCachedImageRefresh(tokenIndex: indexPath.item) {
                 enqueueDenseGridImageRefresh(tokenIndex: indexPath.item)
@@ -697,13 +626,13 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         guard isActive,
               isVisible,
               let contentAccess,
-              contentAccess.isForegroundActive(),
-              !contentAccess.isApplyingPosition(),
+              contentAccess.viewport.isForegroundActive,
+              !contentAccess.viewport.isApplyingPosition,
               !contentAccess.isRendererActive() else {
             return
         }
-        for indexPath in contentAccess.visibleIndexPaths() {
-            contentAccess.cell(indexPath)?
+        for indexPath in contentAccess.viewport.visibleIndexPaths {
+            contentAccess.viewport.cell(at: indexPath)?
                 .promoteImageLoadToForegroundIfNeeded(tokenIndex: indexPath.item)
         }
     }
@@ -745,7 +674,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
     private func visibleBrowserTokenRange(
         contentAccess: ContentAccess
     ) -> ClosedRange<Int>? {
-        let tokenIndices = contentAccess.visibleIndexPaths().map(\.item)
+        let tokenIndices = contentAccess.viewport.visibleIndexPaths.map(\.item)
         guard let first = tokenIndices.min(),
               let last = tokenIndices.max() else {
             return nil
@@ -760,10 +689,8 @@ final class MobilePlayerCollectionBrowserImagePipeline {
         visibleTokenRange: ClosedRange<Int>,
         contentAccess: ContentAccess
     ) -> ClosedRange<Int> {
-        guard let projectedTokenRange = contentAccess.projectedTokenRange(
-            tokenIndex,
-            direction,
-            refreshDistance
+        guard let projectedTokenRange = contentAccess.viewport.projectedBrowserTokenRange(
+            around: tokenIndex, direction: direction, refreshDistance: refreshDistance
         ) else {
             return visibleTokenRange
         }
@@ -779,27 +706,21 @@ final class MobilePlayerCollectionBrowserImagePipeline {
     private func displayedImageWindowState(
         requiredQuality: CollectionBrowseImageQuality,
         contentAccess: ContentAccess
-    ) -> DisplayedImageWindowState {
-        var higherQualityThumbnailTokenIndices = Set<Int>()
-        var tokenIndices = Set<Int>()
-        var locallyAvailableTokenIndices = Set<Int>()
-        for cell in contentAccess.visibleCells() {
-            if let entry = cell.displayedThumbnailWindowEntry,
+    ) -> ThumbnailWindowRequest.DisplayedImages {
+        var displayed = ThumbnailWindowRequest.DisplayedImages()
+        for cell in contentAccess.viewport.visibleCells {
+            if requiredQuality.isDenseGridThumbnail,
+               let entry = cell.displayedThumbnailWindowEntry,
                entry.quality.rawValue > requiredQuality.rawValue {
-                higherQualityThumbnailTokenIndices.insert(entry.tokenIndex)
+                displayed.higherQualityThumbnails.insert(entry.tokenIndex)
             }
             guard let entry = cell.displayedLargeImageWindowEntry else { continue }
-            tokenIndices.insert(entry.tokenIndex)
+            displayed.large.insert(entry.tokenIndex)
             if entry.isLocallyAvailable {
-                locallyAvailableTokenIndices.insert(entry.tokenIndex)
+                displayed.locallyAvailableLarge.insert(entry.tokenIndex)
             }
         }
-        return DisplayedImageWindowState(
-            higherQualityThumbnailTokenIndices:
-                higherQualityThumbnailTokenIndices,
-            tokenIndices: tokenIndices,
-            locallyAvailableTokenIndices: locallyAvailableTokenIndices
-        )
+        return displayed
     }
 
     private func startDenseGridImageDisplayLinkIfNeeded() {
@@ -865,7 +786,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
               let tokenIndex = denseGridImageRefreshQueue.dequeue() {
             processedCount += 1
             let indexPath = IndexPath(item: tokenIndex, section: 0)
-            guard let cell = contentAccess?.cell(indexPath) else { continue }
+            guard let cell = contentAccess?.viewport.cell(at: indexPath) else { continue }
             _ = cell.refreshCachedImageIfAvailable(tokenIndex: tokenIndex)
         }
         if denseGridImageRefreshQueue.count == 0 {

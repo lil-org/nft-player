@@ -39,14 +39,8 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
 
     private var contentAccess: ContentAccess?
     private var positioningGeneration: UInt = 0
-    private var focusPublicationGeneration: UInt = 0
-    private var isFocusPublicationScheduled = false
     private var pendingFocusedTokenIndex: Int?
     private var lastFocusPublicationTime: CFTimeInterval?
-    private var scrollUpdateGeneration: UInt = 0
-    private var isScrollUpdateScheduled = false
-    private var positionSettlementGeneration: UInt = 0
-    private var scrollMotionAnimationTimeoutGeneration: UInt = 0
     private var hasAcknowledgedCurrentDrag = false
     private var scrollUpdateTask: Task<Void, Never>?
     private var focusPublicationTask: Task<Void, Never>?
@@ -56,14 +50,15 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     private(set) var isActive = false
     private(set) var isApplyingPosition = false
     private(set) var isScrollMotionActive = false
-    var publicationState: PlayerCollectionScrollPublicationState?
-    var hasFinishedInitialPositioning = false
+    private(set) var settlementGeneration: UInt = 0
+    private(set) var publicationState: PlayerCollectionScrollPublicationState?
+    private(set) var hasFinishedInitialPositioning = false
     var focusedTokenIndex: Int?
-    var forcedFocusedTokenIndex: Int?
-    var retainedFocusFocalBias: PlayerCollectionScrollFocalBias?
-    var lastEmittedFocusedTokenIndex: Int?
+    private(set) var forcedFocusedTokenIndex: Int?
+    private(set) var retainedFocusFocalBias: PlayerCollectionScrollFocalBias?
+    private(set) var lastEmittedFocusedTokenIndex: Int?
     var lastScrollOffsetY: CGFloat?
-    var dragStartContentOffsetY: CGFloat?
+    private(set) var dragStartContentOffsetY: CGFloat?
     private(set) var lastPrefetchDirection:
         DownloadableMediaCache.PrefetchDirection = .forward
 
@@ -87,18 +82,56 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
 
     func restore(
         _ snapshot: Snapshot,
-        retainedFocusFocalBias: PlayerCollectionScrollFocalBias?,
-        lastScrollOffsetY: CGFloat?
+        exactGeometry: Bool,
+        currentOffsetY: CGFloat,
+        makeBias: (Int) -> PlayerCollectionScrollFocalBias?
     ) {
         guard !isInvalidated else { return }
+        let savedBias = exactGeometry ? snapshot.retainedFocusFocalBias : nil
+        let bias = savedBias ?? snapshot.forcedFocusedTokenIndex.flatMap(makeBias)
         publicationState = snapshot.publicationState
         hasFinishedInitialPositioning = snapshot.hasFinishedInitialPositioning
         focusedTokenIndex = snapshot.focusedTokenIndex
         forcedFocusedTokenIndex = snapshot.forcedFocusedTokenIndex
-        self.retainedFocusFocalBias = retainedFocusFocalBias
+        retainedFocusFocalBias = bias
         lastEmittedFocusedTokenIndex = snapshot.lastEmittedFocusedTokenIndex
-        self.lastScrollOffsetY = lastScrollOffsetY
+        lastScrollOffsetY = exactGeometry ? snapshot.lastScrollOffsetY : currentOffsetY
         lastPrefetchDirection = snapshot.lastPrefetchDirection
+    }
+
+    func retainFocus(_ tokenIndex: Int?, bias: PlayerCollectionScrollFocalBias?) {
+        guard !isInvalidated else { return }
+        forcedFocusedTokenIndex = tokenIndex
+        retainedFocusFocalBias = tokenIndex == nil ? nil : bias
+    }
+
+    func commitFocus(_ tokenIndex: Int, bias: PlayerCollectionScrollFocalBias?) {
+        guard !isInvalidated else { return }
+        focusedTokenIndex = tokenIndex
+        retainFocus(tokenIndex, bias: bias)
+    }
+
+    func resolvedAnchor(candidate: Int?, itemCount: Int, columnCount: Int) -> Int? {
+        guard !isInvalidated else { return nil }
+        let resolved = PlayerCollectionScrollPolicy.resolvedAnchorIndex(
+            retainedIndex: forcedFocusedTokenIndex,
+            candidateIndex: candidate,
+            itemCount: itemCount,
+            configuredColumnCount: columnCount
+        )
+        if resolved != forcedFocusedTokenIndex { forcedFocusedTokenIndex = nil }
+        return resolved
+    }
+
+    func adjustedFocalPoint(_ point: CGPoint, geometry: PlayerCollectionScrollFocalGeometry) -> CGPoint {
+        guard !isInvalidated, let bias = retainedFocusFocalBias else { return point }
+        let minimum = geometry.firstItemCenter.y
+        let maximum = geometry.lastItemCenter.y
+        if bias.isExpired(at: point.y, minimumFocalY: minimum, maximumFocalY: maximum) {
+            retainedFocusFocalBias = nil
+            return point
+        }
+        return bias.adjustedFocalPoint(from: point, minimumFocalY: minimum, maximumFocalY: maximum)
     }
 
     func setActive(_ active: Bool) {
@@ -112,10 +145,7 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     }
 
     func beginPositioning() -> UInt {
-        guard !isInvalidated else { return positioningGeneration }
-        positioningGeneration &+= 1
-        cancelScheduledScrollUpdate()
-        cancelPendingFocusPublication(resetLastPublicationTime: false)
+        cancelPositioning()
         return positioningGeneration
     }
 
@@ -169,8 +199,7 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     func finishPositioning() {
         guard !isInvalidated else { return }
         if !hasFinishedInitialPositioning {
-            hasFinishedInitialPositioning = true
-            publicationState?.finishInitialPositioning()
+            finishInitialPositioning()
         } else {
             publicationState?.finishProgrammaticPositioning()
         }
@@ -218,25 +247,12 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
                 emitFocus(tokenIndex: tokenIndex)
                 return
             }
-            guard !isFocusPublicationScheduled else { return }
+            guard focusPublicationTask == nil else { return }
 
-            isFocusPublicationScheduled = true
-            focusPublicationGeneration &+= 1
-            let generation = focusPublicationGeneration
             let delay = Self.continuousFocusPublicationInterval - elapsed
-            focusPublicationTask?.cancel()
             focusPublicationTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-                } catch {
-                    return
-                }
-                guard let self,
-                      !self.isInvalidated,
-                      self.focusPublicationGeneration == generation else {
-                    return
-                }
-                self.isFocusPublicationScheduled = false
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, !self.isInvalidated else { return }
                 self.focusPublicationTask = nil
                 guard let tokenIndex = self.pendingFocusedTokenIndex else {
                     return
@@ -248,8 +264,6 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     }
 
     func cancelPendingFocusPublication(resetLastPublicationTime: Bool) {
-        focusPublicationGeneration &+= 1
-        isFocusPublicationScheduled = false
         focusPublicationTask?.cancel()
         focusPublicationTask = nil
         pendingFocusedTokenIndex = nil
@@ -259,39 +273,26 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     }
 
     func settle(hasViewedToEnd: Bool) {
-        guard !isInvalidated,
-              let publication = publicationState?.settle(
-                hasViewedToEnd: hasViewedToEnd
-              ) else {
-            return
-        }
-        guard contentAccess?.publishSettledPosition(publication) == true else {
-            publicationState?.retryPublication(of: publication)
-            return
-        }
+        guard !isInvalidated else { return }
+        publishSettledPosition(publicationState?.settle(hasViewedToEnd: hasViewedToEnd))
     }
 
     func finalFlush(hasViewedToEnd: Bool) {
-        guard !isInvalidated,
-              let publication = publicationState?.finalFlush(
-                hasViewedToEnd: hasViewedToEnd
-              ) else {
-            return
-        }
-        guard contentAccess?.publishSettledPosition(publication) == true else {
+        guard !isInvalidated else { return }
+        publishSettledPosition(publicationState?.finalFlush(hasViewedToEnd: hasViewedToEnd))
+    }
+
+    private func publishSettledPosition(_ publication: PlayerCollectionScrollPublication?) {
+        guard let publication else { return }
+        if contentAccess?.publishSettledPosition(publication) != true {
             publicationState?.retryPublication(of: publication)
-            return
         }
     }
 
     func beginSettlement() {
         guard !isInvalidated else { return }
-        positionSettlementGeneration &+= 1
+        settlementGeneration &+= 1
         cancelScheduledScrollUpdate()
-    }
-
-    var settlementGeneration: UInt {
-        positionSettlementGeneration
     }
 
     func beginScrollMotion() -> Bool {
@@ -372,18 +373,10 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     }
 
     func scheduleScrollUpdate() {
-        guard !isInvalidated, !isScrollUpdateScheduled else { return }
-        isScrollUpdateScheduled = true
-        scrollUpdateGeneration &+= 1
-        let generation = scrollUpdateGeneration
+        guard !isInvalidated, scrollUpdateTask == nil else { return }
         scrollUpdateTask = Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self,
-                  !self.isInvalidated,
-                  self.scrollUpdateGeneration == generation else {
-                return
-            }
-            self.isScrollUpdateScheduled = false
+            guard !Task.isCancelled, let self, !self.isInvalidated else { return }
             self.scrollUpdateTask = nil
             guard self.isActive,
                   self.hasFinishedInitialPositioning,
@@ -395,8 +388,6 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     }
 
     func cancelScheduledScrollUpdate() {
-        scrollUpdateGeneration &+= 1
-        isScrollUpdateScheduled = false
         scrollUpdateTask?.cancel()
         scrollUpdateTask = nil
     }
@@ -404,28 +395,15 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     func scheduleScrollMotionAnimationTimeout() {
         guard !isInvalidated, isScrollMotionActive else { return }
         cancelScrollMotionAnimationTimeout()
-        let generation = scrollMotionAnimationTimeoutGeneration
         scrollMotionAnimationTimeoutTask = Task { [weak self] in
-            do {
-                try await Task.sleep(
-                    for: .seconds(Self.scrollMotionAnimationTimeout)
-                )
-            } catch {
-                return
-            }
-            guard let self,
-                  !self.isInvalidated,
-                  self.isScrollMotionActive,
-                  self.scrollMotionAnimationTimeoutGeneration == generation else {
-                return
-            }
+            try? await Task.sleep(for: .seconds(Self.scrollMotionAnimationTimeout))
+            guard !Task.isCancelled, let self, !self.isInvalidated, self.isScrollMotionActive else { return }
             self.scrollMotionAnimationTimeoutTask = nil
             self.contentAccess?.scrollMotionAnimationDidExpire()
         }
     }
 
     func cancelScrollMotionAnimationTimeout() {
-        scrollMotionAnimationTimeoutGeneration &+= 1
         scrollMotionAnimationTimeoutTask?.cancel()
         scrollMotionAnimationTimeoutTask = nil
     }
@@ -438,9 +416,7 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
 
     func invalidate() {
         guard !isInvalidated else { return }
-        positioningGeneration &+= 1
-        cancelPendingFocusPublication(resetLastPublicationTime: false)
-        cancelScheduledScrollUpdate()
+        cancelPositioning()
         cancelScrollMotionAnimationTimeout()
         isInvalidated = true
         contentAccess = nil

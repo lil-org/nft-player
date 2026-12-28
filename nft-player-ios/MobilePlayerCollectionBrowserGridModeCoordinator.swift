@@ -40,85 +40,27 @@ private struct GridModeGeometryPrewarmPlan {
 }
 
 @MainActor
+protocol CollectionBrowserGridHost: AnyObject {
+    var hasPreparedTransition: Bool { get }
+    func endScrollMotionAndResetDragState()
+    func settleCurrentPosition()
+    func prepareCurrentImageWindowIfPossible()
+    func settleAfterApplyingPendingWindowSafeAreaRefresh()
+    func reloadVisibleCells()
+}
+
+@MainActor
 final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     UIGestureRecognizerDelegate {
-    struct CurrentState {
-        let browseSnapshot: PlayerCollectionBrowseSnapshot?
-        let layoutAspectState:
-            MobilePlayerCollectionBrowserLayoutAspectState
-        let isActive: Bool
-        let isViewVisible: Bool
-        let isApplyingPosition: Bool
-        let hasFinishedInitialPositioning: Bool
-        let focusedTokenIndex: Int?
-        let forcedFocusedTokenIndex: Int?
-        let isScrollMotionActive: Bool
-        let needsWindowSafeAreaRefresh: Bool
-        let hasPreparedTransition: Bool
-        let currentLayoutDisplayScale: CGFloat
-        let layoutWindowSafeAreaInsets: UIEdgeInsets
-    }
-
-    struct LayoutOperations {
-        let makeLayoutAspectState: @MainActor (
-            PlayerCollectionBrowseSnapshot,
-            Int,
-            Int?,
-            AspectRatioProfile?
-        ) -> MobilePlayerCollectionBrowserLayoutAspectState
-        let makeBrowserLayout: @MainActor (
-            MobilePlayerBrowserAspectProfile
-        ) -> MobilePlayerBrowserLayout?
-        let installCollectionLayout: @MainActor (
-            MobilePlayerBrowserLayout
-        ) -> Void
-        let centerContent: @MainActor (Int) -> Void
-        let currentAnchorTokenIndex: @MainActor () -> Int?
-        let currentFocalPoint: @MainActor () -> CGPoint
-        let retainFocusedTokenIndex: @MainActor (Int?) -> Void
-    }
-
-    struct BrowserEffects {
-        let setBrowseSnapshot: @MainActor (
-            PlayerCollectionBrowseSnapshot?
-        ) -> Void
-        let setLayoutAspectState: @MainActor (
-            MobilePlayerCollectionBrowserLayoutAspectState
-        ) -> Void
-        let updateLayoutAspectProfile: @MainActor (
-            PlayerCollectionBrowseSnapshot?,
-            Int?,
-            Int
-        ) -> Void
-        let configureCollectionLayout: @MainActor () -> Void
-        let endScrollMotionAndResetDragState: @MainActor () -> Void
-        let settleCurrentPosition: @MainActor () -> Void
-        let prepareCurrentImageWindowIfPossible: @MainActor () -> Void
-        let settleAfterApplyingPendingWindowSafeAreaRefresh:
-            @MainActor () -> Void
-        let reloadVisibleCells: @MainActor () -> Void
-        let browseImageSources: @MainActor (
-            Int
-        ) -> CollectionBrowseImageSources?
-    }
-
-    private static let boundaryEpsilon: CGFloat = 0.75
-    private static let verticalContentMargin: CGFloat = 0
-
     private let frameDriver: any GridTransitionFrameDriving
     private let coverRenderer: MobilePlayerGridTransitionCoverRenderer
-    private weak var collectionView:
-        MobilePlayerCollectionBrowserCollectionView?
     private weak var viewportView: UIView?
-    private var browserCollectionLayout:
-        MobilePlayerCollectionBrowserLayout?
-    private var scrollCoordinator:
-        MobilePlayerCollectionBrowserScrollCoordinator?
-    private var imagePipeline:
-        MobilePlayerCollectionBrowserImagePipeline?
-    private var currentState: (@MainActor () -> CurrentState)?
-    private var layoutOperations: LayoutOperations?
-    private var browserEffects: BrowserEffects?
+    private weak var host: (any CollectionBrowserGridHost)?
+    private weak var viewport: CollectionBrowserViewport?
+    private var collectionView: MobilePlayerCollectionBrowserCollectionView? { viewport?.collectionView }
+    private var browserCollectionLayout: MobilePlayerCollectionBrowserLayout? { viewport?.collectionLayout }
+    private var scrollCoordinator: MobilePlayerCollectionBrowserScrollCoordinator? { viewport?.scroll }
+    private var imagePipeline: MobilePlayerCollectionBrowserImagePipeline?
     private var isInvalidated = false
 
     private var renderer: MobilePlayerCollectionBrowserGridRenderer?
@@ -161,27 +103,19 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     }
 
     func configure(
-        collectionView: MobilePlayerCollectionBrowserCollectionView,
+        viewport: CollectionBrowserViewport,
         viewportView: UIView,
-        collectionLayout: MobilePlayerCollectionBrowserLayout,
-        scrollCoordinator: MobilePlayerCollectionBrowserScrollCoordinator,
         imagePipeline: MobilePlayerCollectionBrowserImagePipeline,
-        rendererContentAccess:
-            MobilePlayerCollectionBrowserGridRenderer.ContentAccess,
-        currentState: @escaping @MainActor () -> CurrentState,
-        layoutOperations: LayoutOperations,
-        browserEffects: BrowserEffects
+        host: any CollectionBrowserGridHost,
+        rendererContentAccess: MobilePlayerCollectionBrowserGridRenderer.ContentAccess
     ) {
         guard !isInvalidated, renderer == nil else { return }
-        self.collectionView = collectionView
+        self.viewport = viewport
         self.viewportView = viewportView
-        (frameDriver as? GridTransitionDisplayLinkFrameDriver)?.viewportView = viewportView
-        browserCollectionLayout = collectionLayout
-        self.scrollCoordinator = scrollCoordinator
         self.imagePipeline = imagePipeline
-        self.currentState = currentState
-        self.layoutOperations = layoutOperations
-        self.browserEffects = browserEffects
+        self.host = host
+        let collectionView = viewport.collectionView
+        (frameDriver as? GridTransitionDisplayLinkFrameDriver)?.viewportView = viewportView
         renderer = MobilePlayerCollectionBrowserGridRenderer(
             collectionView: collectionView,
             viewportView: viewportView,
@@ -206,12 +140,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     }
 
     var gridMode: MobileCollectionBrowserGridMode {
-        guard let layoutAspectState = currentState?().layoutAspectState else {
-            return .defaultMode
-        }
-        return MobileCollectionBrowserGridMode(
-            rawValue: layoutAspectState.aspectProfile.columnCount
-        ) ?? .defaultMode
+        viewport?.gridMode ?? .defaultMode
     }
 
     func viewportRenderCells(
@@ -264,22 +193,22 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     @discardableResult
     func setGridMode(_ mode: MobileCollectionBrowserGridMode) -> Bool {
         guard !isInvalidated,
-              let state = currentState?(),
-              let browseSnapshot = state.browseSnapshot else {
+              let viewport,
+              let browseSnapshot = viewport.browseSnapshot else {
             return false
         }
         let initialMode = gridMode
         guard mode != initialMode,
-              state.isActive,
-              !state.isApplyingPosition,
+              viewport.scroll.isActive,
+              !viewport.scroll.isApplyingPosition,
               !hasInteractionState,
-              !state.hasPreparedTransition else {
+              host?.hasPreparedTransition == false else {
             return false
         }
 
         let retainedTokenIndex = gridModeAnchorTokenIndex()
             ?? browseSnapshot.initialTokenIndex
-        let ratios = state.hasFinishedInitialPositioning
+        let ratios = viewport.scroll.hasFinishedInitialPositioning
             ? makeGridModeRatios(fromMode: initialMode)
             : []
         let output = transitionRuntime.handle(
@@ -440,7 +369,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             }
             return (
                 CGPoint(
-                    x: canonicalContentOffsetX,
+                    x: collectionView.canonicalContentOffsetX,
                     y: requestedContentOffset.y
                 ),
                 false
@@ -453,7 +382,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             }
             return (requestedContentOffset, false)
         }
-        let target = clampedContentOffset(CGPoint(
+        let target = collectionView.clampedContentOffset(CGPoint(
             x: collectionView.contentOffset.x,
             y: collectionView.contentOffset.y + requestedDeltaY
         ))
@@ -465,17 +394,17 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
 
     func settleAfterImmediateOffsetIfPossible() {
         guard !isInvalidated,
-              let state = currentState?(),
+              let viewport,
               let collectionView,
               transitionRuntime.phase == .idle,
-              !state.isApplyingPosition,
+              !viewport.scroll.isApplyingPosition,
               !collectionView.isTracking,
               !collectionView.isDragging,
               !collectionView.isDecelerating,
-              !state.isScrollMotionActive else {
+              !viewport.scroll.isScrollMotionActive else {
             return
         }
-        browserEffects?
+        host?
             .settleAfterApplyingPendingWindowSafeAreaRefresh()
     }
 
@@ -488,9 +417,9 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         guard !isInvalidated,
               let context = geometryPrewarmContext(),
               let browserLayout = browserCollectionLayout?.browserLayout,
-              let state = currentState?(),
+              let viewport,
               let currentMode = MobileCollectionBrowserGridMode(
-                  rawValue: state.layoutAspectState.aspectProfile.columnCount
+                  rawValue: viewport.aspectState.aspectProfile.columnCount
               ) else {
             cancelGeometryPrewarming()
             return
@@ -498,7 +427,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
 
         let identity = ensureGeometryCache(snapshot: context.snapshot)
         geometryCache?.geometries[currentMode] = CachedGridModeGeometry(
-            layoutAspectState: state.layoutAspectState,
+            layoutAspectState: viewport.aspectState,
             layout: browserLayout
         )
 
@@ -539,15 +468,35 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         geometryCache = nil
     }
 
+    func configureCollectionLayout() {
+        guard let viewport, let layout = viewport.makeBrowserLayout(aspectProfile: viewport.aspectState.aspectProfile) else {
+            return
+        }
+        installCollectionLayout(layout)
+    }
+
+    func installCollectionLayout(
+        _ browserLayout: MobilePlayerBrowserLayout
+    ) {
+        guard let viewport, let imagePipeline else { return }
+        let thumbnailWindowCadenceChanged =
+            viewport.configuredPrefetchStride != browserLayout.prefetchStride
+                || viewport.configuredColumnCount != browserLayout.columnCount
+        viewport.collectionLayout.browserLayout = browserLayout
+        if thumbnailWindowCadenceChanged {
+            imagePipeline.resetThumbnailWindow()
+        }
+        viewport.collectionView.scrollIndicatorInsets = viewport.safeAreaInsets
+        scheduleGeometryPrewarmIfPossible()
+    }
+
     func applyBrowseSnapshot(
         _ snapshot: PlayerCollectionBrowseSnapshot?,
         sampledAround focusedTokenIndex: Int?,
         gridMode: MobileCollectionBrowserGridMode
     ) {
         guard !isInvalidated,
-              let state = currentState?(),
-              let effects = browserEffects,
-              let layoutOperations,
+              let viewport,
               let collectionView,
               let viewportView,
               let imagePipeline else {
@@ -562,18 +511,10 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             geometryCache = nil
             cachedGeometry = nil
         }
-        effects.setBrowseSnapshot(snapshot)
-        if let cachedGeometry {
-            effects.setLayoutAspectState(cachedGeometry.layoutAspectState)
-        } else {
-            effects.updateLayoutAspectProfile(
-                snapshot,
-                focusedTokenIndex,
-                gridMode.columnCount
-            )
-        }
+        let wasActive = viewport.scroll.isActive
+        viewport.apply(snapshot, focus: focusedTokenIndex, mode: gridMode, cached: cachedGeometry?.layoutAspectState)
         imagePipeline.cancelVisibleCellImageLoads()
-        let isOnScreen = state.isActive && viewportView.window != nil
+        let isOnScreen = wasActive && viewportView.window != nil
         let carryoverSources = isOnScreen
             ? captureVisibleCarryoverSources(
                 anchorTokenIndex: focusedTokenIndex
@@ -586,9 +527,9 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         imagePipeline.resetVisibleCellTracking()
         collectionView.reloadData()
         if let cachedGeometry {
-            layoutOperations.installCollectionLayout(cachedGeometry.layout)
+            installCollectionLayout(cachedGeometry.layout)
         } else {
-            effects.configureCollectionLayout()
+            configureCollectionLayout()
         }
         collectionView.layoutIfNeeded()
         imagePipeline.reconcileVisibleCells()
@@ -680,22 +621,22 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         snapshot: PlayerCollectionBrowseSnapshot,
         aspectRatioProfile: AspectRatioProfile
     )? {
-        guard let state = currentState?(),
+        guard let viewport,
               let collectionView,
-              state.isActive,
-              state.isViewVisible,
+              viewport.scroll.isActive,
+              imagePipeline?.isVisible == true,
               let windowScene = collectionView.window?.windowScene,
               windowScene.activationState == .foregroundActive,
               !hasInteractionState,
-              !state.isApplyingPosition,
-              !state.needsWindowSafeAreaRefresh,
-              !state.hasPreparedTransition,
-              state.hasFinishedInitialPositioning,
+              !viewport.scroll.isApplyingPosition,
+              !viewport.needsSafeAreaRefresh,
+              host?.hasPreparedTransition == false,
+              viewport.scroll.hasFinishedInitialPositioning,
               !collectionView.isTracking,
               !collectionView.isDragging,
               !collectionView.isDecelerating,
-              !state.isScrollMotionActive,
-              let browseSnapshot = state.browseSnapshot,
+              !viewport.scroll.isScrollMotionActive,
+              let browseSnapshot = viewport.browseSnapshot,
               let aspectRatioProfile = MobileCollectionBrowseMediaResolver
                 .collectionBrowseAspectRatioProfile(
                     snapshot: browseSnapshot
@@ -723,18 +664,15 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     private func geometryCacheIdentity(
         snapshot: PlayerCollectionBrowseSnapshot
     ) -> GridModeGeometryCacheIdentity {
-        let state = currentState?()
         return GridModeGeometryCacheIdentity(
             collectionId: snapshot.collectionId,
             itemCount: snapshot.itemCount,
             viewportSize: viewportView?.bounds.size ?? .zero,
-            displayScale: state?.currentLayoutDisplayScale ?? 0,
+            displayScale: viewport?.displayScale ?? 0,
             topContentInset:
-                Self.verticalContentMargin
-                    + (state?.layoutWindowSafeAreaInsets.top ?? 0),
+                viewport?.safeAreaInsets.top ?? 0,
             bottomContentInset:
-                Self.verticalContentMargin
-                    + (state?.layoutWindowSafeAreaInsets.bottom ?? 0)
+                viewport?.safeAreaInsets.bottom ?? 0
         )
     }
 
@@ -743,19 +681,17 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         mode: MobileCollectionBrowserGridMode,
         aspectRatioProfile: AspectRatioProfile
     ) -> CachedGridModeGeometry? {
-        guard let layoutOperations else { return nil }
+        guard let viewport else { return nil }
         ensureGeometryCache(snapshot: snapshot)
         if let geometry = geometryCache?.geometries[mode] {
             return geometry
         }
 
-        let aspectState = layoutOperations.makeLayoutAspectState(
-            snapshot,
-            mode.columnCount,
-            nil,
-            aspectRatioProfile
+        let aspectState = viewport.makeLayoutAspectState(
+            snapshot: snapshot, columnCount: mode.columnCount, focusedTokenIndex: nil,
+            aspectRatioProfile: aspectRatioProfile
         )
-        guard let layout = layoutOperations.makeBrowserLayout(aspectState.aspectProfile) else {
+        guard let layout = viewport.makeBrowserLayout(aspectProfile: aspectState.aspectProfile) else {
             return nil
         }
         let geometry = CachedGridModeGeometry(
@@ -771,8 +707,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         anchorTokenIndex: Int
     ) -> CachedGridModeDestination? {
         guard renderer?.isActive == true,
-              let browseSnapshot = currentState?().browseSnapshot,
-              let layoutOperations else {
+              let viewport, let browseSnapshot = viewport.browseSnapshot else {
             return nil
         }
         if let cachedDestination = destinationCache[mode],
@@ -797,15 +732,11 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             aspectState = geometry.layoutAspectState
             layout = geometry.layout
         } else {
-            aspectState = layoutOperations.makeLayoutAspectState(
-                browseSnapshot,
-                mode.columnCount,
-                anchorTokenIndex,
-                nil
+            aspectState = viewport.makeLayoutAspectState(
+                snapshot: browseSnapshot, columnCount: mode.columnCount, focusedTokenIndex: anchorTokenIndex,
+                aspectRatioProfile: nil
             )
-            guard let sampledLayout = layoutOperations.makeBrowserLayout(
-                aspectState.aspectProfile
-            ) else {
+            guard let sampledLayout = viewport.makeBrowserLayout(aspectProfile: aspectState.aspectProfile) else {
                 return nil
             }
             layout = sampledLayout
@@ -872,11 +803,11 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     ) -> GridModePlaneRequest? {
         guard let renderer,
               let renderSnapshot = renderer.renderSnapshot,
-              let state = currentState?(),
+              let viewport,
               let collectionView,
               let viewportView,
               plane.fromMode == gridMode,
-              state.browseSnapshot?.itemCount ?? 0 > 0,
+              viewport.browseSnapshot?.itemCount ?? 0 > 0,
               let anchor = renderSnapshot.gestureAnchor,
               let fromLayout = browserCollectionLayout?.browserLayout,
               let destination = makeDestination(
@@ -978,7 +909,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             imageDecodeVariant:
                 MobilePlayerCollectionBrowserGridImageDecodeVariant.resolve(
                     for: destination.layout,
-                    displayScale: state.currentLayoutDisplayScale
+                    displayScale: viewport.displayScale
                 )
         )
     }
@@ -989,7 +920,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         guard fromMode == gridMode,
               let fromWidth = browserCollectionLayout?.browserLayout?.itemWidth,
               fromWidth > 0,
-              let state = currentState?(),
+              let viewport,
               let viewportView else {
             return []
         }
@@ -1000,7 +931,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             guard let width = MobilePlayerBrowserLayout.itemWidth(
                 viewportSize: viewportView.bounds.size,
                 columnCount: mode.columnCount,
-                displayScale: state.currentLayoutDisplayScale
+                displayScale: viewport.displayScale
             ) else {
                 return nil
             }
@@ -1051,7 +982,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     }
 
     private func gridModeVisualFocalPoint() -> CGPoint {
-        let focalPoint = layoutOperations?.currentFocalPoint() ?? .zero
+        let focalPoint = viewport?.currentFocalPoint() ?? .zero
         guard let layout = browserCollectionLayout?.browserLayout else {
             return focalPoint
         }
@@ -1060,38 +991,11 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     }
 
     private func gridModeAnchorTokenIndex() -> Int? {
-        if let resolvedIndex = layoutOperations?.currentAnchorTokenIndex() {
-            return resolvedIndex
-        }
-        guard let state = currentState?() else { return nil }
-        return state.forcedFocusedTokenIndex
-            ?? state.focusedTokenIndex
-            ?? state.browseSnapshot?.initialTokenIndex
-    }
-
-    private var canonicalContentOffsetX: CGFloat {
-        -(collectionView?.adjustedContentInset.left ?? 0)
-    }
-
-    private func clampedContentOffset(_ contentOffset: CGPoint) -> CGPoint {
-        CGPoint(
-            x: canonicalContentOffsetX,
-            y: clampedVerticalContentOffsetY(contentOffset.y)
-        )
-    }
-
-    private func clampedVerticalContentOffsetY(
-        _ contentOffsetY: CGFloat
-    ) -> CGFloat {
-        guard let collectionView else { return contentOffsetY }
-        let minimumOffsetY = -collectionView.adjustedContentInset.top
-        let maximumOffsetY = max(
-            minimumOffsetY,
-            collectionView.contentSize.height
-                - collectionView.bounds.height
-                + collectionView.adjustedContentInset.bottom
-        )
-        return min(max(contentOffsetY, minimumOffsetY), maximumOffsetY)
+        guard let viewport else { return nil }
+        return viewport.currentAnchorTokenIndex()
+            ?? viewport.scroll.forcedFocusedTokenIndex
+            ?? viewport.scroll.focusedTokenIndex
+            ?? viewport.browseSnapshot?.initialTokenIndex
     }
 
     func gestureRecognizerShouldBegin(
@@ -1099,19 +1003,19 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     ) -> Bool {
         guard gestureRecognizer === pinchRecognizer else { return true }
         guard !isInvalidated,
-              let state = currentState?(),
+              let viewport,
               let collectionView,
-              state.isActive,
-              state.hasFinishedInitialPositioning,
-              state.browseSnapshot?.itemCount ?? 0 > 0,
+              viewport.scroll.isActive,
+              viewport.scroll.hasFinishedInitialPositioning,
+              viewport.browseSnapshot?.itemCount ?? 0 > 0,
               collectionView.bounds.width > 0,
               collectionView.bounds.height > 0,
-              !state.hasPreparedTransition,
+              host?.hasPreparedTransition == false,
               transitionRuntime.canBeginPinch else {
             return false
         }
         return transitionRuntime.phase == .settling
-            || !state.isApplyingPosition
+            || !viewport.scroll.isApplyingPosition
     }
 
     func gestureRecognizer(
@@ -1245,7 +1149,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     private func resolveScrollObservedDuringSettle(
         _ scrollView: UIScrollView
     ) -> Bool {
-        guard hasInterruptibleSettle else { return false }
+        guard hasInterruptibleSettle, let collectionView else { return false }
         let observedContentOffsetY = scrollView.contentOffset.y
         let settleContentOffsetY = settleContentOffsetY
             ?? scrollCoordinator?.lastScrollOffsetY
@@ -1254,7 +1158,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         guard observedDeltaY.isFinite else { return false }
         guard observedDeltaY != 0 else {
             let canonicalContentOffset = CGPoint(
-                x: canonicalContentOffsetX,
+                x: collectionView.canonicalContentOffsetX,
                 y: observedContentOffsetY
             )
             if canonicalContentOffset != scrollView.contentOffset {
@@ -1279,7 +1183,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         contentOffsetRestorationDepth += 1
         defer { contentOffsetRestorationDepth -= 1 }
         collectionView.setContentOffsetWithoutResolution(CGPoint(
-            x: canonicalContentOffsetX,
+            x: collectionView.canonicalContentOffsetX,
             y: settleContentOffsetY
         ))
         collectionView.layoutIfNeeded()
@@ -1292,13 +1196,13 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         let committedContentOffsetY = collectionView.contentOffset.y
         scrollCoordinator.lastScrollOffsetY = committedContentOffsetY
         let resumedContentOffset = CGPoint(
-            x: canonicalContentOffsetX,
-            y: clampedVerticalContentOffsetY(
+            x: collectionView.canonicalContentOffsetX,
+            y: collectionView.clampedVerticalContentOffsetY(
                 committedContentOffsetY + observedDeltaY
             )
         )
         let resumedDeltaY = resumedContentOffset.y - committedContentOffsetY
-        if abs(resumedDeltaY) > Self.boundaryEpsilon {
+        if abs(resumedDeltaY) > CollectionBrowserViewport.boundaryEpsilon {
             scrollCoordinator.setPrefetchDirection(
                 resumedDeltaY > 0 ? .forward : .backward
             )
@@ -1317,24 +1221,11 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         transitionAnchor: (() -> GridModeGestureAnchor?)?,
         transitionFrame: GridTransitionFrame? = nil
     ) -> Bool {
-        if transitionRuntime.needsFrames || coverRenderer.hasCover
-            || output.effects.contains(where: { effect in
-                switch effect {
-                case .installPlane, .renderZoom, .renderSettle,
-                     .renderInteractionFade, .coverPlaneChange, .commitPlane:
-                    true
-                default:
-                    false
-                }
-        }) {
+        if transitionRuntime.needsFrames || coverRenderer.hasCover || output.needsRendererFrame {
             renderer?.setTransitionFrameDriving(true)
         }
         let synchronousTransitionFrame: GridTransitionFrame?
-        if transitionFrame == nil,
-           output.effects.contains(where: { effect in
-               if case .commitPlane = effect { return true }
-               return false
-           }) {
+        if transitionFrame == nil, output.commitsPlane {
             let timestamp = frameDriver.now
             synchronousTransitionFrame = GridTransitionFrame(
                 timestamp: timestamp,
@@ -1364,35 +1255,23 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             pinchAnchorProvider(viewLocation: frame.viewLocation)
         } ?? transitionAnchor
         let result = drainInteractionEffects(
-            output.effects,
+            output,
             transitionAnchor: resolvedTransitionAnchor,
             transitionFrame: effectTransitionFrame
         )
-        let requestsGestureMaterializationBurst = output.effects.contains {
-            effect in
-            switch effect {
-            case .renderZoom, .renderSettle:
-                true
-            default:
-                false
-            }
-        }
         if transitionRuntime.phase != .interacting {
             renderer?.cancelGestureMaterializationBurst()
-        } else if requestsGestureMaterializationBurst {
+        } else if output.rendersGeometry {
             renderer?.requestGestureMaterializationBurst()
         }
-        if result.needsVisibleCellQualityReconciliation {
-            browserEffects?.reloadVisibleCells()
+        if result.needsVisibleCellReload {
+            host?.reloadVisibleCells()
         }
         if let window = renderer?.transitionThumbnailWindow {
             imagePipeline?.prepareThumbnailWindow(
                 around: window.tokenIndex,
                 direction: scrollCoordinator?.lastPrefetchDirection ?? .forward,
                 force: false,
-                configuredPrefetchStride: window.layout.prefetchStride,
-                configuredColumnCount: window.layout.columnCount,
-                requiredImageQuality: window.quality,
                 transitionWindow: window
             )
         }
@@ -1401,48 +1280,15 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     }
 
     private func drainInteractionEffects(
-        _ initialEffects: [PlayerBrowserGridInteractionCoordinator.Effect],
+        _ output: PlayerBrowserGridTransitionRuntime.Output,
         transitionAnchor: (() -> GridModeGestureAnchor?)?,
         transitionFrame: GridTransitionFrame?
-    ) -> (
-        succeeded: Bool,
-        needsVisibleCellQualityReconciliation: Bool
-    ) {
+    ) -> PlayerBrowserGridTransitionRuntime.EffectQueue {
         effectDrainDepth += 1
         defer { effectDrainDepth -= 1 }
-        var pendingEffects = initialEffects
-        var needsVisibleCellQualityReconciliation = false
-        var rendererRecoverySucceeded = true
-
-        func reconcileVisibleCellsIfNeeded() {
-            guard needsVisibleCellQualityReconciliation else { return }
-            needsVisibleCellQualityReconciliation = false
-            browserEffects?.reloadVisibleCells()
-        }
-
-        func enqueueRendererFailureRecovery() {
-            let output = transitionRuntime.handle(
-                .rendererFailed,
-                at: frameDriver.now
-            )
-            if let expiredCoverID = output.expiredCoverID {
-                coverRenderer.remove(generation: expiredCoverID)
-            }
-            let effects = output.effects
-            rendererRecoverySucceeded = rendererRecoverySucceeded
-                && effects.contains { effect in
-                    if case .applyMode = effect {
-                        return true
-                    }
-                    return false
-                }
-            pendingEffects = effects.isEmpty
-                ? [.resetRenderer, .finishInteraction(settlesPosition: false)]
-                : effects
-        }
-
-        effectLoop: while !pendingEffects.isEmpty {
-            let effect = pendingEffects.removeFirst()
+        var queue = output.effectQueue
+        while let effect = queue.current {
+            var succeeded = true
             switch effect {
             case .beginInteraction:
                 removeTransitionCover()
@@ -1457,163 +1303,64 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
                 }
 
             case let .installPlane(plane):
-                guard let context = makePlaneRequest(plane: plane),
-                      renderer?.installPlane(context) == true else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
+                succeeded = makePlaneRequest(plane: plane).map {
+                    renderer?.installPlane($0) == true
+                } ?? false
 
             case let .renderZoom(planeId, scale, panDeltaY):
-                guard renderZoom(
-                    planeId: planeId,
-                    scale: scale,
-                    panDeltaY: panDeltaY
-                ) else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
+                succeeded = renderZoom(planeId: planeId, scale: scale, panDeltaY: panDeltaY)
 
-            case let .renderSettle(
-                id,
-                scale,
-                settleProgress,
-                presentationProgress,
-                panDeltaY
-            ):
-                guard renderer?.renderSettle(
+            case let .renderSettle(id, scale, settleProgress, presentationProgress, panDeltaY):
+                succeeded = renderer?.renderSettle(
                     id: id,
                     scale: scale,
                     settleProgress: settleProgress,
                     presentationProgress: presentationProgress,
                     panDeltaY: panDeltaY
-                ) == true else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
+                ) == true
 
             case let .renderInteractionFade(id, presentationProgress):
-                guard renderer?.renderInteractionFade(
+                succeeded = renderer?.renderInteractionFade(
                     id: id,
                     presentationProgress: presentationProgress
-                ) == true else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
+                ) == true
 
             case let .commitPlane(id, mode):
-                guard commitPlaneGeometry(
-                    id: id,
-                    mode: mode,
-                    transitionFrame: transitionFrame
-                ) else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
-                needsVisibleCellQualityReconciliation = true
-                prependRendererSuccessEffects(to: &pendingEffects)
+                succeeded = commitPlaneGeometry(id: id, mode: mode, transitionFrame: transitionFrame)
 
             case let .discardPlane(id):
-                guard discardPlane(id: id) else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
-                prependRendererSuccessEffects(to: &pendingEffects)
+                succeeded = discardPlane(id: id)
 
             case let .applyMode(mode):
-                guard applyModeWithoutAnimation(
+                succeeded = applyModeWithoutAnimation(
                     mode,
-                    retainedTokenIndex: renderer?.renderSnapshot?
-                        .gestureAnchor?.tokenIndex
-                ) else {
-                    enqueueRendererFailureRecovery()
-                    continue effectLoop
-                }
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
+                    retainedTokenIndex: renderer?.renderSnapshot?.gestureAnchor?.tokenIndex
                 )
-                needsVisibleCellQualityReconciliation = true
-                prependRendererSuccessEffects(to: &pendingEffects)
 
             case .resetRenderer:
                 resetRenderer()
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
-                needsVisibleCellQualityReconciliation = true
 
             case .selectionHaptic:
                 Haptic.selectionChanged()
 
             case .startDisplayLink, .stopDisplayLink,
                  .startInteractionFadeTicks, .stopInteractionFadeTicks:
-                let output = transitionRuntime.acknowledgeTimingEffect(
-                    effect,
-                    at: frameDriver.now
-                )
-                if let expiredCoverID = output.expiredCoverID {
-                    coverRenderer.remove(generation: expiredCoverID)
-                }
+                queue.acknowledge(in: &transitionRuntime, at: frameDriver.now)
                 reconcileFrameDriving()
-                pendingEffects.insert(contentsOf: output.effects, at: 0)
+                continue
 
             case .reconcileMedia:
                 imagePipeline?.resetThumbnailWindow()
-                needsVisibleCellQualityReconciliation = true
-                reconcileVisibleCellsIfNeeded()
+                host?.reloadVisibleCells()
 
             case let .finishInteraction(settlesPosition):
-                reconcileVisibleCellsIfNeeded()
+                if queue.needsVisibleCellReload { host?.reloadVisibleCells() }
                 applyInteractionFinished(settlesPosition: settlesPosition)
-                transitionRuntime.recordRendererEffect(
-                    effect,
-                    at: frameDriver.now
-                )
             }
+            queue.acknowledge(in: &transitionRuntime, succeeded: succeeded, at: frameDriver.now)
         }
         reconcileSettleFrameDemand()
-        return (
-            rendererRecoverySucceeded,
-            needsVisibleCellQualityReconciliation
-        )
-    }
-
-    private func prependRendererSuccessEffects(
-        to pendingEffects: inout [PlayerBrowserGridInteractionCoordinator.Effect]
-    ) {
-        let output = transitionRuntime.handle(
-            .rendererSucceeded,
-            at: frameDriver.now
-        )
-        if let expiredCoverID = output.expiredCoverID {
-            coverRenderer.remove(generation: expiredCoverID)
-        }
-        pendingEffects.insert(contentsOf: output.effects, at: 0)
+        return queue
     }
 
     private func setScrollingSuspended(_ suspended: Bool) {
@@ -1630,7 +1377,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
               let sourceLayout = browserCollectionLayout?.browserLayout,
               let collectionView,
               let scrollCoordinator,
-              let browserEffects else {
+              let host else {
             return
         }
         guard !renderer.isActive else {
@@ -1645,10 +1392,10 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         collectionView.isPrefetchingEnabled = false
         collectionView.layoutIfNeeded()
         collectionView.setContentOffset(
-            clampedContentOffset(collectionView.contentOffset),
+            collectionView.clampedContentOffset(collectionView.contentOffset),
             animated: false
         )
-        browserEffects.endScrollMotionAndResetDragState()
+        host.endScrollMotionAndResetDragState()
         scrollCoordinator.cancelScheduledScrollUpdate()
         scrollCoordinator.cancelPendingFocusPublication(
             resetLastPublicationTime: false
@@ -1662,8 +1409,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             sourceImageDecodeVariant:
                 MobilePlayerCollectionBrowserGridImageDecodeVariant.resolve(
                     for: sourceLayout,
-                    displayScale: currentState?()
-                        .currentLayoutDisplayScale ?? 3
+                    displayScale: viewport?.displayScale ?? 3
             ),
             wasCollectionViewPrefetchingEnabled:
                 wasCollectionViewPrefetchingEnabled
@@ -1689,7 +1435,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             imagePipeline.demoteVisibleImageLoadsIfNeeded()
             imagePipeline.resumeVisibleImageLoadsIfNeeded()
             if !settlesPosition {
-                browserEffects?.prepareCurrentImageWindowIfPossible()
+                host?.prepareCurrentImageWindowIfPossible()
             }
             scheduleGeometryPrewarmIfPossible()
             return
@@ -1722,9 +1468,9 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             finishState.wasCollectionViewPrefetchingEnabled
         setScrollingSuspended(false)
         if settlesPosition {
-            browserEffects?.settleCurrentPosition()
+            host?.settleCurrentPosition()
         } else {
-            browserEffects?.prepareCurrentImageWindowIfPossible()
+            host?.prepareCurrentImageWindowIfPossible()
         }
         imagePipeline.demoteVisibleImageLoadsIfNeeded()
         imagePipeline.resumeVisibleImageLoadsIfNeeded()
@@ -1754,9 +1500,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     ) -> Bool {
         guard let renderer,
               let collectionView,
-              let layoutOperations,
-              let browserEffects,
-              let scrollCoordinator else {
+              let viewport else {
             return false
         }
         let barrierFrame = transitionFrame ?? GridTransitionFrame(
@@ -1785,10 +1529,10 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             }
         }
         let plane = preparation.planeRequest
-        browserEffects.setLayoutAspectState(plane.layoutAspectState)
+        viewport.aspectState = plane.layoutAspectState
         transitionRuntime.beginFirstImageFade(at: frameDriver.now)
         let toLayout = plane.transitionLayout.toLayout
-        layoutOperations.installCollectionLayout(toLayout)
+        installCollectionLayout(toLayout)
         applyTransitionEndpoint(
             layout: toLayout,
             contentOffsetY: preparation.terminalContentOffsetY
@@ -1803,8 +1547,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             collectionView.contentOffset,
             generation: cover.generation
         )
-        layoutOperations.retainFocusedTokenIndex(plane.anchorTokenIndex)
-        scrollCoordinator.focusedTokenIndex = plane.anchorTokenIndex
+        viewport.commitFocus(plane.anchorTokenIndex)
         return true
     }
 
@@ -1838,11 +1581,9 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     ) -> Bool {
         guard let renderer,
               renderer.isActive,
-              let state = currentState?(),
-              let browseSnapshot = state.browseSnapshot,
+              let viewport,
+              let browseSnapshot = viewport.browseSnapshot,
               let collectionView,
-              let layoutOperations,
-              let browserEffects,
               let scrollCoordinator else {
             return false
         }
@@ -1864,16 +1605,15 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
                 renderer.abortDirectCommit(preparation)
             }
         }
-        browserEffects.setLayoutAspectState(destination.layoutAspectState)
-        layoutOperations.installCollectionLayout(destination.layout)
-        layoutOperations.centerContent(tokenIndex)
+        viewport.aspectState = destination.layoutAspectState
+        installCollectionLayout(destination.layout)
+        viewport.centerContent(on: tokenIndex)
         guard renderer.completeDirectCommit(preparation) else {
             return false
         }
         completed = true
         renderer.updateGestureAnchor(nil)
-        layoutOperations.retainFocusedTokenIndex(tokenIndex)
-        scrollCoordinator.focusedTokenIndex = tokenIndex
+        viewport.commitFocus(tokenIndex)
         scrollCoordinator.lastScrollOffsetY = collectionView.contentOffset.y
         collectionView.layoutIfNeeded()
         visibleBrowserCells.forEach {
@@ -1895,7 +1635,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             )
         collectionView.setContentOffset(
             CGPoint(
-                x: canonicalContentOffsetX,
+                x: collectionView.canonicalContentOffsetX,
                 y: contentOffsetY
             ),
             animated: false
@@ -1949,7 +1689,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     ) {
         guard let collectionView,
               let viewportView,
-              let effects = browserEffects else {
+              let viewport else {
             return
         }
         _ = MobilePlayerCollectionBrowserTransitionSupport.installCarryover(
@@ -1957,9 +1697,9 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             in: collectionView,
             viewportView: viewportView,
             anchorItemIndex: anchorTokenIndex
-                ?? currentState?().focusedTokenIndex,
+                ?? viewport.scroll.focusedTokenIndex,
             hasImageSources: { tokenIndex in
-                effects.browseImageSources(tokenIndex) != nil
+                viewport.imageSources(at: tokenIndex) != nil
             }
         )
     }
@@ -2086,7 +1826,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             collectionView.clipsToBounds = true
             if let pannedContentOffsetY = finishState?.pannedContentOffsetY {
                 collectionView.contentOffset.y =
-                    clampedVerticalContentOffsetY(pannedContentOffsetY)
+                    collectionView.clampedVerticalContentOffsetY(pannedContentOffsetY)
             }
             collectionView.layoutIfNeeded()
             if finishState?.clearsTransitionPlaceholderTones == true {
@@ -2116,9 +1856,10 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             pinchRecognizer.view?.removeGestureRecognizer(pinchRecognizer)
         }
         pinchRecognizer = nil
-        currentState = nil
-        layoutOperations = nil
-        browserEffects = nil
+        host = nil
+        viewport = nil
+        imagePipeline = nil
+        viewportView = nil
     }
 
     private func menuTitle(

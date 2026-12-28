@@ -200,6 +200,127 @@ final class PlayerBrowserGridTransitionRuntimeTests: XCTestCase {
         XCTAssertTrue(output.effects.contains(.applyMode(.large)))
     }
 
+    private func failMenuInstallation(in runtime: inout Runtime) -> Runtime.EffectQueue {
+        let output = startMenuTransition(in: &runtime)
+        XCTAssertTrue(output.needsRendererFrame)
+        XCTAssertTrue(output.rendersGeometry)
+        XCTAssertFalse(output.commitsPlane)
+        var queue = output.effectQueue
+        XCTAssertEqual(queue.current, .beginInteraction)
+        queue.acknowledge(in: &runtime, at: 0)
+        guard case .installPlane = queue.current else {
+            XCTFail("Expected plane installation")
+            return queue
+        }
+        queue.acknowledge(in: &runtime, succeeded: false, at: 0)
+
+        XCTAssertEqual(queue.current, .stopDisplayLink)
+        queue.acknowledge(in: &runtime, at: 0)
+        XCTAssertEqual(queue.current, .resetRenderer)
+        queue.acknowledge(in: &runtime, at: 0)
+        XCTAssertEqual(queue.current, .applyMode(.large))
+        return queue
+    }
+
+    func testFailedPlaneInstallationReplacesAnimationWithDirectModeAndOneReload() {
+        var runtime = Runtime()
+        var queue = failMenuInstallation(in: &runtime)
+        queue.acknowledge(in: &runtime, at: 0)
+        XCTAssertEqual(queue.current, .reconcileMedia(cancelsPrefetchLoads: true))
+        XCTAssertTrue(queue.needsVisibleCellReload)
+        queue.acknowledge(in: &runtime, at: 0)
+        XCTAssertEqual(queue.current, .finishInteraction(settlesPosition: true))
+        XCTAssertFalse(queue.needsVisibleCellReload)
+        queue.acknowledge(in: &runtime, at: 0)
+
+        XCTAssertNil(queue.current)
+        XCTAssertTrue(queue.succeeded)
+        XCTAssertFalse(runtime.needsFrames)
+        XCTAssertEqual(runtime.phase, .idle)
+    }
+
+    func testFailedDirectRecoveryReloadsBeforeFinishingWithoutRetryingAgain() {
+        var runtime = Runtime()
+        var queue = failMenuInstallation(in: &runtime)
+        queue.acknowledge(in: &runtime, succeeded: false, at: 0)
+
+        XCTAssertEqual(queue.current, .resetRenderer)
+        queue.acknowledge(in: &runtime, at: 0)
+        XCTAssertEqual(queue.current, .finishInteraction(settlesPosition: true))
+        XCTAssertTrue(queue.needsVisibleCellReload)
+        queue.acknowledge(in: &runtime, at: 0)
+        XCTAssertNil(queue.current)
+        XCTAssertFalse(queue.needsVisibleCellReload)
+        XCTAssertFalse(queue.succeeded)
+        XCTAssertEqual(runtime.phase, .idle)
+    }
+
+    func testInterruptedSettleCommitsSynchronouslyAndStopsFrameDemand() {
+        var runtime = Runtime()
+        var start = startMenuTransition(in: &runtime).effectQueue
+        while start.current != nil { start.acknowledge(in: &runtime, at: 3) }
+        XCTAssertTrue(runtime.needsSettleFrames)
+
+        let output = runtime.handle(.interrupt, at: 3.1)
+        XCTAssertTrue(output.commitsPlane)
+        var queue = output.effectQueue
+        XCTAssertEqual(queue.current, .stopDisplayLink)
+        queue.acknowledge(in: &runtime, at: 3.1)
+        XCTAssertFalse(runtime.needsSettleFrames)
+        guard case .renderSettle = queue.current else { return XCTFail("Expected final settle") }
+        queue.acknowledge(in: &runtime, at: 3.1)
+        XCTAssertTrue(runtime.planeChangeNeedsVisualCover(at: 3.1))
+        guard case .commitPlane = queue.current else { return XCTFail("Expected commit") }
+        queue.acknowledge(in: &runtime, at: 3.1)
+        XCTAssertFalse(runtime.planeChangeNeedsVisualCover(at: 3.1))
+        XCTAssertEqual(queue.current, .reconcileMedia(cancelsPrefetchLoads: true))
+        queue.acknowledge(in: &runtime, at: 3.1)
+        XCTAssertEqual(queue.current, .finishInteraction(settlesPosition: false))
+        queue.acknowledge(in: &runtime, at: 3.1)
+
+        XCTAssertNil(queue.current)
+        XCTAssertTrue(queue.succeeded)
+        XCTAssertFalse(runtime.needsFrames)
+        XCTAssertEqual(runtime.phase, .idle)
+    }
+
+    private func startMenuTransition(in runtime: inout Runtime) -> Runtime.Output {
+        runtime.handle(
+            .menuSelected(fromMode: .threeColumns, toMode: .large, reduceMotion: false),
+            at: 0,
+            ratioProvider: Self.ratioProvider
+        )
+    }
+
+    func testPinchDiscardFinishesWithoutReloadingCellsOrLeavingFadeTicksRunning() {
+        var runtime = Runtime()
+        _ = runtime.beginPinch(
+            frame(scale: 1, timestamp: 0),
+            currentMode: .threeColumns,
+            at: 0,
+            ratioProvider: Self.ratioProvider
+        )
+        runtime.stagePinch(frame(scale: 1.5, timestamp: 0.01))
+        var activation = runtime.advanceFrame(to: 0.02).effectQueue
+        while activation.current != nil { activation.acknowledge(in: &runtime, at: 0.02) }
+        XCTAssertTrue(runtime.needsInteractionFadeFrames)
+
+        let output = runtime.handle(.interrupt, at: 0.03)
+        guard case .discardPlane = output.effects.last else { return XCTFail("Expected discard") }
+        var queue = output.effectQueue
+        for _ in output.effects {
+            XCTAssertFalse(queue.needsVisibleCellReload)
+            queue.acknowledge(in: &runtime, at: 0.03)
+        }
+        XCTAssertEqual(queue.current, .finishInteraction(settlesPosition: false))
+        XCTAssertFalse(queue.needsVisibleCellReload)
+        queue.acknowledge(in: &runtime, at: 0.03)
+        XCTAssertNil(queue.current)
+        XCTAssertTrue(queue.succeeded)
+        XCTAssertFalse(runtime.needsFrames)
+        XCTAssertEqual(runtime.phase, .idle)
+    }
+
     func testCoverExpiresAtDeterministicDeadline() throws {
         var runtime = Runtime(configuration: .init(
             coverFadeDuration: 0.25,

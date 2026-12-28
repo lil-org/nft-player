@@ -380,19 +380,8 @@ final class MobilePlaybackSession {
     }
 
     func prepareCollectionBrowseThumbnailWindow(
+        _ request: CollectionBrowseThumbnailWindowRequest,
         snapshot explicitSnapshot: PlayerCollectionBrowseSnapshot? = nil,
-        centeredAt tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
-        prefetchStride: Int,
-        columnCount: Int,
-        quality: CollectionBrowseImageQuality,
-        requiredTokenRange: ClosedRange<Int>?,
-        visibleTokenRange: ClosedRange<Int>? = nil,
-        isFileOnly: Bool = false,
-        decodeVariant: DownloadableMediaImageDecodeVariant = .full,
-        displayedHigherQualityThumbnailTokenIndices: Set<Int>,
-        displayedLargeTokenIndices: Set<Int>,
-        locallyAvailableLargeTokenIndices: Set<Int>,
         shouldApply: @escaping @MainActor () -> Bool = { true },
         completion: @escaping @MainActor (
             MobileCollectionBrowseThumbnailWindowPreparationResult
@@ -413,27 +402,14 @@ final class MobilePlaybackSession {
         }
         let generation = collectionBrowseThumbnailWindowPreparationGeneration
         let claim = Self.collectionBrowseThumbnailWindowPreparationOrder.claim()
-        let request = CollectionBrowseThumbnailWindowPlanRequest(
+        let plan = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
-            tokenIndex: tokenIndex,
-            direction: direction,
-            prefetchStride: prefetchStride,
-            columnCount: columnCount,
-            quality: quality,
-            requiredTokenRange: requiredTokenRange,
-            visibleTokenRange: visibleTokenRange,
-            isFileOnly: isFileOnly,
-            decodeVariant: decodeVariant,
-            cachedImages: DownloadableMediaCache.shared.decodedImageSnapshot(),
-            displayedHigherQualityThumbnailTokenIndices:
-                displayedHigherQualityThumbnailTokenIndices,
-            displayedLargeTokenIndices: displayedLargeTokenIndices,
-            locallyAvailableLargeTokenIndices:
-                locallyAvailableLargeTokenIndices
+            window: request,
+            cachedImages: DownloadableMediaCache.shared.decodedImageSnapshot()
         )
         collectionBrowseThumbnailWindowPreparationCompletion = completion
         collectionBrowseThumbnailWindowPreparationTask = Task { [weak self, thumbnailPlanner] in
-            let preparedWindow = await thumbnailPlanner.makeWindow(for: request)
+            let preparedWindow = await thumbnailPlanner.makeWindow(for: plan)
             guard let self,
                   self.collectionBrowseThumbnailWindowPreparationGeneration
                     == generation else {
@@ -451,7 +427,7 @@ final class MobilePlaybackSession {
             let hasPreparedImageSources = preparedWindow != nil
                 || thumbnailPlanner.imageSourcesCache.cachedImageSources(
                     snapshot: snapshot,
-                    tokenIndex: tokenIndex
+                    tokenIndex: request.tokenIndex
                 ) != nil
             guard hasPreparedImageSources else {
                 if self.collectionBrowseSnapshot() == snapshot,

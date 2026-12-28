@@ -5,39 +5,54 @@ import PlayerPlayback
 
 import os
 
-nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
-    let snapshot: PlayerCollectionBrowseSnapshot
+nonisolated struct CollectionBrowseThumbnailWindowRequest: Equatable, Sendable {
+    enum Mode: Sendable {
+        case decoded, fileOnly, transition
+    }
+
+    struct DisplayedImages: Equatable, Sendable {
+        var higherQualityThumbnails = Set<Int>()
+        var large = Set<Int>()
+        var locallyAvailableLarge = Set<Int>()
+    }
+
     let tokenIndex: Int
     let direction: PlayerMediaPrefetchDirection
     let prefetchStride: Int
     let columnCount: Int
     var quality: CollectionBrowseImageQuality = .thumbnail
     var requiredTokenRange: ClosedRange<Int>?
-    let visibleTokenRange: ClosedRange<Int>?
-    var isFileOnly = false
+    var visibleTokenRange: ClosedRange<Int>?
+    var mode = Mode.decoded
     var decodeVariant: DownloadableMediaImageDecodeVariant = .full
+    var displayedImages = DisplayedImages()
+
+    var isFileOnly: Bool { mode != .decoded }
+    var transitionTokenRange: ClosedRange<Int>? { mode == .transition ? requiredTokenRange : nil }
+}
+
+nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
+    let snapshot: PlayerCollectionBrowseSnapshot
+    var window: CollectionBrowseThumbnailWindowRequest
     var cachedImages: DownloadableMediaImageSnapshot?
-    var displayedHigherQualityThumbnailTokenIndices: Set<Int> = []
-    var displayedLargeTokenIndices: Set<Int> = []
-    var locallyAvailableLargeTokenIndices: Set<Int> = []
 
     func compactCoverage(
         imageSources: CollectionBrowseImageSources?
     ) -> PlayerCollectionBrowseMediaWindowPolicy.CompactCoverage? {
-        guard quality.isDenseGridThumbnail,
-              let requiredTokenRange,
+        guard window.quality.isDenseGridThumbnail,
+              let requiredTokenRange = window.requiredTokenRange,
               let imageSources,
-              let descriptor = imageSources.descriptor(for: quality),
+              let descriptor = imageSources.descriptor(for: window.quality),
               descriptor != imageSources.thumbnailDescriptor else {
             return nil
         }
         return PlayerCollectionBrowseMediaWindowPolicy.compactCoverage(
-            centeredAt: tokenIndex,
+            centeredAt: window.tokenIndex,
             requiredTokenRange: requiredTokenRange,
             itemCount: snapshot.itemCount,
-            columnCount: columnCount,
-            prefetchStride: prefetchStride,
-            prefersIncreasingIndices: direction == .forward
+            columnCount: window.columnCount,
+            prefetchStride: window.prefetchStride,
+            prefersIncreasingIndices: window.direction == .forward
         )
     }
 
@@ -45,27 +60,29 @@ nonisolated struct CollectionBrowseThumbnailWindowPlanRequest: Sendable {
         for index: Int,
         sources: @autoclosure () -> CollectionBrowseImageSources?
     ) -> PlayerCollectionBrowseMediaWindowLayout.Candidate? {
+        let displayed = window.displayedImages
+        let hasHigherQualityThumbnail = displayed.higherQualityThumbnails.contains(index)
         let selection = CollectionBrowseImageWindowSelection.resolve(
-            requiredQuality: quality,
-            isDisplayingSatisfyingThumbnail: displayedHigherQualityThumbnailTokenIndices.contains(index),
-            isDisplayingLargeImage: displayedLargeTokenIndices.contains(index),
-            largeImageIsLocallyAvailable: locallyAvailableLargeTokenIndices.contains(index)
+            requiredQuality: window.quality,
+            isDisplayingSatisfyingThumbnail: hasHigherQualityThumbnail,
+            isDisplayingLargeImage: displayed.large.contains(index),
+            largeImageIsLocallyAvailable: displayed.locallyAvailableLarge.contains(index)
         )
         if selection == .omitSatisfiedToken,
-           cachedImages == nil || !displayedHigherQualityThumbnailTokenIndices.contains(index) {
+           cachedImages == nil || !hasHigherQualityThumbnail {
             return nil
         }
         guard let sources = sources() else { return nil }
-        let requiredQuality: CollectionBrowseImageQuality = selection == .locallyAvailableLarge ? .large : quality
+        let requiredQuality: CollectionBrowseImageQuality = selection == .locallyAvailableLarge ? .large : window.quality
         guard let descriptor = sources.descriptor(for: requiredQuality) else { return nil }
         if let cachedImages {
             let candidates = sources.candidateDescriptors(
                 satisfying: requiredQuality,
-                allowsLocalLargeUpgrade: !isFileOnly
+                allowsLocalLargeUpgrade: !window.isFileOnly
             )
             if let cached = candidates.first(where: {
                 (selection != .omitSatisfiedToken || $0 != descriptor)
-                    && cachedImages.contains($0, satisfying: decodeVariant)
+                    && cachedImages.contains($0, satisfying: window.decodeVariant)
             }) {
                 return .retain(cached)
             }
@@ -271,9 +288,10 @@ actor CollectionBrowseThumbnailWindowPlanner: CollectionBrowseThumbnailWindowPla
     }
 
     func makeWindow(
-        for request: CollectionBrowseThumbnailWindowPlanRequest
+        for plan: CollectionBrowseThumbnailWindowPlanRequest
     ) async -> PlayerDownloadableMediaWindow? {
-        guard !Task.isCancelled, let snapshot = request.snapshot.resolvedForThumbnails(),
+        let request = plan.window
+        guard !Task.isCancelled, let snapshot = plan.snapshot.resolvedForThumbnails(),
               snapshot.pagePosition(forTokenIndex: request.tokenIndex) != nil else {
             return nil
         }
@@ -289,12 +307,12 @@ actor CollectionBrowseThumbnailWindowPlanner: CollectionBrowseThumbnailWindowPla
             direction: request.direction,
             prefetchStride: request.prefetchStride,
             columnCount: request.columnCount,
-            compactCoverage: request.compactCoverage(imageSources: center),
+            compactCoverage: plan.compactCoverage(imageSources: center),
             visibleTokenRange: request.visibleTokenRange,
             includesDecodedDescriptors: !request.isFileOnly,
             decodeVariant: request.decodeVariant
         ) { index in
-            request.candidate(
+            plan.candidate(
                 for: index,
                 sources: imageSources(snapshot: snapshot, tokenIndex: index)
             )

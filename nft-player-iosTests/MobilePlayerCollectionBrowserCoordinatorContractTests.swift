@@ -42,19 +42,13 @@ private final class GridModeContractPinchGestureRecognizer:
 }
 
 @MainActor
-private final class GridModeContractState {
-    var browseSnapshot: PlayerCollectionBrowseSnapshot?
-    var layoutAspectState: MobilePlayerCollectionBrowserLayoutAspectState
-    var focusedTokenIndex: Int?
-
-    init(
-        browseSnapshot: PlayerCollectionBrowseSnapshot,
-        layoutAspectState: MobilePlayerCollectionBrowserLayoutAspectState
-    ) {
-        self.browseSnapshot = browseSnapshot
-        self.layoutAspectState = layoutAspectState
-        focusedTokenIndex = browseSnapshot.initialTokenIndex
-    }
+private final class GridModeContractHost: UIViewController, CollectionBrowserGridHost {
+    let hasPreparedTransition = false
+    func endScrollMotionAndResetDragState() {}
+    func settleCurrentPosition() {}
+    func prepareCurrentImageWindowIfPossible() {}
+    func settleAfterApplyingPendingWindowSafeAreaRefresh() {}
+    func reloadVisibleCells() {}
 }
 
 @MainActor
@@ -123,7 +117,7 @@ private struct GridModeCoordinatorContractFixture {
     let collectionLayout: MobilePlayerCollectionBrowserLayout
     let scrollCoordinator: MobilePlayerCollectionBrowserScrollCoordinator
     let imagePipeline: MobilePlayerCollectionBrowserImagePipeline
-    let state: GridModeContractState
+    let viewport: CollectionBrowserViewport
     let dataSource: GridModeContractDataSource
     let hostViewController: UIViewController
     let window: UIWindow
@@ -155,6 +149,35 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         XCTAssertTrue(order.commitIfNewer(order.claim()))
     }
 
+    @MainActor
+    private struct ImageViewport: CollectionBrowserImageViewport {
+        let paths: @MainActor () -> [IndexPath]
+        let lookup: @MainActor (IndexPath) -> MobilePlayerCollectionBrowserCell?
+        let cells: @MainActor () -> [MobilePlayerCollectionBrowserCell]
+        let id: @MainActor () -> String?
+        let quality: @MainActor () -> CollectionBrowseImageQuality
+        let variant: @MainActor () -> DownloadableMediaImageDecodeVariant
+        let baseColumns: @MainActor () -> Int
+        let stride: @MainActor () -> Int
+        let columns: @MainActor () -> Int
+        let foreground: @MainActor () -> Bool
+
+        var visibleIndexPaths: [IndexPath] { paths() }
+        var visibleCells: [MobilePlayerCollectionBrowserCell] { cells() }
+        var collectionID: String? { id() }
+        var requiredImageQuality: CollectionBrowseImageQuality { quality() }
+        var decodeVariant: DownloadableMediaImageDecodeVariant { variant() }
+        var baseColumnCount: Int { baseColumns() }
+        var configuredPrefetchStride: Int { stride() }
+        var configuredColumnCount: Int { columns() }
+        var isForegroundActive: Bool { foreground() }
+        var isApplyingPosition: Bool { false }
+        func cell(at indexPath: IndexPath) -> MobilePlayerCollectionBrowserCell? { lookup(indexPath) }
+        func projectedBrowserTokenRange(
+            around tokenIndex: Int, direction: DownloadableMediaCache.PrefetchDirection, refreshDistance: Int
+        ) -> ClosedRange<Int>? { nil }
+    }
+
     private func makeImageContentAccess(
         visibleIndexPaths: @escaping @MainActor () -> [IndexPath] = { [] },
         cell: @escaping @MainActor (
@@ -178,8 +201,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         },
         isForegroundActive: @escaping @MainActor () -> Bool = { true },
         prepareThumbnailWindow: @escaping @MainActor (
-            MobilePlayerCollectionBrowserImagePipeline
-                .ThumbnailWindowPreparation,
+            CollectionBrowseThumbnailWindowRequest,
             @escaping @MainActor () -> Bool,
             @escaping @MainActor (
                 MobileCollectionBrowseThumbnailWindowPreparationResult
@@ -192,29 +214,15 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             @escaping @MainActor () -> Void = {}
     ) -> MobilePlayerCollectionBrowserImagePipeline.ContentAccess {
         .init(
-            visibleIndexPaths: visibleIndexPaths,
-            cell: cell,
-            visibleCells: visibleCells,
+            viewport: ImageViewport(
+                paths: visibleIndexPaths, lookup: cell, cells: visibleCells, id: collectionID,
+                quality: requiredImageQuality, variant: imageDecodeVariant, baseColumns: baseColumnCount,
+                stride: configuredPrefetchStride, columns: configuredColumnCount, foreground: isForegroundActive
+            ),
             viewportRenderCells: viewportRenderCells,
-            collectionID: collectionID,
-            requiredImageQuality: requiredImageQuality,
-            imageDecodeVariant: imageDecodeVariant,
-            baseColumnCount: baseColumnCount,
-            configuredPrefetchStride: configuredPrefetchStride,
-            configuredColumnCount: configuredColumnCount,
             isRendererActive: isRendererActive,
-            isApplyingPosition: { false },
             isPreparedTransitionActive: isPreparedTransitionActive,
-            isForegroundActive: isForegroundActive,
-            projectedTokenRange: { _, _, _ in nil },
-            prepareThumbnailWindow: {
-                preparation, shouldApply, completion in
-                prepareThumbnailWindow(
-                    preparation,
-                    shouldApply,
-                    completion
-                )
-            },
+            prepareThumbnailWindow: prepareThumbnailWindow,
             cancelThumbnailWindowPreparation:
                 cancelThumbnailWindowPreparation,
             thumbnailWindowPreparationDidFinish:
@@ -243,28 +251,6 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
 #if DEBUG
-    private func makeGridModeAspectProfile(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        columnCount: Int,
-        profile: AspectRatioProfile
-    ) -> MobilePlayerBrowserAspectProfile {
-        switch profile {
-        case let .uniform(aspectRatio):
-            return MobilePlayerBrowserAspectProfile(
-                itemCount: snapshot.itemCount,
-                uniformImageSize: aspectRatio.size,
-                columnCount: columnCount
-            )
-        case let .variable(aspectRatios):
-            return MobilePlayerBrowserAspectProfile(
-                heightToWidthRatios: aspectRatios.map {
-                    CGFloat($0.height) / CGFloat($0.width)
-                },
-                columnCount: columnCount
-            )
-        }
-    }
-
     private func makeGridModeCoordinatorFixture() throws
         -> GridModeCoordinatorContractFixture {
         let collectionId = try XCTUnwrap(
@@ -280,30 +266,22 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             itemCount: itemCount,
             initialTokenIndex: 0
         )
-        let thumbnailProfile = try XCTUnwrap(
+        _ = try XCTUnwrap(
             MobileCollectionBrowseMediaResolver
                 .collectionBrowseAspectRatioProfile(
                     snapshot: snapshot
                 )
         )
         let viewportSize = CGSize(width: 390, height: 844)
-        let currentAspectProfile = makeGridModeAspectProfile(
-            snapshot: snapshot,
-            columnCount: MobileCollectionBrowserGridMode.defaultMode
-                .columnCount,
-            profile: thumbnailProfile
-        )
-        let currentLayout = try XCTUnwrap(MobilePlayerBrowserLayout(
-            viewportSize: viewportSize,
-            displayScale: 3,
-            aspectProfile: currentAspectProfile
+        let viewport = CollectionBrowserViewport(imageSourcesCache: .init())
+        let scrollCoordinator = viewport.scroll
+        let collectionLayout = viewport.collectionLayout
+        let collectionView = viewport.collectionView
+        collectionView.frame = CGRect(origin: .zero, size: viewportSize)
+        viewport.apply(snapshot, focus: snapshot.initialTokenIndex, mode: .defaultMode, cached: nil)
+        collectionLayout.browserLayout = try XCTUnwrap(MobilePlayerBrowserLayout(
+            viewportSize: viewportSize, displayScale: 3, aspectProfile: viewport.aspectState.aspectProfile
         ))
-        let collectionLayout = MobilePlayerCollectionBrowserLayout()
-        collectionLayout.browserLayout = currentLayout
-        let collectionView = MobilePlayerCollectionBrowserCollectionView(
-            frame: CGRect(origin: .zero, size: viewportSize),
-            collectionViewLayout: collectionLayout
-        )
         collectionView.register(
             MobilePlayerCollectionBrowserCell.self,
             forCellWithReuseIdentifier: "grid-mode-contract"
@@ -314,7 +292,8 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         )
         collectionView.dataSource = dataSource
 
-        let hostViewController = UIViewController()
+        let hostViewController = GridModeContractHost()
+        hostViewController.traitOverrides.displayScale = 3
         hostViewController.view.frame = CGRect(
             origin: .zero,
             size: viewportSize
@@ -333,18 +312,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         collectionView.reloadData()
         collectionView.layoutIfNeeded()
 
-        let state = GridModeContractState(
-            browseSnapshot: snapshot,
-            layoutAspectState: .init(
-                aspectProfile: currentAspectProfile,
-                placeholders: .catalog(thumbnailProfile, usesNativeMetalCardCornerMask: false)
-            )
-        )
-        let scrollCoordinator =
-            MobilePlayerCollectionBrowserScrollCoordinator()
         scrollCoordinator.configure(contentAccess: makeScrollContentAccess())
         scrollCoordinator.setActive(true)
-        scrollCoordinator.hasFinishedInitialPositioning = true
+        scrollCoordinator.finishInitialPositioning()
         scrollCoordinator.focusedTokenIndex = snapshot.initialTokenIndex
         scrollCoordinator.lastScrollOffsetY = collectionView.contentOffset.y
         let imagePipeline = MobilePlayerCollectionBrowserImagePipeline()
@@ -357,11 +327,10 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             }
         )
         coordinator.configure(
-            collectionView: collectionView,
+            viewport: viewport,
             viewportView: hostViewController.view,
-            collectionLayout: collectionLayout,
-            scrollCoordinator: scrollCoordinator,
             imagePipeline: imagePipeline,
+            host: hostViewController,
             rendererContentAccess: .init(
                 configureCell: { cell, indexPath, configuration in
                     cell.configure(
@@ -390,110 +359,6 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
                     )
                 },
                 imageSources: { _ in nil }
-            ),
-            currentState: {
-                .init(
-                    browseSnapshot: state.browseSnapshot,
-                    layoutAspectState: state.layoutAspectState,
-                    isActive: true,
-                    isViewVisible: true,
-                    isApplyingPosition:
-                        scrollCoordinator.isApplyingPosition,
-                    hasFinishedInitialPositioning: true,
-                    focusedTokenIndex: state.focusedTokenIndex,
-                    forcedFocusedTokenIndex: nil,
-                    isScrollMotionActive:
-                        scrollCoordinator.isScrollMotionActive,
-                    needsWindowSafeAreaRefresh: false,
-                    hasPreparedTransition: false,
-                    currentLayoutDisplayScale: 3,
-                    layoutWindowSafeAreaInsets: .zero
-                )
-            },
-            layoutOperations: .init(
-                makeLayoutAspectState: {
-                    updatedSnapshot, columnCount, _, profile in
-                    let aspectProfile = self.makeGridModeAspectProfile(
-                        snapshot: updatedSnapshot,
-                        columnCount: columnCount,
-                        profile: profile ?? thumbnailProfile
-                    )
-                    return .init(
-                        aspectProfile: aspectProfile,
-                        placeholders: .catalog(profile ?? thumbnailProfile, usesNativeMetalCardCornerMask: false)
-                    )
-                },
-                makeBrowserLayout: { profile in
-                    MobilePlayerBrowserLayout(
-                        viewportSize: viewportSize,
-                        displayScale: 3,
-                        aspectProfile: profile
-                    )
-                },
-                installCollectionLayout: { layout in
-                    collectionLayout.browserLayout = layout
-                },
-                centerContent: { tokenIndex in
-                    guard let itemFrame = collectionLayout.browserLayout?
-                        .itemFrame(at: tokenIndex) else {
-                        return
-                    }
-                    let maximumOffsetY = max(
-                        0,
-                        collectionView.contentSize.height
-                            - collectionView.bounds.height
-                    )
-                    collectionView.setContentOffsetWithoutResolution(CGPoint(
-                        x: 0,
-                        y: min(
-                            max(itemFrame.midY - viewportSize.height / 2, 0),
-                            maximumOffsetY
-                        )
-                    ))
-                },
-                currentAnchorTokenIndex: {
-                    state.focusedTokenIndex
-                },
-                currentFocalPoint: {
-                    CGPoint(
-                        x: viewportSize.width / 2,
-                        y: viewportSize.height / 2
-                    )
-                },
-                retainFocusedTokenIndex: {
-                    state.focusedTokenIndex = $0
-                }
-            ),
-            browserEffects: .init(
-                setBrowseSnapshot: { state.browseSnapshot = $0 },
-                setLayoutAspectState: { state.layoutAspectState = $0 },
-                updateLayoutAspectProfile: {
-                    updatedSnapshot, _, columnCount in
-                    guard let updatedSnapshot else { return }
-                    state.layoutAspectState = .init(
-                        aspectProfile: self.makeGridModeAspectProfile(
-                            snapshot: updatedSnapshot,
-                            columnCount: columnCount,
-                            profile: thumbnailProfile
-                        ),
-                        placeholders: .catalog(thumbnailProfile, usesNativeMetalCardCornerMask: false)
-                    )
-                },
-                configureCollectionLayout: {
-                    collectionLayout.browserLayout =
-                        MobilePlayerBrowserLayout(
-                            viewportSize: viewportSize,
-                            displayScale: 3,
-                            aspectProfile:
-                                state.layoutAspectState.aspectProfile
-                        )
-                },
-                endScrollMotionAndResetDragState: {},
-                settleCurrentPosition: {},
-                prepareCurrentImageWindowIfPossible: {},
-                settleAfterApplyingPendingWindowSafeAreaRefresh: {},
-                reloadVisibleCells: {},
-                browseImageSources: { _ in nil }
             )
         )
         return GridModeCoordinatorContractFixture(
@@ -503,7 +368,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             collectionLayout: collectionLayout,
             scrollCoordinator: scrollCoordinator,
             imagePipeline: imagePipeline,
-            state: state,
+            viewport: viewport,
             dataSource: dataSource,
             hostViewController: hostViewController,
             window: window
@@ -513,10 +378,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
 
     func testImagePipelineSnapshotRestoreRoundTripsAllSnapshotState() throws {
         let pipeline = MobilePlayerCollectionBrowserImagePipeline()
-        var preparations = [
-            MobilePlayerCollectionBrowserImagePipeline
-                .ThumbnailWindowPreparation
-        ]()
+        var preparations = [CollectionBrowseThumbnailWindowRequest]()
         var cancellationCount = 0
         pipeline.configure(contentAccess: makeImageContentAccess(
             prepareThumbnailWindow: {
@@ -530,14 +392,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         ))
         pipeline.setActive(true)
         pipeline.setVisible(true)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .backward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .large
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .backward, force: true)
         let snapshot = pipeline.snapshot()
 
         pipeline.resetThumbnailWindow()
@@ -555,15 +410,36 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         XCTAssertEqual(cancellationCount, 2)
     }
 
+    func testThumbnailWindowIgnoresVisibleRangeChangesUntilTheNextStride() {
+        let pipeline = MobilePlayerCollectionBrowserImagePipeline()
+        var visible = [IndexPath]()
+        var requests = [CollectionBrowseThumbnailWindowRequest]()
+        pipeline.configure(contentAccess: makeImageContentAccess(
+            visibleIndexPaths: { visible },
+            requiredImageQuality: { .thumbnail }, configuredColumnCount: { 3 },
+            prepareThumbnailWindow: { request, shouldApply, completion in
+                requests.append(request)
+                completion(shouldApply() ? .committed : .planned)
+            }
+        ))
+        pipeline.setActive(true)
+        pipeline.setVisible(true)
+        for index in [18, 19, 26, 27] {
+            visible = (index...index + 2).map { IndexPath(item: $0, section: 0) }
+            pipeline.prepareThumbnailWindow(around: index, direction: .forward, force: false)
+        }
+        XCTAssertEqual(requests.map(\.tokenIndex), [18, 27])
+        XCTAssertEqual(requests.compactMap(\.visibleTokenRange), [18...20, 27...29])
+        XCTAssertEqual(requests.compactMap(\.requiredTokenRange), [18...20, 27...29])
+        XCTAssertEqual(pipeline.snapshot().lastThumbnailWindowRequest, requests.last)
+    }
+
     func testDenseThumbnailWindowRefreshesWhenDecodeVariantChanges() {
         let pipeline = MobilePlayerCollectionBrowserImagePipeline()
         let variant = CollectionBrowserDecodeVariantState(
             .downsampled(maxPixelWidth: 160)
         )
-        var preparations = [
-            MobilePlayerCollectionBrowserImagePipeline
-                .ThumbnailWindowPreparation
-        ]()
+        var preparations = [CollectionBrowseThumbnailWindowRequest]()
         pipeline.configure(contentAccess: makeImageContentAccess(
             requiredImageQuality: { .smallThumbnail },
             imageDecodeVariant: { variant.value },
@@ -575,24 +451,10 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         ))
         pipeline.setActive(true)
         pipeline.setVisible(true)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: true)
 
         variant.value = .downsampled(maxPixelWidth: 320)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: false,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: false)
 
         XCTAssertEqual(preparations.count, 2)
         XCTAssertEqual(
@@ -608,6 +470,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         let pipeline = MobilePlayerCollectionBrowserImagePipeline()
         var preparationCount = 0
         pipeline.configure(contentAccess: makeImageContentAccess(
+            requiredImageQuality: { .smallThumbnail },
             prepareThumbnailWindow: {
                 _, shouldApply, completion in
                 preparationCount += 1
@@ -616,14 +479,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         ))
         pipeline.setActive(true)
         pipeline.setVisible(true)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: true)
         let snapshot = pipeline.snapshot()
 
         pipeline.setActive(false)
@@ -647,15 +503,10 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         pipeline.setActive(true)
         pipeline.setVisible(true)
         pipeline.setScrollMotionActive(true)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .backward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .large
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .backward, force: true)
         let snapshot = pipeline.snapshot()
+        XCTAssertEqual(requiredQualityAccessCount, 1)
+        requiredQualityAccessCount = 0
 
         pipeline.invalidate()
         pipeline.invalidate()
@@ -766,6 +617,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         var preparationCount = 0
         var completionCount = 0
         pipeline.configure(contentAccess: makeImageContentAccess(
+            requiredImageQuality: { .smallThumbnail },
             prepareThumbnailWindow: {
                 _, shouldApply, completion in
                 preparationCount += 1
@@ -782,24 +634,10 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         pipeline.setActive(true)
         pipeline.setVisible(true)
 
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: true)
         XCTAssertNil(pipeline.snapshot().lastThumbnailWindowRequest)
 
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: false,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: false)
 
         XCTAssertEqual(preparationCount, 2)
         XCTAssertEqual(completionCount, 2)
@@ -819,6 +657,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         var completions = [Completion]()
         var completionCount = 0
         pipeline.configure(contentAccess: makeImageContentAccess(
+            requiredImageQuality: { .smallThumbnail },
             prepareThumbnailWindow: {
                 _, shouldApply, completion in
                 shouldApplyCallbacks.append(shouldApply)
@@ -831,22 +670,8 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         pipeline.setActive(true)
         pipeline.setVisible(true)
 
-        pipeline.prepareThumbnailWindow(
-            around: 7,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 7, direction: .forward, force: true)
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: true)
         guard shouldApplyCallbacks.count == 2, completions.count == 2 else {
             XCTFail("Expected two pending preparations")
             return
@@ -879,10 +704,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         )
         var prefetchStride = 9
         var columnCount = 5
-        var preparations = [
-            MobilePlayerCollectionBrowserImagePipeline
-                .ThumbnailWindowPreparation
-        ]()
+        var preparations = [CollectionBrowseThumbnailWindowRequest]()
         pipeline.configure(contentAccess: makeImageContentAccess(
             requiredImageQuality: { requiredQuality },
             imageDecodeVariant: { decodeVariant },
@@ -896,14 +718,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         ))
         pipeline.setActive(true)
         pipeline.setVisible(true)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: prefetchStride,
-            configuredColumnCount: columnCount,
-            requiredImageQuality: requiredQuality
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: true)
         let snapshot = pipeline.snapshot()
 
         requiredQuality = .smallestThumbnail
@@ -930,6 +745,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         var shouldApply: ShouldApply?
         var completion: Completion?
         pipeline.configure(contentAccess: makeImageContentAccess(
+            requiredImageQuality: { .smallThumbnail },
             isForegroundActive: { foregroundState.value },
             prepareThumbnailWindow: {
                 _, pendingShouldApply, pendingCompletion in
@@ -939,14 +755,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         ))
         pipeline.setActive(true)
         pipeline.setVisible(true)
-        pipeline.prepareThumbnailWindow(
-            around: 18,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 9,
-            configuredColumnCount: 5,
-            requiredImageQuality: .smallThumbnail
-        )
+        pipeline.prepareThumbnailWindow(around: 18, direction: .forward, force: true)
 
         foregroundState.value = false
         let pendingShouldApply = try XCTUnwrap(shouldApply)
@@ -2025,6 +1834,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         var callbackSnapshot:
             MobilePlayerCollectionBrowserImagePipeline.Snapshot?
         pipeline.configure(contentAccess: makeImageContentAccess(
+            configuredPrefetchStride: { 6 }, configuredColumnCount: { 3 },
             prepareThumbnailWindow: { _, shouldApply, completion in
                 callbackSnapshot = pipeline.snapshot()
                 completion(shouldApply() ? .committed : .planned)
@@ -2033,14 +1843,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         pipeline.setActive(true)
         pipeline.setVisible(true)
 
-        pipeline.prepareThumbnailWindow(
-            around: 7,
-            direction: .forward,
-            force: true,
-            configuredPrefetchStride: 6,
-            configuredColumnCount: 3,
-            requiredImageQuality: .large
-        )
+        pipeline.prepareThumbnailWindow(around: 7, direction: .forward, force: true)
 
         XCTAssertNil(callbackSnapshot?.lastThumbnailWindowRequest)
         XCTAssertEqual(
@@ -2061,17 +1864,14 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         ))
         source.beginPublicationPositioning(at: 2, snapshotChanged: true)
         source.finishInitialPositioning()
-        source.publicationState?.observeCandidate(9)
-        source.focusedTokenIndex = 9
-        source.forcedFocusedTokenIndex = 8
-        source.retainedFocusFocalBias = try XCTUnwrap(
-            PlayerCollectionScrollFocalBias(
-                referenceFocalY: 240,
-                deltaY: -32,
-                decayDistance: 120
-            )
-        )
-        source.lastEmittedFocusedTokenIndex = 7
+        source.setActive(true)
+        source.publishFocus(tokenIndex: 7, cadence: .immediate)
+        source.setActive(false)
+        source.observe(tokenIndex: 9, focusCadence: .immediate)
+        let bias = try XCTUnwrap(PlayerCollectionScrollFocalBias(
+            referenceFocalY: 240, deltaY: -32, decayDistance: 120
+        ))
+        source.retainFocus(8, bias: bias)
         source.lastScrollOffsetY = 315
         source.setPrefetchDirection(.backward)
         let snapshot = source.snapshot()
@@ -2084,11 +1884,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
                 return true
             }
         ))
-        restored.restore(
-            snapshot,
-            retainedFocusFocalBias: snapshot.retainedFocusFocalBias,
-            lastScrollOffsetY: snapshot.lastScrollOffsetY
-        )
+        restored.restore(snapshot, exactGeometry: true, currentOffsetY: 0) { _ in nil }
         let roundTrip = restored.snapshot()
 
         XCTAssertEqual(
@@ -2134,9 +1930,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         coordinator.setApplyingPosition(true)
         XCTAssertTrue(coordinator.beginScrollMotion())
         coordinator.beginPublicationPositioning(at: 4, snapshotChanged: true)
+        coordinator.publishFocus(tokenIndex: 3, cadence: .immediate)
         coordinator.focusedTokenIndex = 4
-        coordinator.forcedFocusedTokenIndex = 5
-        coordinator.lastEmittedFocusedTokenIndex = 3
+        coordinator.retainFocus(5, bias: nil)
         coordinator.lastScrollOffsetY = 180
         coordinator.setPrefetchDirection(.backward)
         let snapshot = coordinator.snapshot()
@@ -2151,11 +1947,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             resetsLastEmittedFocus: true
         )
         coordinator.setPrefetchDirection(.forward)
-        coordinator.restore(
-            snapshot,
-            retainedFocusFocalBias: nil,
-            lastScrollOffsetY: 999
-        )
+        coordinator.restore(snapshot, exactGeometry: false, currentOffsetY: 999) { _ in nil }
 
         XCTAssertTrue(coordinator.isActive)
         XCTAssertTrue(coordinator.isApplyingPosition)
@@ -2194,7 +1986,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
             scrollMotionAnimationDidExpire: { timeoutCount += 1 }
         ))
         coordinator.setActive(true)
-        coordinator.hasFinishedInitialPositioning = true
+        coordinator.finishInitialPositioning()
         coordinator.publishFocus(tokenIndex: 1, cadence: .continuous)
         coordinator.publishFocus(tokenIndex: 2, cadence: .continuous)
         coordinator.scheduleScrollUpdate()
@@ -2243,7 +2035,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         coordinator.publishFocus(tokenIndex: 6, cadence: .immediate)
         coordinator.beginPublicationPositioning(at: 2, snapshotChanged: true)
         coordinator.finishInitialPositioning()
-        coordinator.publicationState?.observeCandidate(11)
+        coordinator.setActive(false)
+        coordinator.observe(tokenIndex: 11, focusCadence: .immediate)
+        coordinator.setActive(true)
         coordinator.settle(hasViewedToEnd: false)
 
         XCTAssertEqual(emittedFocusAtCallback, 6)

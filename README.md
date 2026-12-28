@@ -27,6 +27,10 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid and native cards use folder-level target membership under `Features`.
 
+In the iOS collection browser, [CollectionBrowserViewport](nft-player-ios/CollectionBrowserViewport.swift) owns the collection view, layout and scroll coordinator. It keeps the focused artwork in place across changes to display scale, safe areas and image dimensions. The [scroll coordinator](nft-player-ios/MobilePlayerCollectionBrowserScrollCoordinator.swift) tracks focus and publishes settled positions. Cancelling a transition restores the original offset when the geometry still matches, or recomputes the position for the new viewport.
+
+[PlayerBrowserGridTransitionRuntime](Sources/PlayerPlayback/PlayerBrowserGridTransitionRuntime.swift) orders pinch and grid menu effects, including recovery if the renderer cannot finish a transition. The iOS grid coordinator performs each effect and reports the result before requesting the next one. The [image pipeline](nft-player-ios/MobilePlayerCollectionBrowserImagePipeline.swift) sends one thumbnail request through the playback session to the [shared planner](Features/CollectionBrowser/CollectionBrowseThumbnailWindowPlanner.swift), which also serves the Mac browser.
+
 [PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) owns source selection, stall checks, file replacement and Retry for a single presentation. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Each check has its own identity, even for two stalls at the same position. A new interruption cancels the previous check and any pending file verification. A playback error takes priority over a stall, and its position survives until the replacement starts playing.
 
 The renderers supply playback events and file access. On iOS and Mac, the shared player watches a cached movie for errors and a stream for both errors and stalls. During a stall it keeps listening for an error while it checks the replacement. Resuming the stream restores stall detection. A callback from an old presentation cannot interrupt a newer one.
@@ -92,6 +96,7 @@ scripts/test.sh swift --filter DownloadableMediaFileCleanupTests
 scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
 scripts/test.sh macos
 scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests
+scripts/test.sh ios nft-player-iosTests/MobileCollectionBrowserGridModePresentationTests/testCachedGridScrollingAndTransitionPerformance
 scripts/test.sh visionos
 scripts/test.sh artblocks
 scripts/test.sh build macos
@@ -100,6 +105,13 @@ scripts/test.sh exec xcrun simctl list devices available
 ```
 
 With no arguments, the runner executes tooling, Swift package, macOS, visionOS and iOS tests. Pass Xcode test identifiers after the platform to focus on a target, class or method. Test runs fail if no cases run or if any requested Xcode identifier or Swift package filter matches no cases.
+
+The [browser performance test](nft-player-iosTests/CollectionBrowserPerformanceTests.swift) uses the Fidenza manifest and a synthetic cached thumbnail. It checks that all visible cells display images before each switch and before and after scrolling. At least one newly visible cell must already show an image during the drag.
+
+Look for `Browser timing` in the job’s `run.log`. Compare runs on the same device and build configuration.
+
+- Six switches between five and nine columns report median and maximum time from the mode request until the transition cover is removed. This includes the fade and the 50 ms grace period before selection resumes.
+- After a two-screen warmup scroll, three round trips in the nine-column grid provide 180 samples. The test reports median and p95 for synchronous scrolling and layout work and for time between display link callbacks. Neither measures GPU rendering time.
 
 The normal Mac suite renders six representative projects. `artblocks` checks all 292 projects at five token positions including a revisit. It starts a fresh test process for each of six batches so WebKit can release resources between batches. The `build` command makes a Release build for the requested platform. `build-for-testing` compiles the iOS and visionOS simulator test bundles in Release without starting a simulator. Use it when changing package boundaries or test access. Builds use local signing inside the VM. Distribution signing and the project's normal signing settings stay separate.
 

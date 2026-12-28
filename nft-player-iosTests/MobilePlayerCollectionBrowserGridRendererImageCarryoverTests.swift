@@ -893,6 +893,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
         try XCTUnwrap(callbacks.value.first)(makeImage())
         let replacement = GridModePlaneRequest(
             id: UUID(),
@@ -982,6 +983,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
         guard case let .active(session) = fixture.renderer.lifecycle else {
             return XCTFail("Expected an active renderer session")
         }
@@ -1602,6 +1604,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
         let loaded = try XCTUnwrap(callback.value)
         sourceCell.frame.origin.y = fixture.viewportView.bounds.maxY
         fixture.renderer.didConfigureCell(
@@ -1766,6 +1769,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
 
         try XCTUnwrap(completion.value)(makeImage())
         await runOnNextMainQueueTurn {
@@ -1809,6 +1813,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
 
         try XCTUnwrap(completion.value)(makeImage())
         await runOnNextMainQueueTurn {

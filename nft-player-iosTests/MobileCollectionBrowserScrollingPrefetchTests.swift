@@ -22,16 +22,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
             initialTokenIndex: 100
         )
         let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: .thumbnailsOnly())
-        let request = CollectionBrowseThumbnailWindowPlanRequest(
-            snapshot: snapshot,
-            tokenIndex: 100,
-            direction: .backward,
-            prefetchStride: 10,
-            columnCount: 2,
+        let request = CollectionBrowseThumbnailWindowRequest(
+            tokenIndex: 100, direction: .backward, prefetchStride: 10, columnCount: 2,
             visibleTokenRange: 94...107
         )
         let cellSources = await planner.imageSources(snapshot: snapshot, tokenIndex: 100)
-        let planned = await planner.makeWindow(for: request)
+        let planned = await planner.makeWindow(for: .init(snapshot: snapshot, window: request))
         let window = try XCTUnwrap(planned)
         XCTAssertEqual(cellSources?.thumbnailDescriptor, window.currentDescriptor)
         XCTAssertEqual(window, PlayerCollectionBrowseMediaWindowLayout.makeWindow(
@@ -65,11 +61,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
         let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: .init(collectionId: "cancelled", itemCount: 200, initialTokenIndex: 100),
-            tokenIndex: 100,
-            direction: .forward,
-            prefetchStride: 10,
-            columnCount: 2,
-            visibleTokenRange: 94...107
+            window: .init(
+                tokenIndex: 100, direction: .forward, prefetchStride: 10, columnCount: 2,
+                visibleTokenRange: 94...107
+            )
         )
         let task = Task { await planner.makeWindow(for: request) }
         let window = await task.value
@@ -126,15 +121,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
         let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
-            tokenIndex: 100,
-            direction: .forward,
-            prefetchStride: 25,
-            columnCount: 5,
-            quality: .smallThumbnail,
-            requiredTokenRange: 99...101,
-            visibleTokenRange: 99...101,
-            decodeVariant: .downsampled(maxPixelWidth: 256),
-            displayedLargeTokenIndices: [101]
+            window: .init(
+                tokenIndex: 100, direction: .forward, prefetchStride: 25, columnCount: 5,
+                quality: .smallThumbnail, requiredTokenRange: 99...101, visibleTokenRange: 99...101,
+                decodeVariant: .downsampled(maxPixelWidth: 256), displayedImages: .init(large: [101])
+            )
         )
 
         let firstWindow = await planner.makeWindow(for: request)
@@ -217,14 +208,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
         let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
-            tokenIndex: 10,
-            direction: .forward,
-            prefetchStride: 10,
-            columnCount: 5,
-            quality: .smallThumbnail,
-            requiredTokenRange: 5...19,
-            visibleTokenRange: 5...19,
-            decodeVariant: .downsampled(maxPixelWidth: 256)
+            window: .init(
+                tokenIndex: 10, direction: .forward, prefetchStride: 10, columnCount: 5,
+                quality: .smallThumbnail, requiredTokenRange: 5...19, visibleTokenRange: 5...19,
+                decodeVariant: .downsampled(maxPixelWidth: 256)
+            )
         )
 
         XCTAssertNil(cache.cachedImageSources(
@@ -435,14 +423,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let planner = CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: cache)
         let request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
-            tokenIndex: 100,
-            direction: .backward,
-            prefetchStride: 25,
-            columnCount: 9,
-            quality: .smallestThumbnail,
-            requiredTokenRange: 99...101,
-            visibleTokenRange: 99...101,
-            decodeVariant: .downsampled(maxPixelWidth: 160)
+            window: .init(
+                tokenIndex: 100, direction: .backward, prefetchStride: 25, columnCount: 9,
+                quality: .smallestThumbnail, requiredTokenRange: 99...101, visibleTokenRange: 99...101,
+                decodeVariant: .downsampled(maxPixelWidth: 160)
+            )
         )
 
         let plannedWindow = await planner.makeWindow(for: request)
@@ -462,10 +447,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
             window.decodedDescriptors.map(\.tokenIndex),
             [100, 99, 101, 102, 103, 104, 105, 106, 107]
         )
-        XCTAssertEqual(window.decodeVariant, request.decodeVariant)
+        XCTAssertEqual(window.decodeVariant, request.window.decodeVariant)
 
         var fileOnlyRequest = request
-        fileOnlyRequest.isFileOnly = true
+        fileOnlyRequest.window.mode = .fileOnly
         let plannedFileOnlyWindow = await planner.makeWindow(
             for: fileOnlyRequest
         )
@@ -512,15 +497,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
         let window = await planner.makeWindow(for: .init(
             snapshot: snapshot,
-            tokenIndex: 0,
-            direction: .forward,
-            prefetchStride: layout.prefetchStride,
-            columnCount: layout.columnCount,
-            quality: .smallestThumbnail,
-            requiredTokenRange: visibleRange,
-            visibleTokenRange: visibleRange,
-            isFileOnly: true,
-            decodeVariant: .downsampled(maxPixelWidth: 160)
+            window: .init(
+                tokenIndex: 0, direction: .forward,
+                prefetchStride: layout.prefetchStride, columnCount: layout.columnCount,
+                quality: .smallestThumbnail, requiredTokenRange: visibleRange, visibleTokenRange: visibleRange,
+                mode: .fileOnly, decodeVariant: .downsampled(maxPixelWidth: 160)
+            )
         ))
 
         XCTAssertGreaterThan(visibleRange.count, 512)
@@ -631,15 +613,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
     ) -> CollectionBrowseThumbnailWindowPlanRequest {
         CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: snapshot,
-            tokenIndex: tokenIndex,
-            direction: .forward,
-            prefetchStride: 1,
-            columnCount: 1,
-            requiredTokenRange: tokenIndex...tokenIndex,
-            visibleTokenRange: tokenIndex...tokenIndex,
-            decodeVariant: .full,
-            displayedLargeTokenIndices: Set(0..<snapshot.itemCount)
-                .subtracting([tokenIndex])
+            window: .init(
+                tokenIndex: tokenIndex, direction: .forward, prefetchStride: 1, columnCount: 1,
+                requiredTokenRange: tokenIndex...tokenIndex, visibleTokenRange: tokenIndex...tokenIndex,
+                displayedImages: .init(large: Set(0..<snapshot.itemCount).subtracting([tokenIndex]))
+            )
         )
     }
 
@@ -721,16 +699,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
         ))
         let prepared = expectation(description: "Thumbnail sources prepared")
         session.prepareCollectionBrowseThumbnailWindow(
-            centeredAt: tokenIndex,
-            direction: .backward,
-            prefetchStride: 25,
-            columnCount: 5,
-            quality: .smallThumbnail,
-            requiredTokenRange: tokenIndex...tokenIndex,
-            visibleTokenRange: tokenIndex...tokenIndex,
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: [],
+            .init(
+                tokenIndex: tokenIndex, direction: .backward, prefetchStride: 25,
+                columnCount: 5, quality: .smallThumbnail,
+                requiredTokenRange: tokenIndex...tokenIndex, visibleTokenRange: tokenIndex...tokenIndex
+            ),
             completion: { _ in prepared.fulfill() }
         )
         await fulfillment(of: [prepared], timeout: 1)
@@ -1194,18 +1167,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
                         )
                     )
                 )
-                session.prepareCollectionBrowseThumbnailWindow(
-                    centeredAt: targetTokenIndex,
-                    direction: .forward,
-                    prefetchStride: 1,
-                    columnCount: 3,
-                    quality: .thumbnail,
+                session.prepareCollectionBrowseThumbnailWindow(.init(
+                    tokenIndex: targetTokenIndex, direction: .forward, prefetchStride: 1, columnCount: 3,
                     requiredTokenRange: targetTokenIndex...targetTokenIndex,
-                    visibleTokenRange: targetTokenIndex...targetTokenIndex,
-                    displayedHigherQualityThumbnailTokenIndices: [],
-                    displayedLargeTokenIndices: [],
-                    locallyAvailableLargeTokenIndices: []
-                )
+                    visibleTokenRange: targetTokenIndex...targetTokenIndex
+                ))
                 await fulfillment(of: [resolutionStarted], timeout: 1)
                 let completion = expectation(
                     description: "\(interruption) preparation finished"
@@ -1547,14 +1513,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
         for tokenIndex in [0, 1501, 14996] {
             let request = CollectionBrowseThumbnailWindowPlanRequest(
                 snapshot: snapshot,
-                tokenIndex: tokenIndex,
-                direction: .forward,
-                prefetchStride: 9,
-                columnCount: 3,
-                quality: .large,
-                requiredTokenRange: tokenIndex...tokenIndex,
-                visibleTokenRange: tokenIndex...tokenIndex,
-                decodeVariant: .downsampled(maxPixelWidth: 1024)
+                window: .init(
+                    tokenIndex: tokenIndex, direction: .forward, prefetchStride: 9, columnCount: 3,
+                    quality: .large, requiredTokenRange: tokenIndex...tokenIndex,
+                    visibleTokenRange: tokenIndex...tokenIndex, decodeVariant: .downsampled(maxPixelWidth: 1024)
+                )
             )
             let plannedWindow = await planner.makeWindow(for: request)
             let window = try XCTUnwrap(plannedWindow)
@@ -1641,9 +1604,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let planner = CollectionBrowseThumbnailWindowPlanner()
         let planned = await planner.makeWindow(for: .init(
             snapshot: .init(collectionId: id, itemCount: 60, initialTokenIndex: 11),
-            tokenIndex: 11, direction: .backward, prefetchStride: 25, columnCount: 5,
-            quality: .smallThumbnail, requiredTokenRange: 0...59, visibleTokenRange: 5...59,
-            decodeVariant: .downsampled(maxPixelWidth: 256), cachedImages: cache.snapshot(layout: .live)
+            window: .init(
+                tokenIndex: 11, direction: .backward, prefetchStride: 25, columnCount: 5,
+                quality: .smallThumbnail, requiredTokenRange: 0...59, visibleTokenRange: 5...59,
+                decodeVariant: .downsampled(maxPixelWidth: 256)
+            ),
+            cachedImages: cache.snapshot(layout: .live)
         ))
         let window = try XCTUnwrap(planned)
         XCTAssertEqual(window.currentDescriptor.tokenIndex, 20)
@@ -1684,16 +1650,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         func prepare(shouldApply: Bool) async {
             let completion = expectation(description: "Large prefetch completed")
             session.prepareCollectionBrowseThumbnailWindow(
-                centeredAt: index,
-                direction: .forward,
-                prefetchStride: 1,
-                columnCount: 1,
-                quality: .large,
-                requiredTokenRange: index...index,
-                visibleTokenRange: index...index,
-                displayedHigherQualityThumbnailTokenIndices: [],
-                displayedLargeTokenIndices: [],
-                locallyAvailableLargeTokenIndices: [],
+                .init(
+                    tokenIndex: index, direction: .forward, prefetchStride: 1, columnCount: 1,
+                    quality: .large, requiredTokenRange: index...index, visibleTokenRange: index...index
+                ),
                 shouldApply: { shouldApply },
                 completion: {
                     XCTAssertEqual($0, shouldApply ? .committed : .planned)
@@ -1745,18 +1705,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
             installed = nil
             let completion = expectation(description: "Grid prefetch completed")
             session.prepareCollectionBrowseThumbnailWindow(
-                centeredAt: 0,
-                direction: .forward,
-                prefetchStride: mode.columnCount,
-                columnCount: mode.columnCount,
-                quality: mode.requiredImageQuality,
-                requiredTokenRange: 0...4,
-                visibleTokenRange: 0...4,
-                isFileOnly: fileOnly,
-                decodeVariant: .downsampled(maxPixelWidth: width),
-                displayedHigherQualityThumbnailTokenIndices: [],
-                displayedLargeTokenIndices: [],
-                locallyAvailableLargeTokenIndices: [],
+                .init(
+                    tokenIndex: 0, direction: .forward, prefetchStride: mode.columnCount,
+                    columnCount: mode.columnCount, quality: mode.requiredImageQuality,
+                    requiredTokenRange: 0...4, visibleTokenRange: 0...4,
+                    mode: fileOnly ? .fileOnly : .decoded, decodeVariant: .downsampled(maxPixelWidth: width)
+                ),
                 completion: {
                     XCTAssertEqual($0, .committed)
                     completion.fulfill()
@@ -1841,13 +1795,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         ] {
             var request = CollectionBrowseThumbnailWindowPlanRequest(
                 snapshot: snapshot,
-                tokenIndex: 50,
-                direction: .forward,
-                prefetchStride: columns * 5,
-                columnCount: columns,
-                quality: quality,
-                requiredTokenRange: range,
-                visibleTokenRange: range
+                window: .init(
+                    tokenIndex: 50, direction: .forward, prefetchStride: columns * 5,
+                    columnCount: columns, quality: quality, requiredTokenRange: range, visibleTokenRange: range
+                )
             )
             XCTAssertEqual(
                 request.compactCoverage(imageSources: distinctSources),
@@ -1855,7 +1806,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             )
             XCTAssertNil(request.compactCoverage(imageSources: fallbackSources))
 
-            request.quality = .thumbnail
+            request.window.quality = .thumbnail
             XCTAssertNil(request.compactCoverage(imageSources: distinctSources))
         }
     }
@@ -3162,23 +3113,25 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let planner = CollectionBrowseThumbnailWindowPlanner()
         var request = CollectionBrowseThumbnailWindowPlanRequest(
             snapshot: .init(collectionId: collectionId, itemCount: 1, initialTokenIndex: 0),
-            tokenIndex: 0, direction: .forward, prefetchStride: 3, columnCount: mode.columnCount,
-            quality: mode.requiredImageQuality, visibleTokenRange: 0...0,
-            isFileOnly: true, decodeVariant: phantom.imageDecodeVariant,
+            window: .init(
+                tokenIndex: 0, direction: .forward, prefetchStride: 3, columnCount: mode.columnCount,
+                quality: mode.requiredImageQuality, visibleTokenRange: 0...0,
+                mode: .transition, decodeVariant: phantom.imageDecodeVariant
+            ),
             cachedImages: cache.decodedImageSnapshot()
         )
         let transition = await planner.makeWindow(for: request)
         XCTAssertEqual(transition?.descriptors, [sources.thumbnailDescriptor])
         XCTAssertEqual(transition?.decodedDescriptors, [])
 
-        request.isFileOnly = false
+        request.window.mode = .decoded
         let settled = await planner.makeWindow(for: request)
         XCTAssertEqual(settled?.descriptors, [])
         XCTAssertEqual(settled?.decodedDescriptors, [])
         XCTAssertEqual(settled?.retainedOnly, [sources.largeDescriptor])
 
         cache.installDecodedImageForTesting(gridImage(width: 384), for: sources.thumbnailDescriptor)
-        request.isFileOnly = true
+        request.window.mode = .transition
         request.cachedImages = cache.decodedImageSnapshot()
         let cachedTransition = await planner.makeWindow(for: request)
         XCTAssertEqual(cachedTransition?.descriptors, [])

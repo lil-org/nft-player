@@ -53,4 +53,31 @@ final class MobilePlayerCollectionBrowserCollectionView: UICollectionView {
                 effectiveUserInterfaceLayoutDirection == .rightToLeft
         )
     }
+
+    var canonicalContentOffsetX: CGFloat {
+        -adjustedContentInset.left
+    }
+
+    func clampedContentOffset(_ contentOffset: CGPoint) -> CGPoint {
+        return CGPoint(
+            x: canonicalContentOffsetX,
+            y: clampedVerticalContentOffsetY(contentOffset.y)
+        )
+    }
+
+    func clampedVerticalContentOffsetY(_ contentOffsetY: CGFloat) -> CGFloat {
+        let verticalRange = verticalContentOffsetRange
+        return min(max(contentOffsetY, verticalRange.lowerBound), verticalRange.upperBound)
+    }
+
+    var verticalContentOffsetRange: ClosedRange<CGFloat> {
+        let minimumOffsetY = -adjustedContentInset.top
+        let maximumOffsetY = max(
+            minimumOffsetY,
+            contentSize.height
+                - bounds.height
+                + adjustedContentInset.bottom
+        )
+        return minimumOffsetY...maximumOffsetY
+    }
 }

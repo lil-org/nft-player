@@ -6,54 +6,6 @@ import UIKit
 import PlayerCatalog
 import PlayerPlayback
 
-struct MobilePlayerCollectionBrowserLayoutAspectState: Equatable {
-    enum Placeholders: Equatable {
-        case catalog(AspectRatioProfile, usesNativeMetalCardCornerMask: Bool)
-        case sampled(PlayerMediaPlaceholderSpec)
-    }
-
-    let aspectProfile: MobilePlayerBrowserAspectProfile
-    let placeholders: Placeholders
-
-    func placeholderSpec(at tokenIndex: Int) -> PlayerMediaPlaceholderSpec {
-        switch placeholders {
-        case let .sampled(spec):
-            return spec
-        case let .catalog(profile, usesMask):
-            let ratio: AspectRatio
-            switch profile {
-            case let .uniform(uniformRatio):
-                ratio = uniformRatio
-            case let .variable(ratios):
-                ratio = ratios[tokenIndex]
-            }
-            return PlayerMediaPlaceholderSpec(aspectRatio: ratio, usesNativeMetalCardCornerMask: usesMask)
-        }
-    }
-}
-
-enum MobilePlayerCollectionBrowserGridImageDecodeVariant {
-    static func resolve(
-        for layout: MobilePlayerBrowserLayout,
-        displayScale: CGFloat
-    ) -> DownloadableMediaImageDecodeVariant {
-        guard layout.columnCount > 2 else { return .full }
-        let minimumPixelWidth = layout.columnCount == 5
-            ? CollectionBrowseThumbnailWidth.width260.rawValue
-            : CollectionBrowseThumbnailWidth.width140.rawValue
-        let scale = displayScale.isFinite && displayScale > 0
-            ? displayScale
-            : 3
-        let pixelWidth = max(
-            Int((layout.itemWidth * scale).rounded(.up)),
-            minimumPixelWidth
-        )
-        return .downsampled(
-            maxPixelWidth: ((pixelWidth + 31) / 32) * 32
-        )
-    }
-}
-
 struct GridModeGestureAnchor {
     let tokenIndex: Int
     let viewportPoint: CGPoint

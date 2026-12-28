@@ -52,6 +52,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
         let loaded = try XCTUnwrap(completion.value)
 
         loaded(makeImage())
@@ -147,6 +148,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         drainQueuedWork(fixture)
+        fixture.renderer.setTransitionFrameDriving(true)
 
         try XCTUnwrap(completion.value)(makeImage())
         sourceCell.configure(

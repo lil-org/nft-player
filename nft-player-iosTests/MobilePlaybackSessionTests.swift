@@ -75,7 +75,7 @@ private actor MobilePlaybackSessionTestThumbnailWindowPlanner:
     }
 
     func makeWindow(
-        for request: CollectionBrowseThumbnailWindowPlanRequest
+        for plan: CollectionBrowseThumbnailWindowPlanRequest
     ) async -> PlayerDownloadableMediaWindow? {
         startedExpectation.fulfill()
         if !isReleased {
@@ -87,14 +87,15 @@ private actor MobilePlaybackSessionTestThumbnailWindowPlanner:
                 }
             }
         }
+        let request = plan.window
         let descriptor = CollectionCatalogDownloadableMediaDescriptor(
-            collectionId: request.snapshot.collectionId,
+            collectionId: plan.snapshot.collectionId,
             tokenId: String(request.tokenIndex),
             tokenIndex: request.tokenIndex,
             media: .staticImage(
                 url: URL(
                     fileURLWithPath:
-                        "/session-order/\(request.snapshot.collectionId)/"
+                        "/session-order/\(plan.snapshot.collectionId)/"
                             + "\(request.tokenIndex).webp"
                 ),
                 fileExtension: "webp"
@@ -732,17 +733,9 @@ extension MobilePlaybackSessionTests {
                 direction: .forward
             )
         )
-        session.prepareCollectionBrowseThumbnailWindow(
-            centeredAt: 0,
-            direction: .forward,
-            prefetchStride: 1,
-            columnCount: 1,
-            quality: .thumbnail,
-            requiredTokenRange: nil,
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: []
-        )
+        session.prepareCollectionBrowseThumbnailWindow(.init(
+            tokenIndex: 0, direction: .forward, prefetchStride: 1, columnCount: 1
+        ))
         XCTAssertNil(
             session.downloadableMediaDescriptor(pagePosition: .initial)
         )
@@ -942,15 +935,7 @@ extension MobilePlaybackSessionTests {
             MobileCollectionBrowseThumbnailWindowPreparationResult
         ]()
         session.prepareCollectionBrowseThumbnailWindow(
-            centeredAt: 0,
-            direction: .forward,
-            prefetchStride: 9,
-            columnCount: 5,
-            quality: .smallThumbnail,
-            requiredTokenRange: nil,
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: [],
+            .init(tokenIndex: 0, direction: .forward, prefetchStride: 9, columnCount: 5, quality: .smallThumbnail),
             completion: { completions.append($0) }
         )
         await fulfillment(of: [preparationStarted], timeout: 1)
@@ -1283,15 +1268,10 @@ extension MobilePlaybackSessionTests {
         shouldApply: @escaping @MainActor () -> Bool = { true }
     ) {
         session.prepareCollectionBrowseThumbnailWindow(
-            centeredAt: tokenIndex,
-            direction: .forward,
-            prefetchStride: 9,
-            columnCount: 5,
-            quality: .smallThumbnail,
-            requiredTokenRange: nil,
-            displayedHigherQualityThumbnailTokenIndices: [],
-            displayedLargeTokenIndices: [],
-            locallyAvailableLargeTokenIndices: [],
+            .init(
+                tokenIndex: tokenIndex, direction: .forward, prefetchStride: 9,
+                columnCount: 5, quality: .smallThumbnail
+            ),
             shouldApply: shouldApply,
             completion: completion
         )

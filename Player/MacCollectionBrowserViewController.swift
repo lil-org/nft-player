@@ -50,7 +50,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     private var isApplyingPosition = false
     private var lastScrollOffsetY: CGFloat?
     private var lastPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
-    private var lastThumbnailWindowRequest: CollectionBrowseThumbnailWindowPlanRequest?
+    private var lastThumbnailWindowRequest: CollectionBrowseThumbnailWindowRequest?
     private var thumbnailWindowTask: Task<Void, Never>?
     private var pendingInitialTokenIndex: Int?
     private var settleTask: Task<Void, Never>?
@@ -756,8 +756,7 @@ final class MacCollectionBrowserViewController: NSViewController,
            abs(previous.tokenIndex - focusedTokenIndex) < prefetchStride {
             return
         }
-        let request = CollectionBrowseThumbnailWindowPlanRequest(
-            snapshot: snapshot,
+        let request = CollectionBrowseThumbnailWindowRequest(
             tokenIndex: focusedTokenIndex,
             direction: lastPrefetchDirection,
             prefetchStride: prefetchStride,
@@ -766,8 +765,9 @@ final class MacCollectionBrowserViewController: NSViewController,
         )
         thumbnailWindowTask?.cancel()
         lastThumbnailWindowRequest = request
+        let plan = CollectionBrowseThumbnailWindowPlanRequest(snapshot: snapshot, window: request)
         thumbnailWindowTask = Task { [weak self, thumbnailPlanner] in
-            let window = await thumbnailPlanner.makeWindow(for: request)
+            let window = await thumbnailPlanner.makeWindow(for: plan)
             guard !Task.isCancelled,
                   let self,
                   allowsThumbnailDemand,
