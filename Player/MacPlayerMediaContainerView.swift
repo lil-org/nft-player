@@ -200,7 +200,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
     private func waitForWebPresentation(_ webView: PlayerWebView) {
         let preview = openingThumbnail
         let remoteID = playback.remoteID
-        guard preview != nil || playback.isRemote else { return }
+        guard preview != nil || playback.isRemote || webMediaContext?.mediaKind == .video else { return }
         webView.onArtworkPresentation = { [weak self, weak preview] state in
             guard let self, self.openingThumbnail === preview, self.playback.remoteID == remoteID else { return }
             switch state {
@@ -208,9 +208,9 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
                 preview?.isHidden = false
             case .ready:
                 if let remoteID, let size = self.webView?.presentedMediaSize, self.playback.fallbackPresented(remoteID) {
-                    self.observeRemoteVideoFailure()
                     self.setZoomContentLayout(.staticImage(size))
                 }
+                self.observeVideo()
                 self.removeOpeningThumbnail()
             case .failed:
                 preview?.isHidden = true
@@ -540,13 +540,31 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         localMedia.refreshPreload(context.adjacentImage)
     }
 
-    private func observeRemoteVideoFailure() {
-        guard webMediaContext?.mediaKind == .video, let id = playback.remoteID else { return }
-        webView?.observeVideoFailure { [weak self] interruption in
-            guard let self, self.playback.interrupt(interruption, for: id, check: { [weak self] finish in
-                self?.webView?.checkPlayerVideoStall(at: interruption.position, completion: finish)
-            }) else { return }
-            self.requestLocalWebContentIfNeeded()
+    private func observeVideo() {
+        guard webMediaContext?.mediaKind == .video, let webView else { return }
+        let local = playback.source == .local ? localMedia.current : nil
+        playback.observeVideo(on: webView) { [weak self] interruption in
+            guard let self else { return }
+            if let local {
+                localFailure(local, failure: .media(position: interruption.position))
+            } else if !interruption.isStall, let load = localMedia.preparedReplacement() {
+                resolveReplacement(load)
+            } else {
+                requestLocalWebContentIfNeeded()
+            }
+        }
+    }
+
+    private func localFailure(_ load: PlayerLocalMedia.Load, failure: PlayerMediaFailure) {
+        guard let context = webMediaContext, localMedia.current == load else { return }
+        switch localMedia.recover(load, failure: failure, using: playback) {
+        case let .replacement(revision):
+            webView?.invalidateRequestedContent()
+            localMedia.prepare(context.descriptor, at: revision, measureImage: context.mediaKind == .image)
+        case .fallback:
+            fileUnavailable(for: context)
+        case .retry:
+            showMediaDownloadError(for: context)
         }
     }
 
@@ -569,9 +587,12 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
                 if let load { presentFile(load, context: context, replacingFallback: replacingFallback) }
             case .ignore:
                 localMedia.clearPresentation()
+                if playback.source == .local, let load, load.version == playback.failedVersion {
+                    fileUnavailable(for: context)
+                }
             case .resumed:
                 localMedia.clearPresentation()
-                observeRemoteVideoFailure()
+                observeVideo()
             case .unavailable:
                 showMediaDownloadError(for: context)
             }
@@ -621,9 +642,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
                 : (mediaCache.webViewHTMLDirectoryURL, mediaCache.webViewReadAccessURL),
             onPresentationRetry: { [weak self] in
                 guard let self, self.localMedia.current == load else { return }
-                self.localMedia.reset()
-                self.playback.waitForFile()
-                self.requestLocalWebContentIfNeeded(discarding: load.version)
+                retryMedia(discarding: load.version)
             },
             confirmPresentation: { [weak self] outcome in
                 guard let self, await localMedia.validate(load, outcome: outcome),
@@ -636,10 +655,8 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
             },
             onNavigationFailure: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self, await localMedia.validate(load, outcome: .navigationFailed), let current = webMediaContext else { return }
-                    playback.navigationFailed(load.version)
-                    localMedia.clearPresentation()
-                    fileUnavailable(for: current)
+                    guard let self, await localMedia.validate(load, outcome: .navigationFailed) else { return }
+                    localFailure(load, failure: .navigation)
                 }
             }
         )
@@ -672,6 +689,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
 
     private func fileUnavailable(for context: PlayerMediaRequest) {
         guard !playback.isRemote else { return }
+        guard renderMode?.canDemandLoad == true else { return hideWebView() }
         if case .interrupted = playback.source { return resolveReplacement(nil) }
         let fallback = playback.beginFallback(context)
         guard let id = playback.remoteID else { return showMediaDownloadError(for: context) }
@@ -679,13 +697,13 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         prepareWebView(isEmpty: false).loadMediaFallback(fallback) { [weak self] in
             guard let self, playback.source == .fallback(id) else { return }
             playback.resetNavigationRetry()
-            retryMedia()
+            retryMedia(discarding: playback.versionToDiscard)
         }
     }
 
     private func retryMedia(discarding version: LocalMediaFileVersion? = nil) {
         localMedia.reset()
-        playback.waitForFile()
+        playback.waitForFile(discarding: version)
         requestLocalWebContentIfNeeded(discarding: version)
     }
 
@@ -694,9 +712,8 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         let attempt = playback.offerRetry()
         setZoomContentLayout(.viewport)
         prepareWebView(isEmpty: true).showArtworkDownloadError { [weak self] in
-            guard let self, self.webMediaContext?.descriptor == context.descriptor,
-                  self.playback.retry(attempt) else { return }
-            self.retryMedia(discarding: unreadableVersion)
+            guard let self, webMediaContext?.descriptor == context.descriptor else { return }
+            playback.retry(attempt) { retryMedia(discarding: unreadableVersion ?? $0) }
         }
     }
 

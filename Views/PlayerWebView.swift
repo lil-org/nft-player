@@ -4,7 +4,7 @@ import AppKit
 import WebKit
 import PlayerMedia
 
-final class PlayerWebView: WebViewWithMenu {
+final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
 
     enum ArtworkPresentation {
         case pending, ready, failed
@@ -74,6 +74,7 @@ final class PlayerWebView: WebViewWithMenu {
     private var artBlocks: MacArtBlocksPlayback?
     private var occlusionObservation: NSObjectProtocol?
 #if DEBUG
+    var videoStallCheckForTesting: ((TimeInterval, @escaping @MainActor (TimeInterval?) -> Void) -> Void)?
     var presentationTimeoutForTesting: Duration? {
         didSet {
             presentation?.pause()
@@ -565,11 +566,17 @@ final class PlayerWebView: WebViewWithMenu {
         videoFailureObservation = nil
     }
 
-    func observeVideoFailure(_ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void) {
-        guard videoFailureObservation == nil else { return }
+    func checkVideoStall(at position: TimeInterval, completion: @escaping @MainActor (TimeInterval?) -> Void) {
+#if DEBUG
+        if let videoStallCheckForTesting { return videoStallCheckForTesting(position, completion) }
+#endif
+        checkPlayerVideoStall(at: position, completion: completion)
+    }
+
+    func observeVideoFailure(includingStalls: Bool, _ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void) {
         let id = UUID()
         videoFailureObservation = id
-        observePlayerVideoFailure { [weak self] interruption in
+        observePlayerVideoFailure(includingStalls: includingStalls) { [weak self] interruption in
             guard let self, self.videoFailureObservation == id else { return }
             self.videoFailureObservation = nil
             guard let interruption else { return }

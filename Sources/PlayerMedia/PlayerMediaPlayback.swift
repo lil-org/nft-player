@@ -1,5 +1,16 @@
 import Foundation
 
+public nonisolated enum PlayerMediaFailure: Equatable, Sendable {
+    case navigation
+    case media(position: TimeInterval? = nil)
+}
+
+@MainActor
+public protocol PlayerVideoObserving: AnyObject {
+    func observeVideoFailure(includingStalls: Bool, _ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void)
+    func checkVideoStall(at position: TimeInterval, completion: @escaping @MainActor (TimeInterval?) -> Void)
+}
+
 public nonisolated struct PlayerVideoInterruption: Equatable, Sendable {
     public let position: TimeInterval
     public let isStall: Bool
@@ -33,6 +44,18 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         case ignore
         case resumed
         case unavailable
+    }
+
+    public enum LocalRecovery: Equatable, Sendable {
+        case replacement(PlayerMediaFileRevision)
+        case fallback
+        case retry
+    }
+
+    public enum VideoFileEvent {
+        case available
+        case evicted
+        case resolved(Version)
     }
 
     public struct FileAccess {
@@ -69,6 +92,12 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
     public private(set) var source = Source.local {
         didSet {
             cancelCheck()
+            sourceGeneration &+= 1
+            if source == .local {
+                availabilityLookup?.cancel()
+                availabilityLookup = nil
+            }
+            videoObservation = nil
             stallCheck = nil
             streamRetry = nil
             evictionRetry = .inactive
@@ -76,6 +105,9 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
     }
     public private(set) var startTime: TimeInterval = 0
     private var failure: LocalFailure?
+    private var videoObservation: UUID?
+    private var sourceGeneration: UInt = 0
+    private var availabilityLookup: Task<Void, Never>?
     private var stallCheck: StallCheck?
     private var pendingCheck: UUID?
     private var verification: Task<Void, Never>?
@@ -86,7 +118,10 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         self.observation = observation
     }
 
-    isolated deinit { verification?.cancel() }
+    isolated deinit {
+        verification?.cancel()
+        availabilityLookup?.cancel()
+    }
 
     public var failedVersion: Version? {
         switch failure {
@@ -121,11 +156,20 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
 
     public var isStalled: Bool { stallCheck != nil }
 
+    public var needsLocalPlayback: Bool {
+        switch source {
+        case .local: true
+        case let .interrupted(_, interruption): !interruption.isStall
+        default: false
+        }
+    }
+
     public var shouldRecheckDisk: Bool {
         isRemote || isStalled || evictionRetry == .requested
     }
 
-    public func waitForFile() {
+    public func waitForFile(discarding version: Version? = nil) {
+        if let version { failure = .media(version) }
         source = .waitingForFile
     }
 
@@ -139,10 +183,13 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         return id
     }
 
-    public func retry(_ id: UUID) -> Bool {
+    @discardableResult
+    public func retry(_ id: UUID, resolve: (Version?) -> Void = { _ in }) -> Bool {
         guard source == .failed(id) || streamRetry == id else { return false }
+        let discard = versionToDiscard
         failure = nil
         source = .local
+        resolve(discard)
         return true
     }
 
@@ -165,6 +212,29 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         source = .remote(id)
         startTime = 0
         return true
+    }
+
+    public func observeVideo(
+        on renderer: any PlayerVideoObserving,
+        interrupted: @escaping @MainActor (PlayerVideoInterruption) -> Void
+    ) {
+        guard observation == .oneShot, source == .local || isPlayingRemote || isStalled else { return }
+        let token = UUID()
+        videoObservation = token
+        let id = remoteID
+        let includingStalls = isPlayingRemote
+        renderer.observeVideoFailure(includingStalls: includingStalls) { [weak self, weak renderer] event in
+            guard let self, let renderer, videoObservation == token, !event.isStall || includingStalls else { return }
+            videoObservation = nil
+            if let id {
+                guard interrupt(event, for: id, check: { [weak renderer] finish in
+                    guard let renderer else { return finish(nil) }
+                    renderer.checkVideoStall(at: event.position, completion: finish)
+                }) else { return }
+                if event.isStall { observeVideo(on: renderer, interrupted: interrupted) }
+            }
+            interrupted(event)
+        }
     }
 
     @discardableResult
@@ -204,6 +274,39 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         if !request(), evictionRetry == .requested { evictionRetry = .available }
     }
 
+    public func handleVideoFile(
+        _ event: VideoFileEvent, using files: FileAccess,
+        play: @escaping @MainActor (Version) -> Void
+    ) {
+        guard !isPlayingRemote else { return }
+        let select: @MainActor (Replacement) -> Void = { result in
+            if case let .play(version) = result { play(version) }
+        }
+        switch event {
+        case let .resolved(version):
+            replace(with: version, validating: files, completion: select)
+        case .evicted:
+            if failedVersion != nil, files.current() == nil { retryEvictedFile(files.request) }
+        case .available:
+            if let current = files.current() {
+                replace(with: current, validating: files, completion: select)
+                return
+            }
+            availabilityLookup?.cancel()
+            availabilityLookup = Task { [weak self, sourceGeneration] in
+                guard !Task.isCancelled else { return }
+                let verified = await files.verify()
+                guard let self, !Task.isCancelled else { return }
+                availabilityLookup = nil
+                if let verified {
+                    replace(with: verified, validating: files, completion: select)
+                } else if case .interrupted = source, self.sourceGeneration == sourceGeneration, files.current() == nil {
+                    replace(with: nil, validating: files, completion: select)
+                }
+            }
+        }
+    }
+
     public func replace(
         with candidate: Version?,
         validating files: FileAccess? = nil,
@@ -214,6 +317,7 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         guard isCurrent() else { return }
         guard !isPlayingRemote else { return completion(.ignore) }
         let rejected = candidate != nil && candidate == failedVersion
+        if rejected, source == .waitingForFile { return completion(.unavailable) }
         if files != nil, pendingCheck != nil, isStalled || rejected { return }
         if files == nil { cancelCheck() }
         if rejected, let files {
@@ -319,6 +423,18 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         guard source == .local else { return }
         failure = nil
         startTime = 0
+    }
+
+    public func recoverLocal(
+        _ version: Version, failure: PlayerMediaFailure,
+        replacement: PlayerMediaFileRevision?, preferRetry: Bool = false
+    ) -> LocalRecovery {
+        switch failure {
+        case .navigation: navigationFailed(version)
+        case let .media(position): localFailed(version, at: position)
+        }
+        if let replacement { return .replacement(replacement) }
+        return preferRetry ? .retry : .fallback
     }
 
     public func localFailed(_ version: Version, at position: TimeInterval? = nil) {

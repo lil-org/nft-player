@@ -6,6 +6,25 @@ import XCTest
 final class PlayerMediaPlaybackTests: XCTestCase {
     private typealias Playback = PlayerMediaPlayback<Int>
 
+    private final class VideoRenderer: PlayerVideoObserving {
+        var observations = [Bool]()
+        var failure: (@MainActor (PlayerVideoInterruption) -> Void)?
+        var check: (@MainActor (TimeInterval?) -> Void)?
+        var checkedPosition: TimeInterval?
+
+        func observeVideoFailure(
+            includingStalls: Bool, _ onFailure: @escaping @MainActor (PlayerVideoInterruption) -> Void
+        ) {
+            observations.append(includingStalls)
+            failure = onFailure
+        }
+
+        func checkVideoStall(at position: TimeInterval, completion: @escaping @MainActor (TimeInterval?) -> Void) {
+            checkedPosition = position
+            check = completion
+        }
+    }
+
     private let url = URL(string: "https://cdn.lil.org/player/movie.mp4")!
     private var video: PlayerMediaSelection {
         .init(.init(collectionId: "video", tokenId: "0", tokenIndex: 0, media: .video(url: url, fileExtension: "mp4")))
@@ -25,6 +44,75 @@ final class PlayerMediaPlaybackTests: XCTestCase {
             result = outcome
         }
         return result
+    }
+
+    func testLocalVideoObservesOnlyErrorsAndRejectsCallbacksFromPreviousPlayback() throws {
+        let state = Playback()
+        let renderer = VideoRenderer()
+        var events = [PlayerVideoInterruption]()
+        state.observeVideo(on: renderer) { events.append($0) }
+        let old = try XCTUnwrap(renderer.failure)
+        _ = state.beginFallback(video)
+        XCTAssertEqual(replacement(state, with: 2), .play(2))
+        old(.init(position: 1, isStall: false))
+
+        state.observeVideo(on: renderer) { events.append($0) }
+        XCTAssertEqual(renderer.observations, [false, false])
+        let current = try XCTUnwrap(renderer.failure)
+        current(.init(position: 2, isStall: true))
+        let error = PlayerVideoInterruption(position: 3, isStall: false)
+        current(error)
+        current(error)
+        XCTAssertEqual(events, [error])
+    }
+
+    func testStreamStallRearmsErrorObservationAndRejectsLateConfirmation() throws {
+        let state = Playback()
+        let id = try presentStream(state)
+        let renderer = VideoRenderer()
+        var events = [PlayerVideoInterruption]()
+        state.observeVideo(on: renderer) { events.append($0) }
+        let stall = PlayerVideoInterruption(position: 2, isStall: true)
+        try XCTUnwrap(renderer.failure)(stall)
+        XCTAssertEqual(renderer.observations, [true, false])
+        XCTAssertFalse(state.needsLocalPlayback)
+        state.replace(with: 1) { _ in XCTFail("Accepted a superseded stall check") }
+        XCTAssertEqual(renderer.checkedPosition, stall.position)
+        let confirm = try XCTUnwrap(renderer.check)
+
+        let error = PlayerVideoInterruption(position: 4.5, isStall: false)
+        try XCTUnwrap(renderer.failure)(error)
+        confirm(nil)
+        XCTAssertEqual(events, [stall, error])
+        XCTAssertEqual(state.source, .interrupted(id, error))
+        XCTAssertTrue(state.needsLocalPlayback)
+        XCTAssertEqual(replacement(state, with: 1), .play(1))
+        XCTAssertEqual(state.startTime, error.position)
+    }
+
+    func testLocalRecoveryPrefersReplacementAndRetryDiscardsOnlyFailedMedia() {
+        let state = Playback()
+        let revision = PlayerMediaFileRevision(url: url, generation: 2)
+        XCTAssertEqual(state.recoverLocal(
+            1, failure: .media(position: 3), replacement: revision, preferRetry: true
+        ), .replacement(revision))
+        XCTAssertEqual(replacement(state, with: 2), .play(2))
+        XCTAssertEqual(state.recoverLocal(2, failure: .navigation, replacement: nil, preferRetry: true), .retry)
+        var discards = [Int?]()
+        state.retry(state.offerRetry()) { discards.append($0) }
+        XCTAssertEqual(discards, [nil])
+        XCTAssertEqual(state.startTime, 3)
+
+        XCTAssertEqual(state.recoverLocal(2, failure: .media(position: 5), replacement: nil), .fallback)
+        XCTAssertEqual(state.beginFallback(video), .video(url, startTime: 5))
+        let retry = state.offerRetry()
+        state.retry(retry) { discards.append($0) }
+        state.retry(retry) { _ in XCTFail("Reused the discard request") }
+        XCTAssertEqual(discards, [nil, 2])
+        XCTAssertNil(state.failedVersion)
+        XCTAssertEqual(state.startTime, 5)
+        state.localPresented()
+        XCTAssertEqual(state.startTime, 0)
     }
 
     func testRetryIsSingleUseAndCannotInterruptANewerPresentation() throws {
@@ -159,6 +247,61 @@ final class PlayerMediaPlaybackTests: XCTestCase {
             XCTAssertEqual(results, [position == nil ? .resumed : .play(1)])
             XCTAssertEqual(state.startTime, position ?? 0)
         }
+    }
+
+    func testLateAvailabilityMissCannotConfirmOrSpendRetryForNewStallAtSamePosition() async throws {
+        let state = Playback(observation: .continuous)
+        state.localFailed(1)
+        let id = try presentStream(state)
+        let stall = PlayerVideoInterruption(position: 2, isStall: true)
+        let checking = expectation(description: "Checking file availability for the first stall")
+        let returned = expectation(description: "The old lookup returned a miss")
+        var lookup: CheckedContinuation<Int?, Never>?
+        var requests = 0
+        let files = Playback.FileAccess(
+            current: { nil },
+            verify: {
+                defer { returned.fulfill() }
+                return await withCheckedContinuation {
+                    lookup = $0
+                    checking.fulfill()
+                }
+            },
+            isReadable: { _ in false },
+            request: { requests += 1; return true }
+        )
+        XCTAssertTrue(state.interrupt(stall, for: id) { _ in XCTFail("Confirmed the expired stall") })
+        state.handleVideoFile(.available, using: files) { _ in XCTFail("Played a missing file") }
+        await fulfillment(of: [checking], timeout: 2)
+        XCTAssertTrue(state.interrupt(stall, for: id) { _ in XCTFail("An old miss confirmed the new stall") })
+        try XCTUnwrap(lookup).resume(returning: nil)
+        await fulfillment(of: [returned], timeout: 2)
+
+        XCTAssertEqual(requests, 0)
+        XCTAssertEqual(state.source, .interrupted(id, stall))
+        state.handleVideoFile(.evicted, using: files) { _ in XCTFail("Played an evicted file") }
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testCurrentAvailabilityMissConfirmsStallAndRequestsMissingVideoOnce() async throws {
+        let state = Playback(observation: .continuous)
+        let id = try presentStream(state)
+        let requested = expectation(description: "Reacquired the missing video")
+        var checks = 0
+        state.interrupt(.init(position: 2, isStall: true), for: id) { confirm in
+            checks += 1
+            confirm(2)
+        }
+        let files = Playback.FileAccess(
+            current: { nil },
+            verify: { nil },
+            isReadable: { _ in false },
+            request: { requested.fulfill(); return true }
+        )
+        state.handleVideoFile(.available, using: files) { _ in XCTFail("Played a missing file") }
+        await fulfillment(of: [requested], timeout: 2)
+        XCTAssertEqual(checks, 1)
+        state.retryEvictedFile { XCTFail("Retried the same stall twice"); return true }
     }
 
     func testStartupStallsEachAllowOneEvictionRetryWithoutReplacingTheFallback() async throws {

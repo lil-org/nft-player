@@ -29,7 +29,9 @@ The app targets supply views, renderers and adapters that need application resou
 
 [PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) owns source selection, stall checks, file replacement and Retry for a single presentation. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Each check has its own identity, even for two stalls at the same position. A new interruption cancels the previous check and any pending file verification. A playback error takes priority over a stall, and its position survives until the replacement starts playing.
 
-The renderers supply playback observations and file access. iOS and Mac pass a prepared file and rearm their one-shot observers after playback resumes. On tvOS and visionOS, the observer stays active and the player checks that the cached video is readable just before switching to it. A refresh can finish downloading a video even if the stream has already recovered.
+The renderers supply playback events and file access. On iOS and Mac, the shared player watches a cached movie for errors and a stream for both errors and stalls. During a stall it keeps listening for an error while it checks the replacement. Resuming the stream restores stall detection. A callback from an old presentation cannot interrupt a newer one.
+
+On tvOS and visionOS, playback signals stay active and the shared player checks that the cached video is readable just before switching to it. A refresh can finish downloading a video even if the stream has already recovered. A missing file reported by a delayed disk check can only trigger a retry for the interruption that started the check.
 
 [PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) checks the cache, waits for a playback window or requests a download. When retrying a failed file, it passes the exact version to the cache for cleanup. Mac previews only check the cache.
 
@@ -37,7 +39,7 @@ The renderers supply playback observations and file access. iOS and Mac pass a p
 
 The iOS pager waits for its playback window to download the file. If that transfer fails, the pager keeps the thumbnail visible until a remote image or video is ready and preserves the current zoom when switching to it. The pager waits for the current remote image to load before asking WebKit to preload its neighbor. A thumbnail that arrives after an artwork failure appears behind the Retry button.
 
-On Mac, a stream error triggers a local file request. A stalled stream keeps playing if it recovers before the file is ready. If the stream and download both fail, the player offers Retry at the saved position.
+On Mac, a cached video that fails during playback resumes from a newer file when available, otherwise from the stream. A stream error triggers a local file request. A stalled stream keeps playing if it recovers before the file is ready. If both sources fail, Retry keeps the saved position and replaces only the failed file version. A wrapper navigation failure leaves the cached movie available for Retry.
 
 The iOS pager offers Retry if a stream stalls before its first frame. Once playback has started, two seconds of buffering trigger a disk check. The pager reuses a cached video or requests the file once if it’s missing. A recovered stream keeps playing. If the stream fails during the download, the pager shows the cached thumbnail while the download finishes. Switching to the local video preserves zoom and the latest playback position. If the download fails and the stream is still stalled, the pager offers Retry at the saved position. The prompt disappears if playback resumes. When WebKit denies autoplay without reporting a media error, Retry reuses the cached video.
 

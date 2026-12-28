@@ -99,6 +99,11 @@ public final class PlayerMediaFileVersions {
         knownFile(item).map(revision(at:))
     }
 
+    public func replacement(for item: PlayerMediaDescriptor, since revision: PlayerMediaFileRevision) -> PlayerMediaFileRevision? {
+        guard let current = knownRevision(for: item), current != revision else { return nil }
+        return current
+    }
+
     private func validated(
         _ metadata: PlayerMediaFileVersion, at revision: PlayerMediaFileRevision, for item: PlayerMediaDescriptor
     ) -> PlayerMediaFileVersion? {

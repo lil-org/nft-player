@@ -926,6 +926,38 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertFalse(isProtectedFromEviction(descriptor))
     }
 
+    func testExternalVideoReportsUnavailableOnceWhenFallbackFailsAndCachedCopyIsUnchanged() async throws {
+        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
+        let renderer = fixture.renderer
+        var unavailableCount = 0
+        let coordinator = fixture.makeCoordinator(surface: .externalDisplay) { unavailableCount += 1 }
+        defer { coordinator.clear() }
+        let initial = expectation(description: "Initial local video")
+        renderer.onLocalContent = { initial.fulfill() }
+        coordinator.render(fixture.request())
+        await fulfillment(of: [initial], timeout: 2)
+        try await XCTUnwrap(renderer.localContents.first).fail()
+
+        let rechecked = expectation(description: "Rechecked the failed cached video")
+        fixture.onVersionRead = { rechecked.fulfill() }
+        try await XCTUnwrap(renderer.inlineContents.first).fail()
+        await fulfillment(of: [rechecked], timeout: 2)
+        fixture.onVersionRead = nil
+        await waitForLeaseRelease(for: fixture.descriptor)
+        XCTAssertEqual(unavailableCount, 1)
+        XCTAssertEqual(renderer.localContents.count, 1)
+
+        let replacement = expectation(description: "Rendered the new video revision")
+        renderer.onLocalContent = { replacement.fulfill() }
+        fixture.revision += 1
+        fixture.publishAvailability()
+        await fulfillment(of: [replacement], timeout: 2)
+        let accepted = try await XCTUnwrap(renderer.localContents.last).succeed()
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(unavailableCount, 1)
+        XCTAssertEqual(renderer.inlineContents.count, 1)
+    }
+
     func testExternalStallReleasesFailedVideoAndWaitsForANewVersion() async throws {
         let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
         let renderer = fixture.renderer

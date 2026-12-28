@@ -201,6 +201,28 @@ final class PlayerLocalMedia {
         versions.cancelPreparation()
     }
 
+    func preparedReplacement() -> Load? {
+        guard let load = current else { return nil }
+        guard versions.knownRevision(for: load.version.descriptor) == load.version.revision else {
+            clearPresentation(keepingPreparation: true)
+            return nil
+        }
+        return load
+    }
+
+    func recover(
+        _ load: Load, failure: PlayerMediaFailure, using playback: PlayerMediaPlayback<Version>,
+        preferRetry: Bool = false
+    ) -> PlayerMediaPlayback<Version>.LocalRecovery {
+        let version = load.version
+        let replacement = versions.replacement(for: version.descriptor, since: version.revision)
+        let recovery = playback.recoverLocal(
+            version, failure: failure, replacement: replacement, preferRetry: preferRetry
+        )
+        clearPresentation(keepingPreparation: replacement != nil)
+        return recovery
+    }
+
     func resolveReplacement(
         _ load: Load?,
         using playback: PlayerMediaPlayback<Version>,
