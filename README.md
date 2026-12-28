@@ -27,7 +27,9 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid and native cards use folder-level target membership under `Features`.
 
-[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) selects the local or remote source, remembers the video position and ignores callbacks from earlier attempts. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall.
+[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) owns source selection, stall checks, file replacement and Retry for a single presentation. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Each check has its own identity, even for two stalls at the same position. A new interruption cancels the previous check and any pending file verification. A playback error takes priority over a stall, and its position survives until the replacement starts playing.
+
+The renderers supply playback observations and file access. iOS and Mac pass a prepared file and rearm their one-shot observers after playback resumes. On tvOS and visionOS, the observer stays active and the player checks that the cached video is readable just before switching to it. A refresh can finish downloading a video even if the stream has already recovered.
 
 [PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) checks the cache, waits for a playback window or requests a download. When retrying a failed file, it passes the exact version to the cache for cleanup. Mac previews only check the cache.
 
@@ -39,7 +41,9 @@ On Mac, a stream error triggers a local file request. A stalled stream keeps pla
 
 The iOS pager offers Retry if a stream stalls before its first frame. Once playback has started, two seconds of buffering trigger a disk check. The pager reuses a cached video or requests the file once if it’s missing. A recovered stream keeps playing. If the stream fails during the download, the pager shows the cached thumbnail while the download finishes. Switching to the local video preserves zoom and the latest playback position. If the download fails and the stream is still stalled, the pager offers Retry at the saved position. The prompt disappears if playback resumes. When WebKit denies autoplay without reporting a media error, Retry reuses the cached video.
 
-On tvOS and visionOS, a refresh, stream error or two seconds of buffering can request a missing video. The player checks that playback is still stalled before and after verifying the local file. If the file disappears, the player can request it once more. Joining a pending download preserves that retry. A navigation failure allows one automatic retry of the wrapper after remote playback starts. A media error rules out that copy until the file changes.
+On tvOS and visionOS, a refresh, stream error or two seconds of buffering can request a missing video. During startup, a stall triggers a disk check even if the cache still lists a previously failed copy. The stream can start while the player waits for a replacement.
+
+When a playing stream stalls, the player confirms the stall before verifying an eligible cached file and again before switching to it. If the cache lists a previously failed copy, the player checks the disk first and confirms the stall only if it finds a replacement. If the file disappears, the player can request it once more per stall or error. Joining a pending download preserves that retry. A navigation failure allows one automatic retry of the wrapper after remote playback starts. A media error rules out that copy until the file changes.
 
 [DownloadableMediaCache](Sources/PlayerMediaCache/DownloadableMediaCache.swift) tracks demand and leases by media key. The disk store tracks file generations by path. Cleanup for a corrupt image waits for the last lease, rejects exports of that copy and allows one replacement download. Web media cleanups for the same path run in order. Readers wait until cleanup finishes and receive a notification if a replacement survives.
 

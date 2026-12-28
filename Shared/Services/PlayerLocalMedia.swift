@@ -201,6 +201,19 @@ final class PlayerLocalMedia {
         versions.cancelPreparation()
     }
 
+    func resolveReplacement(
+        _ load: Load?,
+        using playback: PlayerMediaPlayback<Version>,
+        waitForFileOnStall: Bool = false,
+        completion: @escaping @MainActor (PlayerMediaPlayback<Version>.Replacement) -> Void
+    ) {
+        playback.replace(with: load?.version, waitForFileOnStall: waitForFileOnStall, isCurrent: { [weak self] in
+            guard let self, current == load else { return false }
+            guard let preparing = versions.preparingRevision else { return true }
+            return preparing == load?.version.revision
+        }, completion: completion)
+    }
+
     func prepare(_ descriptor: Descriptor, at revision: PlayerMediaFileRevision, measureImage: Bool = false) {
         let measure: (@Sendable (URL) async -> CGSize?)? = if measureImage && current == nil {
             { url in await PlayerMediaMetadata.imageSize(at: url, allowSVGFallback: true) }

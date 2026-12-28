@@ -4645,6 +4645,14 @@ extension DownloadableMediaCacheTests {
     }
 
     func testStreamErrorOnlyReplacesPreviouslyFailedVideoIfMissing() async throws {
+        try await checkPreviouslyFailedVideoOnStreamError(duringStallCheck: false)
+    }
+
+    func testStreamErrorDuringStallCheckRechecksPreviouslyFailedVideoOnDisk() async throws {
+        try await checkPreviouslyFailedVideoOnStreamError(duringStallCheck: true)
+    }
+
+    private func checkPreviouslyFailedVideoOnStreamError(duringStallCheck: Bool) async throws {
         for evicted in [false, true] {
             let fixture = try makeControlledCacheFixture()
             let window = try playerVideoWindow()
@@ -4664,9 +4672,22 @@ extension DownloadableMediaCacheTests {
             let remote = try XCTUnwrap(renderer.inlineContents.first)
             let playing = await remote.succeed()
             XCTAssertTrue(playing)
+            var finishCheck: (@MainActor (TimeInterval?) -> Void)?
+            if duringStallCheck {
+                let checking = expectation(description: "Checking the stall with the failed copy still on disk")
+                renderer.onStallCheck = { position, complete in
+                    XCTAssertEqual(position, 1)
+                    finishCheck = complete
+                    checking.fulfill()
+                }
+                try XCTUnwrap(renderer.onVideoFailure)(.init(position: 1, isStall: true))
+                await fulfillment(of: [checking], timeout: 3)
+                XCTAssertNil(renderer.retry)
+            }
             if evicted { try FileManager.default.removeItem(at: url) }
             XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), url)
             try XCTUnwrap(renderer.onVideoFailure)(.init(position: 2, isStall: false))
+            if duringStallCheck { try XCTUnwrap(finishCheck)(evicted ? 1.5 : nil) }
             try await waitForControlledEvent("Replacement or Retry") { @MainActor in
                 while renderer.retry == nil && !fixture.cache.hasScheduledFileWorkForTesting(for: item) {
                     try Task.checkCancellation()
@@ -4689,7 +4710,10 @@ extension DownloadableMediaCacheTests {
                 XCTAssertEqual(renderer.localContents.last?.html, DownloadableTokenHTML.createVideoHTML(
                     videoURL: url.absoluteString, startTime: 2
                 ))
+                XCTAssertNil(renderer.retry)
             }
+            let transfers = await fixture.downloader.snapshot()
+            XCTAssertEqual(transfers.startedRequestIDs.count, evicted ? 1 : 0)
         }
     }
 
@@ -4703,6 +4727,69 @@ extension DownloadableMediaCacheTests {
 
     func testFailedStallDownloadAllowsOneManualRetryAtTheStalledPosition() async throws {
         try await checkPlayerVideoRecovery(.manualRetry)
+    }
+
+    func testLateStallCheckAfterFailedDownloadKeepsNewVideoPreparation() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let window = try playerVideoWindow()
+        let item = window.currentDescriptor
+        let renderer = PageMediaRendererSpy()
+        let gate = ControlledDownloadableMediaAsyncGate()
+        addTeardownBlock { await gate.resume() }
+        var firstRead = true
+        let player = mediaPlayer(cache: fixture.cache, renderer: renderer) { url, descriptor in
+            if firstRead {
+                firstRead = false
+                await gate.pause()
+                XCTAssertFalse(Task.isCancelled)
+            }
+            return await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
+        }
+        defer { player.clear() }
+        func failTransfer(_ index: Int) async throws {
+            try await waitForControlledEvent("Video transfer \(index)") {
+                await fixture.downloader.waitForStartedRequestCount(index + 1)
+            }
+            let transfer = await fixture.downloader.startedRequest(at: index)
+            await fixture.downloader.fail(requestID: transfer.id, reason: .invalidResponse)
+        }
+
+        let fallback = expectation(description: "Remote video requested")
+        renderer.onInlineContent = { fallback.fulfill() }
+        fixture.cache.prepareWindow(window, ownerId: UUID())
+        player.render(.downloadable(.init(item)))
+        try await failTransfer(0)
+        await fulfillment(of: [fallback], timeout: 3)
+        let playing = try await XCTUnwrap(renderer.inlineContents.first).succeed()
+        XCTAssertTrue(playing)
+
+        let checking = expectation(description: "Checking the stall after the failed download")
+        var finishCheck: (@MainActor (TimeInterval?) -> Void)?
+        renderer.onStallCheck = { _, complete in
+            finishCheck = complete
+            checking.fulfill()
+        }
+        try XCTUnwrap(renderer.onVideoFailure)(.init(position: 2, isStall: true))
+        try await failTransfer(1)
+        await fulfillment(of: [checking], timeout: 3)
+
+        let url = try await indexMediaFile(for: item, in: fixture)
+        DownloadableMediaAvailabilityPublisher(layout: fixture.layout, notificationCenter: fixture.notificationCenter)
+            .post(.becameAvailable, scope: .file(url))
+        try await waitForControlledEvent("Reading the new video metadata") { await gate.waitUntilPaused() }
+        try XCTUnwrap(finishCheck)(2.5)
+        XCTAssertNil(renderer.retry)
+        let replacement = expectation(description: "Cached video selected without a manual retry")
+        renderer.onLocalContent = { replacement.fulfill() }
+        renderer.onStallCheck = { _, complete in complete(3.5) }
+        await gate.resume()
+        await fulfillment(of: [replacement], timeout: 3)
+        let page = try XCTUnwrap(renderer.localContents.first)
+        XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString, startTime: 3.5))
+        let resumed = await page.succeed()
+        XCTAssertTrue(resumed)
+        let transfers = await fixture.downloader.snapshot()
+        XCTAssertEqual(transfers.startedRequestIDs.count, 2)
     }
 
     private enum VideoRecoveryOutcome {

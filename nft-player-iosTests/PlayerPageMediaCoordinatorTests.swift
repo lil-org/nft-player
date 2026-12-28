@@ -483,14 +483,37 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.inlineContents.count, 1)
     }
 
-    func testInlineVideoRetryPreservesPositionAfterStallOrPlaybackError() async throws {
+    private func renderInlineVideo() throws -> (PlayerPageMediaCoordinator, PageMediaRendererSpy, URL) {
         let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,AAAA"))
+        let fixture = PageMediaFixture(.video(url: url, fileExtension: "mp4"))
+        fixture.files[fixture.descriptor] = nil
+        let coordinator = fixture.makeCoordinator()
+        coordinator.render(fixture.request())
+        return (coordinator, fixture.renderer, url)
+    }
+
+    func testInlineVideoStartingPlaybackInvalidatesStartupStallAndRetry() async throws {
+        let (coordinator, renderer, _) = try renderInlineVideo()
+        defer { coordinator.clear() }
+        let startupStall = try XCTUnwrap(renderer.onVideoStartupStall)
+        startupStall()
+        let retry = try XCTUnwrap(renderer.retry)
+
+        let playing = try await XCTUnwrap(renderer.inlineContents.first).succeed()
+        XCTAssertTrue(playing)
+        XCTAssertNil(renderer.retry)
+        retry()
+        startupStall()
+        XCTAssertNil(renderer.retry)
+        XCTAssertEqual(renderer.inlineContents.count, 1)
+        XCTAssertEqual(renderer.invalidations, 0)
+        XCTAssertNotNil(renderer.onVideoFailure)
+    }
+
+    func testInlineVideoRetryPreservesPositionAfterStallOrPlaybackError() async throws {
         for isStall in [true, false] {
-            let fixture = PageMediaFixture(.video(url: url, fileExtension: "mp4"))
-            fixture.files[fixture.descriptor] = nil
-            let coordinator = fixture.makeCoordinator()
-            coordinator.render(fixture.request())
-            let renderer = fixture.renderer
+            let (coordinator, renderer, url) = try renderInlineVideo()
+            defer { coordinator.clear() }
             let original = try XCTUnwrap(renderer.inlineContents.first)
             let playing = await original.succeed()
             XCTAssertTrue(playing)
@@ -503,6 +526,53 @@ extension PlayerPageMediaCoordinatorTests {
             XCTAssertEqual(renderer.inlineContents.count, 2)
             XCTAssertEqual(renderer.inlineContents.last?.html, DownloadableTokenHTML.createVideoHTML(
                 videoURL: url.absoluteString, startTime: 3.5
+            ))
+        }
+    }
+
+    func testInlineVideoErrorOverridesPendingStallCheckAndRetryPrompt() async throws {
+        enum StallState {
+            case checking(TimeInterval?)
+            case prompting
+        }
+        for state in [StallState.checking(nil), .checking(2), .prompting] {
+            let (coordinator, renderer, url) = try renderInlineVideo()
+            defer { coordinator.clear() }
+            let playing = try await XCTUnwrap(renderer.inlineContents.first).succeed()
+            XCTAssertTrue(playing)
+
+            var finishCheck: (@MainActor (TimeInterval?) -> Void)?
+            renderer.onStallCheck = { position, completion in
+                XCTAssertEqual(position, 2)
+                finishCheck = completion
+            }
+            try XCTUnwrap(renderer.onVideoFailure)(.init(position: 2, isStall: true))
+            let finish = try XCTUnwrap(finishCheck)
+            let deliverStaleCallbacks: @MainActor () -> Void
+            switch state {
+            case let .checking(position):
+                XCTAssertNil(renderer.retry)
+                deliverStaleCallbacks = { finish(position) }
+            case .prompting:
+                finish(2)
+                let staleRetry = try XCTUnwrap(renderer.retry)
+                let staleProgress = try XCTUnwrap(renderer.onVideoProgress)
+                deliverStaleCallbacks = {
+                    staleProgress()
+                    staleRetry()
+                }
+            }
+
+            try XCTUnwrap(renderer.onVideoFailure)(.init(position: 7.5, isStall: false))
+            XCTAssertNotNil(renderer.retry)
+            deliverStaleCallbacks()
+            XCTAssertEqual(renderer.inlineContents.count, 1)
+            let retry = try XCTUnwrap(renderer.retry)
+            retry()
+            retry()
+            XCTAssertEqual(renderer.inlineContents.count, 2)
+            XCTAssertEqual(renderer.inlineContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+                videoURL: url.absoluteString, startTime: 7.5
             ))
         }
     }
@@ -786,35 +856,75 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
 #if DEBUG
+    private func isProtectedFromEviction(_ descriptor: DownloadableMediaDescriptor) -> Bool {
+        let cache = DownloadableMediaCache.shared
+        let filename = cache.cachedFileURLForTesting(for: descriptor).lastPathComponent
+        return cache.fileNamesProtectedFromEvictionForTesting(
+            collectionId: descriptor.collectionId, allowedFileNames: []
+        ).contains(filename)
+    }
+
+    private func waitForLeaseRelease(for descriptor: DownloadableMediaDescriptor) async {
+        let released = expectation(description: "External file lease released")
+        let waiter = Task {
+            await DownloadableMediaCache.shared.waitForFileLeaseCountForTesting(for: descriptor, expectedCount: 0)
+            if !Task.isCancelled { released.fulfill() }
+        }
+        defer { waiter.cancel() }
+        await fulfillment(of: [released], timeout: 2)
+        XCTAssertFalse(isProtectedFromEviction(descriptor))
+    }
+
+    func testExternalStallReleasesFailedVideoAndWaitsForANewVersion() async throws {
+        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
+        let renderer = fixture.renderer
+        let coordinator = fixture.makeCoordinator(surface: .externalDisplay) {
+            XCTFail("A stalled stream can still recover")
+        }
+        defer { coordinator.clear() }
+        let initial = expectation(description: "Initial local video")
+        renderer.onLocalContent = { initial.fulfill() }
+        coordinator.render(fixture.request())
+        await fulfillment(of: [initial], timeout: 2)
+        try await XCTUnwrap(renderer.localContents.first).fail()
+        let playing = try await XCTUnwrap(renderer.inlineContents.first).succeed()
+        XCTAssertTrue(playing)
+
+        renderer.onStallCheck = { _, complete in
+            XCTFail("The failed copy cannot replace the stream")
+            complete(2)
+        }
+        try XCTUnwrap(renderer.onVideoFailure)(.init(position: 2, isStall: true))
+        await waitForLeaseRelease(for: fixture.descriptor)
+        XCTAssertFalse(coordinator.isShowingLocalMedia)
+        XCTAssertEqual(renderer.localContents.count, 1)
+
+        let replacement = expectation(description: "Resumed from the new version")
+        renderer.onLocalContent = { replacement.fulfill() }
+        renderer.onStallCheck = { position, complete in
+            XCTAssertEqual(position, 2)
+            complete(2.5)
+        }
+        fixture.revision += 1
+        fixture.publishAvailability()
+        await fulfillment(of: [replacement], timeout: 2)
+        let file = try XCTUnwrap(fixture.files[fixture.descriptor])
+        XCTAssertEqual(renderer.localContents.last?.html,
+                       DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 2.5))
+        XCTAssertEqual(renderer.inlineContents.count, 1)
+    }
+
     func testExternalFallbackReleasesLeaseWhenReplacementDisappearsDuringPreparation() async throws {
         let fixture = PageMediaFixture()
         let coordinator = fixture.makeCoordinator(surface: .externalDisplay)
-        let cache = DownloadableMediaCache.shared
         let descriptor = fixture.descriptor
-        let filename = cache.cachedFileURLForTesting(for: descriptor).lastPathComponent
-        func isProtected() -> Bool {
-            cache.fileNamesProtectedFromEvictionForTesting(
-                collectionId: descriptor.collectionId, allowedFileNames: []
-            ).contains(filename)
-        }
-        func waitForRelease() async {
-            let released = expectation(description: "External file lease released")
-            let waiter = Task {
-                await cache.waitForFileLeaseCountForTesting(for: descriptor, expectedCount: 0)
-                if !Task.isCancelled { released.fulfill() }
-            }
-            defer { waiter.cancel() }
-            await fulfillment(of: [released], timeout: 2)
-            XCTAssertFalse(isProtected())
-        }
-
         let initial = expectation(description: "Original local presentation")
         fixture.renderer.onLocalContent = { initial.fulfill() }
         coordinator.render(fixture.request())
         await fulfillment(of: [initial], timeout: 2)
         await fixture.renderer.localContents.last?.fail()
         let fallback = try XCTUnwrap(fixture.renderer.inlineContents.last)
-        await waitForRelease()
+        await waitForLeaseRelease(for: descriptor)
 
         let gate = PageMediaGate()
         let started = expectation(description: "Reading replacement metadata")
@@ -827,12 +937,12 @@ extension PlayerPageMediaCoordinatorTests {
         }
         fixture.publishAvailability()
         await fulfillment(of: [started], timeout: 2)
-        XCTAssertTrue(isProtected())
+        XCTAssertTrue(isProtectedFromEviction(descriptor))
         fixture.files[descriptor] = nil
         fixture.publishAvailability()
         await gate.release()
         await fulfillment(of: [finished], timeout: 2)
-        await waitForRelease()
+        await waitForLeaseRelease(for: descriptor)
         XCTAssertEqual(fixture.renderer.localContents.count, 1)
         XCTAssertEqual(fixture.renderer.inlineContents.count, 1)
         XCTAssertEqual(fixture.renderer.invalidations, 0)

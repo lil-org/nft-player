@@ -972,6 +972,49 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 2.5))
     }
 
+    func testStartupStallReacquiresSilentlyEvictedFailedVideoAtSavedPosition() async throws {
+        let item = descriptor(.video(url: URL(string: "https://cdn.lil.org/movie.mp4")!, fileExtension: "mp4"))
+        let local = URL(fileURLWithPath: "/movie.mp4")
+        let source = Source()
+        source.files[item] = local
+        let loader = source.makeLoader()
+        loader.load(.init(item), ownsWindow: false)
+        guard case let .web(first) = loader.content(for: item) else { return XCTFail("Expected cached video") }
+        loader.webPageDidPresent(first.id)
+        await loader.webPageDidFail(first.id, failure: .media(position: 4.25))
+        let stream = try XCTUnwrap(loader.fallback(for: item))
+
+        var diskChecks = 0
+        source.existingFile = { descriptor in
+            XCTAssertEqual(descriptor, item)
+            diskChecks += 1
+            return nil
+        }
+        let requested = expectation(description: "Startup buffering requested a replacement")
+        var download: CheckedContinuation<URL?, Never>?
+        source.file = { descriptor in
+            XCTAssertEqual(descriptor, item)
+            return await withCheckedContinuation {
+                download = $0
+                requested.fulfill()
+            }
+        }
+        stream.onStall(0) { _ in XCTFail("Checked playback before the stream presented") }
+        await fulfillment(of: [requested], timeout: 2)
+        XCTAssertEqual(diskChecks, 1)
+        XCTAssertEqual(loader.fallback(for: item)?.id, stream.id)
+
+        let recovered = nextChange(loader, for: item)
+        source.existingFile = nil
+        source.generation += 1
+        try XCTUnwrap(download).resume(returning: local)
+        await fulfillment(of: [recovered], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected replacement video") }
+        XCTAssertNotEqual(page.revision, first.revision)
+        XCTAssertEqual(page.revision.generation, source.generation)
+        XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 4.25))
+    }
+
     func testUnpresentedFallbackNeedsRefreshToRetryVideoNavigation() async throws {
         let item = descriptor(.video(url: URL(string: "https://cdn.lil.org/movie.mp4")!, fileExtension: "mp4"))
         let source = Source()
@@ -1184,6 +1227,84 @@ extension PlayerMediaLoaderTests {
         await fulfillment(of: [recovered], timeout: 2)
         guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local video") }
         XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 3))
+    }
+
+    func testLateConfirmationCannotResolveANewerStallAtTheSamePosition() async throws {
+        let item = descriptor(.video(url: URL(string: "https://cdn.lil.org/movie.mp4")!, fileExtension: "mp4"))
+        let local = URL(fileURLWithPath: "/movie.mp4")
+        let source = Source()
+        let loader = source.makeLoader()
+        let stream = try await openFallback(item, in: loader)
+        stream.onPresented()
+        source.files[item] = local
+
+        func pendingConfirmation() async throws -> (@MainActor (TimeInterval?) -> Void) {
+            let rechecked = expectation(description: "Rechecking the stall after disk verification")
+            var first = true
+            var confirmation: (@MainActor (TimeInterval?) -> Void)?
+            stream.onStall(2.5) { complete in
+                if first {
+                    first = false
+                    return complete(2.5)
+                }
+                confirmation = complete
+                rechecked.fulfill()
+            }
+            await fulfillment(of: [rechecked], timeout: 2)
+            return try XCTUnwrap(confirmation)
+        }
+
+        let earlier = try await pendingConfirmation()
+        let current = try await pendingConfirmation()
+        earlier(2.5)
+        XCTAssertEqual(loader.fallback(for: item)?.id, stream.id)
+        current(3.5)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local video") }
+        XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 3.5))
+    }
+
+    func testLateVideoVerificationCannotReplaceAReopenedStream() async throws {
+        let item = descriptor(.video(url: URL(string: "https://cdn.lil.org/movie.mp4")!, fileExtension: "mp4"))
+        let local = URL(fileURLWithPath: "/movie.mp4")
+        let source = Source()
+        let loader = source.makeLoader()
+
+        func pendingVerification(
+            _ stream: PlayerMediaLoader.Fallback, returning: XCTestExpectation? = nil
+        ) async throws -> CheckedContinuation<URL?, Never> {
+            let checking = expectation(description: "Verifying the cached video")
+            var pending: CheckedContinuation<URL?, Never>?
+            source.existingFile = { _ in
+                defer { returning?.fulfill() }
+                return await withCheckedContinuation {
+                    pending = $0
+                    checking.fulfill()
+                }
+            }
+            stream.onPresented()
+            source.files[item] = local
+            stream.onStall(2.5) { $0(2.5) }
+            await fulfillment(of: [checking], timeout: 2)
+            return try XCTUnwrap(pending)
+        }
+
+        let old = try await openFallback(item, in: loader)
+        let returned = expectation(description: "The earlier lookup returned")
+        let earlier = try await pendingVerification(old, returning: returned)
+        loader.reset()
+        source.files[item] = nil
+        let reopened = try await openFallback(item, in: loader)
+        XCTAssertNotEqual(reopened.id, old.id)
+        let current = try await pendingVerification(reopened)
+
+        earlier.resume(returning: local)
+        await fulfillment(of: [returned], timeout: 2)
+        XCTAssertEqual(loader.fallback(for: item)?.id, reopened.id)
+        let recovered = nextChange(loader, for: item)
+        current.resume(returning: local)
+        await fulfillment(of: [recovered], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local video") }
+        XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 2.5))
     }
 
     func testLateVideoFailureCannotRejectAReplacementAtTheSamePath() async throws {

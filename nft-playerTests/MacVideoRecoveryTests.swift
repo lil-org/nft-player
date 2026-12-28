@@ -26,6 +26,52 @@ extension MacHTMLDownloadRetryTests {
         try await verifyVideoRecovery(.resume)
     }
 
+    func testVideoResumingDuringStallRecoverySwitchesToLocalOnLaterFailure() async throws {
+        let video = try await PlayerVideoFixture.make()
+        let token = try videoToken(video)
+        let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let downloader = ArtworkFixtureDownloader(failures: [nil], artwork: video)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var preparing = false
+        let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
+            let version = await PlayerLocalMedia.Version.load(fileURL: file, descriptor: descriptor)
+            preparing = true
+            for await _ in gate {}
+            return version
+        }
+        defer {
+            release.finish()
+            cleanup()
+        }
+        media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        media.layoutSubtreeIfNeeded()
+        try await waitUntil { self.descendants(media).contains { $0 is PlayerWebView } }
+        let web = try XCTUnwrap(descendants(media).compactMap { $0 as? PlayerWebView }.first)
+        try await waitForRemoteVideo(web, url: descriptor.url)
+        _ = try await web.evaluateJavaScript("window.playingVideo = tokenVideo; true")
+        try await simulateBuffering(in: web)
+        try await waitUntil { preparing }
+        let file = try XCTUnwrap(cache.knownLocalFileURL(for: descriptor))
+
+        try await resumeVideo(in: web)
+        _ = try await web.evaluateJavaScript("window.resumedAt = tokenVideo.currentTime")
+        try await waitUntil {
+            let advanced = try? await web.evaluateJavaScript("!tokenVideo.paused && tokenVideo.currentTime !== window.resumedAt")
+            return advanced as? Bool == true
+        }
+        release.finish()
+        try await waitForRemoteVideo(web, url: descriptor.url)
+        let sameVideo = try await web.evaluateJavaScript("window.playingVideo === tokenVideo")
+        XCTAssertEqual(sameVideo as? Bool, true)
+        _ = try await web.evaluateJavaScript("tokenVideo.dispatchEvent(new Event('error'))")
+        try await waitUntil {
+            let local = try? await web.evaluateJavaScript("tokenVideo.currentTime > 0 && tokenVideo.getAttribute('src')")
+            return local as? String == file.absoluteString
+        }
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 2)
+    }
+
     private func retryButton(in media: MacPlayerMediaContainerView) -> NSButton? {
         descendants(media).compactMap { $0 as? NSButton }.first { $0.title == Strings.retry }
     }
@@ -139,6 +185,35 @@ extension MacHTMLDownloadRetryTests {
         }
     }
 
+    private func simulateBuffering(in web: PlayerWebView) async throws {
+        let buffering = try await web.callAsyncJavaScript("""
+            if (!tokenVideo.paused) {
+                await new Promise(resolve => {
+                    tokenVideo.addEventListener('pause', resolve, { once: true });
+                    tokenVideo.pause();
+                });
+            }
+            Object.defineProperties(tokenVideo, {
+                paused: { configurable: true, value: false },
+                currentTime: { configurable: true, value: 0.75 },
+                readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA }
+            });
+            tokenVideo.dispatchEvent(new Event('waiting'));
+            return !tokenVideo.error && !tokenVideo.paused && tokenVideo.readyState === 2;
+            """, contentWorld: .page)
+        XCTAssertEqual(buffering as? Bool, true)
+    }
+
+    private func resumeVideo(in web: PlayerWebView) async throws {
+        _ = try await web.callAsyncJavaScript("""
+            delete tokenVideo.paused;
+            delete tokenVideo.currentTime;
+            delete tokenVideo.readyState;
+            await tokenVideo.play();
+            return true;
+            """, contentWorld: .page)
+    }
+
     private func videoToken(_ video: Data) throws -> GeneratedToken {
         let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,\(video.base64EncodedString())"))
         let descriptor = CollectionCatalogDownloadableMediaDescriptor(
@@ -203,30 +278,9 @@ extension MacHTMLDownloadRetryTests {
         case .failure:
             _ = try await web.evaluateJavaScript("tokenVideo.src = 'data:video/mp4;base64,AAAA'; true")
         case .stall, .resume:
-            let buffering = try await web.callAsyncJavaScript("""
-                if (!tokenVideo.paused) {
-                    await new Promise(resolve => {
-                        tokenVideo.addEventListener('pause', resolve, { once: true });
-                        tokenVideo.pause();
-                    });
-                }
-                Object.defineProperties(tokenVideo, {
-                    paused: { configurable: true, value: false },
-                    currentTime: { configurable: true, value: 0.75 },
-                    readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA }
-                });
-                tokenVideo.dispatchEvent(new Event('waiting'));
-                return !tokenVideo.error && !tokenVideo.paused && tokenVideo.readyState === 2;
-                """, contentWorld: .page)
-            XCTAssertEqual(buffering as? Bool, true)
+            try await simulateBuffering(in: web)
             if scenario == .resume {
-                _ = try await web.callAsyncJavaScript("""
-                    delete tokenVideo.paused;
-                    delete tokenVideo.currentTime;
-                    delete tokenVideo.readyState;
-                    await tokenVideo.play();
-                    return true;
-                    """, contentWorld: .page)
+                try await resumeVideo(in: web)
                 try await Task.sleep(for: .milliseconds(2300))
                 try await waitUntil {
                     let resumed = try? await web.evaluateJavaScript("window.playingVideo === tokenVideo && \(playing)")

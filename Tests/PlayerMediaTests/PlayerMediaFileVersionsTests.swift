@@ -52,10 +52,13 @@ final class PlayerMediaFileVersionsTests: XCTestCase {
         let current = await versions.isCurrent(replacement)
         XCTAssertFalse(stale)
         XCTAssertTrue(current)
-        var playback = PlayerMediaPlayback<PlayerMediaFileVersion>()
+        let playback = PlayerMediaPlayback<PlayerMediaFileVersion>()
         playback.localFailed(first)
-        XCTAssertEqual(playback.beginLocal(first), .skipFailedVersion)
-        XCTAssertEqual(playback.beginLocal(replacement), .play)
+        var results = [PlayerMediaPlayback<PlayerMediaFileVersion>.Replacement]()
+        playback.replace(with: first) { results.append($0) }
+        playback.replace(with: replacement) { results.append($0) }
+        XCTAssertEqual(results, [.ignore, .play(replacement)])
+        XCTAssertNil(playback.failedVersion)
     }
 
     func testReplacementDuringMetadataReadRejectsEachStaleResult() async {

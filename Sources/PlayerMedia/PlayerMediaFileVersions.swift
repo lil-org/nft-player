@@ -140,6 +140,8 @@ public final class PlayerMediaFileVersions {
         current = (item, revision, task)
     }
 
+    public var preparingRevision: PlayerMediaFileRevision? { current?.revision }
+
     public func waitForPreparation() async {
         while !Task.isCancelled, let task = current?.task {
             await task.value
