@@ -892,6 +892,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             return XCTFail("Expected an active renderer session")
         }
         XCTAssertGreaterThan(callbacks.value.count, 1)
+        fixture.renderer.setTransitionFrameDriving(true)
         let sourceCoverageBuildCount = fixture.renderer
             .sourceCoverageBuildCount
         XCTAssertGreaterThan(session.sourceRepresentations.transitionImageLoads.count, 1)

@@ -481,12 +481,6 @@ final class GridSourceRepresentationStore {
 
 @MainActor
 final class GridRenderSession {
-    enum LatticeItemShiftResolution {
-        case unresolved
-        case unavailable
-        case shift(columns: Int, rows: Int)
-    }
-
     let id = UUID()
     let wasCollectionViewPrefetchingEnabled: Bool
     var sourceLayout: MobilePlayerBrowserLayout
@@ -507,34 +501,11 @@ final class GridRenderSession {
     var currentContentFadeTargetAlpha: CGFloat = 0
     var contentFadeAnimationMayBeActive = false
     var contentFadeAnimationGeneration: UInt = 0
-    var reassignments = [Int: Int]() {
-        didSet { cachedSelectedDestinations = nil }
-    }
-    /// Destination items already claimed by the degraded (non-uniform
-    /// lattice) per-cell matching path; a second cell resolving to a
-    /// claimed item stays a source fallback instead of duplicating art.
-    var assignedDestinationItems = Set<Int>()
-    var latticeItemShiftResolution = LatticeItemShiftResolution.unresolved
-    var selectedSourceItems = Set<Int>() {
-        didSet { cachedSelectedDestinations = nil }
-    }
-    private var cachedSelectedDestinations: Range<Int>?
+    var itemPlan: PlayerBrowserGridDestinationPlan?
+    var selectedSourceItems: Set<Int> { itemPlan?.selection.selected ?? [] }
+    var viewportSelectedSourceItems: Set<Int> { itemPlan?.selection.viewport ?? [] }
+    var destinationBySource: [Int: Int] { itemPlan?.destinationBySource ?? [:] }
 
-    var selectedDestinationRange: Range<Int> {
-        if let cachedSelectedDestinations { return cachedSelectedDestinations }
-        var first = Int.max
-        var last = -1
-        for item in selectedSourceItems {
-            guard let destination = reassignments[item] else { continue }
-            first = min(first, destination)
-            last = max(last, destination)
-        }
-        let range = first <= last ? first..<(last + 1) : 0..<0
-        cachedSelectedDestinations = range
-        return range
-    }
-
-    var viewportSelectedSourceItems = Set<Int>()
     let sourceRepresentations = GridSourceRepresentationStore()
     var sourceCoverage =
         PlayerBrowserGridSourceCoveragePlan<ObjectIdentifier>.empty
@@ -569,12 +540,7 @@ final class GridRenderSession {
     }
 
     func sourceItemPrecedes(_ lhs: Int, _ rhs: Int) -> Bool {
-        let lhsIsVisible = viewportSelectedSourceItems.contains(lhs)
-        let rhsIsVisible = viewportSelectedSourceItems.contains(rhs)
-        if lhsIsVisible != rhsIsVisible {
-            return lhsIsVisible
-        }
-        return lhs < rhs
+        itemPlan?.selection.sourceItemPrecedes(lhs, rhs) ?? (lhs < rhs)
     }
 
     func transitionContentAlpha(for id: ObjectIdentifier, alpha: CGFloat) -> CGFloat {
@@ -664,11 +630,7 @@ final class GridRenderSession {
     }
 
     func resetTransitionState() {
-        reassignments.removeAll(keepingCapacity: true)
-        assignedDestinationItems.removeAll(keepingCapacity: true)
-        latticeItemShiftResolution = .unresolved
-        selectedSourceItems.removeAll(keepingCapacity: true)
-        viewportSelectedSourceItems.removeAll(keepingCapacity: true)
+        itemPlan = nil
         sourceCoverage = .empty
         sourceRepresentations.reset()
         lastReconciledCurrentViewportRepresentationIDs.removeAll(

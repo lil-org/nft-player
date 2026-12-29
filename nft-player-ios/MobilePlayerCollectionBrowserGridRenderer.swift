@@ -688,30 +688,11 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
                 plane: plane
             )
         }
-        var ineligibleFallbackSourceItems = Set<Int>()
-        var fallbackSourceItemByDestinationItem = [Int: Int]()
-        for sourceItem in materializer.prioritizedSourceItems(
-            session.selectedSourceItems,
-            session: session
-        ) {
-            if let destinationItem = materializer.destinationItem(
-                    session: session,
-                    sourceItem: sourceItem,
-                    plane: plane
-            ) {
-                if fallbackSourceItemByDestinationItem[destinationItem] == nil {
-                    fallbackSourceItemByDestinationItem[destinationItem] =
-                        sourceItem
-                }
-            } else {
-                ineligibleFallbackSourceItems.insert(sourceItem)
-            }
-        }
+        guard let plan = session.itemPlan else { return nil }
         let sources = materializer.captureVisibleCarryoverSources(
             session: session,
             anchorTokenIndex: plane.anchorTokenIndex,
-            capturesFallbackSources: capturesFallbackSources,
-            ineligibleFallbackSourceItems: ineligibleFallbackSourceItems
+            capturesFallbackSources: capturesFallbackSources
         )
         let terminalContentOffsetY = plane.terminalOutgoingPlane(
             panDeltaY: session.lastPanDeltaY
@@ -721,8 +702,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
             session: session,
             plane: plane,
             sources: sources,
-            fallbackSourceItemByDestinationItem:
-                fallbackSourceItemByDestinationItem
+            fallbackSourceItemByDestinationItem: plan.sourceByDestination
         )
         lifecycle = .committing(commit)
         materializer.deactivate(session: session)

@@ -206,7 +206,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         let session = try activeSession(fixture)
         let representationID = ObjectIdentifier(sourceCell)
         let destinationItem = try XCTUnwrap(
-            session.reassignments[0]
+            session.destinationBySource[0]
         )
         let destinationFrame = try XCTUnwrap(
             fixture.destinationLayout.itemFrame(at: destinationItem)
@@ -478,7 +478,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         drainQueuedWork(fixture)
         let session = try activeSession(fixture)
         let representationID = ObjectIdentifier(sourceCell)
-        let destinationItem = try XCTUnwrap(session.reassignments[0])
+        let destinationItem = try XCTUnwrap(session.destinationBySource[0])
         let destinationFrame = try XCTUnwrap(
             fixture.destinationLayout.itemFrame(at: destinationItem)
         )
@@ -598,7 +598,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         )
         let representationID = ObjectIdentifier(sourceRepresentation.cell)
         let destinationItem = try XCTUnwrap(
-            session.reassignments[sourceRepresentation.itemIndex]
+            session.destinationBySource[sourceRepresentation.itemIndex]
         )
         XCTAssertEqual(destinationItem, 6)
         XCTAssertNotNil(session.phantomCells[4])
@@ -905,7 +905,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                 representationID in
                 guard let representation = session
                     .sourceRepresentations.records[representationID],
-                      let destinationItem = session.reassignments[
+                      let destinationItem = session.destinationBySource[
                           representation.itemIndex
                       ],
                       let destinationFrame = fixture.destinationLayout
@@ -916,9 +916,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                     >= fixture.viewportView.bounds.maxY
             }.min { lhs, rhs in
                 let lhsItem = session.sourceRepresentations.records[lhs]
-                    .flatMap { session.reassignments[$0.itemIndex] }
+                    .flatMap { session.destinationBySource[$0.itemIndex] }
                 let rhsItem = session.sourceRepresentations.records[rhs]
-                    .flatMap { session.reassignments[$0.itemIndex] }
+                    .flatMap { session.destinationBySource[$0.itemIndex] }
                 let lhsY = lhsItem.flatMap {
                     fixture.destinationLayout.itemFrame(at: $0)?.minY
                 } ?? .greatestFiniteMagnitude
@@ -932,7 +932,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             session.sourceRepresentations.records[representationID]
         )
         let destinationItem = try XCTUnwrap(
-            session.reassignments[representation.itemIndex]
+            session.destinationBySource[representation.itemIndex]
         )
         let destinationFrame = try XCTUnwrap(
             fixture.destinationLayout.itemFrame(at: destinationItem)
@@ -1164,7 +1164,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                       fixture.collectionView.indexPath(
                           for: representation.cell
                       ) != nil,
-                      let destinationItem = session.reassignments[
+                      let destinationItem = session.destinationBySource[
                           representation.itemIndex
                       ],
                       let destinationFrame = fixture.destinationLayout
@@ -1175,9 +1175,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                     >= fixture.viewportView.bounds.maxY
             }.min { lhs, rhs in
                 let lhsItem = session.sourceRepresentations.records[lhs]
-                    .flatMap { session.reassignments[$0.itemIndex] }
+                    .flatMap { session.destinationBySource[$0.itemIndex] }
                 let rhsItem = session.sourceRepresentations.records[rhs]
-                    .flatMap { session.reassignments[$0.itemIndex] }
+                    .flatMap { session.destinationBySource[$0.itemIndex] }
                 let lhsY = lhsItem.flatMap {
                     fixture.destinationLayout.itemFrame(at: $0)?.minY
                 } ?? .greatestFiniteMagnitude
@@ -1194,7 +1194,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             fixture.collectionView.indexPath(for: representation.cell)
         )
         let destinationItem = try XCTUnwrap(
-            session.reassignments[representation.itemIndex]
+            session.destinationBySource[representation.itemIndex]
         )
         let destinationFrame = try XCTUnwrap(
             fixture.destinationLayout.itemFrame(at: destinationItem)
@@ -1330,7 +1330,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                       fixture.collectionView.indexPath(
                           for: representation.cell
                       ) != nil,
-                      let destinationItem = session.reassignments[
+                      let destinationItem = session.destinationBySource[
                           representation.itemIndex
                       ],
                       let destinationFrame = fixture.destinationLayout
@@ -1356,7 +1356,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             fixture.collectionView.indexPath(for: representation.cell)
         )
         let destinationItem = try XCTUnwrap(
-            session.reassignments[representation.itemIndex]
+            session.destinationBySource[representation.itemIndex]
         )
         let destinationFrame = try XCTUnwrap(
             fixture.destinationLayout.itemFrame(at: destinationItem)
@@ -1975,7 +1975,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             session.sourceRepresentations.records[representationID]
         )
         let destinationItem = try XCTUnwrap(
-            session.reassignments[representation.itemIndex]
+            session.destinationBySource[representation.itemIndex]
         )
         let destinationFrame = try XCTUnwrap(
             fixture.destinationLayout.itemFrame(at: destinationItem)
@@ -2186,7 +2186,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertFalse(
             initialSelectedItems.subtracting(session.selectedSourceItems).isEmpty
         )
-        XCTAssertTrue(session.assignedDestinationItems.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(session.itemPlan).usesLatticeShift)
     }
 
     func testRetainedDetailCoverageSelectsRegisteredHorizontalBufferCell()
@@ -2320,7 +2320,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         let session = try activeSession(fixture)
         XCTAssertTrue(session.selectedSourceItems.contains(0))
         XCTAssertFalse(session.selectedSourceItems.contains(1))
-        XCTAssertEqual(session.reassignments[0], destinationItem)
+        XCTAssertEqual(session.destinationBySource[0], destinationItem)
 
         firstCell.frame.origin.y = fixture.viewportView.bounds.maxY * 4
         laterCell.frame = visibleFrame
@@ -2332,11 +2332,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
 
         XCTAssertFalse(session.selectedSourceItems.contains(0))
         XCTAssertTrue(session.selectedSourceItems.contains(1))
-        XCTAssertNil(session.reassignments[0])
-        XCTAssertEqual(session.reassignments[1], destinationItem)
-        XCTAssertTrue(session.assignedDestinationItems.contains(
-            destinationItem
-        ))
+        XCTAssertNil(session.destinationBySource[0])
+        XCTAssertEqual(session.destinationBySource[1], destinationItem)
+        XCTAssertEqual(session.itemPlan?.sourceByDestination[destinationItem], 1)
     }
 
     func testDegradedMappingPrioritizesVisibleSourceOverBufferedSource()
@@ -2424,8 +2422,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertTrue(session.selectedSourceItems.contains(1))
         XCTAssertTrue(session.viewportSelectedSourceItems.contains(0))
         XCTAssertFalse(session.viewportSelectedSourceItems.contains(1))
-        XCTAssertEqual(session.reassignments[0], destinationItem)
-        XCTAssertNil(session.reassignments[1])
+        XCTAssertEqual(session.destinationBySource[0], destinationItem)
+        XCTAssertNil(session.destinationBySource[1])
         let detailCoverageRect = try XCTUnwrap(
             session.viewportDetailCoverage.installedRect
         )
@@ -2448,11 +2446,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertTrue(session.selectedSourceItems.contains(1))
         XCTAssertFalse(session.viewportSelectedSourceItems.contains(0))
         XCTAssertTrue(session.viewportSelectedSourceItems.contains(1))
-        XCTAssertNil(session.reassignments[0])
-        XCTAssertEqual(session.reassignments[1], destinationItem)
-        XCTAssertTrue(session.assignedDestinationItems.contains(
-            destinationItem
-        ))
+        XCTAssertNil(session.destinationBySource[0])
+        XCTAssertEqual(session.destinationBySource[1], destinationItem)
+        XCTAssertEqual(session.itemPlan?.sourceByDestination[destinationItem], 1)
     }
 
     func testDegradedMappingRequeuesBufferedCollisionLoserWhenClaimFrees()
@@ -2584,8 +2580,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertTrue(initialViewportItems.contains(visibleItem))
         XCTAssertFalse(initialViewportItems.contains(winnerItem))
         XCTAssertFalse(initialViewportItems.contains(loserItem))
-        XCTAssertEqual(session.reassignments[winnerItem], collision.key)
-        XCTAssertNil(session.reassignments[loserItem])
+        XCTAssertEqual(session.destinationBySource[winnerItem], collision.key)
+        XCTAssertNil(session.destinationBySource[loserItem])
         XCTAssertEqual(
             session.sourceRepresentations.detailedSourceCellItems[loserRepresentationID],
             loserItem
@@ -2606,8 +2602,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         )
         XCTAssertFalse(session.selectedSourceItems.contains(winnerItem))
         XCTAssertTrue(session.selectedSourceItems.contains(loserItem))
-        XCTAssertNil(session.reassignments[winnerItem])
-        XCTAssertEqual(session.reassignments[loserItem], collision.key)
+        XCTAssertNil(session.destinationBySource[winnerItem])
+        XCTAssertEqual(session.destinationBySource[loserItem], collision.key)
         XCTAssertNil(session.sourceRepresentations.detailedSourceCellItems[loserRepresentationID])
         drainQueuedWork(fixture)
         XCTAssertTrue(

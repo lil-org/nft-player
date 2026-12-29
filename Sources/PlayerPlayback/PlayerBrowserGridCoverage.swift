@@ -4,6 +4,12 @@ public nonisolated struct PlayerBrowserGridDetailSelection: Equatable, Sendable 
     public let viewport: Set<Int>
     public let selected: Set<Int>
 
+    public func sourceItemPrecedes(_ lhs: Int, _ rhs: Int) -> Bool {
+        let leftVisible = viewport.contains(lhs)
+        let rightVisible = viewport.contains(rhs)
+        return leftVisible == rightVisible ? lhs < rhs : leftVisible
+    }
+
     public init(
         corrected: [Int] = [],
         visible: [Int],

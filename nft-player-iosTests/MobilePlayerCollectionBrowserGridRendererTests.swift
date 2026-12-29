@@ -10,24 +10,23 @@ import PlayerPlayback
 
 @MainActor
 extension MobilePlayerCollectionBrowserGridRendererTests {
-    func testTransitionThumbnailBoundsFollowSelectionAndReassignmentChanges() throws {
+    func testTransitionThumbnailBoundsFollowSelectedDestinations() throws {
         let fixture = try makeFixture(itemCount: 1_000, anchorItemIndex: 0)
         defer { _ = fixture.renderer.finish(preservingCarryover: false) }
         begin(fixture)
         XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
         let session = try activeSession(fixture)
-        session.selectedSourceItems = []
+        let plan = try XCTUnwrap(session.itemPlan)
         let initial = try XCTUnwrap(fixture.renderer.transitionThumbnailWindow?.tokenRange)
         XCTAssertLessThan(initial.upperBound, 500)
-        session.reassignments = [0: 900, 1: 600]
-        XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial)
-        session.selectedSourceItems = [0, 1]
+
+        session.itemPlan = try XCTUnwrap(plan.update(for: .init(visible: [540, 360], anchor: 0))).plan
         XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial.lowerBound...900)
-        session.reassignments[0] = 500
+        session.itemPlan = try XCTUnwrap(plan.update(for: .init(visible: [300, 360], anchor: 0))).plan
         XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial.lowerBound...600)
-        session.selectedSourceItems.remove(1)
+        session.itemPlan = try XCTUnwrap(plan.update(for: .init(visible: [300], anchor: 0))).plan
         XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial.lowerBound...500)
-        session.reassignments.removeAll()
+        session.itemPlan = plan
         XCTAssertEqual(fixture.renderer.transitionThumbnailWindow?.tokenRange, initial)
     }
 
@@ -367,7 +366,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                       ),
                       representation.cell.superview != nil,
                       representation.cell.represents(tokenIndex: sourceItem),
-                      let destinationItem = session.reassignments[sourceItem]
+                      let destinationItem = session.destinationBySource[sourceItem]
                 else {
                     return nil
                 }
@@ -622,7 +621,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertNotNil(fixture.renderer.finish(preservingCarryover: false))
         assertSourceRepresentationIndexesConsistent(session)
 
-        XCTAssertTrue(session.reassignments.isEmpty)
+        XCTAssertTrue(session.destinationBySource.isEmpty)
         XCTAssertTrue(session.selectedSourceItems.isEmpty)
         XCTAssertTrue(session.sourceRepresentations.preparedRepresentationIDs.isEmpty)
         XCTAssertTrue(session.sourceRepresentations.lockedFallbackRepresentationIDs.isEmpty)

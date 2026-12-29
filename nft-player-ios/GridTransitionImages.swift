@@ -285,7 +285,7 @@ struct GridTransitionImages {
               let load = store.transitionImageLoads[id],
               load.id == completion.loadID, load.request == request else { return .none }
         store.takeImageLoad(for: id)
-        guard session.selectedSourceItems.contains(request.sourceItem),
+        guard session.destinationBySource[request.sourceItem] == request.destinationItem,
               let cell = cell(), matchesCurrentContent(request) else { return .none }
         guard let image = completion.loadedImage, image.variant.satisfies(request.requiredImageDecodeVariant) else {
             cell.installDeferredBaseImageIfNoIncomingOverlay()

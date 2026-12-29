@@ -20,18 +20,16 @@ public nonisolated struct PlayerBrowserGridSourceCoveragePlan<ID: Hashable>: Equ
     public static var empty: Self {
         Self(
             representations: [],
-            selectedSourceItems: [],
-            preparedRepresentationIDs: [],
-            destinationBySourceItem: { _ in nil }
+            destinationBySource: [:],
+            preparedRepresentationIDs: []
         )
     }
 
     public init(
         representations: some Sequence<PlayerBrowserGridSourceRepresentation<ID>>,
-        selectedSourceItems: Set<Int>,
+        destinationBySource: [Int: Int],
         preparedRepresentationIDs: Set<ID>,
-        lockedFallbackIDs: Set<ID> = [],
-        destinationBySourceItem: (Int) -> Int?
+        lockedFallbackIDs: Set<ID> = []
     ) {
         var readyDestinationByRepresentation = [ID: Int]()
         var fallbackRepresentationIDs = Set<ID>()
@@ -39,9 +37,8 @@ public nonisolated struct PlayerBrowserGridSourceCoveragePlan<ID: Hashable>: Equ
 
         for representation in representations {
             let id = representation.id
-            guard selectedSourceItems.contains(representation.sourceItem),
-                  preparedRepresentationIDs.contains(id), !lockedFallbackIDs.contains(id),
-                  let destinationItem = destinationBySourceItem(representation.sourceItem) else {
+            guard preparedRepresentationIDs.contains(id), !lockedFallbackIDs.contains(id),
+                  let destinationItem = destinationBySource[representation.sourceItem] else {
                 if readyDestinationByRepresentation[id] == nil { fallbackRepresentationIDs.insert(id) }
                 continue
             }

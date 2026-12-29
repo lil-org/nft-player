@@ -1467,7 +1467,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             ]?.itemIndex
         )
         let destinationItem = try XCTUnwrap(
-            reentered.session.reassignments[sourceItem]
+            reentered.session.destinationBySource[sourceItem]
         )
         XCTAssertEqual(
             reentered.cell.incomingTransitionContentDecodeVariant(
@@ -2460,8 +2460,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertTrue(fixture.renderer.installPlane(request))
         drainQueuedWork(fixture)
         let session = try activeSession(fixture)
-        XCTAssertNil(session.reassignments[0])
-        XCTAssertEqual(session.reassignments[1], destinationItem)
+        XCTAssertNil(session.destinationBySource[0])
+        XCTAssertEqual(session.destinationBySource[1], destinationItem)
 
         let preparation = try XCTUnwrap(fixture.renderer.prepareCommit(
             id: request.id,
@@ -2475,7 +2475,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             commit.fallbackSourceItemByDestinationItem[destinationItem],
             1
         )
-        XCTAssertTrue(commit.session.reassignments.isEmpty)
+        XCTAssertTrue(commit.session.destinationBySource.isEmpty)
         firstCell.frame = visibleFrame
         laterCell.frame = bufferedFrame
         let cacheAccessCountBeforeCompletion = cacheAccessCount.value
@@ -2702,7 +2702,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             return XCTFail("Expected an active renderer session")
         }
         XCTAssertTrue(session.selectedSourceItems.contains(0))
-        XCTAssertNil(session.reassignments[0])
+        XCTAssertNil(session.destinationBySource[0])
 
         let preparation = try XCTUnwrap(fixture.renderer.prepareCommit(
             id: request.id,

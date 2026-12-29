@@ -1,5 +1,6 @@
 // ∅ 2026 lil org
 
+import CoreGraphics
 import XCTest
 @testable import PlayerPlayback
 
@@ -18,9 +19,8 @@ final class PlayerBrowserGridSourceCoverageTests: XCTestCase {
             let preparedRepresentationIDs = Set(representations.map(\.id))
             let plan = PlayerBrowserGridSourceCoveragePlan(
                 representations: representations,
-                selectedSourceItems: selectedSourceItems,
-                preparedRepresentationIDs: preparedRepresentationIDs,
-                destinationBySourceItem: { $0 + 1_000 }
+                destinationBySource: Dictionary(uniqueKeysWithValues: selectedSourceItems.map { ($0, $0 + 1_000) }),
+                preparedRepresentationIDs: preparedRepresentationIDs
             )
 
             XCTAssertEqual(
@@ -45,9 +45,8 @@ final class PlayerBrowserGridSourceCoverageTests: XCTestCase {
         ]
         let plan = PlayerBrowserGridSourceCoveragePlan(
             representations: representations,
-            selectedSourceItems: [7],
-            preparedRepresentationIDs: [1],
-            destinationBySourceItem: { $0 * 10 }
+            destinationBySource: [7: 70],
+            preparedRepresentationIDs: [1]
         )
 
         XCTAssertEqual(plan.readyDestinationByRepresentation, [1: 70])
@@ -55,19 +54,18 @@ final class PlayerBrowserGridSourceCoverageTests: XCTestCase {
         XCTAssertEqual(plan.coveredDestinationItems, [70])
     }
 
-    func testUnselectedUnpreparedAndUnmappedRepresentationsAreFallback() {
+    func testLockedUnpreparedAndUnmappedRepresentationsAreFallback() {
         let representations = [
             PlayerBrowserGridSourceRepresentation(id: 1, sourceItem: 10),
             PlayerBrowserGridSourceRepresentation(id: 2, sourceItem: 20),
             PlayerBrowserGridSourceRepresentation(id: 3, sourceItem: 30),
             PlayerBrowserGridSourceRepresentation(id: 4, sourceItem: 40),
         ]
-        let destinationBySourceItem = [10: 100, 20: 200, 30: 300]
         let plan = PlayerBrowserGridSourceCoveragePlan(
             representations: representations,
-            selectedSourceItems: [10, 20, 40],
+            destinationBySource: [10: 100, 20: 200, 30: 300],
             preparedRepresentationIDs: [1, 3, 4],
-            destinationBySourceItem: { destinationBySourceItem[$0] }
+            lockedFallbackIDs: [3]
         )
 
         XCTAssertEqual(plan.readyDestinationByRepresentation, [1: 100])
@@ -79,20 +77,16 @@ final class PlayerBrowserGridSourceCoverageTests: XCTestCase {
         let representations = [
             PlayerBrowserGridSourceRepresentation(id: 1, sourceItem: 7),
         ]
-        var destination: Int? = nil
         let missingPlan = PlayerBrowserGridSourceCoveragePlan(
             representations: representations,
-            selectedSourceItems: [7],
-            preparedRepresentationIDs: [1],
-            destinationBySourceItem: { _ in destination }
+            destinationBySource: [:],
+            preparedRepresentationIDs: [1]
         )
 
-        destination = 70
         let mappedPlan = PlayerBrowserGridSourceCoveragePlan(
             representations: representations,
-            selectedSourceItems: [7],
-            preparedRepresentationIDs: [1],
-            destinationBySourceItem: { _ in destination }
+            destinationBySource: [7: 70],
+            preparedRepresentationIDs: [1]
         )
 
         XCTAssertTrue(missingPlan.readyDestinationByRepresentation.isEmpty)
@@ -103,27 +97,37 @@ final class PlayerBrowserGridSourceCoverageTests: XCTestCase {
         XCTAssertEqual(mappedPlan.coveredDestinationItems, [70])
     }
 
-    func testSelectionDemotionMovesPreparedRepresentationToFallback() {
+    func testSelectionDemotionMovesPreparedRepresentationToFallback() throws {
+        let layout = try XCTUnwrap(MobilePlayerBrowserLayout(
+            viewportSize: CGSize(width: 390, height: 844),
+            aspectProfile: .init(itemCount: 10, uniformImageSize: CGSize(width: 1, height: 1), columnCount: 3)
+        ))
+        let geometry = MobilePlayerBrowserVisualLayoutGeometry(layout: layout, mirrorsHorizontally: false)
+        let initial = PlayerBrowserGridDestinationPlan(
+            source: geometry, destination: geometry, latticeMap: .identity,
+            selection: .init(visible: [7], anchor: 7)
+        )
+        let moved = try XCTUnwrap(initial.update(for: .init(visible: [8], anchor: 8)))
         let representations = [
             PlayerBrowserGridSourceRepresentation(id: 1, sourceItem: 7),
+            PlayerBrowserGridSourceRepresentation(id: 2, sourceItem: 8),
         ]
         let readyPlan = PlayerBrowserGridSourceCoveragePlan(
             representations: representations,
-            selectedSourceItems: [7],
-            preparedRepresentationIDs: [1],
-            destinationBySourceItem: { $0 * 10 }
+            destinationBySource: initial.destinationBySource,
+            preparedRepresentationIDs: [1, 2]
         )
         let demotedPlan = PlayerBrowserGridSourceCoveragePlan(
             representations: representations,
-            selectedSourceItems: [],
-            preparedRepresentationIDs: [1],
-            destinationBySourceItem: { $0 * 10 }
+            destinationBySource: moved.plan.destinationBySource,
+            preparedRepresentationIDs: [1, 2]
         )
 
-        XCTAssertEqual(readyPlan.readyDestinationByRepresentation, [1: 70])
-        XCTAssertEqual(readyPlan.coveredDestinationItems, [70])
-        XCTAssertTrue(demotedPlan.readyDestinationByRepresentation.isEmpty)
+        XCTAssertEqual(readyPlan.readyDestinationByRepresentation, [1: 7])
+        XCTAssertEqual(readyPlan.coveredDestinationItems, [7])
+        XCTAssertEqual(readyPlan.fallbackRepresentationIDs, [2])
+        XCTAssertEqual(demotedPlan.readyDestinationByRepresentation, [2: 8])
         XCTAssertEqual(demotedPlan.fallbackRepresentationIDs, [1])
-        XCTAssertTrue(demotedPlan.coveredDestinationItems.isEmpty)
+        XCTAssertEqual(demotedPlan.coveredDestinationItems, [8])
     }
 }

@@ -758,7 +758,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             representation.cell.represents(
                 tokenIndex: representation.itemIndex
             ),
-            let destinationItem = session.reassignments[
+            let destinationItem = session.destinationBySource[
                 representation.itemIndex
             ] else {
                 return nil
