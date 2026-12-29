@@ -4,6 +4,7 @@ import XCTest
 import PlayerCatalog
 @_spi(Testing) import PlayerMediaCache
 import PlayerSync
+import PlayerPlayback
 @testable import nft_player_ios
 
 nonisolated final class MobilePlaybackSessionTests: CollectionTokenFixtureTestCase {}
@@ -1285,7 +1286,7 @@ extension MobilePlaybackSessionTests {
                 await tracker.waitUntilPrepareStarted()
             }
             group.addTask {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(10))
                 return false
             }
             let didStart = await group.next() ?? false

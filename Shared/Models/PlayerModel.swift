@@ -4,6 +4,7 @@
 import Foundation
 import Observation
 import PlayerSync
+import PlayerPlayback
 
 @MainActor @Observable
 final class PlayerModel {

@@ -88,6 +88,7 @@
     { "kind": "folder", "path": "Features/NativeCards", "target-membership": [ "nft-player", "nft-player-ios" ] },
     { "kind": "folder", "path": "Features/CollectionBrowser", "target-membership": [ "nft-player", "nft-player-ios" ] },
     { "kind": "folder", "path": "Features/CollectionsGrid", "target-membership": [ "nft-player", "nft-player-tvos", "nft-player-vision" ] },
+    { "kind": "folder", "path": "Features/Pager", "target-membership": [ "nft-player-ios", "nft-player-vision" ] },
     { "kind": "folder", "path": "Services", "target-membership": [ "nft-player", "nft-player-ios", "nft-player-tvos", "nft-player-vision" ] },
     { "kind": "folder", "path": "Helpers", "target-membership": [ "nft-player" ] },
     { "kind": "folder", "path": "Views", "target-membership": [ "nft-player" ] },

@@ -1,5 +1,6 @@
 // ∅ 2026 lil org
 
+import PlayerPlayback
 import UIKit
 
 protocol MobilePlayerPagerProviding: AnyObject {

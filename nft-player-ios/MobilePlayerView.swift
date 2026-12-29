@@ -7,6 +7,7 @@ import LinkPresentation
 import Observation
 import PlayerMedia
 import PlayerSync
+import PlayerPlayback
 
 typealias MobilePlayerConfig = PlayerPlaybackConfiguration
 

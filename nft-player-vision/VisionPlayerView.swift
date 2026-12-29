@@ -208,8 +208,7 @@ struct VisionPlayerView: View {
     }
 
     private func viewAgain() {
-        guard let pager = navigationBridge.pageController else { return }
-        playerModel.restartCollection { [weak pager] in pager?.canRestartCollection == true }
+        navigationBridge.pageController?.restartCollection()
     }
 
     private func toggleCurrentTokenBookmark() {
@@ -429,201 +428,20 @@ private enum VisionPlayerZoomContentLayout: Equatable {
     case intrinsicMediaSize(CGSize)
 }
 
-private enum VisionPlayerPageNavigation {
-    case back, forward
-
-    var offset: Int {
-        switch self {
-        case .back:
-            return -1
-        case .forward:
-            return 1
-        }
-    }
-
-    var pageDirection: UIPageViewController.NavigationDirection {
-        switch self {
-        case .back:
-            return .reverse
-        case .forward:
-            return .forward
-        }
-    }
-
-    var prefetchDirection: DownloadableMediaCache.PrefetchDirection {
-        switch self {
-        case .back:
-            return .backward
-        case .forward:
-            return .forward
-        }
-    }
-}
-
-private enum VisionPlayerSideTapSide {
-    case left, right
-
-    var navigation: VisionPlayerPageNavigation {
-        switch self {
-        case .left:
-            return .back
-        case .right:
-            return .forward
-        }
-    }
-
-    var opposite: VisionPlayerSideTapSide {
-        switch self {
-        case .left:
-            return .right
-        case .right:
-            return .left
-        }
-    }
-}
-
 private enum VisionPlayerSideTapTuning {
-    static let navigationWidth: CGFloat = 64
     static let highlightWidth: CGFloat = 72
-    static let maximumMovement: CGFloat = 12
-    static let highlightMaximumMovement: CGFloat = maximumMovement / 2
     static let hoverHighlightOpacity: Float = 0.62
     static let highlightActivationDelay: TimeInterval = 0.3
     static let highlightTapFlashDuration: TimeInterval = 0.09
     static let highlightFadeInDuration: TimeInterval = 0.1
     static let highlightFadeOutDuration: TimeInterval = 0.34
-
-    static func side(at location: CGPoint, in bounds: CGRect) -> VisionPlayerSideTapSide? {
-        guard bounds.width > 0, bounds.height > 0, bounds.contains(location) else { return nil }
-
-        let edgeWidth = min(navigationWidth, bounds.width / 2)
-        if location.x <= bounds.minX + edgeWidth {
-            return .left
-        }
-        if location.x >= bounds.maxX - edgeWidth {
-            return .right
-        }
-        return nil
-    }
-}
-
-private final class VisionPlayerSideTapGestureRecognizer: UIGestureRecognizer {
-
-    var sideProvider: ((CGPoint) -> VisionPlayerSideTapSide?)?
-    var canBeginSideTap: ((VisionPlayerSideTapSide) -> Bool)?
-    var onSidePressBegan: ((VisionPlayerSideTapSide) -> Void)?
-    var onSidePressMovedPastHighlightThreshold: ((VisionPlayerSideTapSide) -> Void)?
-    var onSidePressCancelled: ((VisionPlayerSideTapSide) -> Void)?
-    var onSideTapRecognized: ((VisionPlayerSideTapSide) -> Void)?
-
-    private var trackedTouch: UITouch?
-    private var initialLocation = CGPoint.zero
-    private var activeSide: VisionPlayerSideTapSide?
-    private var didMoveEnoughToCancelHighlight = false
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard trackedTouch == nil,
-              event.allTouches?.count == 1,
-              let touch = touches.first,
-              let view else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        let location = touch.location(in: view)
-        guard let side = sideProvider?(location),
-              canBeginSideTap?(side) == true else {
-            state = .failed
-            return
-        }
-
-        trackedTouch = touch
-        initialLocation = location
-        activeSide = side
-        didMoveEnoughToCancelHighlight = false
-        onSidePressBegan?(side)
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let trackedTouch, touches.contains(trackedTouch), let view, let activeSide else { return }
-
-        let location = trackedTouch.location(in: view)
-        guard isTapStillValid(at: location, for: activeSide) else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        if !didMoveEnoughToCancelHighlight,
-           hasMovedEnoughToCancelHighlight(at: location) {
-            didMoveEnoughToCancelHighlight = true
-            onSidePressMovedPastHighlightThreshold?(activeSide)
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let trackedTouch, touches.contains(trackedTouch), let view, let activeSide else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        let location = trackedTouch.location(in: view)
-        guard isTapStillValid(at: location, for: activeSide) else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        let recognizedSide = activeSide
-        clearActivePress()
-        onSideTapRecognized?(recognizedSide)
-        state = .recognized
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        cancelOrFailActivePress()
-    }
-
-    override func reset() {
-        let cancelledSide = activeSide
-        clearActivePress()
-        if let cancelledSide {
-            onSidePressCancelled?(cancelledSide)
-        }
-    }
-
-    private func clearActivePress() {
-        trackedTouch = nil
-        initialLocation = .zero
-        activeSide = nil
-        didMoveEnoughToCancelHighlight = false
-    }
-
-    private func isTapStillValid(at location: CGPoint, for side: VisionPlayerSideTapSide) -> Bool {
-        guard sideProvider?(location) == side else { return false }
-
-        let distance = hypot(location.x - initialLocation.x, location.y - initialLocation.y)
-        return distance <= VisionPlayerSideTapTuning.maximumMovement
-    }
-
-    private func hasMovedEnoughToCancelHighlight(at location: CGPoint) -> Bool {
-        let distance = hypot(location.x - initialLocation.x, location.y - initialLocation.y)
-        return distance > VisionPlayerSideTapTuning.highlightMaximumMovement
-    }
-
-    private func cancelOrFailActivePress() {
-        let cancelledSide = activeSide
-        clearActivePress()
-        if let cancelledSide {
-            onSidePressCancelled?(cancelledSide)
-        }
-        state = .failed
-    }
 }
 
 private final class VisionPlayerSideTapHighlightView: UIView {
 
     private static let opacityAnimationKey = "sideTapHighlightOpacity"
 
-    private let side: VisionPlayerSideTapSide
+    private let side: PlayerEdgeTapSide
 
     override class var layerClass: AnyClass {
         CAGradientLayer.self
@@ -633,7 +451,7 @@ private final class VisionPlayerSideTapHighlightView: UIView {
         layer as! CAGradientLayer
     }
 
-    init(side: VisionPlayerSideTapSide) {
+    init(side: PlayerEdgeTapSide) {
         self.side = side
         super.init(frame: .zero)
         isUserInteractionEnabled = false
@@ -684,11 +502,6 @@ private final class VisionPlayerSideTapHighlightView: UIView {
     }
 }
 
-private struct VisionPlayerQueuedNavigationRequest {
-    let navigation: VisionPlayerPageNavigation
-    let animated: Bool
-}
-
 private struct VisionPlayerPagerView: UIViewControllerRepresentable {
 
     let playerModel: VisionPlayerModel
@@ -710,31 +523,30 @@ private struct VisionPlayerPagerView: UIViewControllerRepresentable {
     }
 }
 
-private final class VisionPlayerPageController: UIPageViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+final class VisionPlayerPageController: UIPageViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
 
     private let playerModel: VisionPlayerModel
     private let leftSideTapHighlight = VisionPlayerSideTapHighlightView(side: .left)
     private let rightSideTapHighlight = VisionPlayerSideTapHighlightView(side: .right)
-    private lazy var sideTapRecognizer: VisionPlayerSideTapGestureRecognizer = {
-        let gesture = VisionPlayerSideTapGestureRecognizer()
-        gesture.cancelsTouchesInView = false
+    private lazy var sideTapRecognizer: PlayerEdgeTapGestureRecognizer = {
+        let gesture = PlayerEdgeTapGestureRecognizer(mode: .discrete)
         gesture.delegate = self
         gesture.sideProvider = { [weak self] location in
             self?.sideTapSide(at: location)
         }
-        gesture.canBeginSideTap = { [weak self] side in
+        gesture.canBeginEdgeTap = { [weak self] side in
             self?.canNavigateBySideTap(side) == true
         }
-        gesture.onSidePressBegan = { [weak self] side in
+        gesture.onEdgePressBegan = { [weak self] side in
             self?.beginSideTapHighlight(on: side)
         }
-        gesture.onSidePressMovedPastHighlightThreshold = { [weak self] side in
+        gesture.onHighlightCancelled = { [weak self] side in
             self?.cancelSideTapPressHighlight(on: side)
         }
-        gesture.onSidePressCancelled = { [weak self] side in
+        gesture.onEdgePressCancelled = { [weak self] side in
             self?.endSideTapHighlight(on: side)
         }
-        gesture.onSideTapRecognized = { [weak self] side in
+        gesture.onEdgeTapRecognized = { [weak self] side in
             self?.handleSideTap(on: side)
         }
         return gesture
@@ -745,16 +557,15 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         gesture.delegate = self
         return gesture
     }()
-    private var isTransitioning = false
-    private var queuedNavigationRequest: VisionPlayerQueuedNavigationRequest?
+    private var navigation = PlayerPagerNavigation(repeatedInput: .queueLatest)
+    private(set) var pendingReplay: Task<Void, Never>?
     private weak var transitionDestinationPage: VisionPlayerPageHostController?
     private var configuredPagingPanGestures = [ObjectIdentifier: UIPanGestureRecognizer]()
-    private var zoomedPagingPanRestingOffsets = [ObjectIdentifier: CGFloat]()
-    private var unlockedZoomedPagingPanGestures = Set<ObjectIdentifier>()
-    private var sideTapPressSide: VisionPlayerSideTapSide?
-    private var hoveredSideTapSide: VisionPlayerSideTapSide?
-    private var sideTapFlashSide: VisionPlayerSideTapSide?
-    private var pendingSideTapHighlightSide: VisionPlayerSideTapSide?
+    private let zoomPagingPan = PlayerZoomPagingPanHandler()
+    private var sideTapPressSide: PlayerEdgeTapSide?
+    private var hoveredSideTapSide: PlayerEdgeTapSide?
+    private var sideTapFlashSide: PlayerEdgeTapSide?
+    private var pendingSideTapHighlightSide: PlayerEdgeTapSide?
     private var sideTapHighlightTask: Task<Void, Never>?
     private var sideTapFlashTask: Task<Void, Never>?
     private var sideTapHighlightRequestId = 0
@@ -805,16 +616,16 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
             return
         }
 
-        guard !isTransitioning else { return }
+        guard !navigation.isTransitioning else { return }
 
         if currentPage.pagePosition != playerModel.currentPagePosition {
             setCurrentPage(
                 pagePosition: playerModel.currentPagePosition,
                 preferredPrefetchDirection: playerModel.preferredPrefetchDirection,
-                direction: pageDirection(
+                direction: PlayerPagerDirection(
                     from: currentPage.pagePosition,
                     to: playerModel.currentPagePosition
-                ),
+                ).pageDirection,
                 animated: false
             )
         } else {
@@ -826,7 +637,8 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
     }
 
     func cleanup() {
-        queuedNavigationRequest = nil
+        cancelPendingReplay()
+        navigation.finishTransition()
         transitionDestinationPage = nil
         view.removeGestureRecognizer(sideTapRecognizer)
         view.removeGestureRecognizer(sideTapHoverRecognizer)
@@ -837,8 +649,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
             $0.removeTarget(self, action: #selector(handlePagingPan(_:)))
         }
         configuredPagingPanGestures.removeAll()
-        zoomedPagingPanRestingOffsets.removeAll()
-        unlockedZoomedPagingPanGestures.removeAll()
+        zoomPagingPan.reset()
     }
 
     @discardableResult
@@ -856,7 +667,14 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
     }
 
     var canRestartCollection: Bool {
-        !isTransitioning && transitionCoordinator == nil && currentPage?.pagePosition == playerModel.currentPagePosition
+        !navigation.isTransitioning && transitionCoordinator == nil && currentPage?.pagePosition == playerModel.currentPagePosition
+    }
+
+    @discardableResult
+    func restartCollection() -> Task<Void, Never>? {
+        guard canRestartCollection else { return nil }
+        cancelPendingReplay()
+        return playerModel.restartCollection { [weak self] in self?.canRestartCollection == true }
     }
 
     private var displayedPagePosition: PlayerPagePosition {
@@ -887,7 +705,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
             preferredPrefetchDirection: preferredPrefetchDirection,
             ownsDownloadableMediaWindow: ownsDownloadableMediaWindow,
             shouldIgnoreDoubleTap: { [weak self] location, bounds in
-                guard let side = VisionPlayerSideTapTuning.side(at: location, in: bounds) else {
+                guard let side = PlayerEdgeTapSide.vision(at: location, in: bounds) else {
                     return false
                 }
                 return self?.canNavigateBySideTap(side) == true
@@ -899,60 +717,39 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
 
     @discardableResult
     private func navigate(
-        _ request: VisionPlayerPageNavigation,
+        _ direction: PlayerPagerDirection,
         animated: Bool,
         preservingSideTapFlash: Bool = false
     ) -> Bool {
+        cancelPendingReplay()
         playerModel.cancelPendingCollectionRestart()
-        let sourcePagePosition = displayedPagePosition
-        let targetPagePosition = targetPagePosition(from: sourcePagePosition, for: request)
-        guard playerModel.canRender(targetPagePosition) else {
-            queuedNavigationRequest = nil
+        let targetPagePosition: PlayerPagePosition
+        switch navigation.request(
+            direction, from: displayedPagePosition, animated: animated, canRender: playerModel.canRender
+        ) {
+        case .rejected:
             return false
-        }
-
-        guard !isTransitioning else {
-            queuedNavigationRequest = VisionPlayerQueuedNavigationRequest(
-                navigation: request,
-                animated: animated
-            )
+        case .queued:
             return true
+        case let .start(target):
+            targetPagePosition = target
         }
-
-        return startNavigation(
-            request,
-            from: sourcePagePosition,
-            animated: animated,
-            preservingSideTapFlash: preservingSideTapFlash
-        )
-    }
-
-    @discardableResult
-    private func startNavigation(
-        _ request: VisionPlayerPageNavigation,
-        from sourcePagePosition: PlayerPagePosition,
-        animated: Bool,
-        preservingSideTapFlash: Bool = false
-    ) -> Bool {
-        let targetPagePosition = targetPagePosition(from: sourcePagePosition, for: request)
-        guard playerModel.canRender(targetPagePosition) else { return false }
 
         let targetPage = makePage(
             pagePosition: targetPagePosition,
-            preferredPrefetchDirection: request.prefetchDirection
+            preferredPrefetchDirection: direction.prefetchDirection
         )
         let sourcePage = currentPage
         cancelSideTapHighlights(preservingFlash: preservingSideTapFlash)
-        isTransitioning = true
         sourcePage?.resetZoomForReuse()
-        setViewControllers([targetPage], direction: request.pageDirection, animated: animated) { [weak self] completed in
-            guard let self else { return }
+        setViewControllers([targetPage], direction: direction.pageDirection, animated: animated) { [weak self] completed in
+            guard let self, self.delegate != nil else { return }
 
             if completed {
                 self.markPageAsNotOwningDownloadableMediaWindow(sourcePage)
                 self.playerModel.display(
                     pagePosition: targetPagePosition,
-                    direction: request.prefetchDirection
+                    direction: direction.prefetchDirection
                 )
             } else {
                 self.markPageAsNotOwningDownloadableMediaWindow(targetPage)
@@ -968,42 +765,34 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         currentPage.refreshDownloadableMediaWindow()
     }
 
+    private func cancelPendingReplay() {
+        pendingReplay?.cancel()
+        pendingReplay = nil
+    }
+
     private func finishTransition() {
-        let queuedRequest = queuedNavigationRequest
-        queuedNavigationRequest = nil
-        isTransitioning = false
+        let queuedRequest = navigation.finishTransition()
         configurePagingScrollViews()
         cancelSideTapHighlights(preservingFlash: sideTapFlashSide != nil)
         refreshSideTapHoverIfNeeded()
 
         guard let queuedRequest else { return }
-        Task { @MainActor [weak self] in
+        pendingReplay = Task { @MainActor [weak self] in
             await Task.yield()
-            self?.navigate(queuedRequest.navigation, animated: queuedRequest.animated)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingReplay = nil
+            self.navigate(queuedRequest.direction, animated: queuedRequest.animated)
         }
-    }
-
-    private func pageDirection(
-        from source: PlayerPagePosition,
-        to target: PlayerPagePosition
-    ) -> UIPageViewController.NavigationDirection {
-        target.position < source.position ? .reverse : .forward
-    }
-
-    private func targetPagePosition(
-        from sourcePagePosition: PlayerPagePosition,
-        for navigation: VisionPlayerPageNavigation
-    ) -> PlayerPagePosition {
-        sourcePagePosition.advanced(by: navigation.offset)
     }
 
     private func adjacentPage(
         from viewController: UIViewController,
-        navigation: VisionPlayerPageNavigation
+        navigation: PlayerPagerDirection
     ) -> UIViewController? {
-        guard let sourcePage = viewController as? VisionPlayerPageHostController else { return nil }
-        let targetPagePosition = targetPagePosition(from: sourcePage.pagePosition, for: navigation)
-        guard playerModel.canRender(targetPagePosition) else { return nil }
+        guard let sourcePage = viewController as? VisionPlayerPageHostController,
+              let targetPagePosition = navigation.destination(from: sourcePage.pagePosition, canRender: playerModel.canRender) else {
+            return nil
+        }
         return makePage(
             pagePosition: targetPagePosition,
             preferredPrefetchDirection: navigation.prefetchDirection,
@@ -1030,11 +819,12 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         willTransitionTo pendingViewControllers: [UIViewController]
     ) {
         guard let pendingPage = pendingViewControllers.first as? VisionPlayerPageHostController else { return }
+        cancelPendingReplay()
         playerModel.cancelPendingCollectionRestart()
         cancelSideTapHighlights()
         pendingPage.setOwnsDownloadableMediaWindow(true, forceRefresh: true)
         transitionDestinationPage = pendingPage
-        isTransitioning = true
+        navigation.beginTransition()
     }
 
     func pageViewController(
@@ -1116,11 +906,11 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         refreshSideTapHoverIfNeeded()
     }
 
-    private func sideTapSide(at location: CGPoint) -> VisionPlayerSideTapSide? {
-        VisionPlayerSideTapTuning.side(at: location, in: view.bounds)
+    private func sideTapSide(at location: CGPoint) -> PlayerEdgeTapSide? {
+        PlayerEdgeTapSide.vision(at: location, in: view.bounds)
     }
 
-    private func navigableSideTapSide(at location: CGPoint) -> VisionPlayerSideTapSide? {
+    private func navigableSideTapSide(at location: CGPoint) -> PlayerEdgeTapSide? {
         guard let side = sideTapSide(at: location),
               canNavigateBySideTap(side) else {
             return nil
@@ -1128,14 +918,9 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         return side
     }
 
-    private func canNavigateBySideTap(_ side: VisionPlayerSideTapSide) -> Bool {
-        guard !isTransitioning, transitionCoordinator == nil else { return false }
-
-        let targetPagePosition = targetPagePosition(
-            from: displayedPagePosition,
-            for: side.navigation
-        )
-        return playerModel.canRender(targetPagePosition)
+    private func canNavigateBySideTap(_ side: PlayerEdgeTapSide) -> Bool {
+        guard !navigation.isTransitioning, transitionCoordinator == nil else { return false }
+        return side.navigation.destination(from: displayedPagePosition, canRender: playerModel.canRender) != nil
     }
 
     @objc private func handleSideTapHover(_ gesture: UIHoverGestureRecognizer) {
@@ -1160,7 +945,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         beginSideTapHover(on: side)
     }
 
-    private func beginSideTapHover(on side: VisionPlayerSideTapSide) {
+    private func beginSideTapHover(on side: PlayerEdgeTapSide) {
         guard !isSideTapVisualStateLocked else { return }
         guard hoveredSideTapSide != side else { return }
 
@@ -1189,7 +974,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         sideTapPressSide != nil || sideTapFlashSide != nil
     }
 
-    private func beginSideTapHighlight(on side: VisionPlayerSideTapSide) {
+    private func beginSideTapHighlight(on side: PlayerEdgeTapSide) {
         cancelSideTapHighlights()
         sideTapPressSide = side
 
@@ -1214,14 +999,14 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         }
     }
 
-    private func cancelSideTapPressHighlight(on side: VisionPlayerSideTapSide) {
+    private func cancelSideTapPressHighlight(on side: PlayerEdgeTapSide) {
         cancelPendingSideTapHighlight()
         sideTapHighlightRequestId += 1
         sideTapHighlight(for: side).setHighlighted(false)
     }
 
     private func endSideTapHighlight(
-        on side: VisionPlayerSideTapSide,
+        on side: PlayerEdgeTapSide,
         refreshingHover: Bool = true
     ) {
         cancelPendingSideTapHighlight()
@@ -1235,7 +1020,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         }
     }
 
-    private func handleSideTap(on side: VisionPlayerSideTapSide) {
+    private func handleSideTap(on side: PlayerEdgeTapSide) {
         guard canNavigateBySideTap(side) else {
             endSideTapHighlight(on: side)
             return
@@ -1258,7 +1043,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
     }
 
     @discardableResult
-    private func cancelPendingSideTapHighlight(on side: VisionPlayerSideTapSide? = nil) -> Bool {
+    private func cancelPendingSideTapHighlight(on side: PlayerEdgeTapSide? = nil) -> Bool {
         guard let pendingSide = pendingSideTapHighlightSide else {
             return false
         }
@@ -1273,7 +1058,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         return true
     }
 
-    private func flashSideTapHighlight(on side: VisionPlayerSideTapSide) {
+    private func flashSideTapHighlight(on side: PlayerEdgeTapSide) {
         sideTapPressSide = nil
         hoveredSideTapSide = nil
         sideTapFlashSide = side
@@ -1334,7 +1119,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
         }
     }
 
-    private func sideTapHighlight(for side: VisionPlayerSideTapSide) -> VisionPlayerSideTapHighlightView {
+    private func sideTapHighlight(for side: PlayerEdgeTapSide) -> VisionPlayerSideTapHighlightView {
         switch side {
         case .left:
             return leftSideTapHighlight
@@ -1383,65 +1168,7 @@ private final class VisionPlayerPageController: UIPageViewController, UIPageView
     }
 
     @objc private func handlePagingPan(_ gesture: UIPanGestureRecognizer) {
-        switch gesture.state {
-        case .began:
-            beginZoomedPagingPanIfNeeded(gesture)
-
-        case .changed:
-            updateZoomedPagingPanLock(for: gesture)
-
-        case .ended, .cancelled, .failed:
-            endZoomedPagingPan(gesture)
-
-        default:
-            break
-        }
-    }
-
-    private func beginZoomedPagingPanIfNeeded(_ gesture: UIPanGestureRecognizer) {
-        guard currentPage?.requiresZoomEdgeForPaging == true,
-              let scrollView = pagingScrollView(for: gesture) else {
-            return
-        }
-
-        let gestureId = ObjectIdentifier(gesture)
-        zoomedPagingPanRestingOffsets[gestureId] = scrollView.contentOffset.x
-        unlockedZoomedPagingPanGestures.remove(gestureId)
-    }
-
-    private func updateZoomedPagingPanLock(for gesture: UIPanGestureRecognizer) {
-        guard let currentPage,
-              currentPage.requiresZoomEdgeForPaging,
-              let scrollView = pagingScrollView(for: gesture) else {
-            return
-        }
-
-        let gestureId = ObjectIdentifier(gesture)
-        let restingOffsetX = zoomedPagingPanRestingOffsets[gestureId] ?? scrollView.contentOffset.x
-        guard !unlockedZoomedPagingPanGestures.contains(gestureId) else { return }
-
-        if currentPage.allowsPagingPanFromCurrentZoomEdge(gesture) {
-            scrollView.contentOffset.x = restingOffsetX
-            gesture.setTranslation(.zero, in: view)
-            zoomedPagingPanRestingOffsets[gestureId] = scrollView.contentOffset.x
-            unlockedZoomedPagingPanGestures.insert(gestureId)
-        } else {
-            scrollView.contentOffset.x = restingOffsetX
-        }
-    }
-
-    private func endZoomedPagingPan(_ gesture: UIPanGestureRecognizer) {
-        let gestureId = ObjectIdentifier(gesture)
-        zoomedPagingPanRestingOffsets.removeValue(forKey: gestureId)
-        unlockedZoomedPagingPanGestures.remove(gestureId)
-    }
-
-    private func pagingScrollView(for gesture: UIPanGestureRecognizer) -> UIScrollView? {
-        if let scrollView = gesture.view as? UIScrollView {
-            return scrollView
-        }
-
-        return pagingScrollViews.first { $0.panGestureRecognizer === gesture }
+        zoomPagingPan.handle(gesture, in: self, zoomView: currentPage?.zoomViewForPaging)
     }
 
     func gestureRecognizer(
@@ -1481,7 +1208,11 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
     }
 
     private let playerModel: VisionPlayerModel
-    private let zoomScrollView = VisionPlayerZoomScrollView()
+    private let zoomScrollView = PlayerZoomScrollView(
+        resetTolerance: VisionPlayerZoomTuning.resetTolerance,
+        edgeTolerance: VisionPlayerZoomTuning.edgePaginationTolerance,
+        horizontalIntentRatio: VisionPlayerZoomTuning.horizontalIntentRatio
+    )
     private let zoomContentView = UIView()
     private var retryView: UIView?
     private lazy var hostingController: UIHostingController<VisionPlayerPageHostView> = {
@@ -1650,8 +1381,8 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
         zoomScrollView.registerPagingPanGesture(panGesture)
     }
 
-    func allowsPagingPanFromCurrentZoomEdge(_ panGesture: UIPanGestureRecognizer) -> Bool {
-        zoomScrollView.allowsPagingPanFromCurrentZoomEdge(panGesture)
+    var zoomViewForPaging: PlayerZoomScrollView? {
+        requiresZoomEdgeForPaging ? zoomScrollView : nil
     }
 
     func resetZoomForReuse() {
@@ -1977,66 +1708,6 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
         }
     }
 
-}
-
-private final class VisionPlayerZoomScrollView: UIScrollView {
-
-    private var pagingPanGestureRecognizerIds = Set<ObjectIdentifier>()
-    var isZoomed: Bool {
-        zoomScale > minimumZoomScale + VisionPlayerZoomTuning.resetTolerance
-    }
-
-    func registerPagingPanGesture(_ panGesture: UIPanGestureRecognizer) {
-        pagingPanGestureRecognizerIds.insert(ObjectIdentifier(panGesture))
-    }
-
-    func allowsPagingPanFromCurrentZoomEdge(_ panGesture: UIPanGestureRecognizer) -> Bool {
-        guard isZoomed else { return false }
-
-        let velocity = panGesture.velocity(in: self)
-        let isHorizontalPan = abs(velocity.x) > abs(velocity.y) * VisionPlayerZoomTuning.horizontalIntentRatio
-        guard isHorizontalPan else { return false }
-
-        if velocity.x > 0 {
-            return isAtLeftContentEdge
-        } else if velocity.x < 0 {
-            return isAtRightContentEdge
-        } else {
-            return false
-        }
-    }
-
-    @objc func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        guard isZoomed else { return false }
-
-        return gestureRecognizer === panGestureRecognizer && isPagingPanGesture(otherGestureRecognizer)
-            || otherGestureRecognizer === panGestureRecognizer && isPagingPanGesture(gestureRecognizer)
-    }
-
-    private func isPagingPanGesture(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let panGesture = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-
-        return pagingPanGestureRecognizerIds.contains(ObjectIdentifier(panGesture))
-    }
-
-    private var isAtLeftContentEdge: Bool {
-        contentOffset.x <= minimumContentOffsetX + VisionPlayerZoomTuning.edgePaginationTolerance
-    }
-
-    private var isAtRightContentEdge: Bool {
-        contentOffset.x >= maximumContentOffsetX - VisionPlayerZoomTuning.edgePaginationTolerance
-    }
-
-    private var minimumContentOffsetX: CGFloat {
-        -adjustedContentInset.left
-    }
-
-    private var maximumContentOffsetX: CGFloat {
-        max(minimumContentOffsetX, contentSize.width - bounds.width + adjustedContentInset.right)
-    }
 }
 
 private struct VisionPlayerPageHostView: View {

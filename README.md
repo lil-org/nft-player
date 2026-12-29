@@ -25,7 +25,9 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
-The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid and native cards use folder-level target membership under `Features`.
+The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid, [pager](Features/Pager) and native cards use folder-level target membership under `Features`.
+
+The iOS and visionOS pagers share [edge tap recognition](Sources/PlayerPlayback/PlayerEdgeTap.swift), [zoomed pan handling](Sources/PlayerPlayback/PlayerZoomPagingPan.swift) and [page navigation](Sources/PlayerPlayback/PlayerPagerNavigation.swift). A pan releases the pager once it moves outward at the edge of the zoomed artwork. During a transition, iOS ignores additional page turns. On visionOS, the latest navigation command replaces any queued turn. The pager rechecks the destination after the transition finishes or is cancelled. A new swipe, navigation command or accepted View Again request cancels a turn still waiting to run.
 
 In the iOS collection browser, [CollectionBrowserViewport](nft-player-ios/CollectionBrowserViewport.swift) owns the collection view, layout and scroll coordinator. It keeps the focused artwork in place across changes to display scale, safe areas and image dimensions. The [scroll coordinator](nft-player-ios/MobilePlayerCollectionBrowserScrollCoordinator.swift) tracks focus and publishes settled positions. Cancelling a transition restores the original offset when the geometry still matches, or recomputes the position for the new viewport.
 

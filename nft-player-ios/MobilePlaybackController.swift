@@ -4,6 +4,7 @@ import UIKit
 import PlayerMediaCache
 import PlayerCatalog
 import PlayerSync
+import PlayerPlayback
 
 @MainActor
 protocol MobilePlaybackSessionDisplay: AnyObject {

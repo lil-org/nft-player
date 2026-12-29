@@ -3,6 +3,7 @@
 import Foundation
 import PlayerMediaCache
 import PlayerSync
+import PlayerPlayback
 
 nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
     let insertedToken: GeneratedToken

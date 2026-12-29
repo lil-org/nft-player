@@ -1,16 +1,7 @@
 import Foundation
 import PlayerMediaCache
+import PlayerPlayback
 import PlayerSync
-
-nonisolated struct PlayerPagePosition: Hashable, Sendable {
-    let position: Int
-
-    static let initial = PlayerPagePosition(position: 0)
-
-    func advanced(by offset: Int) -> PlayerPagePosition {
-        PlayerPagePosition(position: position + offset)
-    }
-}
 
 nonisolated enum PlayerCollectionBrowsePositionResolution: Hashable, Sendable {
     case resolved(PlayerPagePosition)
@@ -73,18 +64,11 @@ nonisolated struct PlayerCollectionBrowsePreparation: Hashable, Sendable {
 nonisolated enum PlaybackNavigationDirection: Sendable {
     case back, forward, restartCollection
 
-    var isPagingDirection: Bool {
-        self == .back || self == .forward
-    }
-
-    var pageOffset: Int? {
+    var pagerDirection: PlayerPagerDirection? {
         switch self {
-        case .back:
-            return -1
-        case .forward:
-            return 1
-        case .restartCollection:
-            return nil
+        case .back: .back
+        case .forward: .forward
+        case .restartCollection: nil
         }
     }
 }
@@ -185,9 +169,7 @@ final class PlayerPlaybackSession {
     }
 
     func destination(from page: PlayerPagePosition, direction: PlaybackNavigationDirection) -> PlayerPagePosition? {
-        guard let offset = direction.pageOffset else { return nil }
-        let next = page.advanced(by: offset)
-        return canRender(pagePosition: next) ? next : nil
+        direction.pagerDirection?.destination(from: page, canRender: canRender(pagePosition:))
     }
 
     func collectionTokenContext(pagePosition: PlayerPagePosition) -> PlayerTokenContext? {

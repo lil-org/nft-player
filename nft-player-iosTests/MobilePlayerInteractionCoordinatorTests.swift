@@ -2,6 +2,7 @@ import UIKit
 @_spi(Testing) import PlayerMediaCache
 import XCTest
 import PlayerSync
+import PlayerPlayback
 @testable import nft_player_ios
 
 nonisolated final class MobilePlayerInteractionCoordinatorTests: CollectionTokenFixtureTestCase {}
@@ -59,6 +60,24 @@ private final class PlayerInteractionDisconnectFlushDisplay:
 }
 
 @MainActor
+private final class OfflineThumbnailPlanner: CollectionBrowseThumbnailWindowPlanning {
+    nonisolated let imageSourcesCache = CollectionBrowseImageSourcesCache { _, _ in nil }
+    private let planner = CollectionBrowseThumbnailWindowPlanner()
+    private(set) var lastPlan: (request: CollectionBrowseThumbnailWindowPlanRequest, window: PlayerDownloadableMediaWindow)?
+
+    nonisolated func makeWindow(
+        for request: CollectionBrowseThumbnailWindowPlanRequest
+    ) async -> PlayerDownloadableMediaWindow? {
+        let window = await planner.makeWindow(for: request)
+        await MainActor.run {
+            guard !Task.isCancelled else { return }
+            lastPlan = window.map { (request, $0) }
+        }
+        return window
+    }
+}
+
+@MainActor
 private final class PlayerInteractionTestFixture {
     let registry: MobilePlaybackSessionRegistry
     let tracker = PlayerInteractionTestViewingTracker()
@@ -75,17 +94,16 @@ private final class PlayerInteractionTestFixture {
 
     init(
         displayMode: MobilePlayerDisplayMode,
-        config: MobilePlayerConfig = MobilePlayerConfig(),
+        config: MobilePlayerConfig,
         tokenProvider:
             (@MainActor (PlayerPagePosition) -> GeneratedToken)? = nil,
         externalDisplayTokenUpdater:
             (@MainActor (GeneratedToken) -> Void)? = nil,
+        thumbnailPlanner: (any CollectionBrowseThumbnailWindowPlanning)? = nil,
         installDownloadableMediaWindow: @escaping @MainActor (
             PlayerDownloadableMediaWindow,
             UUID
-        ) -> Void = {
-            DownloadableMediaCache.shared.prepareWindow($0, ownerId: $1)
-        }
+        ) -> Void = { _, _ in }
     ) throws {
         let foregroundScene = try XCTUnwrap(
             UIApplication.shared.connectedScenes
@@ -97,13 +115,19 @@ private final class PlayerInteractionTestFixture {
                 makeViewingSessionTracker: { [tracker] _ in tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
+                makeThumbnailPlanner: {
+                    if let thumbnailPlanner { return thumbnailPlanner }
+#if DEBUG
+                    return CollectionBrowseThumbnailWindowPlanner()
+#else
+                    return OfflineThumbnailPlanner()
+#endif
+                },
                 installDownloadableMediaWindow:
                     installDownloadableMediaWindow
             )
         )
-        let playbackSession = registry.startSession(
-            config: config
-        )
+        let playbackSession = registry.startSession(config: config)
         let chrome = MobilePlayerChromeController(
             playerBackgroundColor: .red,
             allowsNavigationBackSwipe: displayMode == .collectionBrowser
@@ -205,6 +229,39 @@ private final class PlayerInteractionTestFixture {
 @MainActor
 extension MobilePlayerInteractionCoordinatorTests {
 
+    private func interactionCollection() throws -> SuggestedItem {
+#if DEBUG
+        try cachedLandscape().item
+#else
+        try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
+#endif
+    }
+
+    private func defaultFixture(
+        displayMode: MobilePlayerDisplayMode,
+        tokenProvider: (@MainActor (PlayerPagePosition) -> GeneratedToken)? = nil,
+        externalDisplayTokenUpdater: (@MainActor (GeneratedToken) -> Void)? = nil
+    ) throws -> PlayerInteractionTestFixture {
+        let item = try interactionCollection()
+#if DEBUG
+        let config = MobilePlayerConfig(initialItemId: item.id)
+#else
+        let first = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 0))
+        let placeholder = GeneratedToken(
+            fullCollectionId: item.id, collectionName: item.name, address: item.address,
+            id: first.id, tokenIndex: 0, content: .web(.html("")),
+            displayName: first.displayName, displayTokenId: first.displayTokenId, url: nil
+        )
+        let config = MobilePlayerConfig(initialItemId: item.id, specificToken: placeholder)
+#endif
+        return try PlayerInteractionTestFixture(
+            displayMode: displayMode,
+            config: config,
+            tokenProvider: tokenProvider,
+            externalDisplayTokenUpdater: externalDisplayTokenUpdater
+        )
+    }
+
 #if DEBUG
     private func cachedLandscape() throws -> (item: SuggestedItem, media: [DownloadableMediaDescriptor], images: [UIImage]) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
@@ -214,9 +271,11 @@ extension MobilePlayerInteractionCoordinatorTests {
         }
         let cache = DownloadableMediaCache.shared
         let images = media.map { _ in UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { _ in } }
-        let cached = media.flatMap { descriptor in
-            let thumbnail = CollectionCatalog.collectionBrowseThumbnailDescriptor(for: descriptor)
-            return [descriptor] + CollectionCatalog.collectionBrowseImageSources(for: thumbnail).descriptorsByDescendingQuality
+        let cached = try media.flatMap { descriptor in
+            let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(
+                specificCollectionId: item.id, tokenIndex: descriptor.tokenIndex
+            ))
+            return [descriptor] + sources.descriptorsByDescendingQuality
         }
         for descriptor in cached {
             cache.installDecodedImageForTesting(images[descriptor.tokenIndex], for: descriptor)
@@ -227,6 +286,26 @@ extension MobilePlayerInteractionCoordinatorTests {
             }
         }
         return (item, media, images)
+    }
+
+    func testDefaultFixtureSeedsPagerAndGridImages() throws {
+        let fixture = try defaultFixture(displayMode: .onePerPage)
+        defer { fixture.tearDown() }
+        let session = fixture.playbackSession
+        let snapshot = try XCTUnwrap(session.collectionBrowseSnapshot())
+        let cache = DownloadableMediaCache.shared
+        XCTAssertGreaterThan(snapshot.itemCount, 0)
+        for index in 0..<snapshot.itemCount {
+            let position = try XCTUnwrap(snapshot.pagePosition(forTokenIndex: index))
+            let primary = try XCTUnwrap(session.downloadableMediaDescriptor(pagePosition: position))
+            let image = try XCTUnwrap(cache.cachedDecodedImage(for: primary))
+            let sources = try XCTUnwrap(session.thumbnailPlanner.imageSourcesCache.resolveImageSources(
+                snapshot: snapshot, tokenIndex: index
+            ))
+            for descriptor in sources.descriptorsByDescendingQuality {
+                XCTAssertTrue(cache.cachedDecodedImage(for: descriptor) === image)
+            }
+        }
     }
 
     func testDeactivatingPagerKeepsUnseenPageLazyAndTransparent() throws {
@@ -277,8 +356,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         let item = try cachedLandscape().item
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
-            config: MobilePlayerConfig(initialItemId: item.id, initialTokenId: "removed-token", initialTokenIndex: Int.max),
-            installDownloadableMediaWindow: { _, _ in }
+            config: MobilePlayerConfig(initialItemId: item.id, initialTokenId: "removed-token", initialTokenIndex: Int.max)
         )
         let ready = await waitUntil(timeout: 5) {
             fixture.chrome.pagerProvider != nil && fixture.navigationController.transitionCoordinator == nil
@@ -311,8 +389,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             displayMode: .onePerPage,
             config: MobilePlayerConfig(
                 initialItemId: item.id, continueViewingCollectionId: item.id, widgetTokenInsertion: insertion
-            ),
-            installDownloadableMediaWindow: { _, _ in }
+            )
         )
         defer { fixture.tearDown() }
 
@@ -385,6 +462,35 @@ extension MobilePlayerInteractionCoordinatorTests {
         await assertSettled(.initial.advanced(by: 1), visits: [0, 0, 0, 1])
     }
 
+    func testCachedEdgeTapsReuseTheVisiblePageAndRestorePaging() async throws {
+        let fixture = try await unresolvedPager()
+        defer { fixture.tearDown() }
+        let player = try XCTUnwrap(fixture.chrome.pagerProvider as? HorizontalPlayerContainer)
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let tap = try XCTUnwrap(player.view.gestureRecognizers?.compactMap { $0 as? PlayerEdgeTapGestureRecognizer }.first)
+        let bounds = player.view.bounds
+        XCTAssertGreaterThan(bounds.width, 0)
+
+        tap.simulateTap(at: CGPoint(x: bounds.maxX - 10, y: bounds.midY))
+        let moved = await waitUntil(timeout: 5) {
+            player.pagerCurrentPagePosition() == .initial.advanced(by: 1) && player.canRestartCollection && tap.state == .possible
+        }
+        guard moved else { return XCTFail("The pager did not settle and reset after a right edge tap") }
+        XCTAssertTrue(pager.viewControllers?.first === current)
+        XCTAssertNotNil(pager.dataSource)
+        tap.simulateTap(at: CGPoint(x: bounds.minX + 10, y: bounds.midY))
+        let returned = await waitUntil(timeout: 5) {
+            player.pagerCurrentPagePosition() == .initial && player.canRestartCollection
+        }
+        XCTAssertTrue(returned)
+        XCTAssertTrue(pager.viewControllers?.first === current)
+        XCTAssertNotNil(pager.dataSource)
+        await PlayerPersistenceUpdates.flush()
+        let viewed = await fixture.tracker.viewedIndices
+        XCTAssertEqual(viewed, [1, 0])
+    }
+
     func testCancelledSwipeDismissesPendingRestartWithoutAcceptingFallbackPage() async throws {
         let fixture = try await unresolvedPager()
         defer { fixture.tearDown() }
@@ -399,6 +505,8 @@ extension MobilePlayerInteractionCoordinatorTests {
 
         let restart = try XCTUnwrap(session.restartCollection())
         delegate.pageViewController?(pager, willTransitionTo: [pending])
+        XCTAssertFalse(player.canRestartCollection)
+        player.navigatePager(.forward)
         XCTAssertNil(session.restartCollection())
         pending.beginAppearanceTransition(true, animated: false)
         pending.endAppearanceTransition()
@@ -419,6 +527,8 @@ extension MobilePlayerInteractionCoordinatorTests {
         let cancelled = await fixture.tracker.viewedIndices
         XCTAssertFalse(didRestart)
         XCTAssertTrue(cancelled.isEmpty)
+        XCTAssertTrue(player.canRestartCollection)
+        XCTAssertEqual(player.pagerCurrentPagePosition(), .initial)
         XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
 
         session.goForward()
@@ -534,7 +644,7 @@ extension MobilePlayerInteractionCoordinatorTests {
 #endif
 
     func testBrowserTracksCardTransitionVisibilityWhenRevealedAndOnscreen() async throws {
-        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let browser = fixture.browserViewController
         let content = try XCTUnwrap(browser.children.first?.view)
@@ -565,23 +675,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testBrowserFocusDefersTokenAndExternalDisplayUntilSettle() throws {
-        let item = try XCTUnwrap(
-            SuggestedItemsService.visibleItems.first {
-                let itemCount = CollectionCatalog.tokenCount(
-                    specificCollectionId: $0.id
-                )
-                return itemCount >= 4
-                    && itemCount <= 512
-                    && !$0.name.isEmpty
-                    && PlayerCollectionBrowserSupport.isAvailable(
-                        forCollectionId: $0.id
-                    )
-                    && CollectionCatalog.canGenerateToken(
-                        specificCollectionId: $0.id,
-                        tokenIndex: 0
-                    )
-            }
-        )
+        let item = try interactionCollection()
         let itemCount = CollectionCatalog.tokenCount(
             specificCollectionId: item.id
         )
@@ -675,7 +769,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         )
         var resolvedPagePositions = [PlayerPagePosition]()
         var externalDisplayTokens = [GeneratedToken]()
-        let fixture = try PlayerInteractionTestFixture(
+        let fixture = try defaultFixture(
             displayMode: .collectionBrowser,
             tokenProvider: {
                 resolvedPagePositions.append($0)
@@ -705,25 +799,7 @@ extension MobilePlayerInteractionCoordinatorTests {
 
     func testWidgetReconciliationPreparesPostCommitThumbnailWindow()
         async throws {
-        let item = try XCTUnwrap(
-            SuggestedItemsService.visibleItems.first { item in
-                let count = CollectionCatalog.tokenCount(
-                    specificCollectionId: item.id
-                )
-                return count > 3
-                    && PlayerCollectionBrowserSupport.isAvailable(
-                        forCollectionId: item.id
-                    )
-                    && MobileCollectionCatalog.downloadableMediaDescriptor(
-                        specificCollectionId: item.id,
-                        tokenIndex: 2
-                    ) != nil
-                    && MobileCollectionCatalog.collectionBrowseImageSources(
-                        specificCollectionId: item.id,
-                        tokenIndex: 2
-                    ) != nil
-            }
-        )
+        let item = try interactionCollection()
         let tokenCount = CollectionCatalog.tokenCount(
             specificCollectionId: item.id
         )
@@ -751,20 +827,28 @@ extension MobilePlayerInteractionCoordinatorTests {
             ),
             isAnchorProgressResolved: true
         )
-        var installedWindows = [PlayerDownloadableMediaWindow]()
+        let planner = OfflineThumbnailPlanner()
+        weak var browser: VerticalCollectionBrowserViewController?
+        var installations = [(request: CollectionBrowseThumbnailWindowPlanRequest, window: PlayerDownloadableMediaWindow)]()
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
             config: MobilePlayerConfig(
                 initialItemId: item.id,
                 widgetTokenInsertion: insertion
             ),
+            thumbnailPlanner: planner,
             installDownloadableMediaWindow: { window, _ in
-                installedWindows.append(window)
+                guard browser?.hasPreparedTransition == false else { return }
+                guard let plan = planner.lastPlan else { return XCTFail("Window installed without a completed plan") }
+                XCTAssertEqual(window, plan.window)
+                installations.append((plan.request, window))
             }
         )
         defer { fixture.tearDown() }
+        let content = try XCTUnwrap(fixture.browserViewController.children.first as? VerticalCollectionBrowserViewController)
+        browser = content
         XCTAssertNil(fixture.playbackSession.collectionBrowseSnapshot())
-        let initialWindowCount = installedWindows.count
+        XCTAssertNil(planner.lastPlan)
 
         fixture.navigationController.setViewControllers(
             [fixture.rootViewController, fixture.browserViewController],
@@ -774,33 +858,36 @@ extension MobilePlayerInteractionCoordinatorTests {
         fixture.modeController.noteNavigationDidShow(
             fixture.browserViewController
         )
-        XCTAssertEqual(
-            fixture.playbackSession.collectionBrowseSnapshot()?.collectionId,
-            item.id
-        )
+        let snapshot = try XCTUnwrap(fixture.playbackSession.collectionBrowseSnapshot())
+        XCTAssertEqual(snapshot.collectionId, item.id)
+        XCTAssertEqual(snapshot.initialTokenIndex, anchorTokenIndex)
+        XCTAssertTrue(content.hasPreparedTransition)
 
-        let didInstallPostCommitWindow = await waitUntil(timeout: 2) {
-            fixture.playbackSession.collectionBrowseSnapshot()?.collectionId
-                == item.id
-                && installedWindows.dropFirst(initialWindowCount).contains {
-                    $0.currentDescriptor.collectionId == item.id
-                        && $0.currentDescriptor.tokenIndex == anchorTokenIndex
-                }
-        }
-        XCTAssertTrue(didInstallPostCommitWindow)
+        let installed = await waitUntil(timeout: 2) { !installations.isEmpty }
+        guard installed else { return XCTFail("No thumbnail window installed after widget reconciliation") }
+        let installation = try XCTUnwrap(installations.first)
+        XCTAssertEqual(installation.request.snapshot, snapshot)
+        XCTAssertEqual(installation.request.window.tokenIndex, anchorTokenIndex)
+        XCTAssertEqual(installation.window.currentDescriptor.collectionId, item.id)
+        XCTAssertEqual(installations.count, 1)
         XCTAssertEqual(fixture.modeController.activeMode, .collectionBrowser)
         XCTAssertEqual(
             fixture.navigationController.viewControllers,
             [fixture.rootViewController, fixture.browserViewController]
         )
 
-        let reconciledWindowCount = installedWindows.count
+#if DEBUG
+        let preparations = content.thumbnailWindowMetrics.preparations
+#endif
         fixture.modeController.noteNavigationDidShow(
             fixture.browserViewController
         )
+        XCTAssertFalse(content.hasPreparedTransition)
+#if DEBUG
+        XCTAssertEqual(content.thumbnailWindowMetrics.preparations, preparations)
+#endif
         await waitForNextMainQueueTurn()
-
-        XCTAssertEqual(installedWindows.count, reconciledWindowCount)
+        XCTAssertEqual(installations.count, 1)
     }
 
     private func gestureIdentifiers(in view: UIView) -> Set<ObjectIdentifier> {
@@ -849,7 +936,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testUninstalledControllerHasNoSideEffectsAndDeallocates() async throws {
-        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         weak var weakController: PlayerInteractionController?
 
@@ -884,7 +971,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testInstallAndInvalidateAreIdempotentAndCleanUp() throws {
-        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let controller = try XCTUnwrap(fixture.interactionController)
         let playerGestureIdentifiersBeforeInstall = gestureIdentifiers(
@@ -973,7 +1060,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testInvalidatedFacadeDeallocates() throws {
-        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         weak var weakController: PlayerInteractionController?
 
@@ -989,7 +1076,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testReinstallRestoresChromeStateAndObservations() async throws {
-        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let controller = try XCTUnwrap(fixture.interactionController)
         let didFinishInitialNavigationTransition = await waitUntil {
@@ -1049,7 +1136,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testBackAndAccessibilityRoutingAndObservationTeardown() async throws {
-        let fixture = try PlayerInteractionTestFixture(displayMode: .onePerPage)
+        let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let layoutStateProviderID = UUID()
         fixture.chrome.setLiveLayoutInteractionStateProvider(
@@ -1120,7 +1207,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testExpandFallbackZoomRejectionAndCallbackClearing() throws {
-        let fixture = try PlayerInteractionTestFixture(
+        let fixture = try defaultFixture(
             displayMode: .collectionBrowser
         )
         defer { fixture.tearDown() }

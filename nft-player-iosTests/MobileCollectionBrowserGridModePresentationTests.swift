@@ -6,6 +6,7 @@ import UIKit
 import XCTest
 import PlayerCatalog
 import PlayerSync
+import PlayerPlayback
 @testable import nft_player_ios
 
 nonisolated final class MobileCollectionBrowserGridModePresentationTests:

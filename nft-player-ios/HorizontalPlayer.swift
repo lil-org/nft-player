@@ -646,124 +646,6 @@ final class FullscreenTokenMediaRenderer {
 
 }
 
-private enum PlayerEdgeTapSide {
-    case left, right
-
-    var navigationDirection: PlaybackNavigationDirection {
-        switch self {
-        case .left:
-            return .back
-        case .right:
-            return .forward
-        }
-    }
-}
-
-private final class PlayerEdgeTapGestureRecognizer: UIGestureRecognizer {
-
-    var edgeSideProvider: ((CGPoint) -> PlayerEdgeTapSide?)?
-    var canBeginEdgeTap: ((PlayerEdgeTapSide) -> Bool)?
-    var onEdgePressBegan: ((PlayerEdgeTapSide) -> Void)?
-    var onEdgePressMoved: ((PlayerEdgeTapSide) -> Void)?
-    var onEdgePressCancelled: ((PlayerEdgeTapSide) -> Void)?
-    var onEdgeTapRecognized: ((PlayerEdgeTapSide) -> Void)?
-
-    private var trackedTouch: UITouch?
-    private var initialLocation = CGPoint.zero
-    private var activeSide: PlayerEdgeTapSide?
-    private var didMoveEnoughToCancelHighlight = false
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard trackedTouch == nil,
-              event.allTouches?.count == 1,
-              let touch = touches.first,
-              let view else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        let location = touch.location(in: view)
-        guard let side = edgeSideProvider?(location),
-              canBeginEdgeTap?(side) == true else {
-            state = .failed
-            return
-        }
-
-        trackedTouch = touch
-        initialLocation = location
-        activeSide = side
-        didMoveEnoughToCancelHighlight = false
-        onEdgePressBegan?(side)
-        state = .began
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let trackedTouch, touches.contains(trackedTouch), let view, let activeSide else { return }
-
-        let location = trackedTouch.location(in: view)
-        guard isTapStillValid(at: location, for: activeSide) else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        if !didMoveEnoughToCancelHighlight,
-           hasMovedEnoughToCancelHighlight(at: location) {
-            didMoveEnoughToCancelHighlight = true
-            onEdgePressMoved?(activeSide)
-        }
-
-        state = .changed
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let trackedTouch, touches.contains(trackedTouch), let view, let activeSide else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        let location = trackedTouch.location(in: view)
-        guard isTapStillValid(at: location, for: activeSide) else {
-            cancelOrFailActivePress()
-            return
-        }
-
-        onEdgeTapRecognized?(activeSide)
-        state = .ended
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        cancelOrFailActivePress()
-    }
-
-    override func reset() {
-        trackedTouch = nil
-        initialLocation = .zero
-        activeSide = nil
-        didMoveEnoughToCancelHighlight = false
-    }
-
-    private func isTapStillValid(at location: CGPoint, for side: PlayerEdgeTapSide) -> Bool {
-        guard edgeSideProvider?(location) == side else { return false }
-
-        let distance = hypot(location.x - initialLocation.x, location.y - initialLocation.y)
-        return distance <= MobilePlayerGestureTuning.edgeTapMaximumMovement
-    }
-
-    private func hasMovedEnoughToCancelHighlight(at location: CGPoint) -> Bool {
-        let distance = hypot(location.x - initialLocation.x, location.y - initialLocation.y)
-        return distance > MobilePlayerGestureTuning.edgeTapHighlightMaximumMovement
-    }
-
-    private func cancelOrFailActivePress() {
-        if let activeSide {
-            onEdgePressCancelled?(activeSide)
-            state = .cancelled
-        } else {
-            state = .failed
-        }
-    }
-}
-
 private final class PlayerEdgeTapHighlightView: UIView {
 
     private let side: PlayerEdgeTapSide
@@ -930,10 +812,9 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         return gesture
     }()
     private lazy var edgeTapRecognizer: PlayerEdgeTapGestureRecognizer = {
-        let gesture = PlayerEdgeTapGestureRecognizer()
-        gesture.cancelsTouchesInView = false
+        let gesture = PlayerEdgeTapGestureRecognizer(mode: .continuous)
         gesture.delegate = self
-        gesture.edgeSideProvider = { [weak self] location in
+        gesture.sideProvider = { [weak self] location in
             self?.edgeTapSide(at: location)
         }
         gesture.canBeginEdgeTap = { [weak self] side in
@@ -942,7 +823,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         gesture.onEdgePressBegan = { [weak self] side in
             self?.beginEdgeTapHighlight(on: side)
         }
-        gesture.onEdgePressMoved = { [weak self] side in
+        gesture.onHighlightCancelled = { [weak self] side in
             self?.endEdgeTapHighlight(on: side)
         }
         gesture.onEdgePressCancelled = { [weak self] side in
@@ -1130,15 +1011,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     private func edgeTapSide(at location: CGPoint) -> PlayerEdgeTapSide? {
         guard allowsEdgeTapNavigation else { return nil }
-
-        let edgeWidth = min(MobilePlayerGestureTuning.edgeTapNavigationWidth, view.bounds.width / 2)
-        if location.x <= edgeWidth {
-            return .left
-        }
-        if location.x >= view.bounds.width - edgeWidth {
-            return .right
-        }
-        return nil
+        return PlayerEdgeTapSide.mobile(atX: location.x, width: view.bounds.width)
     }
 
     private func isEdgeTapLocation(_ location: CGPoint) -> Bool {
@@ -1148,17 +1021,17 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     private func canRecognizeEdgeTap(on side: PlayerEdgeTapSide) -> Bool {
         guard allowsEdgeTapNavigation else { return false }
 
-        let direction = side.navigationDirection
+        let direction = side.navigation
         return pagingVC.canNavigateWithoutAnimation(direction)
             || !pagingVC.hasNavigationDestination(direction)
     }
 
     private func beginEdgeTapHighlight(on side: PlayerEdgeTapSide) {
         cancelPendingEdgeTapHighlight()
-        edgeTapHighlight(for: oppositeSide(of: side)).setHighlighted(false)
+        edgeTapHighlight(for: side.opposite).setHighlighted(false)
         edgeTapHighlight(for: side).setHighlighted(false)
 
-        guard pagingVC.canNavigateWithoutAnimation(side.navigationDirection) else { return }
+        guard pagingVC.canNavigateWithoutAnimation(side.navigation) else { return }
 
         pendingEdgeTapHighlightSide = side
         edgeTapHighlightRequestId += 1
@@ -1197,7 +1070,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
             return
         }
 
-        let direction = side.navigationDirection
+        let direction = side.navigation
         guard pagingVC.canNavigateWithoutAnimation(direction) else {
             endEdgeTapHighlight(on: side)
             if !pagingVC.hasNavigationDestination(direction) {
@@ -1211,7 +1084,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         } else {
             endEdgeTapHighlight(on: side)
         }
-        guard pagingVC.navigateWithoutAnimation(direction) else { return }
+        guard pagingVC.navigate(direction, animated: false) else { return }
 
         Haptic.selectionChanged()
     }
@@ -1244,7 +1117,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     private func flashEdgeTapHighlight(on side: PlayerEdgeTapSide) {
-        edgeTapHighlight(for: oppositeSide(of: side)).setHighlighted(false)
+        edgeTapHighlight(for: side.opposite).setHighlighted(false)
         edgeTapHighlight(for: side).setHighlighted(true)
         edgeTapHighlightRequestId += 1
         let requestId = edgeTapHighlightRequestId
@@ -1264,15 +1137,6 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
             self.edgeTapFlashTask = nil
             self.edgeTapHighlight(for: side).setHighlighted(false)
-        }
-    }
-
-    private func oppositeSide(of side: PlayerEdgeTapSide) -> PlayerEdgeTapSide {
-        switch side {
-        case .left:
-            return .right
-        case .right:
-            return .left
         }
     }
 
@@ -1468,73 +1332,6 @@ private protocol HorizontalPlayerDataSource: AnyObject {
 
 }
 
-private final class PlayerZoomScrollView: UIScrollView {
-
-    private var pagingPanGestureRecognizerIds = Set<ObjectIdentifier>()
-    var pagingContentOffsetXRange: ClosedRange<CGFloat>?
-
-    func registerPagingPanGesture(_ panGesture: UIPanGestureRecognizer) {
-        pagingPanGestureRecognizerIds.insert(ObjectIdentifier(panGesture))
-    }
-
-    func allowsPagingPanFromCurrentZoomEdge(_ panGesture: UIPanGestureRecognizer) -> Bool {
-        guard zoomScale > minimumZoomScale + MobilePlayerGestureTuning.playerZoomResetTolerance else { return false }
-
-        let velocity = panGesture.velocity(in: self)
-        let isHorizontalPan = abs(velocity.x) > abs(velocity.y) * MobilePlayerGestureTuning.pageBoundaryRevealHorizontalIntentRatio
-        guard isHorizontalPan else { return false }
-
-        if velocity.x > 0 {
-            return isAtLeftContentEdge
-        } else if velocity.x < 0 {
-            return isAtRightContentEdge
-        } else {
-            return false
-        }
-    }
-
-    @objc func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        guard zoomScale > minimumZoomScale + MobilePlayerGestureTuning.playerZoomResetTolerance else { return false }
-
-        return gestureRecognizer === panGestureRecognizer && isPagingPanGesture(otherGestureRecognizer)
-            || otherGestureRecognizer === panGestureRecognizer && isPagingPanGesture(gestureRecognizer)
-    }
-
-    private func isPagingPanGesture(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let panGesture = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-
-        return pagingPanGestureRecognizerIds.contains(ObjectIdentifier(panGesture))
-    }
-
-    private var isAtLeftContentEdge: Bool {
-        contentOffset.x <= minimumContentOffsetX + MobilePlayerGestureTuning.playerZoomEdgePaginationTolerance
-    }
-
-    private var isAtRightContentEdge: Bool {
-        contentOffset.x >= maximumContentOffsetX - MobilePlayerGestureTuning.playerZoomEdgePaginationTolerance
-    }
-
-    private var minimumContentOffsetX: CGFloat {
-        if let pagingContentOffsetXRange {
-            return pagingContentOffsetXRange.lowerBound
-        }
-
-        return -adjustedContentInset.left
-    }
-
-    private var maximumContentOffsetX: CGFloat {
-        if let pagingContentOffsetXRange {
-            return pagingContentOffsetXRange.upperBound
-        }
-
-        return max(minimumContentOffsetX, contentSize.width - bounds.width + adjustedContentInset.right)
-    }
-
-}
-
 private class SpecificPageViewController: UIViewController, UIScrollViewDelegate {
 
     private enum ZoomContentLayout: Equatable {
@@ -1559,7 +1356,11 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
     private weak var playerDataSource: HorizontalPlayerDataSource?
     private let artworkDependencyCache: PersistentArtworkDependencyCache
-    private let zoomScrollView = PlayerZoomScrollView()
+    private let zoomScrollView = PlayerZoomScrollView(
+        resetTolerance: MobilePlayerGestureTuning.playerZoomResetTolerance,
+        edgeTolerance: MobilePlayerGestureTuning.playerZoomEdgePaginationTolerance,
+        horizontalIntentRatio: MobilePlayerGestureTuning.pageBoundaryRevealHorizontalIntentRatio
+    )
     private let mediaContentView = UIView()
     private lazy var mediaRenderer = FullscreenTokenMediaRenderer(
         containerView: mediaContentView,
@@ -1588,7 +1389,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     var onZoomStateChange: (() -> Void)?
     var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
     var isZoomed: Bool {
-        zoomScrollView.zoomScale > zoomScrollView.minimumZoomScale + MobilePlayerGestureTuning.playerZoomResetTolerance
+        zoomScrollView.isZoomed
     }
     private var hasActiveZoomTransform: Bool {
         zoomScrollView.zoomScale != zoomScrollView.minimumZoomScale || zoomScrollView.isZooming
@@ -1815,8 +1616,8 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         zoomScrollView.registerPagingPanGesture(panGesture)
     }
 
-    func allowsPagingPanFromCurrentZoomEdge(_ panGesture: UIPanGestureRecognizer) -> Bool {
-        zoomScrollView.allowsPagingPanFromCurrentZoomEdge(panGesture)
+    var zoomViewForPaging: PlayerZoomScrollView? {
+        isZoomed ? zoomScrollView : nil
     }
 
     private func configureZoomScrollView() {
@@ -2182,48 +1983,35 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
 private class HorizontalPageViewController: UIPageViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
 
-    let pageA: SpecificPageViewController
-    let pageB: SpecificPageViewController
-    let pageC: SpecificPageViewController
-
-    private var isPageTransitioning = false
+    private let pages: [SpecificPageViewController]
+    private var navigation = PlayerPagerNavigation(repeatedInput: .ignore)
     private var inPlaceReloadGeneration = 0
     private var activeInPlaceReloadGeneration: Int?
     private var configuredPagingPanGestures = Set<ObjectIdentifier>()
-    private var didNotifyPaginationAttemptDuringCurrentPan = false
-    private var didNotifyUnavailableNavigationDuringCurrentPan = false
-    private var isPagingScrollEnabled = true
+    private var didNotifyPagingAttempt = false
     private var isPlaybackActive = true
     private var isCurrentPageZoomed = false
     private(set) var settledPagePosition = PlayerPagePosition.initial
-    private var zoomedPagingPanRestingOffsets = [ObjectIdentifier: CGFloat]()
-    private var unlockedZoomedPagingPanGestures = Set<ObjectIdentifier>()
+    private let zoomPagingPan = PlayerZoomPagingPanHandler()
     private weak var playerDataSource: HorizontalPlayerDataSource?
     var onCurrentZoomStateChange: ((Bool) -> Void)?
 
     init(playerDataSource: HorizontalPlayerDataSource) {
-        let initialPagePosition = PlayerPagePosition.initial
         self.playerDataSource = playerDataSource
-        pageA = SpecificPageViewController(
-            pagePosition: initialPagePosition,
-            playerDataSource: playerDataSource
-        )
-        pageB = SpecificPageViewController(
-            pagePosition: initialPagePosition.advanced(by: 1),
-            playerDataSource: playerDataSource
-        )
-        pageC = SpecificPageViewController(
-            pagePosition: initialPagePosition.advanced(by: -1),
-            playerDataSource: playerDataSource
-        )
+        pages = [0, 1, -1].map { offset in
+            SpecificPageViewController(
+                pagePosition: .initial.advanced(by: offset),
+                playerDataSource: playerDataSource
+            )
+        }
         super.init(
             transitionStyle: .scroll,
             navigationOrientation: .horizontal,
             options: [.interPageSpacing: MobilePlayerGestureTuning.playerPageGap]
         )
-        [pageA, pageB, pageC].forEach { page in
+        pages.forEach { page in
             page.onZoomStateChange = { [weak self] in
-                self?.updatePagingScrollEnabled()
+                self?.updateCurrentZoomState()
             }
         }
     }
@@ -2237,7 +2025,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         makePlayerBackgroundTransparent()
         dataSource = self
         delegate = self
-        setViewControllers([pageA], direction: .forward, animated: false, completion: nil)
+        setViewControllers([pages[0]], direction: .forward, animated: false, completion: nil)
         configurePagingScrollViews()
     }
 
@@ -2259,9 +2047,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         pagingScrollViews.forEach {
             $0.makeBackgroundTransparent()
         }
-        pageA.makePlayerBackgroundTransparent()
-        pageB.makePlayerBackgroundTransparent()
-        pageC.makePlayerBackgroundTransparent()
+        pages.forEach { $0.makePlayerBackgroundTransparent() }
     }
 
     var isActive: Bool {
@@ -2272,7 +2058,6 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         guard isPlaybackActive != active else { return }
         isPlaybackActive = active
         let currentPage = self.currentPage
-        let pages: [SpecificPageViewController] = [pageA, pageB, pageC]
         pages.forEach { page in
             page.setPlaybackActive(
                 active,
@@ -2283,10 +2068,10 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     func reloadRenderedWebGenerativeWebContent() {
-        [pageA, pageB, pageC].forEach {
+        pages.forEach {
             $0.reloadRenderedWebGenerativeWebContentIfNeeded()
         }
-        updatePagingScrollEnabled()
+        updateCurrentZoomState()
     }
 
     @discardableResult
@@ -2306,7 +2091,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
     func toggleZoom(at location: CGPoint, in coordinateView: UIView) {
         currentPage?.toggleZoom(at: location, in: coordinateView)
-        updatePagingScrollEnabled()
+        updateCurrentZoomState()
     }
 
     func makeCurrentPageTransitionSnapshot(
@@ -2334,51 +2119,35 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
     private func resetCurrentZoom(animated: Bool) {
         currentPage?.resetZoom(animated: animated)
-        updatePagingScrollEnabled()
+        updateCurrentZoomState()
     }
 
     private func resetAllZoom(animated: Bool) {
-        [pageA, pageB, pageC].forEach { page in
+        pages.forEach { page in
             page.resetZoom(animated: animated)
         }
-        updatePagingScrollEnabled()
+        updateCurrentZoomState()
     }
 
     private func configurePagingScrollViews() {
-        var didConfigureNewPagingScrollView = false
         pagingScrollViews.forEach { scrollView in
             scrollView.makeBackgroundTransparent()
             scrollView.hideAutomaticScrollEdgeEffects()
             let panGesture = scrollView.panGestureRecognizer
             let panGestureId = ObjectIdentifier(panGesture)
-            if !configuredPagingPanGestures.contains(panGestureId) {
-                [pageA, pageB, pageC].forEach { page in
+            if configuredPagingPanGestures.insert(panGestureId).inserted {
+                pages.forEach { page in
                     page.registerPagingPanGesture(panGesture)
                 }
                 panGesture.addTarget(self, action: #selector(handlePagingPan(_:)))
-                configuredPagingPanGestures.insert(panGestureId)
-                didConfigureNewPagingScrollView = true
+                if !scrollView.isScrollEnabled { scrollView.isScrollEnabled = true }
             }
         }
-        updatePagingScrollEnabled(force: didConfigureNewPagingScrollView)
+        updateCurrentZoomState()
     }
 
-    private func updatePagingScrollEnabled(force: Bool = false) {
-        let currentPageIsZoomed = currentPage?.isZoomed == true
-        let shouldEnablePaging = true
-        if force || isPagingScrollEnabled != shouldEnablePaging {
-            isPagingScrollEnabled = shouldEnablePaging
-            pagingScrollViews.forEach { scrollView in
-                if scrollView.isScrollEnabled != shouldEnablePaging {
-                    scrollView.isScrollEnabled = shouldEnablePaging
-                }
-            }
-        }
-
-        updateCurrentZoomState(currentPageIsZoomed)
-    }
-
-    private func updateCurrentZoomState(_ isZoomed: Bool) {
+    private func updateCurrentZoomState() {
+        let isZoomed = currentPage?.isZoomed == true
         guard isCurrentPageZoomed != isZoomed else { return }
 
         isCurrentPageZoomed = isZoomed
@@ -2386,84 +2155,29 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     @objc private func handlePagingPan(_ gesture: UIPanGestureRecognizer) {
+        zoomPagingPan.handle(gesture, in: self, zoomView: currentPage?.zoomViewForPaging)
         switch gesture.state {
-        case .began:
-            didNotifyPaginationAttemptDuringCurrentPan = false
-            didNotifyUnavailableNavigationDuringCurrentPan = false
-            beginZoomedPagingPanIfNeeded(gesture)
+        case .began, .ended, .cancelled, .failed:
+            didNotifyPagingAttempt = false
 
         case .changed:
-            updateZoomedPagingPanLock(for: gesture)
-
-            guard !didNotifyPaginationAttemptDuringCurrentPan,
-                  !didNotifyUnavailableNavigationDuringCurrentPan else { return }
+            guard !didNotifyPagingAttempt else { return }
 
             let translation = gesture.translation(in: view)
             let hasHorizontalIntent = abs(translation.x) > MobilePlayerGestureTuning.pageBoundaryRevealTranslation
                 && abs(translation.x) > abs(translation.y) * MobilePlayerGestureTuning.pageBoundaryRevealHorizontalIntentRatio
             guard hasHorizontalIntent else { return }
 
-            let pagePosition = getCurrentPagePosition()
-            let targetOffset = translation.x > 0 ? -1 : 1
-            guard !canRender(pagePosition.advanced(by: targetOffset)) else {
-                didNotifyPaginationAttemptDuringCurrentPan = true
+            didNotifyPagingAttempt = true
+            if hasNavigationDestination(translation.x > 0 ? .back : .forward) {
                 playerDataSource?.didAttemptPagination()
-                return
+            } else {
+                playerDataSource?.didAttemptUnavailableHorizontalNavigation()
             }
-
-            didNotifyUnavailableNavigationDuringCurrentPan = true
-            playerDataSource?.didAttemptUnavailableHorizontalNavigation()
-
-        case .ended, .cancelled, .failed:
-            didNotifyPaginationAttemptDuringCurrentPan = false
-            didNotifyUnavailableNavigationDuringCurrentPan = false
-            endZoomedPagingPan(gesture)
 
         default:
             break
         }
-    }
-
-    private func beginZoomedPagingPanIfNeeded(_ gesture: UIPanGestureRecognizer) {
-        guard currentPage?.isZoomed == true,
-              let scrollView = pagingScrollView(for: gesture) else { return }
-
-        let gestureId = ObjectIdentifier(gesture)
-        zoomedPagingPanRestingOffsets[gestureId] = scrollView.contentOffset.x
-        unlockedZoomedPagingPanGestures.remove(gestureId)
-    }
-
-    private func updateZoomedPagingPanLock(for gesture: UIPanGestureRecognizer) {
-        guard let currentPage,
-              currentPage.isZoomed,
-              let scrollView = pagingScrollView(for: gesture) else { return }
-
-        let gestureId = ObjectIdentifier(gesture)
-        let restingOffsetX = zoomedPagingPanRestingOffsets[gestureId] ?? scrollView.contentOffset.x
-        if currentPage.allowsPagingPanFromCurrentZoomEdge(gesture) {
-            if !unlockedZoomedPagingPanGestures.contains(gestureId) {
-                scrollView.contentOffset.x = restingOffsetX
-                gesture.setTranslation(.zero, in: view)
-                zoomedPagingPanRestingOffsets[gestureId] = scrollView.contentOffset.x
-                unlockedZoomedPagingPanGestures.insert(gestureId)
-            }
-        } else if !unlockedZoomedPagingPanGestures.contains(gestureId) {
-            scrollView.contentOffset.x = restingOffsetX
-        }
-    }
-
-    private func endZoomedPagingPan(_ gesture: UIPanGestureRecognizer) {
-        let gestureId = ObjectIdentifier(gesture)
-        zoomedPagingPanRestingOffsets.removeValue(forKey: gestureId)
-        unlockedZoomedPagingPanGestures.remove(gestureId)
-    }
-
-    private func pagingScrollView(for gesture: UIPanGestureRecognizer) -> UIScrollView? {
-        if let scrollView = gesture.view as? UIScrollView {
-            return scrollView
-        }
-
-        return pagingScrollViews.first { $0.panGestureRecognizer === gesture }
     }
 
     func getCurrentPagePosition() -> PlayerPagePosition {
@@ -2471,24 +2185,19 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         return currentPage.pagePosition
     }
 
-    private func update(currentPagePosition: PlayerPagePosition) {
-        guard let currentPage = viewControllers?.first as? SpecificPageViewController else { return }
-        switch currentPage {
-        case pageA:
-            pageA.update(pagePosition: currentPagePosition)
-            pageB.update(pagePosition: currentPagePosition.advanced(by: 1))
-            pageC.update(pagePosition: currentPagePosition.advanced(by: -1))
-        case pageB:
-            pageA.update(pagePosition: currentPagePosition.advanced(by: -1))
-            pageB.update(pagePosition: currentPagePosition)
-            pageC.update(pagePosition: currentPagePosition.advanced(by: 1))
-        case pageC:
-            pageA.update(pagePosition: currentPagePosition.advanced(by: 1))
-            pageB.update(pagePosition: currentPagePosition.advanced(by: -1))
-            pageC.update(pagePosition: currentPagePosition)
-        default:
-            break
-        }
+    private func neighbor(of page: SpecificPageViewController, in direction: PlayerPagerDirection) -> SpecificPageViewController? {
+        guard let index = pages.firstIndex(where: { $0 === page }) else { return nil }
+        return pages[(index + direction.rawValue + pages.count) % pages.count]
+    }
+
+    private func updatePages(
+        around page: SpecificPageViewController,
+        at position: PlayerPagePosition,
+        forceReload: Bool = false
+    ) {
+        page.update(pagePosition: position, forceReload: forceReload)
+        neighbor(of: page, in: .forward)?.update(pagePosition: position.advanced(by: 1), forceReload: forceReload)
+        neighbor(of: page, in: .back)?.update(pagePosition: position.advanced(by: -1), forceReload: forceReload)
     }
 
     private func restartCollection() {
@@ -2508,57 +2217,49 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
             return false
         }
 
-        let previousPagePosition = currentPage.pagePosition
-        let pageDirection: UIPageViewController.NavigationDirection = pagePosition.position < previousPagePosition.position
-            ? .reverse
-            : .forward
-
-        isPageTransitioning = true
+        let direction = PlayerPagerDirection(from: currentPage.pagePosition, to: pagePosition)
+        navigation.beginTransition()
         resetAllZoom(animated: false)
-        pageA.preferredPrefetchDirection = .forward
-        pageB.preferredPrefetchDirection = .forward
-        pageC.preferredPrefetchDirection = .forward
-
-        update(currentPagePosition: pagePosition)
+        pages.forEach { $0.preferredPrefetchDirection = .forward }
+        updatePages(around: currentPage, at: pagePosition)
         if isPlaybackActive {
             currentPage.renderCurrentItem()
             didDisplayRenderablePagePosition(pagePosition, forceUpdate: forceDisplayUpdate)
         }
-        updatePagingScrollEnabled()
-        reloadPageControllerAfterInPlaceNavigation(pageDirection, completion: completion)
+        updateCurrentZoomState()
+        reloadPageControllerAfterInPlaceNavigation(direction, completion: completion)
         return true
     }
 
     private func jumpToPagePosition(_ pagePosition: PlayerPagePosition, forceReload: Bool = false) {
         guard canRender(pagePosition) else { return }
 
-        isPageTransitioning = true
+        navigation.beginTransition()
         resetAllZoom(animated: false)
-        pageA.preferredPrefetchDirection = .forward
-        pageB.preferredPrefetchDirection = .forward
-        pageC.preferredPrefetchDirection = .forward
-        pageA.update(pagePosition: pagePosition, forceReload: forceReload)
-        pageB.update(pagePosition: pagePosition.advanced(by: 1), forceReload: forceReload)
-        pageC.update(pagePosition: pagePosition.advanced(by: -1), forceReload: forceReload)
+        pages.forEach { $0.preferredPrefetchDirection = .forward }
+        updatePages(around: pages[0], at: pagePosition, forceReload: forceReload)
 
-        setViewControllers([pageA], direction: .forward, animated: false) { [weak self] _ in
+        setViewControllers([pages[0]], direction: .forward, animated: false) { [weak self] _ in
             guard let self else { return }
 
-            self.pageA.renderCurrentItem()
+            self.pages[0].renderCurrentItem()
             self.didDisplayRenderablePagePosition(pagePosition)
-            self.isPageTransitioning = false
+            self.navigation.finishTransition()
         }
     }
 
     private func didSettleOnCurrentPage() -> Bool {
-        guard let currentPage = viewControllers?.first as? SpecificPageViewController else { return false }
+        guard let currentPage else {
+            navigation.finishTransition()
+            return false
+        }
         guard canRender(currentPage.pagePosition) else {
             recoverFromInvalidCurrentPage(currentPage)
             return false
         }
 
-        update(currentPagePosition: currentPage.pagePosition)
-        updatePagingScrollEnabled()
+        updatePages(around: currentPage, at: currentPage.pagePosition)
+        updateCurrentZoomState()
         didDisplayRenderablePagePosition(currentPage.pagePosition)
         return true
     }
@@ -2570,8 +2271,8 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
     private func recoverFromInvalidCurrentPage(_ currentPage: SpecificPageViewController) {
         guard let recoveryPagePosition = recoveryPagePosition(from: currentPage.pagePosition) else {
-            updatePagingScrollEnabled()
-            isPageTransitioning = false
+            updateCurrentZoomState()
+            navigation.finishTransition()
             return
         }
 
@@ -2598,47 +2299,34 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     func pageViewController(_ pvc: UIPageViewController, viewControllerBefore vc: UIViewController) -> UIViewController? {
-        switch vc {
-        case pageA:
-            return adjacentHorizontalPage(from: pageA, targetPage: pageC, offset: -1)
-        case pageB:
-            return adjacentHorizontalPage(from: pageB, targetPage: pageA, offset: -1)
-        case pageC:
-            return adjacentHorizontalPage(from: pageC, targetPage: pageB, offset: -1)
-        default:
-            return pageA
-        }
+        adjacentPage(from: vc, direction: .back)
     }
 
     func pageViewController(_ pvc: UIPageViewController, viewControllerAfter vc: UIViewController) -> UIViewController? {
-        switch vc {
-        case pageA:
-            return adjacentHorizontalPage(from: pageA, targetPage: pageB, offset: 1)
-        case pageB:
-            return adjacentHorizontalPage(from: pageB, targetPage: pageC, offset: 1)
-        case pageC:
-            return adjacentHorizontalPage(from: pageC, targetPage: pageA, offset: 1)
-        default:
-            return pageA
-        }
+        adjacentPage(from: vc, direction: .forward)
     }
 
-    private func adjacentHorizontalPage(
-        from sourcePage: SpecificPageViewController,
-        targetPage: SpecificPageViewController,
-        offset: Int
-    ) -> UIViewController? {
-        let targetPagePosition = sourcePage.pagePosition.advanced(by: offset)
-        guard canRender(targetPagePosition) else { return nil }
-        targetPage.preferredPrefetchDirection = offset < 0 ? .backward : .forward
-        targetPage.update(pagePosition: targetPagePosition)
-        return targetPage
+    private func adjacentPage(from controller: UIViewController, direction: PlayerPagerDirection) -> SpecificPageViewController? {
+        guard let source = controller as? SpecificPageViewController,
+              let target = direction.destination(from: source.pagePosition, canRender: canRender) else { return nil }
+        return prepareNeighbor(of: source, in: direction, at: target)
+    }
+
+    private func prepareNeighbor(
+        of source: SpecificPageViewController,
+        in direction: PlayerPagerDirection,
+        at position: PlayerPagePosition
+    ) -> SpecificPageViewController? {
+        guard let page = neighbor(of: source, in: direction) else { return nil }
+        page.preferredPrefetchDirection = direction.prefetchDirection
+        page.update(pagePosition: position)
+        return page
     }
 
     func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
         guard let destinationPage = pendingViewControllers.first as? SpecificPageViewController else { return }
         playerDataSource?.didAttemptPagination()
-        isPageTransitioning = true
+        navigation.beginTransition()
         destinationPage.renderCurrentItem()
     }
 
@@ -2648,7 +2336,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         previousViewControllers: [UIViewController],
         transitionCompleted completed: Bool
     ) {
-        isPageTransitioning = false
+        navigation.finishTransition()
         guard didSettleOnCurrentPage() else { return }
 
         if !completed {
@@ -2656,116 +2344,58 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         }
     }
 
-    @discardableResult
-    private func performPageTransition(
-        _ direction: UIPageViewController.NavigationDirection,
-        animated: Bool,
-        completion: @escaping () -> Void
-    ) -> Bool {
-        guard let currentPage = viewControllers?.first as? SpecificPageViewController else {
-            completion()
-            return false
-        }
-
-        let targetViewController: UIViewController?
-        switch direction {
-        case .reverse:
-            targetViewController = pageViewController(self, viewControllerBefore: currentPage)
-        case .forward:
-            targetViewController = pageViewController(self, viewControllerAfter: currentPage)
-        default:
-            completion()
-            return false
-        }
-
-        guard let targetViewController else {
-            completion()
-            return false
-        }
-
-        resetCurrentZoom(animated: false)
-        playerDataSource?.didAttemptPagination()
-
-        if let destinationPage = targetViewController as? SpecificPageViewController {
-            destinationPage.renderCurrentItem()
-        }
-
-        setViewControllers([targetViewController], direction: direction, animated: animated) { _ in
-            guard self.didSettleOnCurrentPage() else { return }
-            completion()
-        }
-        return true
-    }
-
     func navigate(_ direction: PlaybackNavigationDirection) {
-        guard canStartNavigation else { return }
-        switch direction {
-        case .back, .forward:
-            isPageTransitioning = true
-            let pageDirection: UIPageViewController.NavigationDirection = direction == .back ? .reverse : .forward
-            let didStartTransition = performPageTransition(pageDirection, animated: true) { [weak self] in
-                self?.isPageTransitioning = false
-            }
-            if !didStartTransition {
-                isPageTransitioning = false
-            }
-        case .restartCollection:
+        if let pageDirection = direction.pagerDirection {
+            navigate(pageDirection, animated: true)
+        } else if canStartNavigation {
             restartCollection()
         }
     }
 
     @discardableResult
-    func navigateWithoutAnimation(_ direction: PlaybackNavigationDirection) -> Bool {
-        guard canNavigateWithoutAnimation(direction) else { return false }
+    func navigate(_ direction: PlayerPagerDirection, animated: Bool) -> Bool {
+        guard transitionCoordinator == nil, let currentPage,
+              case let .start(target) = navigation.request(
+                direction, from: currentPage.pagePosition, animated: animated, canRender: canRender
+              ) else { return false }
 
-        if replaceCurrentPageContentWithoutPageControllerTransition(direction) {
+        if !animated, currentPage.replaceVisibleContentIfAvailable(
+            targetPagePosition: target,
+            preferredPrefetchDirection: direction.prefetchDirection
+        ) {
+            playerDataSource?.didAttemptPagination()
+            if didSettleOnCurrentPage() {
+                reloadPageControllerAfterInPlaceNavigation(direction)
+            }
             return true
         }
 
-        return performUnanimatedPageTransition(direction)
-    }
-
-    private func replaceCurrentPageContentWithoutPageControllerTransition(_ direction: PlaybackNavigationDirection) -> Bool {
-        guard direction.isPagingDirection,
-              let currentPage = viewControllers?.first as? SpecificPageViewController else {
+        guard let destination = prepareNeighbor(of: currentPage, in: direction, at: target) else {
+            navigation.finishTransition()
             return false
         }
-
-        guard let targetOffset = direction.pageOffset else { return false }
-        let targetPagePosition = currentPage.pagePosition.advanced(by: targetOffset)
-
-        let prefetchDirection: DownloadableMediaCache.PrefetchDirection = direction == .back ? .backward : .forward
-        guard currentPage.replaceVisibleContentIfAvailable(
-            targetPagePosition: targetPagePosition,
-            preferredPrefetchDirection: prefetchDirection
-        ) else { return false }
-
+        resetCurrentZoom(animated: false)
         playerDataSource?.didAttemptPagination()
-        guard didSettleOnCurrentPage() else { return true }
-        reloadPageControllerAfterInPlaceNavigation(direction)
+        destination.renderCurrentItem()
+        setViewControllers([destination], direction: direction.pageDirection, animated: animated) { [weak self] _ in
+            guard let self, self.didSettleOnCurrentPage() else { return }
+            self.navigation.finishTransition()
+        }
         return true
     }
 
     private func reloadPageControllerAfterInPlaceNavigation(
-        _ direction: PlaybackNavigationDirection
-    ) {
-        let pageDirection: UIPageViewController.NavigationDirection = direction == .back ? .reverse : .forward
-        reloadPageControllerAfterInPlaceNavigation(pageDirection, completion: {})
-    }
-
-    private func reloadPageControllerAfterInPlaceNavigation(
-        _ pageDirection: UIPageViewController.NavigationDirection,
-        completion: @escaping () -> Void
+        _ direction: PlayerPagerDirection,
+        completion: @escaping () -> Void = {}
     ) {
         guard let currentPage else {
-            isPageTransitioning = false
+            navigation.finishTransition()
             dataSource = self
             completion()
             return
         }
 
         let reloadGeneration = beginInPlacePageControllerReload()
-        isPageTransitioning = true
         dataSource = nil
         let finishReload = { [weak self] in
             self?.completeInPlacePageControllerReload(
@@ -2773,7 +2403,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
                 completion: completion
             )
         }
-        setViewControllers([currentPage], direction: pageDirection, animated: false) { [weak self] _ in
+        setViewControllers([currentPage], direction: direction.pageDirection, animated: false) { [weak self] _ in
             guard self != nil else { return }
 
             finishReload()
@@ -2799,14 +2429,14 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         activeInPlaceReloadGeneration = nil
         dataSource = self
         configurePagingScrollViews()
-        isPageTransitioning = false
+        navigation.finishTransition()
         completion()
     }
 
     private func cancelActiveInPlacePageControllerReload() {
         guard activeInPlaceReloadGeneration != nil
             || dataSource == nil
-            || (isPageTransitioning && transitionCoordinator == nil) else {
+            || (navigation.isTransitioning && transitionCoordinator == nil) else {
             return
         }
 
@@ -2814,42 +2444,21 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         dataSource = self
         configurePagingScrollViews()
         if transitionCoordinator == nil {
-            isPageTransitioning = false
+            navigation.finishTransition()
         }
     }
 
-    private func performUnanimatedPageTransition(_ direction: PlaybackNavigationDirection) -> Bool {
-        isPageTransitioning = true
-        let pageDirection: UIPageViewController.NavigationDirection = direction == .back ? .reverse : .forward
-        let didStartTransition = performPageTransition(
-            pageDirection,
-            animated: false
-        ) { [weak self] in
-            self?.isPageTransitioning = false
-        }
-        if !didStartTransition {
-            isPageTransitioning = false
-        }
-        return didStartTransition
+    func canNavigateWithoutAnimation(_ direction: PlayerPagerDirection) -> Bool {
+        canStartNavigation && hasNavigationDestination(direction)
     }
 
-    func canNavigateWithoutAnimation(_ direction: PlaybackNavigationDirection) -> Bool {
-        guard direction.isPagingDirection else { return false }
-        guard canStartNavigation else { return false }
-
-        return hasNavigationDestination(direction)
-    }
-
-    func hasNavigationDestination(_ direction: PlaybackNavigationDirection) -> Bool {
-        guard direction.isPagingDirection else { return false }
-        guard let currentPage = viewControllers?.first as? SpecificPageViewController else { return false }
-
-        guard let targetOffset = direction.pageOffset else { return false }
-        return canRender(currentPage.pagePosition.advanced(by: targetOffset))
+    func hasNavigationDestination(_ direction: PlayerPagerDirection) -> Bool {
+        guard let currentPage else { return false }
+        return direction.destination(from: currentPage.pagePosition, canRender: canRender) != nil
     }
 
     var canStartNavigation: Bool {
-        !isPageTransitioning && transitionCoordinator == nil
+        !navigation.isTransitioning && transitionCoordinator == nil
     }
 
     private func canRender(_ pagePosition: PlayerPagePosition) -> Bool {

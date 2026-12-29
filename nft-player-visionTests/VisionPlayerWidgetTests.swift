@@ -1,6 +1,7 @@
 import UIKit
 import XCTest
 @_spi(Testing) import PlayerSync
+import PlayerPlayback
 @testable import nft_player_vision
 
 nonisolated final class VisionPlayerWidgetTests: XCTestCase {}
@@ -106,6 +107,123 @@ extension VisionPlayerWidgetTests {
             ownsDownloadableMediaWindow: false
         )
         XCTAssertNil(oldOverlay.superview)
+        XCTAssertEqual(scroll.zoomScale, scroll.minimumZoomScale)
+        XCTAssertFalse(page.requiresZoomEdgeForPaging)
+    }
+
+    private func cancelBackSwipe(
+        on pager: VisionPlayerPageController, queueCommands: () -> Void
+    ) throws -> Task<Void, Never> {
+        pager.loadViewIfNeeded()
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let pending = try XCTUnwrap(pager.pageViewController(pager, viewControllerBefore: current))
+        pager.pageViewController(pager, willTransitionTo: [pending])
+        XCTAssertFalse(pager.canRestartCollection)
+        queueCommands()
+        pager.pageViewController(
+            pager, didFinishAnimating: true, previousViewControllers: [current], transitionCompleted: false
+        )
+        return try XCTUnwrap(pager.pendingReplay)
+    }
+
+    private func waitForSettlement(of pager: VisionPlayerPageController) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !pager.canRestartCollection && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(pager.canRestartCollection)
+        XCTAssertNil(pager.pendingReplay)
+    }
+
+    func testCompletedSwipeReplaysQueuedBackFromTheNewPage() async throws {
+        let (model, store) = try await makePlayer()
+        let pager = VisionPlayerPageController(playerModel: model)
+        defer { pager.cleanup() }
+        pager.loadViewIfNeeded()
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let pending = try XCTUnwrap(pager.pageViewController(pager, viewControllerBefore: current))
+        pager.pageViewController(pager, willTransitionTo: [pending])
+        XCTAssertTrue(pager.goBack(animated: false))
+        XCTAssertEqual(model.currentPagePosition, .initial)
+
+        let finished = await withCheckedContinuation { continuation in
+            pager.setViewControllers([pending], direction: .reverse, animated: false) {
+                continuation.resume(returning: $0)
+            }
+        }
+        XCTAssertTrue(finished)
+        pager.pageViewController(
+            pager, didFinishAnimating: finished, previousViewControllers: [current], transitionCompleted: true
+        )
+        let replay = try XCTUnwrap(pager.pendingReplay)
+        XCTAssertEqual(model.currentPagePosition, .initial.advanced(by: -1))
+        XCTAssertEqual(model.currentToken.id, "3")
+
+        await replay.value
+        XCTAssertFalse(replay.isCancelled)
+        try await waitForSettlement(of: pager)
+        XCTAssertEqual(model.currentPagePosition, .initial.advanced(by: -2))
+        XCTAssertEqual(model.currentToken.id, "2")
+        await PlayerPersistenceUpdates.flush()
+        let saved = await store.progress(collectionId: model.currentToken.fullCollectionId)
+        XCTAssertEqual(saved?.tokenId, "2")
+    }
+
+    func testCancelledSwipeReplaysOnlyTheLatestCommandFromTheWidgetPage() async throws {
+        let (model, _) = try await makePlayer()
+        let pager = VisionPlayerPageController(playerModel: model)
+        defer { pager.cleanup() }
+        let replay = try cancelBackSwipe(on: pager) {
+            XCTAssertTrue(pager.goBack(animated: true))
+            XCTAssertTrue(pager.goForward(animated: false))
+            XCTAssertEqual(model.currentPagePosition, .initial)
+        }
+        await replay.value
+        XCTAssertFalse(replay.isCancelled)
+        try await waitForSettlement(of: pager)
+        XCTAssertEqual(model.currentPagePosition, .initial.advanced(by: 1))
+        XCTAssertEqual(model.currentToken.id, "4")
+        XCTAssertFalse(pager.goForward(animated: false))
+    }
+
+    func testNewNavigationSupersedesReplayAfterACancelledSwipe() async throws {
+        let (model, _) = try await makePlayer()
+        let pager = VisionPlayerPageController(playerModel: model)
+        defer { pager.cleanup() }
+        let replay = try cancelBackSwipe(on: pager) {
+            XCTAssertTrue(pager.goForward(animated: false))
+        }
+        XCTAssertTrue(pager.goBack(animated: false))
+        await replay.value
+        XCTAssertTrue(replay.isCancelled)
+        try await waitForSettlement(of: pager)
+        XCTAssertEqual(model.currentPagePosition, .initial.advanced(by: -1))
+        XCTAssertEqual(model.currentToken.id, "3")
+    }
+
+    func testViewAgainSupersedesQueuedBackAfterACancelledSwipe() async throws {
+        let (model, store) = try await makePlayer()
+        model.display(pagePosition: .initial.advanced(by: 1), direction: .forward)
+        XCTAssertTrue(model.showsCompletionControls)
+        let pager = VisionPlayerPageController(playerModel: model)
+        defer { pager.cleanup() }
+        let replay = try cancelBackSwipe(on: pager) {
+            XCTAssertTrue(pager.goBack(animated: false))
+            XCTAssertNil(pager.restartCollection())
+        }
+        let restart = try XCTUnwrap(pager.restartCollection())
+        await replay.value
+        await restart.value
+        XCTAssertTrue(replay.isCancelled)
+        XCTAssertNil(pager.pendingReplay)
+        pager.update()
+        XCTAssertTrue(pager.canRestartCollection)
+        XCTAssertEqual(model.currentPagePosition, .initial)
+        XCTAssertEqual(model.currentToken.id, "0")
+        XCTAssertFalse(model.canGoBack)
+        await PlayerPersistenceUpdates.flush()
+        let saved = await store.progress(collectionId: model.currentToken.fullCollectionId)
+        XCTAssertEqual(saved?.tokenId, "0")
     }
 
     func testWidgetDisplayPreservesSyncedProgressUntilARealPageIsViewed() async throws {
