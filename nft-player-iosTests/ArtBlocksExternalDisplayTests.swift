@@ -7,6 +7,11 @@ import PlayerCatalog
 
 nonisolated final class ArtBlocksExternalDisplayTests: CollectionTokenFixtureTestCase {}
 
+@MainActor
+func updateExternalDisplayToken(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
+    ExternalDisplayViewController.show(ExternalDisplayItem(token, media: media), replay: false)
+}
+
 private actor ExternalDisplayHTMLDownloader: DownloadableMediaDownloading {
     private(set) var requests: [DownloadableMediaDownloadRequest] = []
     private var pending: [UUID: CheckedContinuation<DownloadableMediaDownloadResult, Never>] = [:]

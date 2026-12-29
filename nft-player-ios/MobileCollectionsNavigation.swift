@@ -126,12 +126,9 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
             }
 
             func invalidate() {
-                updateExternalDisplayToken(GeneratedToken.empty)
-                NativeMetalCardView.resetMotionCalibration()
                 playbackSession.stopAndDisconnect()
                 interactionController.invalidate()
                 modeController.invalidate()
-                UIApplication.shared.isIdleTimerDisabled = false
             }
         }
 
@@ -431,8 +428,6 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
                 initialMode: initialDisplayMode
             )
             browserViewController?.modeController = modeController
-            NativeMetalCardView.resetMotionCalibration()
-            UIApplication.shared.isIdleTimerDisabled = true
 
             navigationController.loadViewIfNeeded()
             let navigationBounds = navigationController.view.bounds

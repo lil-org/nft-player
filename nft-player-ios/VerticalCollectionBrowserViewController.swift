@@ -41,7 +41,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     private let playbackSession: MobilePlaybackSession
 
     var onFocusedPagePosition: ((PlayerPagePosition) -> Void)?
+    var onInitialPagePosition: ((PlayerPagePosition) -> Void)?
     var onSettledPagePosition: ((PlayerPagePosition, Bool) -> Bool)?
+    private(set) var isFlushingSettledPosition = false
     var onSelection: ((MobilePlayerBrowserTransitionSelection) -> Bool)?
     var onImmediateSelection: ((PlayerPagePosition, @escaping () -> Void) -> Bool)?
 #if DEBUG
@@ -762,7 +764,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     func flushSettledPosition() {
-        guard scrollCoordinator.isActive else { return }
+        guard scrollCoordinator.isActive, !isFlushingSettledPosition else { return }
+        isFlushingSettledPosition = true
+        defer { isFlushingSettledPosition = false }
         gridModeCoordinator.interruptInteractionIfNeeded()
         scrollCoordinator.cancelScheduledScrollUpdate()
         observeCurrentAnchor(
@@ -1118,6 +1122,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         scrollCoordinator.finishPositioning()
         scrollCoordinator.observe(tokenIndex: targetTokenIndex, focusCadence: .immediate)
         scrollCoordinator.settle(hasViewedToEnd: viewport.hasViewedToEnd)
+        if let position = browseSnapshot.pagePosition(forTokenIndex: targetTokenIndex) {
+            onInitialPagePosition?(position)
+        }
         imagePipeline.prepareThumbnailWindow(around: targetTokenIndex, direction: .forward, force: true)
         gridModeCoordinator.scheduleGeometryPrewarmIfPossible()
     }

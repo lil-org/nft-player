@@ -4,27 +4,25 @@ import UIKit
 import PlayerMediaCache
 import PlayerMedia
 
-fileprivate weak var currentDisplay: ExternalDisplayViewController?
-private weak var currentSession: MobilePlaybackSession?
-fileprivate var currentToken = GeneratedToken.empty
-fileprivate var currentAdjacentImage: DownloadableMediaDescriptor?
+struct ExternalDisplayItem: Equatable {
+    let token: GeneratedToken
+    let adjacentImage: DownloadableMediaDescriptor?
 
-func updateExternalDisplayToken(
-    _ token: GeneratedToken, media: PlayerMediaRequest? = nil, from session: MobilePlaybackSession? = nil
-) {
-    currentSession = session
-    currentToken = token
-    currentAdjacentImage = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage : nil
-    currentDisplay?.renderCurrentItem()
-}
-
-func replayExternalDisplayIfCurrent(_ token: GeneratedToken, from session: MobilePlaybackSession) {
-    guard currentSession === session, currentToken == token else { return }
-    currentDisplay?.renderCurrentItem(replay: true)
+    init(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
+        self.token = token
+        adjacentImage = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage : nil
+    }
 }
 
 class ExternalDisplayViewController: UIViewController {
-    
+    private static weak var currentDisplay: ExternalDisplayViewController?
+    private static var currentItem = ExternalDisplayItem(.empty)
+
+    static func show(_ item: ExternalDisplayItem?, replay: Bool) {
+        currentItem = item ?? ExternalDisplayItem(.empty)
+        currentDisplay?.renderCurrentItem(replay: replay)
+    }
+
     private let artworkDependencyCache: PersistentArtworkDependencyCache
     private let mediaCache: DownloadableMediaCache
     private lazy var mediaRenderer = FullscreenTokenMediaRenderer(
@@ -74,8 +72,7 @@ class ExternalDisplayViewController: UIViewController {
         self.artworkDependencyCache = artworkDependencyCache
         self.mediaCache = mediaCache
         super.init(nibName: nil, bundle: nil)
-        currentDisplay = self
-        renderCurrentItem()
+        Self.currentDisplay = self
     }
     
     required init?(coder: NSCoder) {
@@ -167,7 +164,9 @@ class ExternalDisplayViewController: UIViewController {
         ])
     }
     
-    fileprivate func renderCurrentItem(replay: Bool = false) {
+    private func renderCurrentItem(replay: Bool = false) {
+        let currentToken = Self.currentItem.token
+        let currentAdjacentImage = Self.currentItem.adjacentImage
         if replay, renderedToken == currentToken {
             pageMedia.clear()
             renderedToken = nil
@@ -204,14 +203,14 @@ class ExternalDisplayViewController: UIViewController {
             if !descriptor.isStaticImage { mediaRenderer.prepareDownloadableWebView() }
             pageMedia.render(.downloadable(PlayerMediaRequest(descriptor, adjacent: currentAdjacentImage)))
         case let .web(source):
-            renderWebContent(source)
+            renderWebContent(source, token: currentToken)
         }
     }
 
-    private func renderWebContent(_ source: ArtworkSource) {
+    private func renderWebContent(_ source: ArtworkSource, token: GeneratedToken) {
         mediaRenderer.configureArtBlocksRendering(
-            collectionId: currentToken.fullCollectionId,
-            tokenId: currentToken.id
+            collectionId: token.fullCollectionId,
+            tokenId: token.id
         )
         mediaRenderer.renderWebContent(
             source,

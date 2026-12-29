@@ -11,7 +11,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     private let chrome: MobilePlayerChromeController
     private let contentViewController: VerticalCollectionBrowserViewController
     private let tokenProvider: @MainActor (PlayerPagePosition) -> GeneratedToken?
-    private let externalDisplayTokenUpdater: @MainActor (GeneratedToken) -> Void
+    private var externalDisplayPosition: PlayerPagePosition?
     private var playerPageBackgroundColor = MobilePlayerBackgroundColor.defaultColor
     private lazy var moreMenu = makeMoreMenu()
     private lazy var moreBarButtonItem = Self.makeMoreBarButtonItem(menu: moreMenu)
@@ -23,17 +23,12 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     init(
         playbackSession: MobilePlaybackSession,
         chrome: MobilePlayerChromeController,
-        tokenProvider: (@MainActor (PlayerPagePosition) -> GeneratedToken?)? = nil,
-        externalDisplayTokenUpdater:
-            (@MainActor (GeneratedToken) -> Void)? = nil
+        tokenProvider: (@MainActor (PlayerPagePosition) -> GeneratedToken?)? = nil
     ) {
         self.playbackSession = playbackSession
         self.chrome = chrome
         self.tokenProvider = tokenProvider ?? {
             playbackSession.getToken(pagePosition: $0)
-        }
-        self.externalDisplayTokenUpdater = externalDisplayTokenUpdater ?? {
-            updateExternalDisplayToken($0, from: playbackSession)
         }
         self.contentViewController = VerticalCollectionBrowserViewController(
             playbackSession: playbackSession
@@ -48,6 +43,11 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
             guard let self,
                   self.modeController?.activeMode == .collectionBrowser else { return }
             self.handleFocusedPagePosition(pagePosition)
+        }
+        contentViewController.onInitialPagePosition = { [weak self] position in
+            guard let self, self.modeController?.activeMode == .collectionBrowser,
+                  self.externalDisplayPosition == nil, let token = self.tokenProvider(position) else { return }
+            self.updateExternalDisplay(token, at: position)
         }
         contentViewController.onSettledPagePosition = { [weak self] pagePosition, hasViewedToEnd in
             guard let self,
@@ -297,15 +297,22 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         )
     }
 
+    private func updateExternalDisplay(_ token: GeneratedToken, at position: PlayerPagePosition) {
+        guard externalDisplayPosition != position else { return }
+        let update: MobilePlaybackSession.ExternalDisplayUpdate =
+            contentViewController.isFlushingSettledPosition ? .progressFlush : .focus
+        if playbackSession.showOnExternalDisplay(token, update: update) {
+            externalDisplayPosition = position
+        }
+    }
+
     private func handleSettledPagePosition(
         pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool
     ) -> Bool {
         guard let token = tokenProvider(pagePosition) else { return false }
         updatePlayerNavigationTitle(for: pagePosition)
-        if playbackSession.isActive {
-            externalDisplayTokenUpdater(token)
-        }
+        updateExternalDisplay(token, at: pagePosition)
         chrome.setPlayerBackgroundColor(MobilePlayerBackgroundColor.color(for: token))
         chrome.setLayoutInteractionState(
             playbackSession.layoutInteractionState(

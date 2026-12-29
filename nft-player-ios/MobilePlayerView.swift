@@ -608,8 +608,7 @@ struct MobilePlayerView: View {
         )
     }
 
-    private func handleFocusedPagePositionUpdate(_ focus: HorizontalPlayerFocus) {
-        let pagePosition = focus.pagePosition
+    private func handleFocusedPagePositionUpdate(_ pagePosition: PlayerPagePosition) {
         let generation = focusedPagePositionUpdateCoordinator.beginUpdate()
 
         Task { @MainActor in
@@ -634,7 +633,6 @@ struct MobilePlayerView: View {
             self.updateLayoutInteractionState()
             self.updateNavigationAvailability(for: pagePosition)
             self.updateBookmarkState(for: token)
-            updateExternalDisplayToken(token, media: focus.media, from: playbackSession)
         }
     }
 

@@ -98,6 +98,7 @@ private final class PlayerInteractionTestFixture {
     init(
         displayMode: MobilePlayerDisplayMode,
         config: MobilePlayerConfig,
+        registry sharedRegistry: MobilePlaybackSessionRegistry? = nil,
         viewingTracker: (any PlayerViewingSessionTracking)? = nil,
         tokenProvider:
             (@MainActor (PlayerPagePosition) -> GeneratedToken?)? = nil,
@@ -114,7 +115,7 @@ private final class PlayerInteractionTestFixture {
                 .compactMap { $0 as? UIWindowScene }
                 .first { $0.activationState == .foregroundActive }
         )
-        let registry = MobilePlaybackSessionRegistry(
+        let registry = sharedRegistry ?? MobilePlaybackSessionRegistry(
             dependencies: .init(
                 makeViewingSessionTracker: { [tracker] _ in viewingTracker ?? tracker },
                 clearActiveMediaWindow: { _ in },
@@ -127,8 +128,14 @@ private final class PlayerInteractionTestFixture {
                     return OfflineThumbnailPlanner()
 #endif
                 },
-                installDownloadableMediaWindow:
-                    installDownloadableMediaWindow
+                installDownloadableMediaWindow: installDownloadableMediaWindow,
+                renderExternalDisplay: { item, replay in
+                    if let externalDisplayTokenUpdater {
+                        if let item { externalDisplayTokenUpdater(item.token) }
+                    } else {
+                        ExternalDisplayViewController.show(item, replay: replay)
+                    }
+                }
             )
         )
         let playbackSession = registry.startSession(config: config)
@@ -152,8 +159,7 @@ private final class PlayerInteractionTestFixture {
         let browserViewController = MobilePlayerBrowserPageViewController(
             playbackSession: playbackSession,
             chrome: chrome,
-            tokenProvider: tokenProvider,
-            externalDisplayTokenUpdater: externalDisplayTokenUpdater
+            tokenProvider: tokenProvider
         )
         let modeController = MobilePlayerSessionModeController(
             playbackSession: playbackSession,
@@ -662,6 +668,163 @@ extension MobilePlayerInteractionCoordinatorTests {
         XCTAssertEqual(visits, [0, 0])
     }
 
+    func testProgressFlushBeforeFirstBrowserLayoutDoesNotConsumeDisplayFocus() async throws {
+        let item = try cachedLandscape().item
+        let tracker = PlayerInteractionTestViewingTracker()
+        var outputs = [GeneratedToken]()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in tracker },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {},
+            installDownloadableMediaWindow: { _, _ in },
+            renderExternalDisplay: { item, _ in
+                if let item { outputs.append(item.token) }
+            }
+        ))
+        let session = registry.startSession(config: try .fixture(collectionId: item.id, index: 1))
+        let chrome = MobilePlayerChromeController(playerBackgroundColor: .black, allowsNavigationBackSwipe: true)
+        let browser = MobilePlayerBrowserPageViewController(playbackSession: session, chrome: chrome)
+        let navigation = PlayerNavigationController(rootViewController: UIViewController())
+        let mode = MobilePlayerSessionModeController(
+            playbackSession: session, chrome: chrome, navigationController: navigation,
+            browserViewController: browser, pagerViewController: UIViewController(), initialMode: .collectionBrowser
+        )
+        browser.modeController = mode
+        defer {
+            session.stopAndDisconnect()
+            mode.invalidate()
+        }
+        browser.view.frame = .zero
+        browser.view.layoutIfNeeded()
+        browser.setBrowserActive(true)
+        browser.flushSettledPosition()
+        await PlayerPersistenceUpdates.flush()
+        let beforeLayout = await tracker.viewedIndices
+        XCTAssertEqual(beforeLayout, [1])
+        XCTAssertTrue(outputs.isEmpty)
+
+        browser.view.frame = CGRect(x: 0, y: 0, width: 390, height: 450)
+        browser.view.layoutIfNeeded()
+        let content = try XCTUnwrap(browser.children.first as? VerticalCollectionBrowserViewController)
+        content.view.layoutIfNeeded()
+        content.settleCurrentPosition()
+        await PlayerPersistenceUpdates.flush()
+        let afterLayout = await tracker.viewedIndices
+        XCTAssertEqual(afterLayout, beforeLayout)
+        XCTAssertEqual(outputs, [session.config.initialToken])
+    }
+
+    func testBrowserResizeAfterPagerRoundTripCannotTakeExternalDisplay() async throws {
+        let item = try cachedLandscape().item
+        var outputs = [GeneratedToken]()
+        let fixture = try PlayerInteractionTestFixture(
+            displayMode: .onePerPage, config: .fixture(collectionId: item.id),
+            externalDisplayTokenUpdater: { outputs.append($0) }
+        )
+        defer { fixture.tearDown() }
+        let mode = fixture.modeController
+        func resize(width: CGFloat, height: CGFloat) {
+            fixture.window.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            fixture.navigationController.view.frame = fixture.window.bounds
+            fixture.navigationController.view.layoutIfNeeded()
+            fixture.browserViewController.view.frame = fixture.window.bounds
+            fixture.browserViewController.view.layoutIfNeeded()
+        }
+        resize(width: 390, height: 450)
+        let ready = await waitUntil(timeout: 5) { mode.canRestartCollection && !outputs.isEmpty }
+        XCTAssertTrue(ready)
+        for target in [MobilePlayerDisplayMode.collectionBrowser, .onePerPage, .collectionBrowser] {
+            var completed = false
+            if target == .collectionBrowser {
+                mode.switchToCollectionBrowser(targetPagePosition: nil) { completed = $0 }
+            } else {
+                mode.switchToOnePerPage(targetPagePosition: .initial) { completed = $0 }
+            }
+            let settled = await waitUntil(timeout: 5) { completed && mode.canRestartCollection }
+            XCTAssertTrue(settled)
+            XCTAssertEqual(mode.activeMode, target)
+        }
+        XCTAssertEqual(fixture.browserViewController.currentPagePosition, .initial)
+        await PlayerPersistenceUpdates.flush()
+        let beforeResize = await fixture.tracker.viewed.last
+        XCTAssertEqual(beforeResize?.hasBeenViewedToEnd, false)
+        let other = fixture.registry.startSession(config: try .fixture(collectionId: item.id, index: 4))
+        other.showOnExternalDisplay(other.config.initialToken)
+        XCTAssertEqual(outputs.last, other.config.initialToken)
+        outputs.removeAll()
+
+        resize(width: 325, height: 950)
+        await PlayerPersistenceUpdates.flush()
+        let afterResize = await fixture.tracker.viewed.last
+        XCTAssertEqual(afterResize?.tokenIndex, 0)
+        XCTAssertEqual(afterResize?.hasBeenViewedToEnd, true)
+        XCTAssertTrue(outputs.isEmpty)
+        other.stopAndDisconnect()
+        XCTAssertEqual(outputs, [fixture.playbackSession.config.initialToken])
+    }
+
+    func testTwoWindowsKeepExternalArtworkAndPreloadAcrossBothCloseOrders() async throws {
+        let (item, media, images) = try cachedLandscape()
+        let source = CollectionCatalog.Source(id: item.id)
+        let removed = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "removed-token",
+            tokenIndex: media.count, tokenCount: media.count + 1, updatedAt: .distantPast
+        )
+        updateExternalDisplayToken(.empty)
+        let display = ExternalDisplayViewController()
+        display.loadViewIfNeeded()
+        display.beginAppearanceTransition(true, animated: false)
+        display.endAppearanceTransition()
+        defer {
+            display.beginAppearanceTransition(false, animated: false)
+            display.endAppearanceTransition()
+            updateExternalDisplayToken(.empty)
+        }
+
+        func assertDisplay(_ index: Int, preload: Int?, line: UInt = #line) async {
+            let matched = await waitUntil(timeout: 5) {
+                display.imageFallbackPreloadForTesting == preload.map { media[$0].url } &&
+                    display.view.subviews.contains { ($0 as? UIImageView)?.image === images[index] && !$0.isHidden }
+            }
+            XCTAssertTrue(matched, "Expected external artwork \(index)", line: line)
+        }
+
+        for closeOwner in [true, false] {
+            let browser = try PlayerInteractionTestFixture(
+                displayMode: .collectionBrowser, config: .init(source: source, start: .resume(removed))
+            )
+            defer { browser.tearDown() }
+            browser.browserViewController.setBrowserActive(true)
+            await assertDisplay(0, preload: nil)
+            let pager = try PlayerInteractionTestFixture(
+                displayMode: .onePerPage, config: .fixture(collectionId: item.id, index: 2),
+                registry: browser.registry
+            )
+            defer { pager.tearDown() }
+            await assertDisplay(2, preload: 3)
+            browser.modeController.flushPendingViewingProgress()
+            await assertDisplay(2, preload: 3)
+
+            let preparation = try XCTUnwrap(browser.playbackSession.prepareCollectionBrowse(containing: .init(position: 4)))
+            let prepared = expectation(description: "Browser moved without settling")
+            browser.browserViewController.prepareForDisplay(using: preparation, publishWhenStable: false) { result in
+                XCTAssertEqual(result, .prepared)
+                prepared.fulfill()
+            }
+            await fulfillment(of: [prepared], timeout: 2)
+            browser.modeController.flushPendingViewingProgress()
+            await assertDisplay(2, preload: 3)
+
+            if closeOwner {
+                pager.playbackSession.stopAndDisconnect()
+                await assertDisplay(4, preload: nil)
+            } else {
+                browser.playbackSession.stopAndDisconnect()
+                await assertDisplay(2, preload: 3)
+            }
+        }
+    }
+
     func testPagerExternalDisplayPreloadSurvivesCancelledSwipeAndRefreshesAfterBrowsing() async throws {
         let (item, media, images) = try cachedLandscape()
         guard media.count > 6, media.allSatisfy(\.isStaticImage) else {
@@ -757,6 +920,9 @@ extension MobilePlayerInteractionCoordinatorTests {
         fixture.modeController.switchToOnePerPage(targetPagePosition: nil)
         await assertDisplay(5, preload: 6)
         XCTAssertEqual(fixture.modeController.activeMode, .onePerPage)
+        fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil)
+        await assertDisplay(5, preload: nil)
+        XCTAssertEqual(fixture.modeController.activeMode, .collectionBrowser)
     }
 #endif
 

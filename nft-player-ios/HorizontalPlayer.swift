@@ -703,7 +703,7 @@ private final class PlayerEdgeTapHighlightView: UIView {
     }
 }
 
-struct HorizontalPlayerFocus: Equatable {
+private struct HorizontalPlayerFocus: Equatable {
     let pagePosition: PlayerPagePosition
     let media: PlayerMediaRequest?
 }
@@ -725,7 +725,7 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
     private let artworkDependencyCache: PersistentArtworkDependencyCache
     private let chrome: MobilePlayerChromeController
     private let webGenerativePresentationMode: MobileWebGenerativePresentationMode
-    private let onFocusedPagePositionUpdate: (HorizontalPlayerFocus) -> Void
+    private let onFocusedPagePositionUpdate: (PlayerPagePosition) -> Void
     private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
     private let onUnavailableNavigation: (() -> Void)
     private let onToggleChrome: (() -> Void)
@@ -736,7 +736,7 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
         chrome: MobilePlayerChromeController,
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
-        onFocusedPagePositionUpdate: @escaping (HorizontalPlayerFocus) -> Void,
+        onFocusedPagePositionUpdate: @escaping (PlayerPagePosition) -> Void,
         onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
         onUnavailableNavigation: @escaping () -> Void,
         onToggleChrome: @escaping () -> Void,
@@ -788,7 +788,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     let artworkDependencyCache: PersistentArtworkDependencyCache
     private let chrome: MobilePlayerChromeController
     private var webGenerativePresentationMode: MobileWebGenerativePresentationMode
-    private let onFocusedPagePositionUpdate: (HorizontalPlayerFocus) -> Void
+    private let onFocusedPagePositionUpdate: (PlayerPagePosition) -> Void
     private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
     private let onUnavailableNavigation: (() -> Void)
     private let onToggleChrome: (() -> Void)
@@ -847,7 +847,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         chrome: MobilePlayerChromeController,
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
-        onFocusedPagePositionUpdate: @escaping (HorizontalPlayerFocus) -> Void,
+        onFocusedPagePositionUpdate: @escaping (PlayerPagePosition) -> Void,
         onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
         onUnavailableNavigation: @escaping () -> Void,
         onToggleChrome: @escaping () -> Void,
@@ -1309,10 +1309,12 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     private func publishFocusIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
         let focus = HorizontalPlayerFocus(pagePosition: pagePosition, media: renderedPages[pagePosition]?.media)
-        if forceUpdate || displayedFocus != focus {
-            displayedFocus = focus
-            onFocusedPagePositionUpdate(focus)
-        }
+        guard forceUpdate || displayedFocus != focus,
+              let token = playbackSession.getToken(pagePosition: pagePosition) else { return }
+        let refreshing = !forceUpdate && displayedFocus?.pagePosition == pagePosition
+        displayedFocus = focus
+        playbackSession.showOnExternalDisplay(token, media: focus.media, update: refreshing ? .preload : .focus)
+        if !refreshing { onFocusedPagePositionUpdate(pagePosition) }
     }
 
     private func publishSettledPageIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {

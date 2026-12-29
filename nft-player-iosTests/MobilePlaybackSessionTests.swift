@@ -1,5 +1,6 @@
 // ∅ 2026 lil org
 
+import UIKit
 import XCTest
 import PlayerCatalog
 @_spi(Testing) import PlayerMediaCache
@@ -127,6 +128,7 @@ private final class MobilePlaybackSessionTestDisplay:
     var pagePosition = PlayerPagePosition.initial
     private(set) var navigations = [PlaybackNavigationDirection]()
     private(set) var flushCount = 0
+    var onFlush: (() -> Void)?
 
     func navigate(_ direction: PlaybackNavigationDirection) {
         navigations.append(direction)
@@ -138,6 +140,7 @@ private final class MobilePlaybackSessionTestDisplay:
 
     func flushPendingViewingProgress() {
         flushCount += 1
+        onFlush?()
     }
 }
 
@@ -898,15 +901,37 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(session.startPagePosition(), .initial)
     }
 
+    func testExternalDisplayUsesItsOwnSceneDelegate() {
+        XCTAssertTrue(AppDelegate.configuration(for: .windowApplication).delegateClass === SceneDelegate.self)
+        XCTAssertTrue(AppDelegate.configuration(for: .windowExternalDisplayNonInteractive).delegateClass === ExternalSceneDelegate.self)
+    }
+
+    func testIdleTimerStaysDisabledUntilLastPlayerCloses() throws {
+        let application = UIApplication.shared
+        let original = application.isIdleTimerDisabled
+        defer { application.isIdleTimerDisabled = original }
+        application.isIdleTimerDisabled = false
+        let config = try MobilePlayerConfig.fixture(collectionId: dependencyFreeCollectionID())
+        let first = MobilePlaybackController.shared.startSession(config: config)
+        XCTAssertTrue(application.isIdleTimerDisabled)
+        let second = MobilePlaybackController.shared.startSession(config: config)
+        first.stopAndDisconnect()
+        XCTAssertTrue(application.isIdleTimerDisabled)
+        second.stopAndDisconnect()
+        XCTAssertFalse(application.isIdleTimerDisabled)
+    }
+
     func testStopsSessionsByIdentityAndPreservesCacheCleanupPolicy() throws {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         var clearedOwnerIDs = [UUID]()
         var cancelAllCount = 0
+        var activityChanges = [Bool]()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
                 makeViewingSessionTracker: { _ in tracker },
                 clearActiveMediaWindow: { clearedOwnerIDs.append($0) },
-                cancelAllMediaDownloads: { cancelAllCount += 1 }
+                cancelAllMediaDownloads: { cancelAllCount += 1 },
+                setPlaybackActive: { activityChanges.append($0) }
             )
         )
         let config = try MobilePlayerConfig.fixture(collectionId: dependencyFreeCollectionID())
@@ -934,6 +959,7 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(clearedOwnerIDs.count, 2)
         XCTAssertEqual(Set(clearedOwnerIDs).count, 2)
         XCTAssertEqual(cancelAllCount, 0)
+        XCTAssertEqual(activityChanges, [true])
 
         thirdSession.stopAndDisconnect()
         thirdSession.stopAndDisconnect()
@@ -942,6 +968,78 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(registry.activeSessionCount, 0)
         XCTAssertEqual(clearedOwnerIDs.count, 2)
         XCTAssertEqual(cancelAllCount, 1)
+        XCTAssertEqual(activityChanges, [true, false])
+
+        registry.startSession(config: config).stopAndDisconnect()
+        XCTAssertEqual(activityChanges, [true, false, true, false])
+    }
+
+    func testExternalDisplayRestoresOnlyActivePublishersInFocusOrder() throws {
+        var shown = [GeneratedToken?]()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in MobilePlaybackSessionTestViewingTracker() },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {},
+            renderExternalDisplay: { item, replay in
+                XCTAssertFalse(replay)
+                shown.append(item?.token)
+            }
+        ))
+        let config = try MobilePlayerConfig.fixture(collectionId: dependencyFreeCollectionID())
+        let first = registry.startSession(config: config)
+        let second = registry.startSession(config: config)
+        let third = registry.startSession(config: config)
+        let a = config.initialToken
+        let b = try XCTUnwrap(config.source.generateToken(at: 1))
+        let c = try XCTUnwrap(config.source.generateToken(at: 2))
+        let d = try XCTUnwrap(config.source.generateToken(at: 3))
+        first.showOnExternalDisplay(a)
+        second.showOnExternalDisplay(b)
+        first.showOnExternalDisplay(c)
+        third.showOnExternalDisplay(d)
+        let unpublished = registry.startSession(config: config)
+        let display = MobilePlaybackSessionTestDisplay()
+        display.onFlush = { second.showOnExternalDisplay(a) }
+        second.attach(display: display)
+        second.stopAndDisconnect()
+        second.showOnExternalDisplay(b)
+        XCTAssertEqual(shown, [a, b, c, d])
+
+        third.stopAndDisconnect()
+        XCTAssertEqual(shown, [a, b, c, d, c])
+        first.stopAndDisconnect()
+        XCTAssertEqual(shown, [a, b, c, d, c, nil])
+        unpublished.stopAndDisconnect()
+        XCTAssertEqual(shown.count, 6)
+    }
+
+    func testPreloadRefreshCannotTakeOwnershipOfIdenticalArtwork() throws {
+        var shown = [ExternalDisplayItem?]()
+        let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+            makeViewingSessionTracker: { _ in MobilePlaybackSessionTestViewingTracker() },
+            clearActiveMediaWindow: { _ in },
+            cancelAllMediaDownloads: {},
+            renderExternalDisplay: { item, _ in shown.append(item) }
+        ))
+        let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
+        let config = try MobilePlayerConfig.fixture(collectionId: collection.id)
+        let first = registry.startSession(config: config)
+        let second = registry.startSession(config: config)
+        let token = config.initialToken
+        let current = try XCTUnwrap(token.downloadableMediaDescriptor)
+        let next = try XCTUnwrap(config.source.mediaDescriptor(at: 1))
+        let request = PlayerMediaRequest(current, adjacent: next)
+        first.showOnExternalDisplay(token)
+        second.showOnExternalDisplay(token, media: PlayerMediaRequest(next, adjacent: current))
+        first.showOnExternalDisplay(token, media: request, update: .preload)
+        XCTAssertEqual(shown, [ExternalDisplayItem(token), ExternalDisplayItem(token)])
+        second.stopAndDisconnect()
+        XCTAssertEqual(shown.count, 3)
+        let restored = try XCTUnwrap(shown.last ?? nil)
+        XCTAssertEqual(restored.adjacentImage, next)
+        first.showOnExternalDisplay(token, update: .preload)
+        first.stopAndDisconnect()
+        XCTAssertEqual(Array(shown.suffix(2)), [ExternalDisplayItem(token), nil])
     }
 
     func testCancellingRestartDuringPreparationPreservesUnresolvedRestoration() async throws {

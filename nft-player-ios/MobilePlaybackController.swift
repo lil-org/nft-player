@@ -128,6 +128,10 @@ final class MobileCollectionBrowseThumbnailWindowPreparationOrder {
 @MainActor
 final class MobilePlaybackSession {
 
+    enum ExternalDisplayUpdate {
+        case focus, preload, progressFlush
+    }
+
     private enum LifecycleState: Equatable {
         case active
         case disconnecting
@@ -150,7 +154,7 @@ final class MobilePlaybackSession {
     private weak var display: MobilePlaybackSessionDisplay?
     private let playback: PlayerPlaybackSession
     fileprivate let mediaWindowOwnerID = UUID()
-    private let disconnect: @MainActor (MobilePlaybackSession) -> Void
+    private weak var registry: MobilePlaybackSessionRegistry?
     private let clearActiveMediaWindow: @MainActor (UUID) -> Void
     private var lifecycleState = LifecycleState.active
     let thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning
@@ -172,14 +176,14 @@ final class MobilePlaybackSession {
         thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning,
         installDownloadableMediaWindow: @escaping @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void,
         clearActiveMediaWindow: @escaping @MainActor (UUID) -> Void,
-        disconnect: @escaping @MainActor (MobilePlaybackSession) -> Void
+        registry: MobilePlaybackSessionRegistry
     ) {
         self.config = config
         self.playback = PlayerPlaybackSession(config: config, tracker: viewingSessionTracker)
         self.thumbnailPlanner = thumbnailPlanner
         self.installDownloadableMediaWindow = installDownloadableMediaWindow
         self.clearActiveMediaWindow = clearActiveMediaWindow
-        self.disconnect = disconnect
+        self.registry = registry
     }
 
     func attach(display: MobilePlaybackSessionDisplay) {
@@ -198,8 +202,17 @@ final class MobilePlaybackSession {
         display = nil
         thumbnailPlanner.imageSourcesCache.clear()
         lifecycleState = .disconnected
-        disconnect(self)
+        registry?.disconnect(self)
+        registry = nil
         thumbnailWindowCompletion?(.superseded)
+    }
+
+    @discardableResult
+    func showOnExternalDisplay(
+        _ token: GeneratedToken, media: PlayerMediaRequest? = nil, update: ExternalDisplayUpdate = .focus
+    ) -> Bool {
+        guard isActive, let registry else { return false }
+        return registry.show(ExternalDisplayItem(token, media: media), from: self, update: update)
     }
 
     func goForward() {
@@ -226,7 +239,7 @@ final class MobilePlaybackSession {
             },
             onCommit: { [weak self, weak display] _, token in
                 guard let self, let display else { return }
-                replayExternalDisplayIfCurrent(token, from: self)
+                self.registry?.replayIfCurrent(token, from: self)
                 display.navigate(.restartCollection)
             }
         )
@@ -277,7 +290,12 @@ final class MobilePlaybackSession {
     func commitCollectionBrowse(
         preparation: PlayerCollectionBrowsePreparation
     ) -> PlayerCollectionBrowsePositionResolution {
-        activePlayback?.commitCollectionBrowse(preparation) ?? .unavailable
+        guard let playback = activePlayback else { return .unavailable }
+        let result = playback.commitCollectionBrowse(preparation)
+        if case let .resolved(position) = result, let token = playback.getToken(pagePosition: position) {
+            showOnExternalDisplay(token, update: .preload)
+        }
+        return result
     }
 
     func collectionBrowseThumbnailDescriptor(
@@ -582,6 +600,8 @@ final class MobilePlaybackSessionRegistry {
             DownloadableMediaCache.shared.prepareWindow($0, ownerId: $1)
         }
         var preloadArtworkDependency: @MainActor (String) -> Void = { _ in }
+        var setPlaybackActive: @MainActor (Bool) -> Void = { _ in }
+        var renderExternalDisplay: @MainActor (ExternalDisplayItem?, _ replay: Bool) -> Void = { _, _ in }
 
         fileprivate static let live = Dependencies(
             makeViewingSessionTracker: {
@@ -593,7 +613,12 @@ final class MobilePlaybackSessionRegistry {
             cancelAllMediaDownloads: {
                 DownloadableMediaCache.shared.cancelAllDownloads()
             },
-            preloadArtworkDependency: preloadPersistentArtworkDependency
+            preloadArtworkDependency: preloadPersistentArtworkDependency,
+            setPlaybackActive: { active in
+                UIApplication.shared.isIdleTimerDisabled = active
+                NativeMetalCardView.resetMotionCalibration()
+            },
+            renderExternalDisplay: ExternalDisplayViewController.show
         )
 
         @MainActor
@@ -604,8 +629,17 @@ final class MobilePlaybackSessionRegistry {
         }
     }
 
+    private struct Entry {
+        let session: MobilePlaybackSession
+        var item: ExternalDisplayItem?
+    }
+
     private let dependencies: Dependencies
-    private var activeSessions = [ObjectIdentifier: MobilePlaybackSession]()
+    private var activeSessions = [Entry]()
+
+    private var externalDisplayOwner: Entry? {
+        activeSessions.last { $0.item != nil }
+    }
 
     var activeSessionCount: Int {
         activeSessions.count
@@ -621,22 +655,51 @@ final class MobilePlaybackSessionRegistry {
             viewingSessionTracker: dependencies.makeViewingSessionTracker(config.collectionId),
             thumbnailPlanner: dependencies.makeThumbnailPlanner(),
             installDownloadableMediaWindow: dependencies.installDownloadableMediaWindow,
-            clearActiveMediaWindow: dependencies.clearActiveMediaWindow
-        ) { [weak self] session in
-            self?.disconnect(session)
-        }
-        activeSessions[ObjectIdentifier(session)] = session
+            clearActiveMediaWindow: dependencies.clearActiveMediaWindow,
+            registry: self
+        )
+        activeSessions.append(Entry(session: session))
+        if activeSessions.count == 1 { dependencies.setPlaybackActive(true) }
         if TokenGenerator.needsArtworkPreparation(collectionId: config.collectionId) {
             dependencies.preloadArtworkDependency(config.collectionId)
         }
         return session
     }
 
-    private func disconnect(_ session: MobilePlaybackSession) {
-        let identity = ObjectIdentifier(session)
-        guard activeSessions[identity] === session else { return }
-        activeSessions.removeValue(forKey: identity)
+    fileprivate func show(
+        _ item: ExternalDisplayItem, from session: MobilePlaybackSession, update: MobilePlaybackSession.ExternalDisplayUpdate
+    ) -> Bool {
+        guard let index = activeSessions.firstIndex(where: { $0.session === session }) else { return false }
+        switch update {
+        case .focus:
+            activeSessions.remove(at: index)
+            activeSessions.append(Entry(session: session, item: item))
+        case .preload, .progressFlush:
+            guard let previous = activeSessions[index].item,
+                  update == .progressFlush || previous.token == item.token else { return false }
+            activeSessions[index].item = item
+            guard externalDisplayOwner?.session === session else { return true }
+        }
+        dependencies.renderExternalDisplay(item, false)
+        return true
+    }
+
+    fileprivate func replayIfCurrent(_ token: GeneratedToken, from session: MobilePlaybackSession) {
+        guard let owner = externalDisplayOwner, owner.session === session,
+              let item = owner.item, item.token == token else { return }
+        dependencies.renderExternalDisplay(item, true)
+    }
+
+    fileprivate func disconnect(_ session: MobilePlaybackSession) {
+        guard let index = activeSessions.firstIndex(where: { $0.session === session }) else { return }
+        let wasOwner = externalDisplayOwner?.session === session
+        activeSessions.remove(at: index)
+        if wasOwner {
+            let previous = activeSessions.last { $0.session.isActive && $0.item != nil }
+            dependencies.renderExternalDisplay(previous?.item, false)
+        }
         if activeSessions.isEmpty {
+            dependencies.setPlaybackActive(false)
             dependencies.cancelAllMediaDownloads()
         } else {
             dependencies.clearActiveMediaWindow(session.mediaWindowOwnerID)

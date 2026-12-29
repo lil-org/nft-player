@@ -71,6 +71,8 @@ After reconnecting, the iOS pager can prepare a local file while a remote image 
 
 On tvOS and visionOS, once the player reads the HTML, it can display it even if the cached file disappears. A replacement file takes priority when detected. On visionOS, Retry stays centered in the window even when the artwork is zoomed or panned.
 
+On iOS, the [playback session registry](nft-player-ios/MobilePlaybackController.swift) keeps auto-lock disabled from the first player opening until the last one closes. It resets motion calibration at those two points. The external display follows the latest window to focus an artwork or settle on a new browser item. Closing that window restores the most recent remaining artwork and its image preload. Windows that have yet to show artwork and preload updates in other windows cannot take over the display.
+
 External displays request missing files directly. They show a cached preview or a loading indicator while waiting for playback. A pause or brief buffering interruption during startup keeps the preview in place until the same video resumes and advances. If a download fails, the preview stays visible until WebKit decodes the remote image or the video starts advancing. Playing animations and videos continue uninterrupted when the cached copy arrives.
 
 If a local video fails during playback, the iOS pager and external display check for a newer cached copy and resume it at the saved position. If there’s no replacement, the external display tries the stream at that position and skips the failed file until it changes. If neither source works, the display keeps the preview or shows “Artwork unavailable.”
