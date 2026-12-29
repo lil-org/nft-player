@@ -215,6 +215,7 @@ final class MobilePlaybackSession {
     func stopAndDisconnect() {
         guard lifecycleState == .active else { return }
         lifecycleState = .disconnecting
+        config.presentation?.cancel()
         let thumbnailWindowCompletion =
             detachPendingCollectionBrowseThumbnailWindowPreparation()
         playback.cancelPendingRestart()

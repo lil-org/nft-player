@@ -2,6 +2,7 @@
 
 import Foundation
 import PlayerMediaCache
+import PlayerSync
 import Observation
 
 typealias MacPlayerDisplayMode = PlayerDisplayMode
@@ -92,6 +93,7 @@ final class MacNavigationModel {
     static let shared = MacNavigationModel()
 
     let collectionPreparation = CollectionPreparationState()
+    let playerPresentationGate = PlayerPresentationRequestGate()
 
     private(set) var route: MacRoute = .collections
     private(set) var title = Strings.nftPlayer
@@ -109,8 +111,6 @@ final class MacNavigationModel {
     private var preloadedCollectionId: String?
     private var browserFocusTokenIndex: Int?
     private var isChromeRefreshScheduled = false
-
-    private init() {}
 
     func presentOpening(
         _ destination: CollectionOpeningDestination,
@@ -147,22 +147,23 @@ final class MacNavigationModel {
     }
 
     func showCollections(transition: MacRouteTransition = .slide) {
-        Navigator.shared.cancelPendingPlayerPresentation()
         guard commands?.isNavigationTransitionInFlight != true,
               route != .collections else {
+            cancelPendingPlayerPreparation()
             return
         }
+        cancelPendingPlayerPresentation()
         setRoute(.collections, transition: transition)
     }
 
     func resetToCollections() {
-        Navigator.shared.cancelPendingPlayerPresentation()
+        cancelPendingPlayerPresentation()
         guard route != .collections else { return }
         setRoute(.collections, transition: .none)
     }
 
     func handleMainWindowWillClose() {
-        Navigator.shared.cancelPendingPlayerPresentation()
+        cancelPendingPlayerPresentation()
         let commands = commands
         setRoute(.collections, transition: .none)
         commands?.prepareForWindowClose()
@@ -170,26 +171,27 @@ final class MacNavigationModel {
     }
 
     func showCollectionBrowser(transition: MacRouteTransition = .slide) {
-        Navigator.shared.cancelPendingPlayerPresentation()
         guard let session, session.supportsCollectionBrowser else {
             showCollections()
             return
         }
+        cancelPendingPlayerPreparation()
         setRoute(.player(sessionId: session.id, mode: .collectionBrowser), transition: transition)
     }
 
     func showOnePerPage(transition: MacRouteTransition = .slide) {
-        Navigator.shared.cancelPendingPlayerPresentation()
+        cancelPendingPlayerPreparation()
         guard let session else { return }
         setRoute(.player(sessionId: session.id, mode: .onePerPage), transition: transition)
     }
 
     func goBack() {
-        Navigator.shared.cancelPendingPlayerPresentation()
-        if case .opening = route {
+        if openingDestination != nil || playerPresentationGate.isAwaitingPresentation {
+            cancelPendingPlayerPresentation()
             setRoute(.collections, transition: .slide)
             return
         }
+        cancelPendingPlayerPreparation()
         if commands?.navigateBackWithHeroTransition() == true { return }
 
         switch route {
@@ -202,6 +204,16 @@ final class MacNavigationModel {
                 showCollections()
             }
         }
+    }
+
+    private func cancelPendingPlayerPreparation() {
+        collectionPreparation.cancel()
+        playerPresentationGate.cancelPendingPreparation()
+    }
+
+    private func cancelPendingPlayerPresentation() {
+        collectionPreparation.cancel()
+        playerPresentationGate.cancel()
     }
 
     func updateBrowserFocus(tokenIndex: Int?) {

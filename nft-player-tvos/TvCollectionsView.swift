@@ -128,7 +128,7 @@ struct TvCollectionsView: View {
             progressRefresh.request(prewarm: true)
         }
         .onDisappear {
-            cancelPendingPlayerPresentation()
+            if playerModel == nil { cancelPendingPlayerPresentation() }
             cancelRestoredGridFocus()
         }
     }
@@ -145,6 +145,10 @@ struct TvCollectionsView: View {
             if let playerModel {
                 TvPlayerView(playerModel: playerModel)
                     .id(ObjectIdentifier(playerModel))
+                    .onAppear {
+                        guard isNavigatingToPlayer, self.playerModel === playerModel else { return }
+                        playerModel.playback.didPresent()
+                    }
             } else {
                 CollectionOpeningErrorView(preparation: collectionPreparation)
                     .environment(\.colorScheme, .dark)

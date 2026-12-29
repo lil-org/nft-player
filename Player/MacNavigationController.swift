@@ -90,8 +90,23 @@ final class MacNavigationContainerViewController: NSViewController {
         cardTransitionCanvas.autoresizingMask = [.width, .height]
         view.addSubview(cardTransitionCanvas)
         view.addSubview(windowButtonGlass)
+        for name in [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSApplication.didUnhideNotification
+        ] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(visibilityDidChange(_:)), name: name, object: nil
+            )
+        }
         model.commands = self
         apply(route: model.route, transition: .none)
+    }
+
+    @objc private func visibilityDidChange(_ notification: Notification) {
+        guard model.playerPresentationGate.isAwaitingPresentation, isViewLoaded else { return }
+        if let window = notification.object as? NSWindow, window !== view.window { return }
+        confirmPlayerPresentationIfNeeded()
     }
 
     override func viewDidLayout() {
@@ -112,6 +127,7 @@ final class MacNavigationContainerViewController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        confirmPlayerPresentationIfNeeded()
         mediaActions?.updatePresentingWindow(view.window)
         updateWindowAppearance()
     }
@@ -353,10 +369,19 @@ final class MacNavigationContainerViewController: NSViewController {
         apply(route: model.route, transition: model.routeTransition)
     }
 
+    private func confirmPlayerPresentationIfNeeded() {
+        guard !isTransitioning, !isPreparingForWindowClose,
+              view.window?.isVisibleForPlayerPresentation == true,
+              model.route == currentRoute, let session = model.session,
+              currentRoute?.sessionId == session.id else { return }
+        session.playerModel.playback.didPresent()
+    }
+
     private func finishShow(_ viewController: NSViewController, outgoing: NSViewController?) {
         let shouldCompletePresentation = !isPreparingForWindowClose
             && model.route == currentRoute
         if shouldCompletePresentation {
+            confirmPlayerPresentationIfNeeded()
             commitCollectionBrowserHandoffIfNeeded(for: viewController)
         }
         bringCardTransitionCanvasToFront()

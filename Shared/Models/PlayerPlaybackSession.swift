@@ -82,12 +82,14 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
     var continueViewingCollectionId: String?
     var widgetTokenInsertion: PlayerWidgetTokenInsertion?
     var source: CollectionCatalog.Source?
+    var presentation: PlayerPresentationRequestGate.Request?
 
     @MainActor
     static func prepared(
         source: CollectionCatalog.Source,
         progress: PlayerViewingProgress?,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
+        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil,
+        presentation: PlayerPresentationRequestGate.Request? = nil
     ) -> Self {
         let collectionId = source.id
         let progress = progress.flatMap { $0.collectionId == collectionId ? $0 : nil }
@@ -101,7 +103,8 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
             initialTokenIndex: progress?.tokenIndex,
             continueViewingCollectionId: collectionId,
             widgetTokenInsertion: widgetTokenInsertion,
-            source: source
+            source: source,
+            presentation: presentation
         )
     }
 }
@@ -116,6 +119,7 @@ final class PlayerPlaybackSession {
     private var latestPagePosition: PlayerPagePosition?
     let mediaWindowBuilder: PlayerMediaWindowBuilder
     private let tracker: any PlayerViewingSessionTracking
+    private let presentation: PlayerPresentationRequestGate.Request?
     private var restartGeneration: UInt = 0
     private(set) var activeWidgetTokenInsertion: PlayerWidgetTokenInsertion?
     private(set) var suppressesUnresolvedInitialProgress = false
@@ -125,6 +129,7 @@ final class PlayerPlaybackSession {
     }
 
     init(config: PlayerPlaybackConfiguration, tracker: (any PlayerViewingSessionTracking)? = nil) {
+        presentation = config.presentation
         let widgetTokenInsertion = config.widgetTokenInsertion
         let specificInitialToken = config.specificToken
         let collectionId = widgetTokenInsertion?.collectionId
@@ -275,7 +280,7 @@ final class PlayerPlaybackSession {
 
             exitWidgetInsertion(anchoringAt: 0)
             acknowledgeIntentionalViewingPosition()
-            PlayerPersistenceUpdates.enqueue { await tracker.beginRestart(update: update) }
+            enqueue { await tracker.beginRestart(update: update) }
             let position = pagePosition(forTokenIndex: 0)
             latestToken = first
             latestPagePosition = position
@@ -332,6 +337,18 @@ final class PlayerPlaybackSession {
         suppressesUnresolvedInitialProgress = false
     }
 
+    func didPresent() {
+        presentation?.didPresent()
+    }
+
+    private func enqueue(_ update: @escaping PlayerPersistenceUpdates.Operation) {
+        if let presentation {
+            presentation.enqueueWhenPresented(update)
+        } else {
+            PlayerPersistenceUpdates.enqueue(update)
+        }
+    }
+
     func prepareOpeningUpdate() -> PlayerPersistenceUpdates.Operation {
         guard !isInsertedWidgetToken(pagePosition: .initial),
               let position = progress(pagePosition: .initial) else { return {} }
@@ -351,12 +368,13 @@ final class PlayerPlaybackSession {
         ) else { return nil }
         guard !isInsertedWidgetToken(pagePosition: pagePosition) else { return position }
         if pagePosition != .initial { acknowledgeIntentionalViewingPosition() }
-        tracker.enqueueViewed(position)
+        markViewed(position)
         return position
     }
 
     func markViewed(_ position: PlayerViewingPosition?) {
-        tracker.enqueueViewed(position)
+        guard let position else { return }
+        enqueue(tracker.prepareViewingUpdate(position))
     }
 
     func pageLabel(pagePosition: PlayerPagePosition) -> String? {

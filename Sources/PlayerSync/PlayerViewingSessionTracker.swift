@@ -41,137 +41,133 @@ public final class PlayerPresentationRequestGate {
     public init() {}
 
     public typealias PresentationOperation = @MainActor () -> Void
-    private typealias PersistenceOperation = PlayerPersistenceUpdates.Operation
+
+    @MainActor
+    public final class Request: Hashable {
+        fileprivate enum Phase {
+            case preparing, ready, presented, cancelled
+        }
+
+        fileprivate var phase = Phase.preparing
+        private var updates = [PlayerPersistenceUpdates.Operation]()
+
+        fileprivate init() {}
+
+        public var isPresented: Bool { phase == .presented }
+
+        public nonisolated static func == (lhs: Request, rhs: Request) -> Bool {
+            lhs === rhs
+        }
+
+        public nonisolated func hash(into hasher: inout Hasher) {
+            hasher.combine(ObjectIdentifier(self))
+        }
+
+        fileprivate func stage(_ opening: @escaping PlayerPersistenceUpdates.Operation) {
+            phase = .ready
+            updates.insert(opening, at: 0)
+        }
+
+        public func enqueueWhenPresented(_ update: @escaping PlayerPersistenceUpdates.Operation) {
+            switch phase {
+            case .preparing, .ready: updates.append(update)
+            case .presented: PlayerPersistenceUpdates.enqueue(update)
+            case .cancelled: break
+            }
+        }
+
+        public func didPresent() {
+            guard phase == .ready else { return }
+            phase = .presented
+            updates.forEach(PlayerPersistenceUpdates.enqueue)
+            updates.removeAll()
+        }
+
+        public func cancel() {
+            guard !isPresented else { return }
+            phase = .cancelled
+            updates.removeAll()
+        }
+    }
 
     private struct Suspension: Equatable {
         let id: UUID
         let request: Request
     }
 
-    private struct DeferredCommit {
-        let request: Request
+    private struct DeferredPresentation {
         let present: PresentationOperation
-        let persist: PersistenceOperation
+        let persist: PlayerPersistenceUpdates.Operation
         let discard: PresentationOperation
     }
 
-    public struct Request: Equatable, Sendable {
-        fileprivate let id: UUID
-    }
-
-    private var pendingRequest: Request?
+    private var current: Request?
     private var suspension: Suspension?
-    private var deferredCommit: DeferredCommit?
-    private var commitDepth = 0
-    private var committedPersistenceOperations = [PersistenceOperation]()
+    private var deferred: DeferredPresentation?
 
     public func begin() -> Request {
-        discardDeferredCommit()
-        let request = Request(id: UUID())
-        pendingRequest = request
+        cancel()
+        let request = Request()
+        current = request
         return request
     }
 
     public func isPending(_ request: Request) -> Bool {
-        pendingRequest == request
+        current === request && request.phase == .preparing
+    }
+
+    public var isAwaitingPresentation: Bool {
+        current?.phase == .ready
+    }
+
+    public func cancelPendingPreparation() {
+        if current?.phase == .preparing { cancel() }
     }
 
     public func cancel() {
-        pendingRequest = nil
+        current?.cancel()
+        current = nil
         suspension = nil
-        discardDeferredCommit()
+        let discarded = deferred
+        deferred = nil
+        discarded?.discard()
     }
 
     public func resolutionForPendingRequest(
         onRequestCancelled: @escaping PresentationOperation = {}
     ) -> (@MainActor (Bool) -> Void)? {
-        guard let request = pendingRequest else { return nil }
-        let suspension = Suspension(id: UUID(), request: request)
+        guard let current, isPending(current) else { return nil }
+        let suspension = Suspension(id: UUID(), request: current)
         self.suspension = suspension
         return { [weak self] didComplete in
-            self?.resolve(
-                suspension,
-                didComplete: didComplete,
-                onRequestCancelled: onRequestCancelled
-            )
+            guard let self, self.suspension == suspension, self.isPending(current) else { return }
+            self.suspension = nil
+            let deferred = self.deferred
+            self.deferred = nil
+            if didComplete {
+                self.cancel()
+                onRequestCancelled()
+                deferred?.discard()
+            } else if let deferred {
+                current.stage(deferred.persist)
+                deferred.present()
+            }
         }
     }
 
     @discardableResult
-    public func commit(
+    public func stage(
         _ request: Request,
         present: @escaping PresentationOperation,
         persist: @escaping PlayerPersistenceUpdates.Operation,
         discard: @escaping PresentationOperation = {}
     ) -> Bool {
-        guard isPending(request) else { return false }
-        if suspension?.request == request {
-            guard deferredCommit?.request != request else { return false }
-            deferredCommit = DeferredCommit(
-                request: request,
-                present: present,
-                persist: persist,
-                discard: discard
-            )
-            return true
-        }
-        return performCommit(request, present: present, persist: persist)
-    }
-
-    private func resolve(
-        _ suspension: Suspension,
-        didComplete: Bool,
-        onRequestCancelled: PresentationOperation
-    ) {
-        guard self.suspension == suspension else { return }
-        self.suspension = nil
-        guard pendingRequest == suspension.request else {
-            if deferredCommit?.request == suspension.request {
-                discardDeferredCommit()
-            }
-            return
-        }
-        if didComplete {
-            pendingRequest = nil
-            let deferredCommit = deferredCommit
-            self.deferredCommit = nil
-            onRequestCancelled()
-            deferredCommit?.discard()
-            return
-        }
-        guard let deferredCommit,
-              deferredCommit.request == suspension.request else {
-            return
-        }
-        self.deferredCommit = nil
-        _ = performCommit(
-            deferredCommit.request,
-            present: deferredCommit.present,
-            persist: deferredCommit.persist
-        )
-    }
-
-    private func discardDeferredCommit() {
-        let deferredCommit = deferredCommit
-        self.deferredCommit = nil
-        deferredCommit?.discard()
-    }
-
-    private func performCommit(
-        _ request: Request,
-        present: PresentationOperation,
-        persist: @escaping PersistenceOperation
-    ) -> Bool {
-        guard isPending(request) else { return false }
-        pendingRequest = nil
-        commitDepth += 1
-        committedPersistenceOperations.append(persist)
-        present()
-        commitDepth -= 1
-        if commitDepth == 0 {
-            let persistenceOperations = committedPersistenceOperations
-            committedPersistenceOperations.removeAll(keepingCapacity: true)
-            persistenceOperations.forEach(PlayerPersistenceUpdates.enqueue)
+        guard isPending(request), deferred == nil else { return false }
+        if suspension != nil {
+            deferred = DeferredPresentation(present: present, persist: persist, discard: discard)
+        } else {
+            request.stage(persist)
+            present()
         }
         return true
     }

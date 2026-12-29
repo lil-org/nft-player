@@ -373,6 +373,35 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(source.progress(pagePosition: .initial)?.tokenId, first.id)
     }
 
+    func testInitialSettlementWaitsForPresentationAndIsDiscardedOnEarlyDisconnect() async throws {
+        let collectionID = try dependencyFreeCollectionID()
+        for didAppear in [false, true] {
+            let tracker = MobilePlaybackSessionTestViewingTracker()
+            let registry = MobilePlaybackSessionRegistry(dependencies: .init(
+                makeViewingSessionTracker: { _ in tracker },
+                clearActiveMediaWindow: { _ in },
+                cancelAllMediaDownloads: {}
+            ))
+            let gate = PlayerPresentationRequestGate()
+            let request = gate.begin()
+            gate.stage(request, present: {}, persist: {})
+            let session = registry.startSession(config: MobilePlayerConfig(
+                initialItemId: collectionID, presentation: request
+            ))
+            let initial = try XCTUnwrap(session.markViewed(pagePosition: .initial, hasViewedToEnd: true))
+            await PlayerPersistenceUpdates.flush()
+            let before = await tracker.viewed
+            XCTAssertTrue(before.isEmpty)
+
+            if didAppear { request.didPresent() }
+            session.stopAndDisconnect()
+            request.didPresent()
+            await PlayerPersistenceUpdates.flush()
+            let after = await tracker.viewed
+            XCTAssertEqual(after.map(\.position), didAppear ? [initial] : [])
+        }
+    }
+
     func testOnlySettledPagesAcknowledgeRestorationAndRecordFreshProgress() async throws {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(

@@ -171,7 +171,7 @@ struct VisionCollectionsView: View {
         }
         .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
         .onDisappear {
-            cancelPendingPlayerPresentation()
+            if playerModelOwner == nil { cancelPendingPlayerPresentation() }
             dismissImmersiveSpaceIfNeeded()
         }
         .onOpenURL(perform: requestWidgetURL)

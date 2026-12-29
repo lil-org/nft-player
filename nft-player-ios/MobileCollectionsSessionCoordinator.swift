@@ -139,12 +139,7 @@ final class MobileCollectionsSessionCoordinator {
         let changesWidgetState = self.widgetLaunchPresentationState
             !== widgetLaunchPresentationState
         if refreshesProgress || changesWidgetState {
-            let pendingWidgetHandoffRequest =
-                pendingWidgetHandoffRequest
-            collectionPreparation.cancel()
-            playerPresentationGate.cancel()
-            openingDestination = nil
-            finishPendingWidgetHandoff(pendingWidgetHandoffRequest)
+            cancelPendingOpening()
         }
         if changesWidgetState {
             self.widgetLaunchPresentationState
@@ -274,21 +269,20 @@ final class MobileCollectionsSessionCoordinator {
     }
 
     func didPresentPlayer(_ config: MobilePlayerConfig) {
-        guard playerConfig?.id == config.id else { return }
-        openingDestination = nil
-        guard let widgetPlayerHandoff,
-              widgetPlayerHandoff.playerConfigID == config.id else {
-            return
+        guard playerConfig?.id == config.id, openingDestination != nil else { return }
+        config.presentation?.didPresent()
+        Task { @MainActor [weak self, id = config.id] in
+            guard let self, playerConfig?.id == id else { return }
+            openingDestination = nil
+            guard let widgetPlayerHandoff, widgetPlayerHandoff.playerConfigID == id else { return }
+            self.widgetPlayerHandoff = nil
+            widgetLaunchPresentationState.finishWidgetPlayerHandoff(widgetPlayerHandoff.request)
         }
-        self.widgetPlayerHandoff = nil
-        widgetLaunchPresentationState.finishWidgetPlayerHandoff(
-            widgetPlayerHandoff.request
-        )
     }
 
     func dismissPlayer(_ config: MobilePlayerConfig) {
         guard playerConfig?.id == config.id else { return }
-        openingDestination = nil
+        if openingDestination != nil { cancelPendingOpening() }
         playerPresentationTransition = .animated
         withAnimation(playerCrossfadeAnimation) {
             playerConfig = nil
@@ -298,16 +292,21 @@ final class MobileCollectionsSessionCoordinator {
 
     func dismissOpeningDestination(_ destination: CollectionOpeningDestination) {
         guard openingDestination?.id == destination.id else { return }
-        playerConfig = nil
         cancel()
     }
 
-    func cancel() {
+    private func cancelPendingOpening() {
+        if playerConfig?.presentation?.isPresented == false { playerConfig = nil }
         openingDestination = nil
         collectionPreparation.cancel()
         playerPresentationGate.cancel()
-        pendingWidgetHandoffRequest = nil
+        finishPendingWidgetHandoff(pendingWidgetHandoffRequest)
+        widgetLaunchPresentationState.finishWidgetPlayerHandoff(widgetPlayerHandoff?.request)
         widgetPlayerHandoff = nil
+    }
+
+    func cancel() {
+        cancelPendingOpening()
         widgetLaunchPresentationState.cancelAllWidgetPlayerHandoffs()
     }
 

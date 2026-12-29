@@ -26,6 +26,7 @@ struct VisionPlayerView: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
+        .onAppear { playerModel.didPresent() }
         .ornament(
             visibility: .visible,
             attachmentAnchor: .scene(.top),
@@ -260,6 +261,10 @@ final class VisionPlayerModel {
 
     var currentToken: GeneratedToken {
         displayState.token
+    }
+
+    func didPresent() {
+        playback.didPresent()
     }
 
     var currentPagePosition: PlayerPagePosition {

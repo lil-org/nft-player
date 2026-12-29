@@ -569,12 +569,9 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
         ) {
             if let activeSession,
                activeSession.owns(viewController) {
+                onDidPresentPlayer?(activeSession.config)
                 activeSession.modeController.noteNavigationDidShow(viewController)
                 activeSession.interactionController.didShowPlayerAfterNavigationTransition()
-                let presentedConfig = activeSession.config
-                Task { @MainActor [weak self] in
-                    self?.onDidPresentPlayer?(presentedConfig)
-                }
                 scheduleReconcile()
                 return
             }

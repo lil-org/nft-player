@@ -38,6 +38,7 @@ struct CollectionOpeningCoordinator {
 #endif
 
     nonisolated struct PlaybackRequest: Sendable {
+        let presentation: PlayerPresentationRequestGate.Request
         let source: CollectionCatalog.Source
         let progress: PlayerViewingProgress?
         let widgetTokenInsertion: PlayerWidgetTokenInsertion?
@@ -46,7 +47,10 @@ struct CollectionOpeningCoordinator {
 
         @MainActor
         func preparedConfig() -> PlayerPlaybackConfiguration {
-            .prepared(source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion)
+            .prepared(
+                source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion,
+                presentation: presentation
+            )
         }
     }
 
@@ -121,7 +125,7 @@ struct CollectionOpeningCoordinator {
 
         guard let opening = await resolve(source: source, intent: intent),
               isCurrent else { return false }
-        return gate.commit(
+        return gate.stage(
             request,
             present: { present(opening.destination) },
             persist: opening.persist,
@@ -134,15 +138,17 @@ struct CollectionOpeningCoordinator {
         progress: PlayerViewingProgress? = nil,
         widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
     ) -> Destination {
-        let request = PlaybackRequest(source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion)
+        let playbackRequest = PlaybackRequest(
+            presentation: request, source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion
+        )
 #if os(macOS) || os(tvOS)
         let playback = PlayerPlaybackSession(
-            config: request.preparedConfig(),
+            config: playbackRequest.preparedConfig(),
             tracker: dependencies.progressStore.makeViewingSessionTracker(for: source.id)
         )
         return PlayerModel(playback: playback)
 #else
-        return request
+        return playbackRequest
 #endif
     }
 

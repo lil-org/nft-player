@@ -6,21 +6,21 @@ import XCTest
 @MainActor
 final class PlayerPresentationRequestGateTests: XCTestCase {
 
-    func testCancellationRejectsCommitWithoutEffects() async {
+    func testCancellationRejectsStagingWithoutEffects() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
         let request = gate.begin()
 
         gate.cancel()
-        let didCommit = gate.commit(
+        let didStage = gate.stage(
             request,
             present: { recorder.events.append("present") },
             persist: { recorder.events.append("persist") }
         )
         await PlayerPersistenceUpdates.flush()
 
-        XCTAssertFalse(didCommit)
+        XCTAssertFalse(didStage)
         XCTAssertTrue(recorder.events.isEmpty)
     }
 
@@ -31,20 +31,21 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         let firstRequest = gate.begin()
         let secondRequest = gate.begin()
 
-        let didCommitFirst = gate.commit(
+        let didStageFirst = gate.stage(
             firstRequest,
             present: { recorder.events.append("present-first") },
             persist: { recorder.events.append("persist-first") }
         )
-        let didCommitSecond = gate.commit(
+        let didStageSecond = gate.stage(
             secondRequest,
             present: { recorder.events.append("present-second") },
             persist: { recorder.events.append("persist-second") }
         )
+        secondRequest.didPresent()
         await PlayerPersistenceUpdates.flush()
 
-        XCTAssertFalse(didCommitFirst)
-        XCTAssertTrue(didCommitSecond)
+        XCTAssertFalse(didStageFirst)
+        XCTAssertTrue(didStageSecond)
         XCTAssertEqual(recorder.events, ["present-second", "persist-second"])
     }
 
@@ -56,14 +57,14 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         let resolution = gate.resolutionForPendingRequest()
 
         resolution?(true)
-        let didCommit = gate.commit(
+        let didStage = gate.stage(
             request,
             present: { recorder.events.append("present") },
             persist: { recorder.events.append("persist") }
         )
         await PlayerPersistenceUpdates.flush()
 
-        XCTAssertFalse(didCommit)
+        XCTAssertFalse(didStage)
         XCTAssertTrue(recorder.events.isEmpty)
     }
 
@@ -76,14 +77,15 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         let replacementRequest = gate.begin()
 
         resolution?(true)
-        let didCommit = gate.commit(
+        let didStage = gate.stage(
             replacementRequest,
             present: { recorder.events.append("present") },
             persist: { recorder.events.append("persist") }
         )
+        replacementRequest.didPresent()
         await PlayerPersistenceUpdates.flush()
 
-        XCTAssertTrue(didCommit)
+        XCTAssertTrue(didStage)
         XCTAssertEqual(recorder.events, ["present", "persist"])
     }
 
@@ -131,7 +133,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         XCTAssertTrue(recorder.events.isEmpty)
     }
 
-    func testDeferredCommitRunsAfterCancelledResolution() async {
+    func testDeferredPresentationRunsAfterCancelledResolution() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
@@ -139,21 +141,27 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         let resolution = gate.resolutionForPendingRequest()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present") },
                 persist: { recorder.events.append("persist") }
             )
         )
         XCTAssertTrue(recorder.events.isEmpty)
+        XCTAssertFalse(gate.isAwaitingPresentation)
 
         resolution?(false)
+        XCTAssertTrue(gate.isAwaitingPresentation)
+        XCTAssertFalse(request.isPresented)
+        request.didPresent()
+        XCTAssertFalse(gate.isAwaitingPresentation)
+        XCTAssertTrue(request.isPresented)
         await PlayerPersistenceUpdates.flush()
 
         XCTAssertEqual(recorder.events, ["present", "persist"])
     }
 
-    func testDeferredCommitIsDroppedAfterCompletedResolution() async {
+    func testDeferredPresentationIsDroppedAfterCompletedResolution() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
@@ -161,7 +169,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         let resolution = gate.resolutionForPendingRequest()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present") },
                 persist: { recorder.events.append("persist") },
@@ -174,7 +182,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["discard"])
     }
 
-    func testDeferredCommitRunsDiscardWhenCancelled() async {
+    func testDeferredPresentationRunsDiscardWhenCancelled() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
@@ -182,7 +190,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         _ = gate.resolutionForPendingRequest()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present") },
                 persist: { recorder.events.append("persist") },
@@ -196,7 +204,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["discard"])
     }
 
-    func testSupersedingRequestDiscardsDeferredCommit() async {
+    func testSupersedingRequestDiscardsDeferredPresentation() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
@@ -204,7 +212,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         _ = gate.resolutionForPendingRequest()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present") },
                 persist: { recorder.events.append("persist") },
@@ -218,7 +226,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["discard"])
     }
 
-    func testDeferredRequestCanOnlyCommitOnce() async {
+    func testDeferredRequestCanOnlyStageOnce() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
@@ -226,66 +234,110 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         let resolution = gate.resolutionForPendingRequest()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present") },
                 persist: { recorder.events.append("persist") }
             )
         )
         XCTAssertFalse(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present-again") },
                 persist: { recorder.events.append("persist-again") }
             )
         )
         resolution?(false)
+        request.didPresent()
         await PlayerPersistenceUpdates.flush()
 
         XCTAssertEqual(recorder.events, ["present", "persist"])
     }
 
-    func testCommittedRequestCanOnlyCommitOnce() async {
+    func testReadyRequestCanOnlyStageOnce() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
         let request = gate.begin()
 
-        let didCommitFirst = gate.commit(
+        let didStageFirst = gate.stage(
             request,
             present: { recorder.events.append("present") },
             persist: { recorder.events.append("persist") }
         )
-        let didCommitSecond = gate.commit(
+        let didStageSecond = gate.stage(
             request,
             present: { recorder.events.append("present-again") },
             persist: { recorder.events.append("persist-again") }
         )
+        request.didPresent()
         await PlayerPersistenceUpdates.flush()
 
-        XCTAssertTrue(didCommitFirst)
-        XCTAssertFalse(didCommitSecond)
+        XCTAssertTrue(didStageFirst)
+        XCTAssertFalse(didStageSecond)
         XCTAssertEqual(recorder.events, ["present", "persist"])
     }
 
-    func testPresentationRunsBeforePersistence() async {
+    func testOnlyFirstConfirmationReleasesPersistence() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
         let request = gate.begin()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 request,
                 present: { recorder.events.append("present") },
                 persist: { recorder.events.append("persist") }
             )
         )
+        await PlayerPersistenceUpdates.flush()
         XCTAssertEqual(recorder.events, ["present"])
-
+        request.didPresent()
+        request.didPresent()
         await PlayerPersistenceUpdates.flush()
 
         XCTAssertEqual(recorder.events, ["present", "persist"])
+    }
+
+    func testBackOrReplacementDropsReadyOpeningAndEarlyPageUpdates() async {
+        for replace in [false, true] {
+            let gate = PlayerPresentationRequestGate()
+            let recorder = PlayerPresentationRecorder()
+            let request = gate.begin()
+            gate.stage(request, present: {}, persist: { recorder.events.append("opening") })
+            request.enqueueWhenPresented { recorder.events.append("first page") }
+            if replace {
+                _ = gate.begin()
+            } else {
+                gate.cancel()
+            }
+            XCTAssertFalse(gate.isAwaitingPresentation)
+            request.didPresent()
+            XCTAssertFalse(request.isPresented)
+            request.enqueueWhenPresented { recorder.events.append("teardown") }
+            await PlayerPersistenceUpdates.flush()
+            XCTAssertTrue(recorder.events.isEmpty)
+        }
+    }
+
+    func testConfirmedOpeningPrecedesBufferedAndSubsequentPages() async {
+        let gate = PlayerPresentationRequestGate()
+        let recorder = PlayerPresentationRecorder()
+        let request = gate.begin()
+        request.didPresent()
+        gate.stage(request, present: {
+            request.enqueueWhenPresented { recorder.events.append("first page") }
+        }, persist: { recorder.events.append("opening") })
+        await PlayerPersistenceUpdates.flush()
+        XCTAssertTrue(recorder.events.isEmpty)
+
+        request.didPresent()
+        gate.cancel()
+        XCTAssertTrue(request.isPresented)
+        request.enqueueWhenPresented { recorder.events.append("last page") }
+        await PlayerPersistenceUpdates.flush()
+        XCTAssertEqual(recorder.events, ["opening", "first page", "last page"])
     }
 
     func testCommittedPersistenceRunsInFIFOOrder() async {
@@ -296,7 +348,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
 
         let firstRequest = gate.begin()
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 firstRequest,
                 present: { recorder.events.append("present-first") },
                 persist: {
@@ -306,9 +358,10 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
             )
         )
 
+        firstRequest.didPresent()
         let secondRequest = gate.begin()
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 secondRequest,
                 present: { recorder.events.append("present-second") },
                 persist: { recorder.events.append("persist-second") }
@@ -316,6 +369,7 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         )
         XCTAssertEqual(recorder.events, ["present-first", "present-second"])
 
+        secondRequest.didPresent()
         await blocker.open()
         await PlayerPersistenceUpdates.flush()
 
@@ -325,22 +379,26 @@ final class PlayerPresentationRequestGateTests: XCTestCase {
         )
     }
 
-    func testNestedCommitPreservesPresentationPersistenceOrder() async {
+    func testNestedPresentationPreservesConfirmedWriteOrder() async {
         await PlayerPersistenceUpdates.flush()
         let gate = PlayerPresentationRequestGate()
         let recorder = PlayerPresentationRecorder()
         let firstRequest = gate.begin()
 
         XCTAssertTrue(
-            gate.commit(
+            gate.stage(
                 firstRequest,
                 present: {
                     recorder.events.append("present-first")
+                    firstRequest.didPresent()
                     let secondRequest = gate.begin()
                     XCTAssertTrue(
-                        gate.commit(
+                        gate.stage(
                             secondRequest,
-                            present: { recorder.events.append("present-second") },
+                            present: {
+                                recorder.events.append("present-second")
+                                secondRequest.didPresent()
+                            },
                             persist: { recorder.events.append("persist-second") }
                         )
                     )

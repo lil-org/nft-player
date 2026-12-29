@@ -4,18 +4,37 @@ import Cocoa
 import SwiftUI
 import PlayerSync
 
+extension NSWindow {
+    var isVisibleForPlayerPresentation: Bool {
+        isVisible && !isMiniaturized && !NSApp.isHidden
+    }
+}
+
 @MainActor
 final class Navigator: NSObject, NSWindowDelegate {
 
-    private override init() { super.init() }
-    static let shared = Navigator()
+    static let shared = Navigator(navigation: .shared, openingDependencies: .live)
 
+    private let navigation: MacNavigationModel
+    private let openingDependencies: CollectionOpeningCoordinator.Dependencies
     private var mainWindow: NSWindow?
-    private let playerPresentationGate = PlayerPresentationRequestGate()
+
+    init(navigation: MacNavigationModel, openingDependencies: CollectionOpeningCoordinator.Dependencies) {
+        self.navigation = navigation
+        self.openingDependencies = openingDependencies
+        super.init()
+    }
 
     func showCollections() {
-        MacNavigationModel.shared.resetToCollections()
+        navigation.resetToCollections()
         showMainWindow()
+    }
+
+    private func beginPlayerOpening() -> CollectionOpeningCoordinator {
+        navigation.collectionPreparation.cancel()
+        let opening = CollectionOpeningCoordinator(gate: navigation.playerPresentationGate, dependencies: openingDependencies)
+        showMainWindow()
+        return opening
     }
 
     func requestPlayer(
@@ -25,9 +44,7 @@ final class Navigator: NSObject, NSWindowDelegate {
         transition: MacRouteTransition = .slide
     ) {
         guard CollectionCatalog.allItems.contains(where: { $0.id == collectionId }) else { return }
-        MacNavigationModel.shared.collectionPreparation.cancel()
-        showMainWindow()
-        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
+        let opening = beginPlayerOpening()
         presentOpening(
             collectionId: collectionId,
             initialTokenIndex: initialProgress?.tokenIndex,
@@ -45,9 +62,7 @@ final class Navigator: NSObject, NSWindowDelegate {
     }
 
     func requestShuffledPlayer() {
-        MacNavigationModel.shared.collectionPreparation.cancel()
-        showMainWindow()
-        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
+        let opening = beginPlayerOpening()
         Task {
             guard let selection = await opening.shuffledCollection(in: CollectionCatalog.allItems) else {
                 return
@@ -67,18 +82,13 @@ final class Navigator: NSObject, NSWindowDelegate {
         }
     }
 
-    func cancelPendingPlayerPresentation() {
-        MacNavigationModel.shared.collectionPreparation.cancel()
-        playerPresentationGate.cancel()
-    }
-
     private func presentOpening(
         collectionId: String,
         opensToken: Bool = false,
         initialTokenIndex: Int? = nil,
         transition: MacRouteTransition
     ) {
-        MacNavigationModel.shared.presentOpening(
+        navigation.presentOpening(
             CollectionOpeningDestination(
                 collectionId: collectionId,
                 opensToken: opensToken,
@@ -98,9 +108,7 @@ final class Navigator: NSObject, NSWindowDelegate {
             completion()
             return
         }
-        MacNavigationModel.shared.collectionPreparation.cancel()
-        showMainWindow()
-        let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
+        let opening = beginPlayerOpening()
         presentOpening(
             collectionId: collectionId,
             opensToken: tokenId != nil,
@@ -128,9 +136,9 @@ final class Navigator: NSObject, NSWindowDelegate {
     ) async {
         if case .resume = intent {
             Task {
-                guard let progress = await PlayerViewingProgressStore.shared.progress(collectionId: collectionId),
-                      playerPresentationGate.isPending(opening.request) else { return }
-                MacNavigationModel.shared.updateOpeningInitialTokenIndex(
+                guard let progress = await openingDependencies.progressStore.progress(collectionId: collectionId),
+                      navigation.playerPresentationGate.isPending(opening.request) else { return }
+                navigation.updateOpeningInitialTokenIndex(
                     progress.tokenIndex,
                     collectionId: collectionId
                 )
@@ -139,7 +147,7 @@ final class Navigator: NSObject, NSWindowDelegate {
         await opening.open(
             collectionId: collectionId,
             intent: intent,
-            preparation: MacNavigationModel.shared.collectionPreparation,
+            preparation: navigation.collectionPreparation,
             present: { [weak self] model in
                 self?.showPlayer(
                     model: model,
@@ -155,18 +163,17 @@ final class Navigator: NSObject, NSWindowDelegate {
         ensureFrontAfterOpening: Bool = false,
         transition: MacRouteTransition = .slide
     ) {
-        MacNavigationModel.shared.present(playerModel: model, transition: transition)
-        let presentedSessionId = MacNavigationModel.shared.session?.id
-        let presentedWindow = showMainWindow(activating: true)
-
-        guard ensureFrontAfterOpening else { return }
+        navigation.present(playerModel: model, transition: transition)
+        guard ensureFrontAfterOpening,
+              let presentedWindow = mainWindow, presentedWindow.isVisibleForPlayerPresentation,
+              let presentedSessionId = navigation.session?.id else { return }
 
         let bringPresentedWindowToFront = { @MainActor [weak self, weak presentedWindow] in
             guard let self,
                   let presentedWindow,
                   presentedWindow === self.mainWindow,
-                  presentedWindow.isVisible,
-                  MacNavigationModel.shared.session?.id == presentedSessionId else {
+                  presentedWindow.isVisibleForPlayerPresentation,
+                  self.navigation.session?.id == presentedSessionId else {
                 return
             }
             self.orderMainWindowToFront(regardless: true)
@@ -180,11 +187,9 @@ final class Navigator: NSObject, NSWindowDelegate {
     }
 
     @discardableResult
-    func showMainWindow(activating: Bool = true) -> NSWindow {
+    func showMainWindow() -> NSWindow {
         if let mainWindow {
-            if activating {
-                orderMainWindowToFront()
-            }
+            orderMainWindowToFront()
             return mainWindow
         }
 
@@ -204,7 +209,7 @@ final class Navigator: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.contentViewController = NSHostingController(
-            rootView: MacRootView(model: MacNavigationModel.shared)
+            rootView: MacRootView(model: navigation)
         )
         window.contentMinSize = CGSize(width: 320, height: 240)
 
@@ -233,9 +238,7 @@ final class Navigator: NSObject, NSWindowDelegate {
 
         mainWindow = window
 
-        if activating {
-            orderMainWindowToFront()
-        }
+        orderMainWindowToFront()
         return window
     }
 
@@ -251,7 +254,7 @@ final class Navigator: NSObject, NSWindowDelegate {
               window === mainWindow else {
             return
         }
-        MacNavigationModel.shared.handleMainWindowWillClose()
+        navigation.handleMainWindowWillClose()
     }
 
     private func orderMainWindowToFront(regardless: Bool = false) {
