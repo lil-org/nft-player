@@ -23,6 +23,77 @@ final class PlayerMediaWindowBuilderTests: XCTestCase {
     }
 
     @MainActor
+    func testImagePreloadFollowsPlayablePagesWithinTheDirectionalBudget() throws {
+        let builder = Builder { collection, index in
+            guard [0, 2, 3, 6].contains(index) else { return nil }
+            let url = URL(string: "https://cdn.lil.org/\(index).gif")!
+            return PlayerMediaDescriptor(
+                collectionId: collection, tokenId: String(index), tokenIndex: index,
+                media: .animatedImage(url: url, fileExtension: "gif")
+            )
+        }
+        func preload(
+            _ index: Int, _ direction: PlayerMediaPrefetchDirection, insertion: Builder.Insertion? = nil
+        ) throws -> Int? {
+            let position = Builder.Position(
+                collectionId: "art", tokenIndex: index, tokenCount: 7,
+                page: insertion?.page(for: index) ?? index, insertion: insertion
+            )
+            let preview = builder.previewNeighbor(at: position, direction: direction, capacity: .limited, now: 0)
+            let window = try XCTUnwrap(builder.makeWindow(at: position, direction: direction, capacity: .limited, now: 0))
+            XCTAssertEqual(preview, window.adjacentDescriptor)
+            return PlayerMediaSelection(window.currentDescriptor, adjacent: window.adjacentDescriptor).adjacentImage?.tokenIndex
+        }
+
+        XCTAssertEqual(try preload(0, .forward), 2)
+        XCTAssertEqual(try preload(2, .backward), 0)
+        XCTAssertNil(try preload(3, .forward))
+        let insertion = Builder.Insertion(insertedIndex: 6, anchorIndex: 2)
+        XCTAssertEqual(try preload(0, .forward, insertion: insertion), 6)
+    }
+
+    @MainActor
+    func testPreviewSearchRespectsTheCurrentBudgetWithoutChangingPagingSpeed() throws {
+        let images = resolver(source: "art")
+        var resolved = [Int]()
+        let builder = Builder { collection, index in
+            resolved.append(index)
+            return [0, 1, 5].contains(index) ? images(collection, index) : nil
+        }
+        let start = Builder.Position(collectionId: "art", tokenIndex: 0, tokenCount: 1000)
+        let next = Builder.Position(collectionId: "art", tokenIndex: 1, tokenCount: 1000)
+        _ = builder.makeWindow(at: start, direction: .forward, capacity: .limited, now: 0)
+        resolved.removeAll()
+        XCTAssertNil(builder.previewNeighbor(at: next, direction: .forward, capacity: .limited, now: 0.1))
+        XCTAssertEqual(resolved, [2, 3])
+
+        let rapid = try XCTUnwrap(builder.makeWindow(at: next, direction: .forward, capacity: .limited, now: 0.2))
+        XCTAssertEqual(rapid.adjacentDescriptor?.tokenIndex, 5)
+        XCTAssertEqual(builder.previewNeighbor(at: next, direction: .forward, capacity: .limited, now: 0.3), rapid.adjacentDescriptor)
+        XCTAssertNil(builder.previewNeighbor(at: next, direction: .forward, capacity: .limited, now: 1))
+    }
+
+    @MainActor
+    func testImagePreloadDoesNotSkipPlayableVideosOrHTMLAfterAGap() throws {
+        let images = resolver(source: "art")
+        for media in [
+            PlayerMediaDescriptor.Media.video(url: URL(string: "https://cdn.lil.org/2.mp4")!, fileExtension: "mp4"),
+            .html(url: URL(string: "https://cdn.lil.org/2.html")!, fileExtension: "html")
+        ] {
+            let builder = Builder { collection, index in
+                if index == 1 { return nil }
+                guard index == 2 else { return images(collection, index) }
+                return PlayerMediaDescriptor(collectionId: collection, tokenId: "2", tokenIndex: index, media: media)
+            }
+            let window = try XCTUnwrap(builder.makeWindow(
+                at: .init(collectionId: "art", tokenIndex: 0, tokenCount: 4), direction: .forward, capacity: .standard
+            ))
+            XCTAssertEqual(window.descriptors.map(\.tokenIndex), [0, 2, 3])
+            XCTAssertNil(PlayerMediaSelection(window.currentDescriptor, adjacent: window.adjacentDescriptor).adjacentImage)
+        }
+    }
+
+    @MainActor
     func testBuildersTrackMovementAndReuseOverlappingLookupsIndependently() throws {
         var resolved = [Int]()
         let lookup = resolver(source: "one")

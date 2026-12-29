@@ -1,4 +1,5 @@
 import AppKit
+import os
 import XCTest
 import PlayerCatalog
 @_spi(Testing) import PlayerSync
@@ -112,7 +113,9 @@ extension PlayerSessionPersistenceTests {
                     }
                     await PlayerPersistenceUpdates.flush()
                 },
-                prepareCollection: { try await CollectionCatalog.prepareCollection(collectionId: $0, allowsDownloads: false) },
+                prepareCollection: { id, _ in
+                    try await CollectionCatalog.prepareCollection(collectionId: id, allowsDownloads: false)
+                },
                 makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
             )
         )
@@ -131,6 +134,231 @@ extension PlayerSessionPersistenceTests {
             XCTAssertEqual(UserDefaults(suiteName: suite)?.data(forKey: key), broken)
         }
         return (player, store)
+    }
+
+    func testMissingInitialMediaRetriesWithoutWritingUntilPresentation() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        let count = try XCTUnwrap(item.manifestTokenCount)
+        let repaired = Data(#"{"version":2,"count":\#(count),"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#.utf8)
+        for savedIndex: Int? in [nil, 2] {
+            _ = try await assertManifestRecovery(item: item, firstId: 0, repaired: repaired, savedIndex: savedIndex) {
+                if savedIndex == nil { throw CancellationError() }
+                throw URLError(.notConnectedToInternet)
+            }
+        }
+    }
+
+    func testRetryRejectsDisallowedTerraformsURLsBeforeReplacingCachesOrWritingHistory() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "terraforms"))
+        let count = try XCTUnwrap(item.manifestTokenCount)
+        func manifest(suffix: String) -> Data {
+            Data("""
+            {"version":2,"count":\(count),"firstId":"1","urlTemplate":{"value":"id","suffix":"\(suffix)"}}
+            """.utf8)
+        }
+        let rejected = manifest(suffix: ".html")
+        let repaired = manifest(suffix: "?ext=html")
+        for savedIndex: Int? in [nil, 2] {
+            let token = try await assertManifestRecovery(
+                item: item, firstId: 1, repaired: repaired, savedIndex: savedIndex
+            ) { rejected }
+            let descriptor = try XCTUnwrap(token.downloadableMediaDescriptor)
+            XCTAssertEqual(descriptor.url.absoluteString, "https://tokens.mathcastles.xyz/terraforms/token-html/\(token.id)?ext=html")
+        }
+    }
+
+    func testMissingWebHashRetriesWithoutWritingUntilPresentation() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let count = try XCTUnwrap(item.manifestTokenCount)
+        let url = try XCTUnwrap(Bundle(for: PlayerSessionPersistenceTests.self).url(
+            forResource: item.resourceName, withExtension: "json", subdirectory: "CollectionManifests"
+        ))
+        let repaired = try Data(contentsOf: url)
+        let tokens = try CollectionTokens(data: repaired)
+        let firstId = try XCTUnwrap(tokens.items.first.flatMap { Int($0.id) })
+        let invalid = try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": count, "firstId": String(firstId), "hash": Array(repeating: NSNull(), count: count)
+        ])
+        for savedIndex: Int? in [nil, 2] {
+            let token = try await assertManifestRecovery(
+                item: item, firstId: firstId, repaired: repaired, savedIndex: savedIndex
+            ) { invalid }
+            guard case let .web(.generative(artwork)) = token.content else { return XCTFail("Expected web artwork") }
+            let hash = try XCTUnwrap(tokens.items[savedIndex ?? 0].hash)
+            XCTAssertEqual(artwork.token?.hash, hash)
+        }
+    }
+
+    func testRetryAcceptsTheRequestedArtworkWhenTheFirstRowIsUnavailable() async throws {
+        enum Scenario: CaseIterable { case widget, savedDuringDownload, queuedBeforeOfflineRetry, queuedDuringDownload }
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let count = try XCTUnwrap(item.manifestTokenCount)
+        func manifest(playableIndex: Int) throws -> Data {
+            var hashes = [String?](repeating: nil, count: count)
+            hashes[playableIndex] = "playable"
+            return try JSONSerialization.data(withJSONObject: [
+                "version": 2, "count": count, "firstId": "700", "hash": hashes
+            ])
+        }
+        let replacement = try manifest(playableIndex: 2)
+        let progress = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "702",
+            tokenIndex: 2, tokenCount: count, updatedAt: .distantPast
+        )
+        for scenario in Scenario.allCases {
+            let fromWidget = scenario == .widget
+            let offline = scenario == .queuedBeforeOfflineRetry
+            CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer {
+                CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+                try? FileManager.default.removeItem(at: root)
+            }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let file = root.appendingPathComponent(item.resourceName + ".json")
+            let cached = offline ? replacement : try manifest(playableIndex: 1)
+            try cached.write(to: file)
+            let (store, _) = try makeStore()
+            var releaseSave: AsyncStream<Void>.Continuation?
+            defer { releaseSave?.finish() }
+            let queueSave: @MainActor () -> Void = {
+                let (blocked, release) = AsyncStream<Void>.makeStream()
+                releaseSave = release
+                PlayerPersistenceUpdates.enqueue {
+                    for await _ in blocked {}
+                    await store.save(progress)
+                }
+            }
+            let downloads = OSAllocatedUnfairLock(initialState: 0)
+            let cache = PersistentCollectionTokenCache(rootURL: root) { _ in
+                downloads.withLock { $0 += 1 }
+                switch scenario {
+                case .widget: break
+                case .savedDuringDownload: await store.save(progress)
+                case .queuedBeforeOfflineRetry: throw URLError(.notConnectedToInternet)
+                case .queuedDuringDownload: await queueSave()
+                }
+                return (replacement, 200)
+            }
+            let opening = CollectionOpeningCoordinator(gate: .init(), dependencies: .init(
+                progressStore: store,
+                flushPersistenceUpdates: {
+                    releaseSave?.finish()
+                    await PlayerPersistenceUpdates.flush()
+                },
+                prepareCollection: { id, repair in
+                    try await CollectionCatalog.prepareCollection(collectionId: id, repair: repair, cache: cache)
+                },
+                makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
+            ))
+            let preparation = CollectionPreparationState()
+            var player: PlayerModel?
+            let accepted = await opening.open(
+                collectionId: item.id, intent: fromWidget ? .widget(tokenId: "702") : .resume(),
+                preparation: preparation, present: { player = $0 }
+            )
+            XCTAssertFalse(accepted)
+            XCTAssertNotNil(preparation.errorMessage)
+            if offline { queueSave() }
+            preparation.retry()
+            try await OpeningWindow.waitFor { player != nil || preparation.errorMessage != nil }
+            XCTAssertEqual(downloads.withLock { $0 }, offline ? 0 : 1, "\(scenario)")
+            let ready = try XCTUnwrap(player, "\(scenario): \(preparation.errorMessage ?? "Expected a playable retry")")
+            XCTAssertEqual(ready.currentToken.id, "702")
+            XCTAssertEqual(ready.isCurrentTokenInsertedWidgetToken, fromWidget)
+            XCTAssertEqual(try Data(contentsOf: file), replacement)
+            await PlayerPersistenceUpdates.flush()
+            let saved = await store.progress(collectionId: item.id)
+            XCTAssertEqual(saved, fromWidget ? nil : progress)
+        }
+    }
+
+    private func assertManifestRecovery(
+        item: SuggestedItem, firstId: Int, repaired: Data, savedIndex: Int?,
+        firstAttempt: @escaping @Sendable () throws -> Data
+    ) async throws -> GeneratedToken {
+        let count = try XCTUnwrap(item.manifestTokenCount)
+        let missing = Data(#"{"version":2,"count":\#(count),"firstId":"\#(firstId)"}"#.utf8)
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent(item.resourceName + ".json")
+        try missing.write(to: file)
+        let downloads = OSAllocatedUnfairLock(initialState: 0)
+        let cache = PersistentCollectionTokenCache(rootURL: root) { _ in
+            let attempt = downloads.withLock {
+                $0 += 1
+                return $0
+            }
+            if attempt == 1 { return (try firstAttempt(), 200) }
+            return (repaired, 200)
+        }
+        let (store, _) = try makeStore()
+        if let savedIndex {
+            await store.save(PlayerViewingProgress(
+                collectionId: item.id, collectionName: item.name, tokenId: String(firstId + savedIndex),
+                tokenIndex: savedIndex, tokenCount: count, updatedAt: .distantPast
+            ))
+        }
+        let original = await store.progressSnapshot()
+        let preparation = CollectionPreparationState()
+        let gate = PlayerPresentationRequestGate()
+        let opening = CollectionOpeningCoordinator(gate: gate, dependencies: .init(
+            progressStore: store,
+            flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+            prepareCollection: { id, repair in
+                try await CollectionCatalog.prepareCollection(collectionId: id, repair: repair, cache: cache)
+            },
+            makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
+        ))
+        var model: PlayerModel?
+        let ready = expectation(description: "Repaired collection ready")
+        let accepted = await opening.open(
+            collectionId: item.id, intent: .resume(), preparation: preparation,
+            present: {
+                model = $0
+                ready.fulfill()
+            }
+        )
+        XCTAssertFalse(accepted)
+        XCTAssertNil(model)
+        XCTAssertNotNil(preparation.errorMessage)
+        XCTAssertFalse(gate.isAwaitingPresentation)
+        XCTAssertEqual(downloads.withLock { $0 }, 0)
+        let unavailable = CollectionCatalog.Source(id: item.id)
+        XCTAssertNotNil(unavailable.preparedCollection)
+        preparation.retry()
+        try await OpeningWindow.waitFor { preparation.errorMessage != nil }
+        XCTAssertEqual(downloads.withLock { $0 }, 1)
+        XCTAssertNil(model)
+        XCTAssertEqual(try Data(contentsOf: file), missing)
+        XCTAssertTrue(unavailable.preparedCollection === SuggestedItemsService.preparedCollection(id: item.id))
+        await PlayerPersistenceUpdates.flush()
+        let failed = await store.progressSnapshot()
+        XCTAssertEqual(failed, original)
+
+        preparation.retry()
+        await fulfillment(of: [ready], timeout: 2)
+        let player = try XCTUnwrap(model)
+        XCTAssertNil(preparation.errorMessage)
+        XCTAssertEqual(downloads.withLock { $0 }, 2)
+        XCTAssertEqual(try Data(contentsOf: file), repaired)
+        XCTAssertNil(unavailable.generateToken(at: 0))
+        XCTAssertTrue(player.playback.preparedCollection === SuggestedItemsService.preparedCollection(id: item.id))
+        XCTAssertEqual(player.currentToken.tokenIndex, savedIndex ?? 0)
+        await PlayerPersistenceUpdates.flush()
+        let pending = await store.progressSnapshot()
+        XCTAssertEqual(pending, original)
+
+        player.playback.didPresent()
+        await PlayerPersistenceUpdates.flush()
+        let shown = await store.progressSnapshot()
+        XCTAssertEqual(shown.recentContinueViewingProgresses.map(\.tokenIndex), [savedIndex ?? 0])
+        return player.currentToken
     }
 
     func testCancelledOpeningIgnoresLatePresentation() async throws {
@@ -223,7 +451,7 @@ extension PlayerSessionPersistenceTests {
             let navigator = Navigator(navigation: navigation, openingDependencies: .init(
                 progressStore: store,
                 flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
-                prepareCollection: { _ in
+                prepareCollection: { _, _ in
                     for await _ in pause { break }
                     try Task.checkCancellation()
                     return prepared
@@ -352,6 +580,101 @@ extension PlayerSessionPersistenceTests {
         }
     }
 
+    private func presentBrowserCollection(
+        in fixture: OpeningWindow, hashes: [String?],
+        intent: CollectionOpeningCoordinator.Intent = .resume(), savedIndex: Int? = nil
+    ) async throws -> (PlayerModel, PlayerViewingProgressStore) {
+        fixture.window.setContentSize(NSSize(width: 400, height: 300))
+        fixture.window.contentView?.layoutSubtreeIfNeeded()
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let data = try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": hashes.count, "firstId": "700", "hash": hashes
+        ])
+        let collection = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+        let (store, _) = try makeStore()
+        if let savedIndex {
+            await store.save(PlayerViewingProgress(
+                collectionId: item.id, collectionName: item.name, tokenId: collection.tokens.items[savedIndex].id,
+                tokenIndex: savedIndex, tokenCount: hashes.count, updatedAt: .distantPast
+            ))
+        }
+        let opening = CollectionOpeningCoordinator(gate: fixture.navigation.playerPresentationGate, dependencies: .init(
+            progressStore: store,
+            flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+            prepareCollection: { _, _ in collection },
+            makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
+        ))
+        let accepted = await opening.open(
+            collectionId: item.id, intent: intent, preparation: fixture.navigation.collectionPreparation,
+            present: fixture.startSlide
+        )
+        XCTAssertTrue(accepted)
+        try await fixture.waitForSlide()
+        try await fixture.waitForPresentation()
+        return (try XCTUnwrap(fixture.navigation.session?.playerModel), store)
+    }
+
+    func testBrowserOnlyRecordsCompletionWhenTheFinalArtworkIsPlayable() async throws {
+        for playable in [false, true] {
+            let fixture = OpeningWindow()
+            defer { fixture.close() }
+            var hashes = [String?](repeating: "hash", count: 999)
+            if !playable { hashes[hashes.count - 1] = nil }
+            let (player, store) = try await presentBrowserCollection(in: fixture, hashes: hashes)
+            let id = player.currentToken.fullCollectionId
+            let browser = try XCTUnwrap(fixture.controller.children.compactMap { $0 as? MacCollectionBrowserViewController }.first)
+            fixture.window.contentView?.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(browser.view.subviews.compactMap { $0 as? NSScrollView }.first)
+            let document = try XCTUnwrap(scroll.documentView)
+            try await OpeningWindow.waitFor { document.frame.height > scroll.contentView.bounds.height }
+            let bottom = document.frame.height - scroll.contentView.bounds.height
+            for y in [bottom, 0] {
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                await browser.waitForPendingSettlementForTesting()
+                await PlayerPersistenceUpdates.flush()
+                XCTAssertEqual(browser.focusedTokenIndex, y == bottom ? hashes.count - 1 : 0)
+            }
+            let snapshot = await store.progressSnapshot()
+            XCTAssertEqual(snapshot.progress(collectionId: id)?.tokenIndex, 0)
+            XCTAssertEqual(snapshot.viewedToEndCollectionIds.contains(id), playable)
+            XCTAssertEqual(snapshot.recentContinueViewingProgresses.isEmpty, playable)
+        }
+    }
+
+    func testBackFromWidgetPreservesUnresolvedProgressUntilBrowserSelection() async throws {
+        let fixture = OpeningWindow()
+        defer { fixture.close() }
+        var hashes = [String?](repeating: "hash", count: 999)
+        hashes[0] = nil
+        hashes[4] = nil
+        let (player, store) = try await presentBrowserCollection(
+            in: fixture, hashes: hashes, intent: .widget(tokenId: "707"), savedIndex: 4
+        )
+        let id = player.currentToken.fullCollectionId
+        let before = await store.progressSnapshot()
+        XCTAssertEqual(before.progress(collectionId: id)?.tokenIndex, 4)
+        XCTAssertTrue(player.isCurrentTokenInsertedWidgetToken)
+        fixture.navigation.showCollectionBrowser(transition: .none)
+        fixture.controller.apply(route: fixture.navigation.route, transition: .none)
+        fixture.window.contentView?.layoutSubtreeIfNeeded()
+        let browser = try XCTUnwrap(fixture.controller.children.compactMap { $0 as? MacCollectionBrowserViewController }.first)
+        await browser.waitForPendingSettlementForTesting()
+        await PlayerPersistenceUpdates.flush()
+        XCTAssertEqual(browser.focusedTokenIndex, 1)
+        XCTAssertNil(player.widgetTokenInsertion)
+        let returned = await store.progressSnapshot()
+        XCTAssertEqual(returned, before)
+
+        browser.select(tokenIndex: 2)
+        try await OpeningWindow.waitFor { fixture.navigation.route.displayMode == .onePerPage }
+        try await fixture.waitForSlide()
+        await PlayerPersistenceUpdates.flush()
+        let selected = await store.progressSnapshot()
+        XCTAssertEqual(selected.progress(collectionId: id)?.tokenIndex, 2)
+        XCTAssertEqual(selected.recentContinueViewingProgresses.map(\.tokenId), ["702"])
+    }
+
     func testBackAfterWidgetPresentationReturnsToBrowser() async throws {
         let navigation = MacNavigationModel()
         let (_, store) = try await open(.widget(tokenId: "3"), savedIndex: 2, gate: navigation.playerPresentationGate) {
@@ -371,6 +694,74 @@ extension PlayerSessionPersistenceTests {
         XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
         XCTAssertEqual(model.currentToken.tokenIndex, 3)
         XCTAssertNil(model.currentProgress)
+    }
+
+    func testWidgetLinkUsesTheFirstPlayableDuplicateWithoutChangingCatalogLookup() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let widget = try JSONDecoder().decode(WidgetCollection.self, from: JSONEncoder().encode(item))
+        for firstHash: String? in [nil, "first"] {
+            let hashes: [String?] = [firstHash, "second"]
+            let data = try JSONSerialization.data(withJSONObject: [
+                "version": 2, "count": 2, "ids": ["x", "x"], "hash": hashes
+            ])
+            let manifest = try JSONDecoder().decode(CompactTokenManifest.self, from: data)
+            let collection = PreparedCollection(item: item, tokens: CollectionTokens(manifest: manifest))
+            let source = CollectionCatalog.Source(id: item.id, preparedCollection: collection)
+            XCTAssertEqual(source.tokenIndex(for: "x"), 0)
+            let preview = try XCTUnwrap(manifest.media.randomStaticImageReference(collection: widget))
+            XCTAssertEqual(preview.tokenId, "x")
+            XCTAssertEqual(preview.url.lastPathComponent, firstHash == nil ? "1.webp" : "0.webp")
+            let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+                source: source, widgetTokenId: preview.tokenId, progress: nil
+            ))
+            let config = try PlayerPlaybackConfiguration(source: source, start: .widget(insertion))
+            XCTAssertEqual(config.initialToken.tokenIndex, firstHash == nil ? 1 : 0)
+        }
+    }
+
+    func testWidgetOpensWhenTheFirstHashIsMissingAndPreservesUnresolvedProgress() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":5,"firstId":"700","hash":[null,"first",null,"saved","widget"]}
+        """.utf8))
+        let collection = PreparedCollection(item: item, tokens: tokens)
+        for savedIndex: Int? in [nil, 2, 3] {
+            let (store, _) = try makeStore()
+            if let savedIndex {
+                await store.save(PlayerViewingProgress(
+                    collectionId: item.id, collectionName: item.name, tokenId: tokens.items[savedIndex].id,
+                    tokenIndex: savedIndex, tokenCount: tokens.items.count, updatedAt: .distantPast
+                ))
+            }
+            let before = await store.progressSnapshot()
+            let opening = CollectionOpeningCoordinator(gate: .init(), dependencies: .init(
+                progressStore: store,
+                flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+                prepareCollection: { _, _ in collection },
+                makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
+            ))
+            var model: PlayerModel?
+            await opening.open(
+                collectionId: item.id, intent: .widget(tokenId: "704"), preparation: .init(),
+                present: { model = $0 }
+            )
+            let player = try XCTUnwrap(model)
+            let insertion = try XCTUnwrap(player.widgetTokenInsertion)
+            let anchor = savedIndex == 3 ? 3 : 1
+            XCTAssertEqual(player.currentToken.id, "704")
+            XCTAssertEqual(insertion.anchorTokenIndex, anchor)
+            XCTAssertEqual(insertion.isAnchorProgressResolved, savedIndex != 2)
+            player.playback.didPresent()
+            await PlayerPersistenceUpdates.flush()
+            let after = await store.progressSnapshot()
+            if savedIndex == 2 {
+                XCTAssertEqual(after, before)
+            } else {
+                XCTAssertEqual(after.recentContinueViewingProgresses.map(\.tokenIndex), [anchor])
+            }
+            XCTAssertTrue(player.navigate(.forward))
+            XCTAssertEqual(player.currentToken.tokenIndex, anchor)
+        }
     }
 
     func testWidgetOpeningRetainsManifestWhenEvictedBeforeProgressLookup() async throws {

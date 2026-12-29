@@ -26,14 +26,12 @@ final class MobileCollectionsSessionCoordinator {
         let id = UUID()
         let opening: CollectionOpeningCoordinator.Dependencies
         let canOpenCollection: (String) -> Bool
-        let preparePlayerConfig: (CollectionOpeningCoordinator.Destination) -> MobilePlayerConfig
         let schedulePlayerPrewarm: (MobileViewingProgress?, [String]) -> Void
         let emitSelectionHaptic: () -> Void
 
         static let live = Dependencies(
             opening: .live,
             canOpenCollection: MobileCollectionCatalog.canOpenCollection,
-            preparePlayerConfig: { $0.preparedConfig() },
             schedulePlayerPrewarm: { continueViewingProgress, collectionIds in
                 MobilePlayerPrewarmer.scheduleAfterLaunch(
                     continueViewingProgress: continueViewingProgress,
@@ -347,9 +345,8 @@ final class MobileCollectionsSessionCoordinator {
             collectionId: collectionId,
             intent: intent,
             preparation: collectionPreparation,
-            present: { [weak self] destination in
+            present: { [weak self] config in
                 guard let self else { return }
-                let config = dependencies.preparePlayerConfig(destination)
                 if let widgetHandoffRequest {
                     if pendingWidgetHandoffRequest
                         == widgetHandoffRequest {

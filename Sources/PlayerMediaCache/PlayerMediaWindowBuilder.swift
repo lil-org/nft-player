@@ -114,6 +114,28 @@ public final class PlayerMediaWindowBuilder {
         self.resolve = resolve
     }
 
+    private func isContinuing(_ context: Position, direction: PlayerMediaPrefetchDirection, now: TimeInterval) -> Bool {
+        guard let lastMove, collectionId == context.collectionId else { return false }
+        return lastMove.direction == direction && now - lastMove.time < 0.4
+    }
+
+    public func previewNeighbor(
+        at context: Position,
+        direction: PlayerMediaPrefetchDirection,
+        capacity: Capacity? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> PlayerMediaDescriptor? {
+        let rapid = isContinuing(context, direction: direction, now: now) && lastMove?.rapid == true
+        let radius = (capacity ?? PlayerMediaNetwork.shared.capacity).budget(rapid: rapid).preferred
+        for distance in 1...radius {
+            guard let index = context.tokenIndex(offset: distance * direction.adjacentOffset),
+                  (0..<context.tokenCount).contains(index) else { break }
+            if collectionId == context.collectionId, let cached = descriptors[index] { return cached }
+            if let descriptor = resolve(context.collectionId, index) { return descriptor }
+        }
+        return nil
+    }
+
     public func makeWindow(
         at context: Position,
         direction: PlayerMediaPrefetchDirection,
@@ -125,7 +147,7 @@ public final class PlayerMediaWindowBuilder {
             collectionId = context.collectionId
             lastMove = nil
         }
-        let continuing = lastMove?.direction == direction && now - (lastMove?.time ?? -.infinity) < 0.4
+        let continuing = isContinuing(context, direction: direction, now: now)
         if lastMove?.page != context.page {
             let expected = lastMove?.page.addingReportingOverflow(direction.adjacentOffset)
             let rapid = continuing && expected?.overflow == false && expected?.partialValue == context.page
@@ -156,13 +178,13 @@ public final class PlayerMediaWindowBuilder {
                 if offset == 0 { return nil }
                 continue
             }
-            if offset == direction.adjacentOffset { adjacent = descriptor }
             next[index] = descriptor
             let distance = offset * direction.adjacentOffset
             if distance < -budget.opposite || distance > budget.preferred {
                 retainedOnly.append(descriptor)
                 continue
             }
+            if distance > 0, adjacent == nil { adjacent = descriptor }
             if offset != 0, case .video = descriptor.media {
                 guard remainingVideos > 0 else {
 #if os(tvOS) || os(visionOS)

@@ -244,7 +244,7 @@ enum MobilePlayerBackgroundColor {
     private static var cachedColorsByCollectionId = [String: UIColor]()
 
     static func color(for config: MobilePlayerConfig) -> UIColor {
-        color(forCollectionId: config.specificToken?.fullCollectionId ?? config.initialItemId)
+        color(forCollectionId: config.collectionId)
     }
 
     static func color(for token: GeneratedToken) -> UIColor {

@@ -18,12 +18,17 @@ public nonisolated enum PlayerPagerDirection: Int, Sendable {
 
     public func destination(
         from source: PlayerPagePosition,
+        within bounds: ClosedRange<Int>,
         canRender: (PlayerPagePosition) -> Bool
     ) -> PlayerPagePosition? {
-        let (position, overflow) = source.position.addingReportingOverflow(rawValue)
-        guard !overflow else { return nil }
-        let target = PlayerPagePosition(position: position)
-        return canRender(target) ? target : nil
+        var current = source.position
+        while true {
+            let (position, overflow) = current.addingReportingOverflow(rawValue)
+            guard !overflow, bounds.contains(position) else { return nil }
+            let target = PlayerPagePosition(position: position)
+            if canRender(target) { return target }
+            current = position
+        }
     }
 }
 
@@ -55,11 +60,12 @@ public nonisolated struct PlayerPagerNavigation: Sendable {
     public mutating func request(
         _ direction: PlayerPagerDirection,
         from source: PlayerPagePosition,
+        within bounds: ClosedRange<Int>,
         animated: Bool,
         canRender: (PlayerPagePosition) -> Bool
     ) -> Decision {
         if isTransitioning && repeatedInput == .ignore { return .rejected }
-        guard let target = direction.destination(from: source, canRender: canRender) else {
+        guard let target = direction.destination(from: source, within: bounds, canRender: canRender) else {
             queued = nil
             return .rejected
         }

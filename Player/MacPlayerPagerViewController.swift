@@ -149,11 +149,15 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
         }
     }
 
-    private func handlePlayerModelChange() {
+    private func handlePlayerModelChange(restarting: Bool = false) {
         let page = (playerModel.currentToken, playerModel.isCurrentTokenInsertedWidgetToken)
-        if observedPage != page {
+        if restarting || observedPage != page {
             observedPage = page
-            pageController.syncSelection()
+            if restarting {
+                pageController.syncSelectionAfterRestart()
+            } else {
+                pageController.syncSelection()
+            }
             playerModel.markViewed(playerModel.currentProgress)
         }
 
@@ -212,8 +216,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     func anchor(to snapshot: MacPlayerBrowserItemSnapshot) -> Bool {
         playerModel.cancelPendingCollectionRestart()
         guard !pageController.isTransitionInFlight,
-              !session.collectionId.isEmpty,
-              let token = playerModel.playback.source?.generateToken(at: snapshot.tokenIndex) else {
+              let token = playerModel.playback.source.generateToken(at: snapshot.tokenIndex) else {
             return false
         }
         playerModel.acknowledgeIntentionalViewingPosition()
@@ -353,7 +356,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
                     && !self.isPageTransitionInFlight
             },
             onCommit: { [weak self] in
-                self?.pageController.syncSelection()
+                self?.handlePlayerModelChange(restarting: true)
             }
         )
     }

@@ -81,6 +81,11 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
     private var lastPlayerMenuEventNumber: Int?
     private var lastZoomToggleEventNumber: Int?
     private let downloadableMediaWindowOwnerId = UUID()
+
+#if DEBUG
+    var imagePreloadForTesting: CollectionCatalogDownloadableMediaDescriptor? { webMediaContext?.adjacentImage }
+#endif
+
     init(
         playerMenuDelegate: PlayerMenuDelegate?,
         mediaCache: DownloadableMediaCache = .shared,

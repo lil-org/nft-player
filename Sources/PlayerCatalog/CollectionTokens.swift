@@ -129,6 +129,15 @@ public nonisolated final class CollectionTokenIndex: Sendable {
         return tokens.index(forSourceIndex: source)
     }
 
+    public func firstIndex(for tokenID: String, where isAvailable: (Int) -> Bool) -> Int? {
+        guard let first = index(for: tokenID) else { return nil }
+        if isAvailable(first) { return first }
+        guard let ids = tokens.manifest.media.explicitIDs else { return nil }
+        return ((first + 1)..<tokens.count).first { index in
+            ids[tokens.sourceIndex(at: index)] == tokenID && isAvailable(index)
+        }
+    }
+
     private func lookup() -> Lookup {
         if let hit = Self.recentLookups.withLock({ lookups -> Lookup? in
             guard let index = lookups.firstIndex(where: { $0.owner === self }) else { return nil }
@@ -156,6 +165,14 @@ public nonisolated struct CollectionTokens: Codable, Sendable {
         public let hash: String?
         public let aspectRatio: AspectRatio?
         public let contractParameters: [String: String]?
+
+        public var webGenerativeHash: String? {
+            Self.hasWebGenerativeHash(hash) ? hash : nil
+        }
+
+        static func hasWebGenerativeHash(_ value: String?) -> Bool {
+            value?.contains(where: { !$0.isWhitespace }) == true
+        }
 
         public init(
             id: String,
@@ -200,7 +217,7 @@ public nonisolated struct CollectionTokens: Codable, Sendable {
             return Item(
                 id: id,
                 name: manifest.names?[source],
-                hash: manifest.hashes?[source],
+                hash: manifest.media.hashes?[source],
                 aspectRatio: manifest.aspectRatios?[source],
                 contractParameters: manifest.contractParameters?[source],
                 urlSuffix: manifest.media.urlSuffix(at: source, id: id)
@@ -271,7 +288,7 @@ public nonisolated struct CollectionTokens: Codable, Sendable {
         try container.encode(items.count, forKey: .count)
         try container.encode(ids, forKey: .ids)
         try encodeColumn(manifest.names, forKey: .name)
-        try encodeColumn(manifest.hashes, forKey: .hash)
+        try encodeColumn(manifest.media.hashes, forKey: .hash)
         try encodeColumn(manifest.media.expandedURLSuffixes(for: ids), forKey: .urlSuffix)
         try encodeColumn(manifest.aspectRatios, forKey: .aspectRatio)
         try encodeColumn(manifest.contractParameters, forKey: .contractParameters)

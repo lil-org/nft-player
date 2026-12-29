@@ -77,6 +77,10 @@ nonisolated enum TokenGenerator {
         return generativeCollectionIds.contains(id)
     }
 
+    static func canGenerate(id: String, tokenIndex: Int, preparedCollection: PreparedCollection?) -> Bool {
+        tokenSource(specificCollectionId: id, tokenIndex: tokenIndex, preparedCollection: preparedCollection) != nil
+    }
+
     static func isWebGenerativeCollection(id: String) -> Bool {
         guard canGenerate(id: id),
               let metadata = SuggestedItemsService.item(id: id)?.script else {
@@ -204,7 +208,7 @@ nonisolated enum TokenGenerator {
         return NftGallery.blockExplorer.url(network: item.network, chain: .ethereum, collectionAddress: item.address, tokenId: nil)
     }
 
-    private static func isRangedNativeCollection(_ specificCollectionId: String) -> Bool {
+    static func isRangedNativeCollection(_ specificCollectionId: String) -> Bool {
         rangedNativeCollectionsById[specificCollectionId] != nil
     }
 
@@ -235,7 +239,9 @@ nonisolated enum TokenGenerator {
             specificCollectionId: specificCollectionId,
             preparedCollection: preparedCollection
         ),
-              let token = collectionData.sourceIndex.token(at: tokenIndex) else {
+              let token = collectionData.sourceIndex.token(at: tokenIndex),
+              let script = collectionData.item.script,
+              script.kind.isNativeRenderer || token.webGenerativeHash != nil else {
             return nil
         }
         return (token, collectionData.item)

@@ -653,9 +653,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
 
     private func canSelectBrowserCell(at tokenIndex: Int) -> Bool {
         guard !gridModeCoordinator.blocksSelection,
-              let identity = browserContentIdentity(
-            forTokenIndex: tokenIndex
-        ),
+              let pagePosition = browseSnapshot?.pagePosition(forTokenIndex: tokenIndex),
+              playbackSession.canRender(pagePosition: pagePosition),
+              let identity = browserContentIdentity(forTokenIndex: tokenIndex),
               let cell = collectionView.cellForItem(
                   at: IndexPath(item: tokenIndex, section: 0)
               ) as? MobilePlayerCollectionBrowserCell else {
@@ -747,10 +747,9 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     }
 
     func scrollToFirstItemAndPublish() {
-        guard let pagePosition = browseSnapshot?.pagePosition(forTokenIndex: 0),
-              let preparation = playbackSession.prepareCollectionBrowse(
-                containing: pagePosition
-              ) else {
+        guard let preparation = playbackSession.prepareCollectionBrowse(
+            containing: playbackSession.startPagePosition()
+        ) else {
             return
         }
 

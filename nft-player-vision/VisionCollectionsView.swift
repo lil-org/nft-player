@@ -452,8 +452,8 @@ struct VisionCollectionsView: View {
             collectionId: collectionId,
             intent: intent,
             preparation: collectionPreparation,
-            present: { destination in
-                playerModelOwner = VisionPlayerModelOwner(config: destination.preparedConfig())
+            present: { config in
+                playerModelOwner = VisionPlayerModelOwner(config: config)
             }
         )
     }

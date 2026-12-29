@@ -130,6 +130,15 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         syncSelectionWithModel()
     }
 
+    func syncSelectionAfterRestart() {
+        guard isContentActive, !isTransitioning else { return }
+        if currentPageObject?.tokenIndex == playerModel.currentToken.tokenIndex {
+            currentPageViewController?.suspendContent()
+            lastActivePrefetchDirection = .forward
+        }
+        activateContent()
+    }
+
     func activateContent(openingThumbnail: NSImage? = nil) {
         isContentActive = true
         syncSelectionWithModel()
@@ -328,15 +337,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     }
 
     private func token(for pageObject: MacPlayerPageObject) -> GeneratedToken? {
-        if let fallbackToken = pageObject.fallbackToken {
-            return fallbackToken
-        }
-
-        guard let token = tokenPagingDataSource?.getToken(pagePosition: pageObject.pagePosition),
-              !token.fullCollectionId.isEmpty else {
-            return nil
-        }
-        return token
+        pageObject.fallbackToken ?? tokenPagingDataSource?.getToken(pagePosition: pageObject.pagePosition)
     }
 
     private func canRender(_ pageObject: MacPlayerPageObject) -> Bool {
@@ -629,12 +630,12 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
 
     @discardableResult
     private func installPageWindow(around position: PlayerPagePosition, reusingCurrentPages: Bool = true) -> Bool {
-        guard let dataSource = tokenPagingDataSource,
-              let tokenCount = displayedCollectionTokenCount, tokenCount > 0 else { return false }
+        guard let dataSource = tokenPagingDataSource else { return false }
+        let bounds = dataSource.pageBounds
         let window = PlayerPageWindow<MacPlayerPageObject>(
             around: position.position,
-            firstTokenPosition: dataSource.pagePosition(forTokenIndex: 0).position,
-            lastTokenPosition: dataSource.pagePosition(forTokenIndex: tokenCount - 1).position
+            firstTokenPosition: bounds.lowerBound,
+            lastTokenPosition: bounds.upperBound
         ) { offset in
             let position = PlayerPagePosition(position: offset)
             if reusingCurrentPages, let index = pageObjectIndices[position] {
@@ -1183,10 +1184,7 @@ private final class MacPlayerPageViewController: NSViewController {
         let adjacent: CollectionCatalogDownloadableMediaDescriptor?
         switch (mode, token.media) {
         case (.transitionDestination, .staticImage), (.transitionDestination, .animatedImage), (.preview, .animatedImage):
-            let next = position.advanced(by: direction.adjacentOffset)
-            adjacent = dataSource?.collectionTokenContext(pagePosition: next).flatMap {
-                dataSource?.source?.mediaDescriptor(at: $0.tokenIndex)
-            }
+            adjacent = dataSource?.previewNeighbor(pagePosition: position, direction: direction)
         default:
             adjacent = window?.adjacentDescriptor
         }

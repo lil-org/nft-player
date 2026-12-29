@@ -2515,6 +2515,30 @@ final class PlayerSyncMergeTests: XCTestCase {
         }
     }
 
+    func testRestartKeepsTheFirstPlayableRowOutOfContinueViewingUntilMovement() async throws {
+        let tracker = PlayerViewingSessionTracker(continueViewingCollectionId: "A", progressStore: progressStore)
+        func page(_ index: Int) -> PlayerViewingProgress {
+            progress(
+                collectionId: "A", tokenId: String(index), tokenIndex: index,
+                updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress)
+            )
+        }
+        await tracker.markViewed(page(6))
+        let restart = await tracker.prepareRestartUpdate(collectionId: "A")
+        await tracker.beginRestart(update: try XCTUnwrap(restart), firstTokenIndex: 2)
+        for _ in 0..<2 {
+            let first = page(2)
+            await tracker.markViewed(first)
+            let snapshot = await progressStore.progressSnapshot()
+            XCTAssertEqual(snapshot.progress(collectionId: "A"), first)
+            XCTAssertTrue(snapshot.recentContinueViewingProgresses.isEmpty)
+        }
+        let next = page(3)
+        await tracker.markViewed(next)
+        let moved = await progressStore.progressSnapshot()
+        XCTAssertEqual(moved.recentContinueViewingProgresses, [next])
+    }
+
     func testPreparedRestartUpdateLetsQueuedMovementResumeContinueViewing() async throws {
         let collectionId = "collection"
         let tracker = PlayerViewingSessionTracker(

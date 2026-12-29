@@ -175,7 +175,7 @@ public final class PlayerPresentationRequestGate {
 
 public nonisolated protocol PlayerViewingSessionTracking: Sendable {
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate?
-    func beginRestart(update: PlayerContinueViewingUpdate?) async
+    func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async
     func markViewed(_ progress: PlayerViewingProgress) async
 }
 
@@ -194,10 +194,15 @@ public extension PlayerViewingSessionTracking {
 
 public actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
 
+    private struct Restart {
+        let update: PlayerContinueViewingUpdate
+        let firstTokenIndex: Int
+        var removedAt: Date?
+    }
+
     private let progressStore: PlayerViewingProgressStore
     private let continueViewingCollectionId: String?
-    private var restart: PlayerContinueViewingUpdate?
-    private var removedAt: Date?
+    private var restart: Restart?
 
     public init(
         continueViewingCollectionId: String?,
@@ -209,16 +214,16 @@ public actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
 
     public func markViewed(_ incoming: PlayerViewingProgress) async {
         var progress = incoming
-        if let restart, restart.collectionId == incoming.collectionId {
-            if let removedAt, incoming.updatedAt <= removedAt,
+        if let restart, restart.update.collectionId == incoming.collectionId {
+            if let removedAt = restart.removedAt, incoming.updatedAt <= removedAt,
                PlayerSyncTimestampPolicy.isPlausible(removedAt, relativeTo: PlayerSyncTimestampPolicy.currentDate) {
                 progress = incoming.position.recorded(
                     at: Date(timeIntervalSinceReferenceDate: removedAt.timeIntervalSinceReferenceDate.nextUp)
                 )
             }
-            if progress.tokenIndex == 0 {
-                if removedAt == nil {
-                    await saveRestart(restart, page: progress)
+            if progress.tokenIndex == restart.firstTokenIndex {
+                if restart.removedAt == nil {
+                    await saveRestart(restart.update, page: progress)
                 } else {
                     await progressStore.save(progress)
                 }
@@ -242,14 +247,13 @@ public actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
         )
     }
 
-    public func beginRestart(update: PlayerContinueViewingUpdate?) async {
-        restart = update
-        removedAt = nil
+    public func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int = 0) async {
+        restart = update.map { Restart(update: $0, firstTokenIndex: firstTokenIndex) }
         if let update { await saveRestart(update, page: nil) }
     }
 
     private func saveRestart(_ update: PlayerContinueViewingUpdate, page: PlayerViewingProgress?) async {
         let date = await progressStore.saveRestart(update, page: page)
-        if restart == update { removedAt = date }
+        if restart?.update == update { restart?.removedAt = date }
     }
 }

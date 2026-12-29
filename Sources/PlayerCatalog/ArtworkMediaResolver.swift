@@ -26,6 +26,12 @@ public nonisolated enum ArtworkMediaResolver {
         return Resolved(url: url, fileExtension: fileExtension, kind: fileExtension.flatMap(kind))
     }
 
+    public static func resolveDownloadable(_ source: String) -> Resolved? {
+        guard let media = resolve(source), media.kind != nil,
+              ArtworkAssetPolicy.allowsRemoteURL(media.url, allowsTerraforms: true) else { return nil }
+        return media
+    }
+
     static func kind(for fileExtension: String) -> Kind? {
         switch fileExtension {
         case "png", "jpg", "jpeg", "webp", "heic", "heif", "tiff": .staticImage

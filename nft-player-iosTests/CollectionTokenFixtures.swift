@@ -43,6 +43,12 @@ nonisolated enum CollectionTokenFixtures {
         try preparation.get()
     }
 
+    static func twoTokenWebManifest(firstId: String) -> Data {
+        Data("""
+        {"version":2,"count":2,"firstId":"\(firstId)","hash":["hash-\(firstId)-0","hash-\(firstId)-1"]}
+        """.utf8)
+    }
+
 #if DEBUG
     static func restore(_ data: Data, collectionId: String) throws {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: collectionId)
@@ -55,6 +61,20 @@ nonisolated class CollectionTokenFixtureTestCase: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         try CollectionTokenFixtures.prepareAll()
+    }
+}
+
+extension PlayerPlaybackConfiguration {
+    @MainActor
+    static func fixture(collectionId: String, index: Int = 0, id: UUID = UUID()) throws -> Self {
+        let source = CollectionCatalog.Source(id: collectionId)
+        guard index != 0 else { return try Self(id: id, source: source) }
+        let token = try XCTUnwrap(source.generateToken(at: index))
+        let progress = PlayerViewingProgress(
+            collectionId: collectionId, collectionName: token.collectionName, tokenId: token.id,
+            tokenIndex: index, tokenCount: source.tokenCount, updatedAt: .distantPast
+        )
+        return try Self(id: id, source: source, start: .resume(progress))
     }
 }
 
@@ -142,7 +162,7 @@ extension CollectionTokenColdPreparationTests {
         XCTAssertEqual(cache.cachedImageSourceCount, 0)
 
         let first = try CollectionCatalog.installPreparedTokens(
-            Data(#"{"version":2,"count":2,"firstId":"700"}"#.utf8), collectionId: id
+            CollectionTokenFixtures.twoTokenWebManifest(firstId: "700"), collectionId: id
         )
         let original = snapshot()
         XCTAssertTrue(original.preparedCollection === first)
@@ -151,7 +171,7 @@ extension CollectionTokenColdPreparationTests {
 
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
         try CollectionCatalog.installPreparedTokens(
-            Data(#"{"version":2,"count":2,"firstId":"900"}"#.utf8), collectionId: id
+            CollectionTokenFixtures.twoTokenWebManifest(firstId: "900"), collectionId: id
         )
         let replacement = snapshot()
         XCTAssertNil(cache.cachedImageSources(snapshot: replacement, tokenIndex: 0))
@@ -168,10 +188,18 @@ extension CollectionTokenColdPreparationTests {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: "FIDENZA")
         XCTAssertNil(SuggestedItemsService.cachedTokens(collectionId: fixture.item.id))
         XCTAssertNil(CollectionCatalog.generateToken(specificCollectionId: fixture.item.id, tokenIndex: 0))
+        let cold = CollectionCatalog.Source(id: fixture.item.id)
+        XCTAssertGreaterThan(cold.tokenCount, 0)
+        XCTAssertFalse(cold.canGenerateToken(at: 0))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: cold))
         let probe = CollectionPreparationTransportProbe(data: fixture.data)
         let cache = PersistentCollectionTokenCache(rootURL: try directory(), transport: { try await probe.fetch($0) })
         try await CollectionCatalog.prepareCollection(collectionId: fixture.item.id.uppercased(), cache: cache)
         try assertPreparedFidenza(fixture)
+        XCTAssertNil(cold.generateToken(at: 0))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: cold))
+        let config = try PlayerPlaybackConfiguration.fixture(collectionId: fixture.item.id)
+        XCTAssertEqual(config.initialToken.id, fixture.tokens.items[0].id)
         try await CollectionCatalog.prepareCollection(collectionId: "fidenza", cache: cache)
         let urls = await probe.urls
         XCTAssertEqual(urls, [URL(string: "https://cdn.lil.org/player/collections/fidenza.json")!])
@@ -243,17 +271,14 @@ extension CollectionTokenColdPreparationTests {
             CollectionCatalog.resetPreparedCollectionForTesting(collectionId: collectionId)
             try CollectionCatalog.installPreparedTokens(JSONSerialization.data(withJSONObject: payload), collectionId: collectionId)
 
-            let source = PlayerPlaybackSession(
-                config: .init(initialItemId: collectionId, initialTokenId: ids[3], initialTokenIndex: 3)
-            )
-            let token = source.getToken(pagePosition: .initial)
+            let config = try PlayerPlaybackConfiguration.fixture(collectionId: collectionId, index: 3)
+            let token = config.initialToken
             let context = try XCTUnwrap(CollectionCatalog.tokenContext(for: token))
             XCTAssertEqual(context.tokenIndex, 3)
-            let pager = PlayerPlaybackSession(
-                config: .init(initialItemId: collectionId, specificToken: token, initialTokenId: token.id)
-            )
+            let pager = PlayerPlaybackSession(config: config)
+            XCTAssertEqual(pager.getToken(pagePosition: .initial), token)
             XCTAssertEqual(pager.progress(pagePosition: .initial)?.tokenIndex, 3)
-            XCTAssertEqual(pager.getToken(pagePosition: .initial.advanced(by: 1)).id, ids[4])
+            XCTAssertEqual(pager.getToken(pagePosition: .initial.advanced(by: 1))?.id, ids[4])
             for (savedIndex, expectedIndex) in [(3, 3), (ids.count, 1)] {
                 let progress = PlayerViewingProgress(
                     collectionId: collectionId,
@@ -263,6 +288,8 @@ extension CollectionTokenColdPreparationTests {
                     tokenCount: ids.count + 1,
                     updatedAt: .distantPast
                 )
+                let restored = try PlayerPlaybackConfiguration(source: config.source, start: .resume(progress))
+                XCTAssertEqual(restored.initialToken.tokenIndex, expectedIndex)
                 let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
                     collectionId: collectionId, widgetTokenId: ids[0], progress: progress
                 ))
@@ -394,6 +421,19 @@ nonisolated final class PreparedCollectionCacheTests: XCTestCase {
         }
         XCTAssertEqual(collections.count, 1)
         XCTAssertTrue(cache.collection(id: item.id) === collections.first)
+    }
+
+    func testRepairReplacesOnlyTheFailedCopy() throws {
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 2)
+        let item = try item("nouns")
+        let missing = try tokens()
+        let failed = cache.install(missing, for: item)
+        let playable = try CollectionTokens(data: Data(#"{"version":2,"count":1,"firstId":"0","urlSuffix":["0.png"]}"#.utf8))
+        let repaired = cache.install(playable, for: item, replacing: failed)
+        XCTAssertNil(failed.downloadableIndex.token(at: 0)?.urlSuffix)
+        XCTAssertEqual(repaired.downloadableIndex.token(at: 0)?.urlSuffix, "0.png")
+        XCTAssertTrue(cache.install(missing, for: item, replacing: failed) === repaired)
+        XCTAssertTrue(cache.collection(id: item.id) === repaired)
     }
 
 #if DEBUG

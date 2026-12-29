@@ -23,6 +23,7 @@ final class ArtworkAssetPolicyTests: XCTestCase {
         XCTAssertFalse(ArtworkAssetPolicy.allowsRemoteURL(url))
         XCTAssertTrue(ArtworkAssetPolicy.allowsRemoteURL(url, allowsTerraforms: true))
         for value in [
+            "https://tokens.mathcastles.xyz/terraforms/token-html/123.html",
             "https://tokens.mathcastles.xyz/other/123?ext=html",
             "https://tokens.mathcastles.xyz/terraforms/token-html/123/image.png?ext=html",
             "https://tokens.mathcastles.xyz/terraforms/token-html/%31?ext=html",
@@ -33,6 +34,21 @@ final class ArtworkAssetPolicyTests: XCTestCase {
             XCTAssertFalse(ArtworkAssetPolicy.allowsRemoteURL(
                 try XCTUnwrap(URL(string: value)), allowsTerraforms: true
             ), value)
+        }
+    }
+
+    func testDownloadableResolutionRequiresAnAllowedSourceAndSupportedKind() {
+        let valid = "https://tokens.mathcastles.xyz/terraforms/token-html/123?ext=html"
+        XCTAssertEqual(ArtworkMediaResolver.resolveDownloadable(valid)?.kind, .html)
+        XCTAssertEqual(ArtworkMediaResolver.resolveDownloadable("https://cdn.lil.org/art.png")?.kind, .staticImage)
+        XCTAssertNil(ArtworkMediaResolver.resolveDownloadable("https://cdn.lil.org/art.txt"))
+        for source in [
+            "https://example.com/art.png",
+            "http://cdn.lil.org/art.png",
+            "https://tokens.mathcastles.xyz/terraforms/token-html/123.html"
+        ] {
+            XCTAssertNotNil(ArtworkMediaResolver.resolve(source)?.kind)
+            XCTAssertNil(ArtworkMediaResolver.resolveDownloadable(source), source)
         }
     }
 

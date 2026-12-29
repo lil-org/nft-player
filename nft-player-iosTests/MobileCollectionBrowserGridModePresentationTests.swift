@@ -162,15 +162,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
         gridModeCommitSnapshotFactory: ((UIView) -> UIView?)? = nil,
         gridTransitionFrameDriver: ManualGridTransitionFrameDriver? = nil
     ) throws -> Fixture {
-        let uuid = UUID()
         let registry = makePlaybackRegistry()
-        let session = registry.startSession(
-            config: MobilePlayerConfig(
-                id: uuid,
-                initialItemId: collectionId,
-                initialTokenIndex: 0
-            )
-        )
+        let session = registry.startSession(config: try .fixture(collectionId: collectionId))
         let display = PlaybackDisplay()
         session.attach(display: display)
 

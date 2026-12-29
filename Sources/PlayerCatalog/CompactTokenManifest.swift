@@ -81,6 +81,8 @@ public nonisolated struct CompactTokenManifest: Decodable, Sendable {
 
         public let count: Int
         fileprivate let ids: IDs
+        let hashes: [String?]?
+        let excludedMediaIndices: [Int]
         fileprivate let urlSuffixes: [String?]?
         fileprivate let urlTemplate: URLTemplate?
 
@@ -116,10 +118,9 @@ public nonisolated struct CompactTokenManifest: Decodable, Sendable {
 
     public let media: Media
     let names: [String?]?
-    let hashes: [String?]?
     let aspectRatios: [AspectRatio?]?
     let contractParameters: [[String: String]?]?
-    let excludedMediaIndices: [Int]
+    var excludedMediaIndices: [Int] { media.excludedMediaIndices }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -164,14 +165,7 @@ public nonisolated struct CompactTokenManifest: Decodable, Sendable {
         guard !container.contains(.urlTemplate) || !container.contains(.urlSuffix) else {
             throw Self.invalid(.urlTemplate, in: container, "URL templates and URL suffix columns are mutually exclusive")
         }
-        media = Media(
-            count: count,
-            ids: ids,
-            urlSuffixes: try column(.urlSuffix),
-            urlTemplate: container.contains(.urlTemplate) ? try container.decode(URLTemplate.self, forKey: .urlTemplate) : nil
-        )
         names = try column(.name)
-        hashes = try column(.hash)
         aspectRatios = try column(.aspectRatio)
         contractParameters = try column(.contractParameters)
         let exclusions = container.contains(.excludedMediaIndices)
@@ -184,7 +178,14 @@ public nonisolated struct CompactTokenManifest: Decodable, Sendable {
             }
             previous = index
         }
-        excludedMediaIndices = exclusions
+        media = Media(
+            count: count,
+            ids: ids,
+            hashes: try column(.hash),
+            excludedMediaIndices: exclusions,
+            urlSuffixes: try column(.urlSuffix),
+            urlTemplate: container.contains(.urlTemplate) ? try container.decode(URLTemplate.self, forKey: .urlTemplate) : nil
+        )
     }
 
     private static func rangeStart(_ value: String) -> Int64? {

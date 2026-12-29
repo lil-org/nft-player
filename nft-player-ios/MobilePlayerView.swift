@@ -326,8 +326,7 @@ struct MobilePlayerView: View {
     private let chrome: MobilePlayerChromeController
 
     @State private var isAllowedToHideStatusBar = false
-    @State private var currentToken = GeneratedToken.empty
-    @State private var currentProgress: PlayerViewingPosition?
+    @State private var currentToken: GeneratedToken
     @State private var currentPagePosition: PlayerPagePosition?
     @State private var isCurrentPagePositionInsertedWidgetToken = false
     @State private var canGoBack = false
@@ -345,6 +344,7 @@ struct MobilePlayerView: View {
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared
     ) {
         self.playbackSession = playbackSession
+        _currentToken = State(initialValue: playbackSession.config.initialToken)
         self.artworkDependencyCache = artworkDependencyCache
         self.onDismiss = onDismiss
         self.chrome = chrome
@@ -389,7 +389,8 @@ struct MobilePlayerView: View {
                     Spacer()
                     PlayerBottomControls(
                         isVisible: chrome.showControls,
-                        progress: isCurrentPagePositionInsertedWidgetToken ? nil : currentProgress,
+                        showsCompletionControls: currentPagePosition != nil
+                            && !isCurrentPagePositionInsertedWidgetToken && !canGoForward,
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         onBack: goBack,
@@ -613,20 +614,13 @@ struct MobilePlayerView: View {
 
         Task { @MainActor in
             await Task.yield()
-            guard self.focusedPagePositionUpdateCoordinator.isCurrent(generation) else { return }
-
-            let token = playbackSession.getToken(
-                pagePosition: pagePosition
-            )
+            guard self.focusedPagePositionUpdateCoordinator.isCurrent(generation),
+                  let token = playbackSession.getToken(pagePosition: pagePosition) else { return }
             let pageLabel = playbackSession.pageLabel(
                 pagePosition: pagePosition
             ) ?? ""
             let isInsertedWidgetToken = playbackSession.isInsertedWidgetToken(
                 pagePosition: pagePosition
-            )
-            let progress = playbackSession.progress(
-                pagePosition: pagePosition,
-                resolvedToken: token
             )
             chrome.setPlayerNavigationTitle(
                 collectionTitle: token.collectionName,
@@ -636,12 +630,11 @@ struct MobilePlayerView: View {
 
             self.currentPagePosition = pagePosition
             self.currentToken = token
-            self.currentProgress = progress
             self.isCurrentPagePositionInsertedWidgetToken = isInsertedWidgetToken
             self.updateLayoutInteractionState()
             self.updateNavigationAvailability(for: pagePosition)
             self.updateBookmarkState(for: token)
-            updateExternalDisplayToken(token, media: focus.media)
+            updateExternalDisplayToken(token, media: focus.media, from: playbackSession)
         }
     }
 
@@ -649,16 +642,10 @@ struct MobilePlayerView: View {
         _ pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool
     ) -> Bool {
-        let progress = playbackSession.markViewed(
+        playbackSession.markViewed(
             pagePosition: pagePosition,
             hasViewedToEnd: hasViewedToEnd
-        )
-        Task { @MainActor in
-            await Task.yield()
-            guard self.currentPagePosition == pagePosition else { return }
-            self.currentProgress = progress
-        }
-        return progress != nil
+        ) != nil
     }
 
     private func goBack() {
@@ -776,7 +763,7 @@ struct PlayerCollectionTitlePill: View {
 
 private struct PlayerBottomControls: View {
     let isVisible: Bool
-    let progress: PlayerViewingPosition?
+    let showsCompletionControls: Bool
     let canGoBack: Bool
     let canGoForward: Bool
     let onBack: () -> Void
@@ -786,7 +773,7 @@ private struct PlayerBottomControls: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            if progress?.hasBeenViewedToEnd == true {
+            if showsCompletionControls {
                 GlassEffectContainer(spacing: 18) {
                     if isVisible {
                         completionActionsRow

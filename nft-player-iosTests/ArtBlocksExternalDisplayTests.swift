@@ -48,7 +48,7 @@ private actor ExternalDisplayHTMLDownloader: DownloadableMediaDownloading {
 }
 
 @MainActor
-private final class ExternalDisplayDocumentProbe: NSObject, WKScriptMessageHandler {
+final class ExternalDisplayDocumentProbe: NSObject, WKScriptMessageHandler {
     var documents: [[String: Any]] = []
     var errors: [String] = []
 
@@ -82,7 +82,7 @@ private final class ExternalDisplayEvaluation {
 }
 
 @MainActor
-private final class ExternalDisplayIntegrationFixture {
+final class ExternalDisplayIntegrationFixture {
     let controller: ExternalDisplayViewController
     let probe = ExternalDisplayDocumentProbe()
     let window: UIWindow

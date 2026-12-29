@@ -35,8 +35,8 @@ extension MacArtBlocksRenderingTests {
             """.utf8)
             let prepared = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
             let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
-            let session = PlayerPlaybackSession(config: .init(initialItemId: item.id, source: source))
-            guard case let .web(artwork) = session.getToken(pagePosition: .initial).content else {
+            let session = PlayerPlaybackSession(config: try .init(source: source))
+            guard case let .web(artwork) = session.initialToken.content else {
                 throw ArtworkContentResolver.Failure.unavailableToken
             }
             return artwork

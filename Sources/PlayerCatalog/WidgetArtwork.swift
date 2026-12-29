@@ -79,14 +79,34 @@ public nonisolated struct WidgetCollection: Decodable, Hashable, Sendable {
         CollectionPlatformAvailability.isAvailable(iosOnly: iosOnly, generativeOnly: generativeOnly, on: platform)
             && CollectionPlatformAvailability.isRendererAvailable(
                 collectionId: id,
-                isNative: script?.kind.hasPrefix("native.") == true,
+                isNative: hasNativeScript,
                 on: platform
             )
     }
 
+    @concurrent
+    public func randomStaticImageReference(
+        cache: PersistentCollectionTokenCache = .shared
+    ) async throws -> WidgetStaticImageReference? {
+        guard manifestTokenCount > 0 else { return nil }
+        let manifest = try await cache.manifest(for: .init(
+            name: resourceName, expectedCount: manifestTokenCount, requiredMedia: mediaRequirement
+        ))
+        return manifest.media.randomStaticImageReference(collection: self)
+    }
+
+    private var mediaRequirement: PersistentCollectionTokenCache.Resource.MediaRequirement {
+        if hasWebGenerativeScript { return .webGenerative }
+        if hasNativeScript { return .none }
+        return .downloadable(urlPrefix: urlPrefix ?? "")
+    }
+
     fileprivate var hasWebGenerativeScript: Bool {
-        guard let kind = script?.kind else { return false }
-        return !kind.isEmpty && !kind.hasPrefix("native.")
+        script?.kind.isEmpty == false && !hasNativeScript
+    }
+
+    fileprivate var hasNativeScript: Bool {
+        script?.kind.hasPrefix("native.") == true
     }
 }
 
@@ -116,16 +136,45 @@ nonisolated extension CompactTokenManifest.Media {
 
     func randomStaticImageReference<G: RandomNumberGenerator>(
         collection: WidgetCollection,
-        using generator: inout G
+        using generator: inout G,
+        isDownloadable: (String) -> Bool = { ArtworkMediaResolver.resolveDownloadable($0) != nil }
     ) -> WidgetStaticImageReference? {
+        let requiresHash = collection.hasWebGenerativeScript
+        guard !requiresHash || hashes != nil else { return nil }
+        let excluded = Set(excludedMediaIndices)
+
+        func playable(_ index: Int) -> Bool {
+            if requiresHash { return CollectionTokens.Item.hasWebGenerativeHash(hashes?[index]) }
+            if collection.hasNativeScript { return true }
+            guard !excluded.contains(index),
+                  let url = item(at: index).resolvedURLString(collection: collection) else { return false }
+            return isDownloadable(url)
+        }
+
+        var firstPlayableByID: [String: Int]?
+        func preview(at index: Int) -> WidgetStaticImageReference? {
+            if let firstPlayableByID {
+                guard firstPlayableByID[id(at: index)] == index else { return nil }
+                return item(at: index).staticImageReference(collection: collection)
+            }
+            guard playable(index),
+                  let reference = item(at: index).staticImageReference(collection: collection) else { return nil }
+            guard let ids = explicitIDs, ids[..<index].contains(reference.tokenId) else { return reference }
+
+            var first = [String: Int]()
+            for (row, id) in ids.enumerated() where first[id] == nil && playable(row) {
+                first[id] = row
+            }
+            firstPlayableByID = first
+            return first[reference.tokenId] == index ? reference : nil
+        }
+
         var remainingCount = count
         var swaps = [Int: Int]()
         while remainingCount > 0 {
             let position = Int.random(in: 0..<remainingCount, using: &generator)
             let index = swaps[position] ?? position
-            if let reference = item(at: index).staticImageReference(collection: collection) {
-                return reference
-            }
+            if let reference = preview(at: index) { return reference }
             remainingCount -= 1
             swaps[position] = swaps[remainingCount] ?? remainingCount
             swaps[remainingCount] = nil
@@ -183,7 +232,7 @@ nonisolated struct WidgetTokenItem: Decodable, Hashable, Sendable {
         return WidgetStaticImageReference(tokenId: id, url: url)
     }
 
-    private func resolvedURLString(collection: WidgetCollection) -> String? {
+    fileprivate func resolvedURLString(collection: WidgetCollection) -> String? {
         if let urlSuffix {
             return (collection.urlPrefix ?? "") + urlSuffix
         }
@@ -208,19 +257,21 @@ public nonisolated enum WidgetImageCacheCodec {
         let tokenId: String?
     }
 
-    private static let version = 2
+    private static func version(for collection: WidgetCollection) -> Int {
+        collection.hasWebGenerativeScript ? 3 : 2
+    }
 
-    public static func decode(_ data: Data) -> WidgetCachedImage? {
+    public static func decode(_ data: Data, for collection: WidgetCollection) -> WidgetCachedImage? {
         guard let record = try? PropertyListDecoder().decode(Record.self, from: data),
-              record.version == version else {
+              record.version == version(for: collection) else {
             return nil
         }
         return WidgetCachedImage(data: record.data, tokenId: record.tokenId)
     }
 
-    public static func encode(_ image: WidgetCachedImage) -> Data? {
+    public static func encode(_ image: WidgetCachedImage, for collection: WidgetCollection) -> Data? {
         let record = Record(
-            version: version,
+            version: version(for: collection),
             data: image.data,
             tokenId: image.tokenId?.isEmpty == false ? image.tokenId : nil
         )

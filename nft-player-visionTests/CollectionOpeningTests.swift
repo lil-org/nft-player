@@ -2,18 +2,20 @@ import PlayerCatalog
 import PlayerPlayback
 @_spi(Testing) import PlayerSync
 import SwiftUI
+import UIKit
 import XCTest
 @testable import nft_player_vision
 
 nonisolated final class CollectionOpeningTests: XCTestCase {
     @MainActor
     private func preparePlayer(
-        gate: PlayerPresentationRequestGate, intent: CollectionOpeningCoordinator.Intent
+        gate: PlayerPresentationRequestGate, intent: CollectionOpeningCoordinator.Intent,
+        suffixes: [String?] = ["0.png", "1.png", "2.png"], savedIndex: Int? = nil
     ) async throws -> (VisionPlayerModel, PlayerViewingProgressStore) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let tokens = try CollectionTokens(data: Data("""
-        {"version":2,"count":3,"firstId":"0","urlSuffix":["0.png","1.png","2.png"]}
-        """.utf8))
+        let tokens = try CollectionTokens(data: JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": suffixes.count, "firstId": "0", "urlSuffix": suffixes
+        ]))
         let collection = PreparedCollection(item: item, tokens: tokens)
         let suite = UUID().uuidString
         guard let defaults = UserDefaults(suiteName: suite) else { throw CocoaError(.fileWriteUnknown) }
@@ -22,16 +24,22 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
             await PlayerPersistenceUpdates.flush()
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
+        if let savedIndex {
+            await store.save(PlayerViewingProgress(
+                collectionId: item.id, collectionName: item.name, tokenId: String(savedIndex),
+                tokenIndex: savedIndex, tokenCount: suffixes.count, updatedAt: .distantPast
+            ))
+        }
         let opening = CollectionOpeningCoordinator(gate: gate, dependencies: .init(
             progressStore: store,
             flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
-            prepareCollection: { _ in collection },
+            prepareCollection: { _, _ in collection },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         ))
         var config: VisionPlayerConfig?
         await opening.open(
             collectionId: item.id, intent: intent, preparation: CollectionPreparationState(),
-            present: { config = $0.preparedConfig() }
+            present: { config = $0 }
         )
         let bookmarks = PlayerBookmarkController(
             dependencies: .init(
@@ -67,6 +75,57 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
         await PlayerPersistenceUpdates.flush()
         let moved = await store.progressSnapshot()
         XCTAssertEqual(moved.recentContinueViewingProgresses.map(\.tokenId), ["1"])
+    }
+
+    @MainActor
+    func testOnlyPlayableFallbackShowsCompletionWithoutOverwritingSavedPosition() async throws {
+        let (model, store) = try await preparePlayer(
+            gate: .init(), intent: .resume(), suffixes: ["0.png", nil], savedIndex: 1
+        )
+        model.didPresent()
+        await PlayerPersistenceUpdates.flush()
+        XCTAssertEqual(model.currentToken.tokenIndex, 0)
+        XCTAssertFalse(model.canGoBack)
+        XCTAssertFalse(model.canGoForward)
+        XCTAssertTrue(model.showsCompletionControls)
+        let saved = await store.progress(collectionId: model.currentToken.fullCollectionId)
+        XCTAssertEqual(saved?.tokenIndex, 1)
+        XCTAssertEqual(saved?.updatedAt, .distantPast)
+    }
+
+    @MainActor
+    func testViewAgainRefreshesTheOnlyPlayableArtworkOnlyOnCommit() async throws {
+        let (model, _) = try await preparePlayer(
+            gate: .init(), intent: .resume(), suffixes: ["0.gif", nil]
+        )
+        model.didPresent()
+        let pager = VisionPlayerPageController(playerModel: model)
+        defer { pager.cleanup() }
+        pager.loadViewIfNeeded()
+        let page = try XCTUnwrap(pager.viewControllers?.first as? VisionPlayerPageHostController)
+        page.view.frame = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        page.view.layoutIfNeeded()
+        let scroll = try XCTUnwrap(page.view.subviews.compactMap { $0 as? UIScrollView }.first)
+        scroll.setZoomScale(2, animated: false)
+        let generation = page.renderGeneration
+        XCTAssertTrue(model.showsCompletionControls)
+
+        let cancelled = try XCTUnwrap(pager.restartCollection())
+        cancelled.cancel()
+        await cancelled.value
+        pager.update()
+        XCTAssertEqual(scroll.zoomScale, 2)
+        XCTAssertEqual(page.renderGeneration, generation)
+
+        let restart = try XCTUnwrap(pager.restartCollection())
+        await restart.value
+        XCTAssertEqual(model.currentPagePosition, .initial)
+        XCTAssertEqual(scroll.zoomScale, scroll.minimumZoomScale)
+        XCTAssertEqual(page.renderGeneration, generation + 1)
+        scroll.setZoomScale(2, animated: false)
+        pager.update()
+        XCTAssertEqual(scroll.zoomScale, 2)
+        XCTAssertEqual(page.renderGeneration, generation + 1)
     }
 
     @MainActor

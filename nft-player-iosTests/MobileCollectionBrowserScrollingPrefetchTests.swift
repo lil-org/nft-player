@@ -253,9 +253,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testThumbnailCacheSeparatesSameSizeManifestsWithoutRetainingThem() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
         func snapshot(firstId: String) throws -> PlayerCollectionBrowseSnapshot {
-            let tokens = try CollectionTokens(data: Data("""
-            {"version":2,"count":2,"firstId":"\(firstId)"}
-            """.utf8))
+            let tokens = try CollectionTokens(data: CollectionTokenFixtures.twoTokenWebManifest(firstId: firstId))
             return PlayerCollectionBrowseSnapshot(
                 collectionId: item.id,
                 itemCount: tokens.items.count,
@@ -676,13 +674,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(
-            config: MobilePlayerConfig(
-                id: UUID(),
-                initialItemId: metadata.id,
-                initialTokenIndex: 0
-            )
-        )
+        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -767,11 +759,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(config: MobilePlayerConfig(
-            id: UUID(),
-            initialItemId: metadata.id,
-            initialTokenIndex: 0
-        ))
+        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -906,11 +894,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(config: MobilePlayerConfig(
-            id: UUID(),
-            initialItemId: metadata.id,
-            initialTokenIndex: 0
-        ))
+        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -1122,11 +1106,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 },
                 installDownloadableMediaWindow: { _, _ in }
             ))
-            let session = registry.startSession(config: MobilePlayerConfig(
-                id: UUID(),
-                initialItemId: metadata.id,
-                initialTokenIndex: 0
-            ))
+            let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
             let display = PlaybackDisplay()
             session.attach(display: display)
             let controller = VerticalCollectionBrowserViewController(
@@ -1639,7 +1619,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             makeThumbnailPlanner: { CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: sources) },
             installDownloadableMediaWindow: { window, _ in installed.append(window) }
         ))
-        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: collectionId))
+        let session = registry.startSession(config: try .fixture(collectionId: collectionId))
         let cache = DownloadableMediaCache.shared
         cache.resetDecodedImagesForTesting()
         defer {
@@ -1691,7 +1671,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { window, _ in installed = window }
         ))
-        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: metadata.id))
+        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
         let cache = DownloadableMediaCache.shared
         cache.resetDecodedImagesForTesting()
         defer {

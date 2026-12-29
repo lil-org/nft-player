@@ -33,7 +33,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     )
     private var publicationState: PlayerCollectionScrollPublicationState?
     private var retainedFocusTokenIndex: Int?
-    private var focusedTokenIndex: Int? {
+    private(set) var focusedTokenIndex: Int? {
         didSet {
             guard focusedTokenIndex != oldValue, isViewLoaded else { return }
             updateAccessibilitySelection(at: oldValue)
@@ -42,8 +42,6 @@ final class MacCollectionBrowserViewController: NSViewController,
     }
     private var lastPublishedFocusTime: CFTimeInterval?
     private var lastEmittedFocusedTokenIndex: Int?
-    private var pendingFocusedTokenIndex: Int?
-    private var isFocusPublicationScheduled = false
     private var focusPublicationTask: Task<Void, Never>?
     private var lastViewportSize = CGSize.zero
     private var lastDisplayScale: CGFloat = 0
@@ -60,23 +58,6 @@ final class MacCollectionBrowserViewController: NSViewController,
 
     private var allowsThumbnailDemand: Bool {
         isActive || isPreparedForIncomingTransition
-    }
-
-    var focusedTokenContext: PlayerTokenContext? {
-        guard let focusedTokenIndex,
-              (0..<snapshot.itemCount).contains(focusedTokenIndex),
-              CollectionCatalog.canGenerateToken(
-                specificCollectionId: snapshot.collectionId,
-                tokenIndex: focusedTokenIndex,
-                preparedCollection: snapshot.preparedCollection
-              ) else {
-            return nil
-        }
-        return PlayerTokenContext(
-            collectionId: snapshot.collectionId,
-            tokenIndex: focusedTokenIndex,
-            tokenCount: snapshot.itemCount
-        )
     }
 
     fileprivate var allowsUserInteraction: Bool {
@@ -249,7 +230,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         settleRequestId = nil
         settleTask?.cancel()
         settleTask = nil
-        pendingFocusedTokenIndex = nil
+        cancelPendingFocusPublication()
         flushSettledPosition()
     }
 
@@ -621,49 +602,43 @@ final class MacCollectionBrowserViewController: NSViewController,
     /// emission so the index a scroll settles on is never dropped. Each published
     /// index rebuilds the toolbar, so per-frame emission during a fling is costly.
     private func publishFocus(force: Bool) {
-        guard let focusedTokenIndex else { return }
         guard force || lastEmittedFocusedTokenIndex != focusedTokenIndex else { return }
 
         let now = CACurrentMediaTime()
         if !force, let lastPublishedFocusTime {
             let elapsed = now - lastPublishedFocusTime
             if elapsed < Self.focusPublicationInterval {
-                schedulePendingFocusPublication(
-                    tokenIndex: focusedTokenIndex,
-                    after: Self.focusPublicationInterval - elapsed
-                )
+                guard focusPublicationTask == nil else { return }
+                let delay = Self.focusPublicationInterval - elapsed
+                focusPublicationTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard !Task.isCancelled, let self else { return }
+                    self.focusPublicationTask = nil
+                    if self.isActive { self.publishFocus(force: false) }
+                }
                 return
             }
         }
-        emitFocus(tokenIndex: focusedTokenIndex, at: now)
+        cancelPendingFocusPublication()
+        lastPublishedFocusTime = now
+        lastEmittedFocusedTokenIndex = focusedTokenIndex
+        onFocusedTokenIndex?(focusedTokenIndex)
     }
 
-    private func schedulePendingFocusPublication(tokenIndex: Int, after delay: CFTimeInterval) {
-        pendingFocusedTokenIndex = tokenIndex
-        guard !isFocusPublicationScheduled else { return }
-        isFocusPublicationScheduled = true
-        focusPublicationTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(max(delay, 0)))
-            } catch {
-                return
-            }
-            guard let self else { return }
-            self.isFocusPublicationScheduled = false
-            self.focusPublicationTask = nil
-            guard let pendingFocusedTokenIndex = self.pendingFocusedTokenIndex else { return }
-            self.pendingFocusedTokenIndex = nil
-            guard pendingFocusedTokenIndex != self.lastEmittedFocusedTokenIndex else { return }
-            self.emitFocus(tokenIndex: pendingFocusedTokenIndex, at: CACurrentMediaTime())
-        }
+    private func cancelPendingFocusPublication() {
+        focusPublicationTask?.cancel()
+        focusPublicationTask = nil
     }
 
-    private func emitFocus(tokenIndex: Int, at time: CFTimeInterval) {
-        pendingFocusedTokenIndex = nil
-        lastPublishedFocusTime = time
-        lastEmittedFocusedTokenIndex = tokenIndex
-        onFocusedTokenIndex?(tokenIndex)
+#if DEBUG
+    func waitForPendingFocusPublicationForTesting() async {
+        while let task = focusPublicationTask { await task.value }
     }
+
+    func waitForPendingSettlementForTesting() async {
+        while let task = settleTask { await task.value }
+    }
+#endif
 
     private func scheduleSettle() {
         settleTask?.cancel()
@@ -702,7 +677,7 @@ final class MacCollectionBrowserViewController: NSViewController,
                 viewport: viewport,
                 maximumContentOffsetY: maximumContentOffsetY,
                 epsilon: Self.boundaryEpsilon
-            )
+            ) && snapshot.isFinalArtworkPlayable
         } ?? false
 
         publicationState.observeCandidate(focusedTokenIndex)

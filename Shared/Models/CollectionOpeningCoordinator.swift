@@ -25,39 +25,45 @@ extension PlayerViewingProgressStore: CollectionProgressStoring {
 
 @MainActor
 struct CollectionOpeningCoordinator {
-    enum Intent {
+    nonisolated enum Intent: Sendable {
         case resume(fallback: PlayerViewingProgress? = nil)
         case shuffle
         case widget(tokenId: String)
+
+        func progressToRestore(_ saved: PlayerViewingProgress?) -> PlayerViewingProgress? {
+            switch self {
+            case let .resume(fallback): saved ?? fallback
+            case .shuffle: saved?.isComplete == false ? saved : nil
+            case .widget: saved
+            }
+        }
+
+        func canOpen(
+            _ source: CollectionCatalog.Source,
+            store: any CollectionProgressStoring,
+            flushPersistenceUpdates: @MainActor () async -> Void
+        ) async -> Bool {
+            guard source.isPreparedForPlayback else { return false }
+            if source.canGenerateToken(at: 0) { return true }
+            if case let .widget(tokenId) = self, source.widgetTokenIndex(for: tokenId) != nil { return true }
+            await flushPersistenceUpdates()
+            guard !Task.isCancelled else { return false }
+            let latest = await store.progress(collectionId: source.id)
+            guard let saved = progressToRestore(latest), saved.collectionId == source.id else { return false }
+            return source.restorationResolution(tokenId: saved.tokenId, tokenIndex: saved.tokenIndex).tokenIndex != nil
+        }
     }
 
 #if os(macOS) || os(tvOS)
     typealias Destination = PlayerModel
 #else
-    typealias Destination = PlaybackRequest
+    typealias Destination = PlayerPlaybackConfiguration
 #endif
-
-    nonisolated struct PlaybackRequest: Sendable {
-        let presentation: PlayerPresentationRequestGate.Request
-        let source: CollectionCatalog.Source
-        let progress: PlayerViewingProgress?
-        let widgetTokenInsertion: PlayerWidgetTokenInsertion?
-
-        var collectionId: String { source.id }
-
-        @MainActor
-        func preparedConfig() -> PlayerPlaybackConfiguration {
-            .prepared(
-                source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion,
-                presentation: presentation
-            )
-        }
-    }
 
     struct Dependencies {
         let progressStore: any CollectionProgressStoring
         let flushPersistenceUpdates: @MainActor () async -> Void
-        let prepareCollection: @MainActor (String) async throws -> PreparedCollection?
+        let prepareCollection: @MainActor (String, CollectionCatalog.Repair?) async throws -> PreparedCollection?
         let makeWidgetTokenInsertion: @MainActor (
             CollectionCatalog.Source, String, PlayerViewingProgress?
         ) -> PlayerWidgetTokenInsertion?
@@ -65,7 +71,7 @@ struct CollectionOpeningCoordinator {
         static let live = Dependencies(
             progressStore: PlayerViewingProgressStore.shared,
             flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
-            prepareCollection: { try await CollectionCatalog.prepareCollection(collectionId: $0) },
+            prepareCollection: { try await CollectionCatalog.prepareCollection(collectionId: $0, repair: $1) },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         )
     }
@@ -102,60 +108,75 @@ struct CollectionOpeningCoordinator {
         collectionId: String,
         intent: Intent,
         preparation: CollectionPreparationState,
+        replacing failed: PreparedCollection? = nil,
         present: @escaping @MainActor (Destination) -> Void,
         discard: @escaping PlayerPresentationRequestGate.PresentationOperation = {}
     ) async -> Bool {
+        let retry: @MainActor (PreparedCollection?) -> Void = { [weak preparation] replacement in
+            guard let preparation else { return }
+            Task {
+                await open(
+                    collectionId: collectionId, intent: intent, preparation: preparation,
+                    replacing: replacement, present: present, discard: discard
+                )
+            }
+        }
+        let repair = failed.map { copy in
+            CollectionCatalog.Repair(failed: copy) {
+                [store = dependencies.progressStore, flush = dependencies.flushPersistenceUpdates] source in
+                await intent.canOpen(source, store: store, flushPersistenceUpdates: flush)
+            }
+        }
         guard !collectionId.isEmpty, let source = await preparation.prepare(
             collectionId: collectionId,
-            operation: dependencies.prepareCollection,
+            operation: { try await dependencies.prepareCollection($0, repair) },
             isCurrent: { isCurrent },
-            retry: { [weak preparation] in
-                guard let preparation else { return }
-                Task {
-                    await open(
-                        collectionId: collectionId,
-                        intent: intent,
-                        preparation: preparation,
-                        present: present,
-                        discard: discard
-                    )
-                }
-            }
+            retry: { retry(failed) }
         ) else { return false }
 
-        guard let opening = await resolve(source: source, intent: intent),
-              isCurrent else { return false }
-        return gate.stage(
-            request,
-            present: { present(opening.destination) },
-            persist: opening.persist,
-            discard: discard
-        )
+        do {
+            guard source.isPreparedForPlayback else { throw PlayerPlaybackConfiguration.Failure.unpreparedCollection }
+            guard let opening = try await resolve(source: source, intent: intent),
+                  isCurrent else { return false }
+            return gate.stage(
+                request,
+                present: { present(opening.destination) },
+                persist: opening.persist,
+                discard: discard
+            )
+        } catch {
+            guard isCurrent else { return false }
+            let unplayable: PreparedCollection?
+            switch error {
+            case PlayerPlaybackConfiguration.Failure.unavailableToken, PlayerPlaybackConfiguration.Failure.unpreparedCollection:
+                unplayable = source.preparedCollection
+            default:
+                unplayable = nil
+            }
+            preparation.fail(error) { retry(unplayable) }
+            return false
+        }
     }
 
     private func destination(
-        source: CollectionCatalog.Source,
-        progress: PlayerViewingProgress? = nil,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil
-    ) -> Destination {
-        let playbackRequest = PlaybackRequest(
-            presentation: request, source: source, progress: progress, widgetTokenInsertion: widgetTokenInsertion
-        )
+        source: CollectionCatalog.Source, start: PlayerPlaybackConfiguration.Start
+    ) throws -> Destination {
+        let config = try PlayerPlaybackConfiguration(source: source, start: start, presentation: request)
 #if os(macOS) || os(tvOS)
         let playback = PlayerPlaybackSession(
-            config: playbackRequest.preparedConfig(),
+            config: config,
             tracker: dependencies.progressStore.makeViewingSessionTracker(for: source.id)
         )
         return PlayerModel(playback: playback)
 #else
-        return playbackRequest
+        return config
 #endif
     }
 
     private func resolve(
         source: CollectionCatalog.Source,
         intent: Intent
-    ) async -> (destination: Destination, persist: PlayerPersistenceUpdates.Operation)? {
+    ) async throws -> (destination: Destination, persist: PlayerPersistenceUpdates.Operation)? {
         let collectionId = source.id
         let progressStore = dependencies.progressStore
         await dependencies.flushPersistenceUpdates()
@@ -169,14 +190,12 @@ struct CollectionOpeningCoordinator {
                 let saved = await progressStore.progress(collectionId: collectionId)
                 guard isCurrent else { return nil }
                 let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, saved)
-                return (destination(
-                    source: source,
-                    progress: insertion == nil ? saved : nil,
-                    widgetTokenInsertion: insertion
-                ), {})
+                let start = insertion.map(PlayerPlaybackConfiguration.Start.widget)
+                    ?? saved.map(PlayerPlaybackConfiguration.Start.resume) ?? .start
+                return (try destination(source: source, start: start), {})
             }
             if let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, opening.progress) {
-                let destination = destination(source: source, widgetTokenInsertion: insertion)
+                let destination = try destination(source: source, start: .widget(insertion))
                 return (destination, {
                     await progressStore.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
                 })
@@ -184,15 +203,12 @@ struct CollectionOpeningCoordinator {
             await dependencies.flushPersistenceUpdates()
             guard isCurrent else { return nil }
             progress = await progressStore.progress(collectionId: collectionId) ?? opening.progress
-        case let .resume(fallback):
-            progress = await progressStore.progress(collectionId: collectionId) ?? fallback
-        case .shuffle:
-            let latest = await progressStore.progress(collectionId: collectionId)
-            progress = latest?.isComplete == false ? latest : nil
+        case .resume, .shuffle:
+            progress = intent.progressToRestore(await progressStore.progress(collectionId: collectionId))
         }
         guard isCurrent else { return nil }
 
-        let destination = destination(source: source, progress: progress)
+        let destination = try destination(source: source, start: progress.map(PlayerPlaybackConfiguration.Start.resume) ?? .start)
 #if os(macOS) || os(tvOS)
         let persist = destination.prepareOpeningUpdate()
 #else

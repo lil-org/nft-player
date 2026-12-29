@@ -71,10 +71,19 @@ nonisolated enum SuggestedItemsService {
         }
 
         @discardableResult
-        func install(_ tokens: CollectionTokens, for item: SuggestedItem) -> PreparedCollection {
+        func install(
+            _ tokens: CollectionTokens, for item: SuggestedItem, replacing failed: PreparedCollection? = nil
+        ) -> PreparedCollection {
             let id = item.id
             return state.withLock { state in
-                let collection = state.entries[id]?.collection ?? PreparedCollection(item: item, tokens: tokens)
+                if let current = state.entries[id]?.collection {
+                    guard current === failed else {
+                        state.promote(current)
+                        return current
+                    }
+                    state.recent.removeAll { $0 === current }
+                }
+                let collection = PreparedCollection(item: item, tokens: tokens)
                 state.entries[id] = Reference(collection: collection)
                 state.promote(collection)
                 return collection
@@ -236,8 +245,10 @@ nonisolated enum SuggestedItemsService {
 #endif
 
     @discardableResult
-    static func installTokens(_ tokens: CollectionTokens, for item: SuggestedItem) -> PreparedCollection {
-        preparedCollections.install(tokens, for: item)
+    static func installTokens(
+        _ tokens: CollectionTokens, for item: SuggestedItem, replacing failed: PreparedCollection? = nil
+    ) -> PreparedCollection {
+        preparedCollections.install(tokens, for: item, replacing: failed)
     }
 
     static func scriptItem(collectionId: String) -> SuggestedItem? {

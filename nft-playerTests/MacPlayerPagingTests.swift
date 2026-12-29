@@ -1,4 +1,5 @@
 import AppKit
+import PlayerCatalog
 @_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
@@ -11,13 +12,228 @@ private actor PagingTracker: PlayerViewingSessionTracking {
     private(set) var restarts = 0
 
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
-    func beginRestart(update: PlayerContinueViewingUpdate?) async { restarts += 1 }
+    func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async { restarts += 1 }
     func markViewed(_ progress: PlayerViewingProgress) async {}
 }
 
 @MainActor
 extension MacPlayerPagingTests {
 #if DEBUG
+    private func makePlayer(
+        _ collection: PreparedCollection,
+        start: PlayerPlaybackConfiguration.Start = .start,
+        tracker: (any PlayerViewingSessionTracking)? = nil
+    ) throws -> PlayerModel {
+        let source = CollectionCatalog.Source(id: collection.item.id, preparedCollection: collection)
+        let config = try PlayerPlaybackConfiguration(source: source, start: start)
+        return PlayerModel(playback: PlayerPlaybackSession(config: config, tracker: tracker))
+    }
+
+    private func webCollection(hashes: [String?]) throws -> PreparedCollection {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": hashes.count, "firstId": "700", "hash": hashes
+        ])
+        return PreparedCollection(item: item, tokens: try CollectionTokens(data: manifest))
+    }
+
+    func testNavigationSkipsMissingHashesWithoutRenumberingArtwork() throws {
+        let collection = try webCollection(hashes: ["a", nil, " ", "b", "", "c", nil])
+        let model = try makePlayer(collection)
+        XCTAssertFalse(model.navigate(.back))
+        XCTAssertNil(model.playback.getToken(pagePosition: .initial.advanced(by: 1)))
+        XCTAssertTrue(model.navigate(.forward))
+        XCTAssertEqual(model.currentToken.id, "703")
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 3)
+        XCTAssertEqual(model.currentProgress?.tokenCount, 7)
+        XCTAssertTrue(model.navigate(.forward))
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 5)
+        XCTAssertTrue(model.isCurrentCollectionComplete)
+        XCTAssertFalse(model.currentProgress?.hasBeenViewedToEnd == true)
+        XCTAssertFalse(model.navigate(.forward))
+        XCTAssertTrue(model.navigate(.back))
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 3)
+        XCTAssertTrue(model.navigate(.back))
+        XCTAssertEqual(model.currentToken.id, "700")
+    }
+
+    func testNavigationAcrossGapsPreservesTheInsertedWidgetPage() throws {
+        let collection = try webCollection(hashes: ["a", nil, "b", nil, "c"])
+        let item = collection.item
+        let saved = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "702",
+            tokenIndex: 2, tokenCount: 5, updatedAt: .distantPast
+        )
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            source: .init(id: item.id, preparedCollection: collection), widgetTokenId: "704", progress: saved
+        ))
+        let model = try makePlayer(collection, start: .widget(insertion))
+        XCTAssertTrue(model.navigate(.back))
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 0)
+        XCTAssertTrue(model.navigate(.forward))
+        XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+        XCTAssertEqual(model.currentToken.id, "704")
+        XCTAssertNil(model.currentProgress)
+        XCTAssertTrue(model.navigate(.forward))
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 2)
+        XCTAssertTrue(model.navigate(.forward))
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 4)
+        XCTAssertTrue(model.isCurrentCollectionComplete)
+    }
+
+    func testViewAgainStartsAtFirstPlayableRowAfterResumingAtEnd() async throws {
+        let collection = try webCollection(hashes: [nil, "", "a", nil, "b"])
+        let saved = PlayerViewingProgress(
+            collectionId: collection.item.id, collectionName: collection.item.name, tokenId: "704",
+            tokenIndex: 4, tokenCount: 5, updatedAt: .distantPast
+        )
+        let tracker = PagingTracker()
+        let model = try makePlayer(collection, start: .resume(saved), tracker: tracker)
+        XCTAssertTrue(model.isCurrentCollectionComplete)
+        await model.restartCollection(ifCurrent: { true }, onCommit: {}).value
+        await PlayerPersistenceUpdates.flush()
+        let restarts = await tracker.restarts
+        XCTAssertEqual(restarts, 1)
+        XCTAssertEqual(model.currentToken.id, "702")
+        XCTAssertEqual(model.currentProgress?.tokenIndex, 2)
+        XCTAssertEqual(model.currentProgress?.tokenCount, 5)
+        XCTAssertFalse(model.navigate(.back))
+        XCTAssertTrue(model.navigate(.forward))
+        XCTAssertEqual(model.currentToken.id, "704")
+    }
+
+    func testViewAgainResetsZoomAndReloadsTheOnlyPlayableArtwork() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        let data = Data(#"{"version":2,"count":2,"firstId":"1","urlSuffix":["1.gif",null]}"#.utf8)
+        let collection = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+        let model = try makePlayer(collection, tracker: PagingTracker())
+        XCTAssertTrue(model.isCurrentCollectionComplete)
+
+        try await withPager(model: model, fileExtension: "gif") { pager, _ in
+            try await waitForFreshArtwork(in: pager)
+            let view = try XCTUnwrap(pager.selectedViewController?.view)
+            let web = try XCTUnwrap(visibleWeb(in: view))
+            _ = try await web.evaluateJavaScript("window.wasPlaying = true")
+            let media = try XCTUnwrap(descendants(view, of: MacPlayerMediaContainerView.self).first)
+            let zoom = try XCTUnwrap(media.subviews.compactMap { $0 as? NSScrollView }.first)
+            zoom.magnification = 2
+            pager.syncSelection()
+            XCTAssertTrue(pager.isCurrentPageZoomed)
+            let marker = try await web.evaluateJavaScript("window.wasPlaying")
+            XCTAssertEqual(marker as? Bool, true)
+
+            await model.restartCollection(ifCurrent: { true }, onCommit: { pager.syncSelectionAfterRestart() }).value
+            await PlayerPersistenceUpdates.flush()
+            try await waitForFreshArtwork(in: pager)
+            XCTAssertFalse(pager.isCurrentPageZoomed)
+            XCTAssertEqual(model.currentToken.id, "1")
+        }
+    }
+
+    func testBrowserMediaActionsNeverFallBackToThePagerForAnUnavailableRow() async throws {
+        let collection = try webCollection(hashes: ["a", nil, "c"])
+        let player = try makePlayer(collection, tracker: PagingTracker())
+        let model = MacNavigationModel()
+        model.present(playerModel: player, transition: .none)
+        let container = MacNavigationContainerViewController(model: model)
+        let window = makeArtworkTestWindow(content: container.view)
+        defer {
+            model.handleMainWindowWillClose()
+            window.close()
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let browser = try XCTUnwrap(container.children.compactMap { $0 as? MacCollectionBrowserViewController }.first)
+        try await waitUntil { model.canViewOnBlockExplorer }
+        XCTAssertEqual(container.mediaTarget?.id, "700")
+
+        model.updateBrowserFocus(tokenIndex: 1)
+        let unavailableTitle = "\(collection.item.name) \(Strings.pagePosition(current: 2, total: 3))"
+        try await waitUntil { model.title == unavailableTitle }
+        XCTAssertFalse(model.canViewOnBlockExplorer)
+        XCTAssertEqual(container.mediaTarget?.id, "700")
+        model.updateBrowserFocus(tokenIndex: 0)
+        try await waitUntil { model.canViewOnBlockExplorer }
+
+        browser.select(tokenIndex: 1)
+        XCTAssertNil(container.mediaTarget)
+        try await waitUntil { !model.canViewOnBlockExplorer }
+        XCTAssertFalse(model.canUseMediaFile)
+        XCTAssertEqual(player.currentToken.id, "700")
+
+        browser.scroll(toTokenIndex: 2, animated: false)
+        try await waitUntil { model.canViewOnBlockExplorer }
+        XCTAssertEqual(container.mediaTarget?.id, "702")
+        XCTAssertEqual(container.mediaTarget?.url, player.playback.source.generateToken(at: 2)?.url)
+    }
+
+    func testRapidBrowserScrollReversalsKeepTheTitleAndMediaActionsOnTheFocusedRow() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        let last = 30
+        let suffixes = (0...last).map { $0 == last ? nil : "\($0).png" }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": suffixes.count, "firstId": "0", "urlSuffix": suffixes
+        ])
+        let collection = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+        let player = try makePlayer(collection, tracker: PagingTracker())
+        let model = MacNavigationModel()
+        model.present(playerModel: player, transition: .none)
+        let container = MacNavigationContainerViewController(model: model)
+        let window = makeArtworkTestWindow(content: container.view)
+        defer {
+            model.handleMainWindowWillClose()
+            window.close()
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let browser = try XCTUnwrap(container.children.compactMap { $0 as? MacCollectionBrowserViewController }.first)
+        let scroll = try XCTUnwrap(descendants(browser.view, of: NSScrollView.self).first)
+        let document = try XCTUnwrap(scroll.documentView)
+        try await waitUntil {
+            document.frame.height > scroll.contentView.bounds.height && container.mediaTarget?.tokenIndex == 0
+                && model.canUseMediaFile && model.canViewOnBlockExplorer
+        }
+        let bottom = document.frame.height - scroll.contentView.bounds.height
+        let firstTitle = player.playerWindowTitle
+        let lastTitle = "\(item.name) \(Strings.pagePosition(current: last + 1, total: suffixes.count))"
+        var publishedIndex: Int?
+        let publish = try XCTUnwrap(browser.onFocusedTokenIndex)
+        browser.onFocusedTokenIndex = { index in
+            publishedIndex = index
+            publish(index)
+        }
+        @MainActor func move(to y: CGFloat) {
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+
+        browser.scroll(toTokenIndex: 0, animated: false)
+        XCTAssertEqual(publishedIndex, 0)
+        move(to: bottom)
+        XCTAssertNil(container.mediaTarget)
+        move(to: 0)
+        await browser.waitForPendingFocusPublicationForTesting()
+        XCTAssertEqual(publishedIndex, 0)
+        XCTAssertEqual(container.mediaTarget?.tokenIndex, 0)
+        XCTAssertEqual(model.title, firstTitle)
+        XCTAssertTrue(model.canUseMediaFile)
+        XCTAssertTrue(model.canViewOnBlockExplorer)
+
+        move(to: bottom)
+        try await waitUntil { model.title == lastTitle && !model.canUseMediaFile && !model.canViewOnBlockExplorer }
+        browser.scroll(toTokenIndex: last, animated: false)
+        move(to: 0)
+        XCTAssertEqual(container.mediaTarget?.tokenIndex, 0)
+        move(to: bottom)
+        await browser.waitForPendingFocusPublicationForTesting()
+        XCTAssertEqual(publishedIndex, last)
+        XCTAssertNil(container.mediaTarget)
+        XCTAssertEqual(model.title, lastTitle)
+        XCTAssertFalse(model.canUseMediaFile)
+        XCTAssertFalse(model.canViewOnBlockExplorer)
+
+        move(to: 0)
+        try await waitUntil { model.title == firstTitle && model.canUseMediaFile && model.canViewOnBlockExplorer }
+    }
+
     func testMediaExportKeepsTheSessionRowAfterManifestReplacement() throws {
         let id = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer")).id
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
@@ -26,8 +242,8 @@ extension MacPlayerPagingTests {
         {"version":2,"count":3,"firstId":"700","excludedMediaIndices":[0],
          "name":["Skipped","Current/Art","Focused:Art"],"urlTemplate":{"value":"id","suffix":".png"}}
         """.utf8)
-        try CollectionCatalog.installPreparedTokens(original, collectionId: id)
-        let model = PlayerModel(collectionId: id, initialProgress: nil)
+        let collection = try CollectionCatalog.installPreparedTokens(original, collectionId: id)
+        let model = try makePlayer(collection)
 
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
         let actions = MacPlayerMediaActions { model.currentToken }
@@ -42,7 +258,7 @@ extension MacPlayerPagingTests {
         """.utf8)
         try CollectionCatalog.installPreparedTokens(replacement, collectionId: id)
         XCTAssertEqual(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 1)?.id, "901")
-        let focused = model.playback.source?.generateToken(at: 1)
+        let focused = model.playback.source.generateToken(at: 1)
         let request = try XCTUnwrap(MacPlayerMediaActions.MediaFileRequest(token: focused))
         XCTAssertEqual(request.descriptor.tokenId, "702")
         XCTAssertEqual(request.descriptor.url.lastPathComponent, "702.png")
@@ -56,12 +272,12 @@ extension MacPlayerPagingTests {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
         let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
-        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
+        let collection = try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
         let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 3))
         let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
             collectionId: item.id, widgetTokenId: token.id, progress: nil
         ))
-        let model = PlayerModel(widgetTokenInsertion: insertion)
+        let model = try makePlayer(collection, start: .widget(insertion))
         XCTAssertNil(model.currentProgress)
         model.showPagedToken(token)
         XCTAssertEqual(model.currentProgress?.tokenIndex, 3)
@@ -76,7 +292,7 @@ extension MacPlayerPagingTests {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
         let manifest = #"{"version":2,"count":5,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
-        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
+        let collection = try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
         let saved = PlayerViewingProgress(
             collectionId: item.id, collectionName: item.name, tokenId: "4",
             tokenIndex: 4, tokenCount: 5, updatedAt: .distantPast
@@ -85,9 +301,7 @@ extension MacPlayerPagingTests {
             collectionId: item.id, widgetTokenId: "0", progress: saved
         ))
         let tracker = PagingTracker()
-        let model = PlayerModel(playback: PlayerPlaybackSession(
-            config: .init(initialItemId: item.id, widgetTokenInsertion: insertion), tracker: tracker
-        ))
+        let model = try makePlayer(collection, start: .widget(insertion), tracker: tracker)
         try await withPager(model: model, fileExtension: "png") { pager, _ in
             XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
             XCTAssertEqual(pager.arrangedObjects.count, 6)
@@ -100,14 +314,15 @@ extension MacPlayerPagingTests {
             XCTAssertEqual(pager.selectedIndex, 5)
             XCTAssertEqual(pager.arrangedObjects.count, 6)
 
-            await model.restartCollection(ifCurrent: { true }, onCommit: { pager.syncSelection() }).value
+            await model.restartCollection(ifCurrent: { true }, onCommit: { pager.syncSelectionAfterRestart() }).value
             await PlayerPersistenceUpdates.flush()
             let restarts = await tracker.restarts
             XCTAssertEqual(restarts, 1)
             XCTAssertNil(model.widgetTokenInsertion)
             XCTAssertEqual(model.currentProgress?.tokenId, "0")
-            XCTAssertEqual(model.playback.getToken(pagePosition: .initial.advanced(by: 4)).id, "4")
+            XCTAssertEqual(model.playback.getToken(pagePosition: .initial.advanced(by: 4))?.id, "4")
             XCTAssertFalse(model.playback.canRender(pagePosition: .initial.advanced(by: 5)))
+            XCTAssertNil(model.playback.getToken(pagePosition: .initial.advanced(by: 5)))
             XCTAssertEqual(pager.arrangedObjects.count, 5)
             XCTAssertEqual(pager.selectedIndex, 0)
             let first = try XCTUnwrap(pager.arrangedObjects.first as? NSObject)
@@ -131,12 +346,12 @@ extension MacPlayerPagingTests {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
         let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
-        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
+        let collection = try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: item.id)
         let saved = PlayerViewingProgress(
             collectionId: item.id, collectionName: item.name, tokenId: "removed",
             tokenIndex: 7, tokenCount: 8, updatedAt: .distantPast
         )
-        let model = PlayerModel(collectionId: item.id, initialProgress: saved)
+        let model = try makePlayer(collection, start: .resume(saved))
         XCTAssertNil(model.currentProgress)
         XCTAssertNil(model.viewingProgress(collectionId: item.id, tokenIndex: 1, hasViewedToEnd: true))
         XCTAssertTrue(model.suppressesUnresolvedInitialProgress)
@@ -161,9 +376,8 @@ extension MacPlayerPagingTests {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
         let manifest = #"{"version":2,"count":1,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}"#
-        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
-        let model = PlayerModel(collectionId: id, initialProgress: nil)
-        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 0)))
+        let collection = try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
+        let model = try makePlayer(collection)
         let item = try XCTUnwrap(CollectionCatalog.collectionBrowseThumbnailDescriptor(specificCollectionId: id, tokenIndex: 0))
         let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         let downloader = ArtworkFixtureDownloader(failures: [Data("undecodable".utf8)], artwork: gif)
@@ -213,8 +427,8 @@ extension MacPlayerPagingTests {
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
         let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".\#(fileExtension)"}}"#
-        try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
-        let model = PlayerModel(collectionId: id, initialProgress: nil)
+        let collection = try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
+        let model = try makePlayer(collection)
         model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 2)))
         try await withPager(model: model, fileExtension: fileExtension) { pager, cache in
             try await run(pager, model, cache)
@@ -308,6 +522,51 @@ extension MacPlayerPagingTests {
         }
     }
 
+    func testGIFPreviewAndSwipeRespectThePlaybackPreloadBudgetAcrossGaps() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "quantizer"))
+        for nextIndex in [3, 12] {
+            var suffixes = [String?](repeating: nil, count: nextIndex + 1)
+            for index in [0, 1, nextIndex] { suffixes[index] = "\(index).gif" }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "version": 2, "count": suffixes.count, "firstId": "0", "urlSuffix": suffixes
+            ])
+            let model = try makePlayer(PreparedCollection(item: item, tokens: try CollectionTokens(data: data)))
+            let window = try XCTUnwrap(model.playback.downloadableMediaWindow(
+                pagePosition: .initial.advanced(by: 1), direction: .forward
+            ))
+            let next = try XCTUnwrap(model.playback.source.mediaDescriptor(at: nextIndex))
+            XCTAssertEqual(window.adjacentDescriptor, nextIndex == 3 ? next : nil)
+
+            try await withPager(model: model, fileExtension: "gif") { pager, cache in
+                let file = await cache.file(for: window.currentDescriptor)
+                XCTAssertNotNil(file)
+                let nextFile = await cache.file(for: next)
+                let url = try XCTUnwrap(nextFile)
+                let page = try XCTUnwrap(pager.arrangedObjects.dropFirst().first)
+                let identifier = pager.pageController(pager, identifierFor: page)
+                let staged = pager.pageController(pager, viewControllerForIdentifier: identifier)
+                let host = makeArtworkTestWindow(content: staged.view)
+                defer { host.close() }
+                pager.pageController(pager, prepare: staged, with: page)
+                let media = try XCTUnwrap(descendants(staged.view, of: MacPlayerMediaContainerView.self).first)
+                XCTAssertEqual(media.imagePreloadForTesting, window.adjacentDescriptor)
+
+                pager.pageControllerWillStartLiveTransition(pager)
+                pager.pageController(pager, prepare: staged, with: page)
+                staged.view.layoutSubtreeIfNeeded()
+                XCTAssertEqual(media.imagePreloadForTesting, window.adjacentDescriptor)
+                try await waitUntil {
+                    guard let web = visibleWeb(in: media), web.presentedMediaSize != nil else { return false }
+                    guard window.adjacentDescriptor != nil else { return true }
+                    let key = try? await web.evaluateJavaScript(
+                        "window.__downloadableTokenImagePreloads?.find(entry => entry.didLoad)?.key"
+                    )
+                    return key as? String == url.absoluteString
+                }
+            }
+        }
+    }
+
     func testAnimatedPagingKeepsTheIncomingGIFViewAfterTheSlide() async throws {
         try await withPager(fileExtension: "gif") { pager, model, cache in
             for index in [3, 4, 5, 6, 5, 4, 3, 2] {
@@ -352,6 +611,17 @@ extension MacPlayerPagingTests {
                 }
                 if let stagedWeb { XCTAssertTrue(stagedWeb === visibleWeb(in: destination)) }
             }
+        }
+    }
+
+    private func waitForFreshArtwork(in pager: MacPlayerPageController) async throws {
+        try await waitUntil {
+            guard let view = pager.selectedViewController?.view,
+                  let web = visibleWeb(in: view), !web.isLoading else { return false }
+            let ready = try? await web.evaluateJavaScript(
+                "!window.wasPlaying && tokenImage.complete && tokenImage.naturalWidth === 1"
+            )
+            return ready as? Bool == true
         }
     }
 

@@ -272,6 +272,7 @@ final class MacPlayerMediaActions: NSObject {
             keyEquivalent: ""
         )
         viewOnWebItem.target = self
+        viewOnWebItem.isEnabled = targetProvider()?.url != nil
         menu.addItem(viewOnWebItem)
         return menu
     }

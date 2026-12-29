@@ -49,15 +49,11 @@ final class MacPlayerSession {
 
     init(playerModel: PlayerModel) {
         self.playerModel = playerModel
-        let token = playerModel.currentToken
-        let collectionId = playerModel.widgetTokenInsertion?.collectionId ?? token.fullCollectionId
-        self.collectionId = collectionId
-        self.collectionName = token.collectionName
-        let tokenCount = playerModel.playback.source?.tokenCount ?? 0
-        self.tokenCount = tokenCount
-        self.supportsCollectionBrowser = !collectionId.isEmpty
-            && tokenCount > 0
-            && PlayerCollectionBrowserSupport.isAvailable(forCollectionId: collectionId)
+        let source = playerModel.playback.source
+        collectionId = source.id
+        collectionName = playerModel.currentToken.collectionName
+        tokenCount = source.tokenCount
+        supportsCollectionBrowser = PlayerCollectionBrowserSupport.isAvailable(forCollectionId: source.id)
     }
 
     var initialTokenIndex: Int {
@@ -102,6 +98,8 @@ final class MacNavigationModel {
     private(set) var isCurrentTokenBookmarked = false
     private(set) var canGoToPreviousPage = false
     private(set) var canGoToNextPage = false
+    private(set) var canUseMediaFile = false
+    private(set) var canViewOnBlockExplorer = false
 
     private(set) var session: MacPlayerSession?
     private(set) var openingDestination: CollectionOpeningDestination?
@@ -311,6 +309,9 @@ final class MacNavigationModel {
             && playerModel?.isCurrentTokenBookmarked == true
         canGoToPreviousPage = isOnePerPage && commands?.canGoToPreviousPage == true
         canGoToNextPage = isOnePerPage && commands?.canGoToNextPage == true
+        let target = commands?.mediaTarget(browserFocus: browserFocusTokenIndex)
+        canUseMediaFile = target?.downloadableMediaDescriptor != nil
+        canViewOnBlockExplorer = target?.url != nil
     }
 
     private func makeTitle() -> String {

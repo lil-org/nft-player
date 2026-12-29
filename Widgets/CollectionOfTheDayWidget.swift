@@ -91,7 +91,7 @@ nonisolated private enum CollectionWidgetTimelineFactory {
             )
         }
 
-        guard let imageReference = await CollectionOfTheDayWidgetData.randomStaticImageReference(collection: collection) else {
+        guard let imageReference = try? await collection.randomStaticImageReference() else {
             return fallbackTimeline(collection: collection, date: date)
         }
 
@@ -115,7 +115,7 @@ nonisolated private enum CollectionWidgetTimelineFactory {
 
             await CollectionOfTheDayWidgetData.cacheImageData(
                 imageData,
-                collectionId: collection.id,
+                for: collection,
                 tokenId: imageReference.tokenId
             )
             let entry = CollectionOfTheDayEntry(
@@ -156,7 +156,7 @@ nonisolated private enum CollectionWidgetTimelineFactory {
     }
 
     private static func cachedTokenEntry(collection: WidgetCollection, date: Date) -> CollectionOfTheDayEntry {
-        let cachedImage = CollectionOfTheDayWidgetData.cachedImage(collectionId: collection.id)
+        let cachedImage = CollectionOfTheDayWidgetData.cachedImage(for: collection)
         return CollectionOfTheDayEntry(
             date: date,
             collectionId: collection.id,

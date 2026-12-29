@@ -421,7 +421,7 @@ final class CollectionBrowserViewport {
             viewport: collectionView.bounds,
             maximumContentOffsetY: collectionView.verticalContentOffsetRange.upperBound,
             epsilon: Self.boundaryEpsilon
-        )
+        ) && browseSnapshot.isFinalArtworkPlayable
     }
 
     private func isTokenFullyVisible(_ tokenIndex: Int) -> Bool {

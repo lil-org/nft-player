@@ -233,17 +233,8 @@ final class MacNavigationContainerViewController: NSViewController {
         self.sessionId = sessionId
 
         let mediaActions = MacPlayerMediaActions { [weak self] in
-            guard let self, self.sessionId == sessionId,
-                  let session = self.model.session, session.id == sessionId else {
-                return nil
-            }
-            let current = session.playerModel.currentToken
-            guard self.currentRoute?.displayMode == .collectionBrowser,
-                  let focus = self.browserViewController?.focusedTokenContext,
-                  focus.tokenIndex != current.tokenIndex else {
-                return current
-            }
-            return session.playerModel.playback.source?.generateToken(at: focus.tokenIndex)
+            guard let self, self.sessionId == sessionId else { return nil }
+            return self.mediaTarget
         }
         mediaActions.updatePresentingWindow(view.window)
         self.mediaActions = mediaActions
@@ -535,8 +526,16 @@ extension MacNavigationContainerViewController: MacNavigationCommands {
         !isNavigationTransitionInFlight && pagerViewController?.canGoForward == true
     }
 
-    var canUseMediaFile: Bool {
-        mediaActions?.canUseMediaFile == true
+    var mediaTarget: GeneratedToken? {
+        mediaTarget(browserFocus: browserViewController?.focusedTokenIndex)
+    }
+
+    func mediaTarget(browserFocus: Int?) -> GeneratedToken? {
+        guard let session = model.session, currentRoute == model.route, currentRoute?.sessionId == session.id else { return nil }
+        if currentRoute?.displayMode == .collectionBrowser {
+            return browserFocus.flatMap { session.playerModel.playback.source.generateToken(at: $0) }
+        }
+        return session.playerModel.currentToken
     }
 
     func goToPreviousPage() {

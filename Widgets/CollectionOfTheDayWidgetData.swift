@@ -113,11 +113,11 @@ nonisolated enum CollectionOfTheDayWidgetData {
         date.addingTimeInterval(retryInterval)
     }
 
-    static func cachedImage(collectionId: String) -> WidgetCachedImage? {
-        let fileURL = cacheURL(collectionId: collectionId)
+    static func cachedImage(for collection: WidgetCollection) -> WidgetCachedImage? {
+        let fileURL = cacheURL(collectionId: collection.id)
         return imageCacheLock.withLock { () -> WidgetCachedImage? in
             guard let storedData = try? Data(contentsOf: fileURL),
-                  let cachedImage = WidgetImageCacheCodec.decode(storedData),
+                  let cachedImage = WidgetImageCacheCodec.decode(storedData, for: collection),
                   isValidImageData(cachedImage.data) else {
                 return nil
             }
@@ -158,14 +158,14 @@ nonisolated enum CollectionOfTheDayWidgetData {
     }
 
     @concurrent
-    static func cacheImageData(_ data: Data, collectionId: String, tokenId: String?) async {
-        let fileURL = cacheURL(collectionId: collectionId)
-        let tokenIdURL = cacheTokenIdURL(collectionId: collectionId)
+    static func cacheImageData(_ data: Data, for collection: WidgetCollection, tokenId: String?) async {
+        let fileURL = cacheURL(collectionId: collection.id)
+        let tokenIdURL = cacheTokenIdURL(collectionId: collection.id)
         let image = WidgetCachedImage(
             data: data,
             tokenId: tokenId
         )
-        guard let recordData = WidgetImageCacheCodec.encode(image) else { return }
+        guard let recordData = WidgetImageCacheCodec.encode(image, for: collection) else { return }
 
         imageCacheLock.withLock {
             do {
@@ -203,19 +203,6 @@ nonisolated enum CollectionOfTheDayWidgetData {
         }
 
         return items.filter { $0.isAvailable() }
-    }
-
-    @concurrent
-    static func randomStaticImageReference(collection: WidgetCollection) async -> WidgetStaticImageReference? {
-        do {
-            let resource = PersistentCollectionTokenCache.Resource(
-                name: collection.resourceName, expectedCount: collection.manifestTokenCount
-            )
-            let payload = try await PersistentCollectionTokenCache.shared.manifest(for: resource).media
-            return payload.randomStaticImageReference(collection: collection)
-        } catch {
-            return nil
-        }
     }
 
     private static func cacheURL(collectionId: String) -> URL {

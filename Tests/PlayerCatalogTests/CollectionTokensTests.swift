@@ -30,12 +30,24 @@ final class CollectionTokensTests: XCTestCase {
             let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: square)
             XCTAssertEqual(all.index(for: "a"), 0)
             XCTAssertEqual(filtered.index(for: "a"), 1)
+            XCTAssertEqual(all.firstIndex(for: "a", where: { $0 > 0 }), 2)
+            XCTAssertNil(filtered.firstIndex(for: "a", where: { $0 > 1 }))
             XCTAssertEqual(filtered.tokens.map(\.urlSuffix), ["2.webp", "3.webp"])
             XCTAssertEqual(filtered.token(at: 1)?.name, "third")
             XCTAssertEqual(filtered.aspectRatioProfile, .variable([square, portrait]))
             XCTAssertEqual(filtered.token(at: 0)?.resolvingAspectRatio(default: square).aspectRatio, square)
             XCTAssertEqual(filtered.token(at: 1)?.resolvingAspectRatio(default: square).aspectRatio, portrait)
         }
+    }
+
+    func testPlayableLookupUsesFilteredPositionsForDuplicateIDs() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":5,"ids":["a","a","b","a","a"],"excludedMediaIndices":[0,3]}
+        """.utf8))
+        let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: nil)
+        XCTAssertEqual(filtered.firstIndex(for: "a", where: { $0 != 0 }), 2)
+        XCTAssertNil(filtered.firstIndex(for: "b", where: { _ in false }))
+        XCTAssertEqual(filtered.index(for: "a"), 0)
     }
 
     func testPlayerAndWidgetShareTokenIdentityAndSourceIndex() throws {

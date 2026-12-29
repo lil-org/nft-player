@@ -41,6 +41,12 @@ nonisolated struct PlayerCollectionBrowseSnapshot: Hashable, Sendable {
         self.preparedCollection = SuggestedItemsService.preparedCollection(id: collectionId, preferring: preparedCollection)
     }
 
+    var isFinalArtworkPlayable: Bool {
+        itemCount > 0 && CollectionCatalog.canGenerateToken(
+            specificCollectionId: collectionId, tokenIndex: itemCount - 1, preparedCollection: preparedCollection
+        )
+    }
+
     func pagePosition(forTokenIndex tokenIndex: Int) -> PlayerPagePosition? {
         guard itemCount > 0,
               (0..<itemCount).contains(initialTokenIndex),
@@ -73,112 +79,58 @@ nonisolated enum PlaybackNavigationDirection: Sendable {
     }
 }
 
-nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable {
-    var id = UUID()
-    var initialItemId: String?
-    var specificToken: GeneratedToken?
-    var initialTokenId: String?
-    var initialTokenIndex: Int?
-    var continueViewingCollectionId: String?
-    var widgetTokenInsertion: PlayerWidgetTokenInsertion?
-    var source: CollectionCatalog.Source?
-    var presentation: PlayerPresentationRequestGate.Request?
-
-    @MainActor
-    static func prepared(
-        source: CollectionCatalog.Source,
-        progress: PlayerViewingProgress?,
-        widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil,
-        presentation: PlayerPresentationRequestGate.Request? = nil
-    ) -> Self {
-        let collectionId = source.id
-        let progress = progress.flatMap { $0.collectionId == collectionId ? $0 : nil }
-        let token = widgetTokenInsertion == nil
-            ? PlayerTokenPrewarmer.preparedToken(for: source, initialTokenId: progress?.tokenId)
-            : nil
-        return Self(
-            initialItemId: collectionId,
-            specificToken: token,
-            initialTokenId: progress?.tokenId,
-            initialTokenIndex: progress?.tokenIndex,
-            continueViewingCollectionId: collectionId,
-            widgetTokenInsertion: widgetTokenInsertion,
-            source: source,
-            presentation: presentation
-        )
-    }
-}
-
 @MainActor
 final class PlayerPlaybackSession {
 
-    let source: CollectionCatalog.Source?
-    var preparedCollection: PreparedCollection? { source?.preparedCollection }
-    private var collectionBaseTokenIndex = 0
-    private var latestToken: GeneratedToken?
-    private var latestPagePosition: PlayerPagePosition?
+    let source: CollectionCatalog.Source
+    let initialToken: GeneratedToken
+    var preparedCollection: PreparedCollection? { source.preparedCollection }
+    private var collectionBaseTokenIndex: Int
+    private(set) lazy var playableTokenBounds: ClosedRange<Int> = {
+        let anchor = collectionBaseTokenIndex
+        let first = source.firstPlayableTokenIndex(upTo: anchor)
+        let last = ((anchor + 1)..<source.tokenCount).last(where: source.canGenerateToken(at:)) ?? anchor
+        return first...last
+    }()
+    private var latest: (page: PlayerPagePosition, token: GeneratedToken)?
     let mediaWindowBuilder: PlayerMediaWindowBuilder
     private let tracker: any PlayerViewingSessionTracking
     private let presentation: PlayerPresentationRequestGate.Request?
     private var restartGeneration: UInt = 0
     private(set) var activeWidgetTokenInsertion: PlayerWidgetTokenInsertion?
-    private(set) var suppressesUnresolvedInitialProgress = false
-
-    convenience init(collectionId: String, initialProgress: PlayerViewingProgress?) {
-        self.init(config: .prepared(source: .init(id: collectionId), progress: initialProgress))
-    }
+    private(set) var suppressesUnresolvedInitialProgress: Bool
 
     init(config: PlayerPlaybackConfiguration, tracker: (any PlayerViewingSessionTracking)? = nil) {
+        source = config.source
+        initialToken = config.initialToken
         presentation = config.presentation
-        let widgetTokenInsertion = config.widgetTokenInsertion
-        let specificInitialToken = config.specificToken
-        let collectionId = widgetTokenInsertion?.collectionId
-            ?? specificInitialToken?.fullCollectionId
-            ?? config.initialItemId
-            ?? config.source?.id
-            ?? CollectionCatalog.nextShuffledCollectionId()
-        source = collectionId.map { id in
-            if let source = config.source, source.id == id { return source }
-            return CollectionCatalog.Source(id: id)
-        }
-        mediaWindowBuilder = PlayerMediaWindowBuilder(source: source)
-        self.tracker = tracker ?? PlayerViewingSessionTracker(
-            continueViewingCollectionId: config.continueViewingCollectionId ?? collectionId
-        )
-        self.activeWidgetTokenInsertion = widgetTokenInsertion
-
-        if let widgetTokenInsertion {
-            suppressesUnresolvedInitialProgress = !widgetTokenInsertion.isAnchorProgressResolved
-            return
-        }
-
-        guard let source else { return }
-        let tokenId = specificInitialToken?.id ?? config.initialTokenId
-        let tokenIndex = config.initialTokenIndex ?? specificInitialToken?.tokenIndex
-        let resolution = source.restorationResolution(
-            tokenId: tokenId,
-            tokenIndex: tokenIndex
-        )
-        collectionBaseTokenIndex = resolution.tokenIndex ?? 0
-        suppressesUnresolvedInitialProgress = (tokenId != nil || tokenIndex != nil)
-            && !resolution.didResolveRequestedPosition
-        if let specificInitialToken,
-           source.context(for: specificInitialToken)?.tokenIndex == collectionBaseTokenIndex {
-            latestToken = specificInitialToken
-            latestPagePosition = .initial
-        }
+        collectionBaseTokenIndex = config.baseTokenIndex
+        activeWidgetTokenInsertion = config.widgetTokenInsertion
+        suppressesUnresolvedInitialProgress = config.suppressesUnresolvedInitialProgress
+        latest = (.initial, config.initialToken)
+        mediaWindowBuilder = PlayerMediaWindowBuilder(source: config.source)
+        self.tracker = tracker ?? PlayerViewingSessionTracker(continueViewingCollectionId: config.collectionId)
     }
 
     func canRender(pagePosition: PlayerPagePosition) -> Bool {
         collectionTokenContext(pagePosition: pagePosition) != nil
     }
 
+    var pageBounds: ClosedRange<Int> {
+        let last = pagePosition(forTokenIndex: playableTokenBounds.upperBound)
+        return min(startPagePosition.position, 0)...last.position
+    }
+
+    var startPagePosition: PlayerPagePosition {
+        pagePosition(forTokenIndex: playableTokenBounds.lowerBound)
+    }
+
     func destination(from page: PlayerPagePosition, direction: PlaybackNavigationDirection) -> PlayerPagePosition? {
-        direction.pagerDirection?.destination(from: page, canRender: canRender(pagePosition:))
+        direction.pagerDirection?.destination(from: page, within: pageBounds, canRender: canRender(pagePosition:))
     }
 
     func collectionTokenContext(pagePosition: PlayerPagePosition) -> PlayerTokenContext? {
-        guard let source, let index = tokenIndex(pagePosition: pagePosition),
+        guard let index = tokenIndex(pagePosition: pagePosition),
               source.canGenerateToken(at: index) else { return nil }
         return PlayerTokenContext(collectionId: source.id, tokenIndex: index, tokenCount: source.tokenCount)
     }
@@ -250,20 +202,25 @@ final class PlayerPlaybackSession {
             return .unavailable
         }
 
-        if preparation.requiresWidgetInsertionExit {
-            exitWidgetInsertion(anchoringAt: preparation.focusedTokenIndex)
-        }
-
+        commitBrowserFocus(
+            at: preparation.focusedTokenIndex,
+            fromInsertedWidget: isInsertedWidgetToken(pagePosition: preparation.sourcePagePosition)
+        )
         return .resolved(focusedPagePosition)
     }
 
-    func exitWidgetInsertion(anchoringAt index: Int) {
+    func commitBrowserFocus(at index: Int, fromInsertedWidget: Bool) {
+        let returningToAnchor = fromInsertedWidget && activeWidgetTokenInsertion?.anchorTokenIndex == index
+        exitWidgetInsertion(anchoringAt: index)
+        if !returningToAnchor { acknowledgeIntentionalViewingPosition() }
+    }
+
+    private func exitWidgetInsertion(anchoringAt index: Int) {
         guard activeWidgetTokenInsertion != nil else { return }
         cancelPendingRestart()
         activeWidgetTokenInsertion = nil
         collectionBaseTokenIndex = index
-        latestToken = nil
-        latestPagePosition = nil
+        latest = nil
     }
 
     @discardableResult
@@ -273,17 +230,17 @@ final class PlayerPlaybackSession {
     ) -> Task<Void, Never> {
         cancelPendingRestart()
         let generation = restartGeneration
-        return Task { [weak self, tracker, collectionId = source?.id] in
+        return Task { [weak self, tracker, collectionId = source.id] in
             let update = await tracker.prepareRestartUpdate(collectionId: collectionId)
             guard !Task.isCancelled, let self, restartGeneration == generation, ifCurrent(),
-                  let first = token(for: pagePosition(forTokenIndex: 0)) else { return }
+                  let first = token(for: startPagePosition) else { return }
 
-            exitWidgetInsertion(anchoringAt: 0)
+            let index = playableTokenBounds.lowerBound
+            exitWidgetInsertion(anchoringAt: index)
             acknowledgeIntentionalViewingPosition()
-            enqueue { await tracker.beginRestart(update: update) }
-            let position = pagePosition(forTokenIndex: 0)
-            latestToken = first
-            latestPagePosition = position
+            enqueue { await tracker.beginRestart(update: update, firstTokenIndex: index) }
+            let position = pagePosition(forTokenIndex: index)
+            latest = (position, first)
             onCommit(position, first)
         }
     }
@@ -292,22 +249,31 @@ final class PlayerPlaybackSession {
         restartGeneration &+= 1
     }
 
+    private func mediaWindowPosition(for pagePosition: PlayerPagePosition) -> PlayerMediaWindowBuilder.Position? {
+        guard source.hasMediaDescriptors,
+              let context = collectionTokenContext(pagePosition: pagePosition) else {
+            return nil
+        }
+        return .init(context, page: pagePosition, insertion: activeWidgetTokenInsertion)
+    }
+
     func downloadableMediaWindow(
         pagePosition: PlayerPagePosition,
         direction: PlayerMediaPrefetchDirection
     ) -> PlayerDownloadableMediaWindow? {
-        guard source?.hasMediaDescriptors == true,
-              let context = collectionTokenContext(pagePosition: pagePosition) else {
-            return nil
-        }
-
-        return mediaWindowBuilder.makeWindow(
-            context: context,
-            direction: direction,
-            page: pagePosition,
-            insertion: activeWidgetTokenInsertion
-        )
+        guard let position = mediaWindowPosition(for: pagePosition) else { return nil }
+        return mediaWindowBuilder.makeWindow(at: position, direction: direction)
     }
+
+#if os(macOS)
+    func previewNeighbor(
+        pagePosition: PlayerPagePosition,
+        direction: PlayerMediaPrefetchDirection
+    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+        guard let position = mediaWindowPosition(for: pagePosition) else { return nil }
+        return mediaWindowBuilder.previewNeighbor(at: position, direction: direction)
+    }
+#endif
 
     func pagePosition(forTokenIndex tokenIndex: Int) -> PlayerPagePosition {
         if let widgetTokenInsertion = activeWidgetTokenInsertion {
@@ -386,24 +352,21 @@ final class PlayerPlaybackSession {
         activeWidgetTokenInsertion != nil && pagePosition == .initial
     }
 
-    func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken {
-        guard let token = token(for: pagePosition) else { return .empty }
-        latestToken = token
-        latestPagePosition = pagePosition
+    func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken? {
+        guard let token = token(for: pagePosition) else { return nil }
+        latest = (pagePosition, token)
         return token
     }
 
     private func token(for pagePosition: PlayerPagePosition) -> GeneratedToken? {
-        if latestPagePosition == pagePosition, let latestToken {
-            return latestToken
-        }
+        if let latest, latest.page == pagePosition { return latest.token }
         if isInsertedWidgetToken(pagePosition: pagePosition) {
             return activeWidgetTokenInsertion?.insertedToken
         }
         guard let tokenIndex = tokenIndex(pagePosition: pagePosition) else {
             return nil
         }
-        return source?.generateToken(at: tokenIndex)
+        return source.generateToken(at: tokenIndex)
     }
 
     private func tokenIndex(pagePosition: PlayerPagePosition) -> Int? {

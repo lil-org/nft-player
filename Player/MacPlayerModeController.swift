@@ -407,7 +407,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
     }
 
     private func decodedPrimaryImage(tokenIndex: Int) -> NSImage? {
-        guard let descriptor = session.playerModel.playback.source?.mediaDescriptor(at: tokenIndex),
+        guard let descriptor = session.playerModel.playback.source.mediaDescriptor(at: tokenIndex),
               descriptor.isStaticImage else {
             return nil
         }

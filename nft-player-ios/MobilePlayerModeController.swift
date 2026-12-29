@@ -217,7 +217,8 @@ final class MobilePlayerSessionModeController {
             guard self.chrome.pagerProvider?.pagerCurrentPagePosition() == destination,
                   self.activeMode == .collectionBrowser,
                   let navigationController = self.navigationController,
-                  navigationController.topViewController === self.browserViewController else {
+                  navigationController.topViewController === self.browserViewController,
+                  let token = self.playbackSession.getToken(pagePosition: destination) else {
                 self.chrome.setNavigationBackSwipeAllowed(
                     self.activeMode == .collectionBrowser
                 )
@@ -226,7 +227,10 @@ final class MobilePlayerSessionModeController {
                 return
             }
 
-            self.updatePlayerNavigationTitle(for: destination)
+            self.chrome.setPlayerNavigationTitle(
+                collectionTitle: token.collectionName,
+                pageLabel: self.playbackSession.pageLabel(pagePosition: destination) ?? ""
+            )
             self.browserViewController?.setBrowserActive(false)
             self.activeMode = .onePerPage
             self.unstagePagerViewIfNeeded()
@@ -309,7 +313,6 @@ final class MobilePlayerSessionModeController {
     private func commitCollectionBrowserPresentation(performsPop: Bool) {
         guard let browserViewController else { return }
 
-        playbackSession.acknowledgeIntentionalViewingPosition()
         activeMode = .collectionBrowser
         chrome.pagerProvider?.deactivatePagerForCollectionBrowser()
         browserViewController.setBrowserActive(true)
@@ -318,20 +321,6 @@ final class MobilePlayerSessionModeController {
             navigationController?.popViewController(animated: false)
         }
         chrome.setNavigationBackSwipeAllowed(true)
-    }
-
-    private func updatePlayerNavigationTitle(
-        for pagePosition: PlayerPagePosition
-    ) {
-        let token = playbackSession.getToken(
-            pagePosition: pagePosition
-        )
-        chrome.setPlayerNavigationTitle(
-            collectionTitle: token.collectionName,
-            pageLabel: playbackSession.pageLabel(
-                pagePosition: pagePosition
-            ) ?? ""
-        )
     }
 
     private func stageBrowserViewForTransition() {

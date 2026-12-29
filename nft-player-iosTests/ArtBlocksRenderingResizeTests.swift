@@ -10,7 +10,7 @@ nonisolated final class ArtBlocksRenderingResizeTests: CollectionTokenFixtureTes
 
 private actor PreviewResizeViewingTracker: PlayerViewingSessionTracking {
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
-    func beginRestart(update: PlayerContinueViewingUpdate?) async {}
+    func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async {}
     func markViewed(_ progress: MobileViewingProgress) async {}
 }
 
@@ -36,7 +36,7 @@ extension ArtBlocksRenderingResizeTests {
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in XCTFail("Preview requested downloadable media") }
         ))
-        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: item.id, initialTokenIndex: 0))
+        let session = registry.startSession(config: try .fixture(collectionId: item.id))
         let player = makePlayer(session: session, presentationMode: .fullscreen)
         let host = UIViewController()
         host.addChild(player)
@@ -147,7 +147,7 @@ extension ArtBlocksRenderingResizeTests {
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in XCTFail("Generative playback requested downloadable media") }
         ))
-        let session = registry.startSession(config: MobilePlayerConfig(initialItemId: item.id, initialTokenIndex: 2))
+        let session = registry.startSession(config: try .fixture(collectionId: item.id, index: 2))
         var settledPosition: PlayerPagePosition?
         let player = makePlayer(session: session, presentationMode: .aspectFit) { position, _ in
             settledPosition = position

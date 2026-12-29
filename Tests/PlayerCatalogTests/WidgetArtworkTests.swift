@@ -342,9 +342,11 @@ final class WidgetArtworkTests: XCTestCase {
 
     func testCacheCodecRoundTripsCurrentVersionAndNormalizesEmptyTokenID() throws {
         let png = try pngData()
+        let collection = try collection()
         for tokenID: String? in ["token-42", "", nil] {
-            let encoded = try XCTUnwrap(WidgetImageCacheCodec.encode(WidgetCachedImage(data: png, tokenId: tokenID)))
-            let decoded = try XCTUnwrap(WidgetImageCacheCodec.decode(encoded))
+            let image = WidgetCachedImage(data: png, tokenId: tokenID)
+            let encoded = try XCTUnwrap(WidgetImageCacheCodec.encode(image, for: collection))
+            let decoded = try XCTUnwrap(WidgetImageCacheCodec.decode(encoded, for: collection))
             XCTAssertEqual(decoded.data, png)
             XCTAssertEqual(decoded.tokenId, tokenID?.isEmpty == false ? tokenID : nil)
             let record = try XCTUnwrap(PropertyListSerialization.propertyList(from: encoded, format: nil) as? [String: Any])
@@ -352,33 +354,58 @@ final class WidgetArtworkTests: XCTestCase {
         }
     }
 
+    func testWebPreviewsRequireHashAwareCacheRecords() throws {
+        let web = try collection(["script": ["kind": "js"]])
+        let native = try collection(["script": ["kind": "native.poncho-drifella"]])
+        let downloadable = try collection()
+        let png = try pngData()
+        let legacy = try PropertyListSerialization.data(fromPropertyList: [
+            "version": 2, "data": png, "tokenId": "old-token"
+        ], format: .binary, options: 0)
+        XCTAssertNil(WidgetImageCacheCodec.decode(legacy, for: web))
+        for collection in [native, downloadable] {
+            let image = try XCTUnwrap(WidgetImageCacheCodec.decode(legacy, for: collection))
+            XCTAssertEqual(image.tokenId, "old-token")
+            XCTAssertEqual(image.data, png)
+        }
+
+        let image = WidgetCachedImage(data: png, tokenId: "valid-token")
+        let encoded = try XCTUnwrap(WidgetImageCacheCodec.encode(image, for: web))
+        let decoded = try XCTUnwrap(WidgetImageCacheCodec.decode(encoded, for: web))
+        XCTAssertEqual(decoded.tokenId, image.tokenId)
+        XCTAssertEqual(decoded.data, png)
+        XCTAssertNil(WidgetImageCacheCodec.decode(encoded, for: downloadable))
+    }
+
     func testCacheCodecRejectsLegacyRawImageAndRecords() throws {
+        let collection = try collection()
         let png = try pngData()
         let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
         let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
         XCTAssertEqual(image.width, 1)
         XCTAssertEqual(image.height, 1)
-        XCTAssertNil(WidgetImageCacheCodec.decode(png))
+        XCTAssertNil(WidgetImageCacheCodec.decode(png, for: collection))
         for version in [0, 1, 3, 999] {
             let encoded = try PropertyListSerialization.data(fromPropertyList: [
                 "version": version,
                 "data": png,
                 "tokenId": "old-token",
             ], format: .binary, options: 0)
-            XCTAssertNil(WidgetImageCacheCodec.decode(encoded))
+            XCTAssertNil(WidgetImageCacheCodec.decode(encoded, for: collection))
         }
     }
 
     func testCacheCodecRejectsCorruptAndIncompleteRecords() throws {
-        XCTAssertNil(WidgetImageCacheCodec.decode(Data()))
-        XCTAssertNil(WidgetImageCacheCodec.decode(Data("corrupt".utf8)))
+        let collection = try collection()
+        XCTAssertNil(WidgetImageCacheCodec.decode(Data(), for: collection))
+        XCTAssertNil(WidgetImageCacheCodec.decode(Data("corrupt".utf8), for: collection))
         for record: [String: Any] in [
             ["version": 2, "tokenId": "token"],
             ["version": 2, "data": 123],
             ["data": try pngData(), "tokenId": "token"],
         ] {
             let encoded = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
-            XCTAssertNil(WidgetImageCacheCodec.decode(encoded))
+            XCTAssertNil(WidgetImageCacheCodec.decode(encoded, for: collection))
         }
     }
 

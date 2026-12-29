@@ -179,7 +179,8 @@ extension PlayerMediaWindowTests {
         let window = try XCTUnwrap(builder.makeWindow(
             context: context(6), direction: .forward, capacity: .limited, now: 0
         ))
-        XCTAssertNil(window.adjacentDescriptor)
+        XCTAssertEqual(window.adjacentDescriptor?.tokenIndex, 8)
+        XCTAssertNil(PlayerMediaRequest(window.currentDescriptor, adjacent: window.adjacentDescriptor).adjacentImage)
         XCTAssertEqual(window.descriptors.map(\.tokenIndex), [6, 8])
         XCTAssertNil(builder.makeWindow(context: context(7), direction: .forward, capacity: .limited, now: 1))
     }

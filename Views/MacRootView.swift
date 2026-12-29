@@ -6,7 +6,7 @@ protocol MacNavigationCommands: AnyObject {
     var isNavigationTransitionInFlight: Bool { get }
     var canGoToPreviousPage: Bool { get }
     var canGoToNextPage: Bool { get }
-    var canUseMediaFile: Bool { get }
+    func mediaTarget(browserFocus: Int?) -> GeneratedToken?
     func goToPreviousPage()
     func goToNextPage()
     func copyMedia()
@@ -119,14 +119,14 @@ struct MacRootView: View {
     }
 
     private var moreMenu: some View {
-        let canUseMediaFile = model.commands?.canUseMediaFile == true
-        return Menu {
+        Menu {
             Button(Strings.copyMedia) { model.commands?.copyMedia() }
-                .disabled(!canUseMediaFile)
+                .disabled(!model.canUseMediaFile)
             Button(Strings.saveAs) { model.commands?.saveMediaAs() }
-                .disabled(!canUseMediaFile)
+                .disabled(!model.canUseMediaFile)
             Divider()
             Button(Strings.viewOnBlockExplorer) { model.commands?.viewOnBlockExplorer() }
+                .disabled(!model.canViewOnBlockExplorer)
         } label: {
             Images.ellipsis
         }

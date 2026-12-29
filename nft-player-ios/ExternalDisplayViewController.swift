@@ -5,13 +5,22 @@ import PlayerMediaCache
 import PlayerMedia
 
 fileprivate weak var currentDisplay: ExternalDisplayViewController?
+private weak var currentSession: MobilePlaybackSession?
 fileprivate var currentToken = GeneratedToken.empty
 fileprivate var currentAdjacentImage: DownloadableMediaDescriptor?
 
-func updateExternalDisplayToken(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
+func updateExternalDisplayToken(
+    _ token: GeneratedToken, media: PlayerMediaRequest? = nil, from session: MobilePlaybackSession? = nil
+) {
+    currentSession = session
     currentToken = token
     currentAdjacentImage = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage : nil
     currentDisplay?.renderCurrentItem()
+}
+
+func replayExternalDisplayIfCurrent(_ token: GeneratedToken, from session: MobilePlaybackSession) {
+    guard currentSession === session, currentToken == token else { return }
+    currentDisplay?.renderCurrentItem(replay: true)
 }
 
 class ExternalDisplayViewController: UIViewController {
@@ -158,7 +167,11 @@ class ExternalDisplayViewController: UIViewController {
         ])
     }
     
-    fileprivate func renderCurrentItem() {
+    fileprivate func renderCurrentItem(replay: Bool = false) {
+        if replay, renderedToken == currentToken {
+            pageMedia.clear()
+            renderedToken = nil
+        }
         guard willOrDidAppear else { return }
         
         ensurePlaceholder()

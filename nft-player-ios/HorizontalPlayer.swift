@@ -923,10 +923,11 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     func activatePagerAfterModeSwitch(destination: PlayerPagePosition) {
-        pagingVC.setActive(true)
         displayedFocus = nil
-        if !pagingVC.publishCurrentPagePosition(forceUpdate: true) {
-            updateDisplayedPagePosition(destination, forceUpdate: true)
+        handledPagePosition = nil
+        pagingVC.setActive(true)
+        if !pagingVC.publishCurrentPagePosition() {
+            updateDisplayedPagePosition(destination, forceUpdate: false)
         }
         clearEdgeTapHighlights()
     }
@@ -942,6 +943,9 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     func navigatePager(_ direction: PlaybackNavigationDirection) {
+        if direction == .restartCollection, handledPagePosition == playbackSession.startPagePosition() {
+            handledPagePosition = nil
+        }
         pagingVC.navigate(direction)
     }
 
@@ -1193,7 +1197,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         gestureRecognizer === edgeTapRecognizer || otherGestureRecognizer === edgeTapRecognizer
     }
 
-    fileprivate func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken {
+    fileprivate func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken? {
         playbackSession.getToken(pagePosition: pagePosition)
     }
 
@@ -1225,8 +1229,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     fileprivate func webGenerativeAspectRatio(
         for pagePosition: PlayerPagePosition
     ) -> AspectRatio? {
-        let token = getToken(pagePosition: pagePosition)
-        guard token.isWebGenerative else {
+        guard let token = getToken(pagePosition: pagePosition), token.isWebGenerative else {
             return nil
         }
 
@@ -1253,6 +1256,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         )
     }
 
+    fileprivate var pageBounds: ClosedRange<Int> { playbackSession.pageBounds }
+
     fileprivate func startPagePosition() -> PlayerPagePosition {
         playbackSession.startPagePosition()
     }
@@ -1261,6 +1266,12 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         let count = renderedPages[pagePosition]?.count ?? 0
         renderedPages[pagePosition] = (count + 1, media)
         didUpdateRenderedPagePositions()
+    }
+
+    fileprivate func didRefreshMedia(_ media: PlayerMediaRequest?, for pagePosition: PlayerPagePosition) {
+        renderedPages[pagePosition]?.media = media
+        guard pagingVC.isActive, displayedFocus?.pagePosition == pagePosition else { return }
+        publishFocusIfNeeded(pagePosition, forceUpdate: false)
     }
 
     fileprivate func didCleanupPagePosition(_ pagePosition: PlayerPagePosition) {
@@ -1292,12 +1303,16 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     private func updateDisplayedPagePosition(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
         guard pagingVC.isActive else { return }
+        publishFocusIfNeeded(pagePosition, forceUpdate: forceUpdate)
+        publishSettledPageIfNeeded(pagePosition, forceUpdate: forceUpdate)
+    }
+
+    private func publishFocusIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
         let focus = HorizontalPlayerFocus(pagePosition: pagePosition, media: renderedPages[pagePosition]?.media)
         if forceUpdate || displayedFocus != focus {
             displayedFocus = focus
             onFocusedPagePositionUpdate(focus)
         }
-        publishSettledPageIfNeeded(pagePosition, forceUpdate: forceUpdate)
     }
 
     private func publishSettledPageIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
@@ -1310,7 +1325,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 private protocol HorizontalPlayerDataSource: AnyObject {
 
     var artworkDependencyCache: PersistentArtworkDependencyCache { get }
-    func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken
+    func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken?
     func prepareDownloadableMediaWindow(
         for pagePosition: PlayerPagePosition,
         direction: DownloadableMediaCache.PrefetchDirection
@@ -1323,8 +1338,10 @@ private protocol HorizontalPlayerDataSource: AnyObject {
         for pagePosition: PlayerPagePosition
     ) -> AspectRatio?
     func canRenderPagePosition(_ pagePosition: PlayerPagePosition) -> Bool
+    var pageBounds: ClosedRange<Int> { get }
     func startPagePosition() -> PlayerPagePosition
     func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaRequest?)
+    func didRefreshMedia(_ media: PlayerMediaRequest?, for pagePosition: PlayerPagePosition)
     func didCleanupPagePosition(_ pagePosition: PlayerPagePosition)
     func didAttemptPagination()
     func didAttemptUnavailableHorizontalNavigation()
@@ -1781,21 +1798,15 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         guard willOrDidAppear,
               isPlaybackActive else { return }
 
-        guard playerDataSource?.canRenderPagePosition(pagePosition) == true else {
+        if renderedPagePosition == pagePosition,
+           playerDataSource?.canRenderPagePosition(pagePosition) == true { return }
+
+        guard let token = playerDataSource?.getToken(pagePosition: pagePosition) else {
             cleanupDisplayedContent()
             playerDataSource?.clearDownloadableMediaWindow()
             return
         }
-        if renderedPagePosition == pagePosition {
-            return
-        }
         beginRenderingPagePosition(pagePosition)
-
-        guard let token = playerDataSource?.getToken(pagePosition: pagePosition) else {
-            playerDataSource?.clearDownloadableMediaWindow()
-            playerDataSource?.didRenderPagePosition(pagePosition, media: nil)
-            return
-        }
 
         var media: PlayerMediaRequest?
         switch token.content {
@@ -1838,17 +1849,16 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     fileprivate func refreshDownloadableMediaWindow() {
         guard willOrDidAppear,
               isPlaybackActive else { return }
-        guard let token = playerDataSource?.getToken(pagePosition: pagePosition) else {
-            playerDataSource?.clearDownloadableMediaWindow()
-            return
-        }
-        guard case .downloadable = token.content else {
+        guard let descriptor = playerDataSource?.getToken(pagePosition: pagePosition)?.downloadableMediaDescriptor else {
             playerDataSource?.clearDownloadableMediaWindow()
             return
         }
 
-        let window = prepareCurrentDownloadableMediaWindow()
-        pageMedia.updateAdjacentImage(window?.adjacentDescriptor)
+        let request = prepareCurrentDownloadableMediaWindow().map {
+            PlayerMediaRequest(descriptor, adjacent: $0.adjacentDescriptor)
+        }
+        pageMedia.updateAdjacentImage(request?.adjacentImage)
+        playerDataSource?.didRefreshMedia(request, for: pagePosition)
     }
 
     private func prepareCurrentDownloadableMediaWindow() -> PlayerDownloadableMediaWindow? {
@@ -2075,17 +2085,14 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     @discardableResult
-    func publishCurrentPagePosition(forceUpdate: Bool) -> Bool {
+    func publishCurrentPagePosition() -> Bool {
         guard isPlaybackActive,
               let currentPage,
               canRender(currentPage.pagePosition) else {
             return false
         }
 
-        didDisplayRenderablePagePosition(
-            currentPage.pagePosition,
-            forceUpdate: forceUpdate
-        )
+        didDisplayRenderablePagePosition(currentPage.pagePosition)
         return true
     }
 
@@ -2190,14 +2197,22 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         return pages[(index + direction.rawValue + pages.count) % pages.count]
     }
 
+    private var pageBounds: ClosedRange<Int> { playerDataSource?.pageBounds ?? 0...0 }
+
+    private func destination(from position: PlayerPagePosition, in direction: PlayerPagerDirection) -> PlayerPagePosition? {
+        direction.destination(from: position, within: pageBounds, canRender: canRender)
+    }
+
     private func updatePages(
         around page: SpecificPageViewController,
         at position: PlayerPagePosition,
         forceReload: Bool = false
     ) {
         page.update(pagePosition: position, forceReload: forceReload)
-        neighbor(of: page, in: .forward)?.update(pagePosition: position.advanced(by: 1), forceReload: forceReload)
-        neighbor(of: page, in: .back)?.update(pagePosition: position.advanced(by: -1), forceReload: forceReload)
+        for direction in [PlayerPagerDirection.forward, .back] {
+            let target = destination(from: position, in: direction) ?? position.advanced(by: direction.rawValue)
+            neighbor(of: page, in: direction)?.update(pagePosition: target, forceReload: forceReload)
+        }
     }
 
     private func restartCollection() {
@@ -2280,10 +2295,8 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     private func recoveryPagePosition(from pagePosition: PlayerPagePosition) -> PlayerPagePosition? {
-        for candidatePagePosition in [pagePosition.advanced(by: -1), pagePosition.advanced(by: 1)] {
-            if canRender(candidatePagePosition) {
-                return candidatePagePosition
-            }
+        for direction in [PlayerPagerDirection.back, .forward] {
+            if let target = destination(from: pagePosition, in: direction) { return target }
         }
 
         if canRender(settledPagePosition) {
@@ -2308,7 +2321,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
     private func adjacentPage(from controller: UIViewController, direction: PlayerPagerDirection) -> SpecificPageViewController? {
         guard let source = controller as? SpecificPageViewController,
-              let target = direction.destination(from: source.pagePosition, canRender: canRender) else { return nil }
+              let target = destination(from: source.pagePosition, in: direction) else { return nil }
         return prepareNeighbor(of: source, in: direction, at: target)
     }
 
@@ -2356,7 +2369,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     func navigate(_ direction: PlayerPagerDirection, animated: Bool) -> Bool {
         guard transitionCoordinator == nil, let currentPage,
               case let .start(target) = navigation.request(
-                direction, from: currentPage.pagePosition, animated: animated, canRender: canRender
+                direction, from: currentPage.pagePosition, within: pageBounds, animated: animated, canRender: canRender
               ) else { return false }
 
         if !animated, currentPage.replaceVisibleContentIfAvailable(
@@ -2454,7 +2467,7 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
     func hasNavigationDestination(_ direction: PlayerPagerDirection) -> Bool {
         guard let currentPage else { return false }
-        return direction.destination(from: currentPage.pagePosition, canRender: canRender) != nil
+        return destination(from: currentPage.pagePosition, in: direction) != nil
     }
 
     var canStartNavigation: Bool {

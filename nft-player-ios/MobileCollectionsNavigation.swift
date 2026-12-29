@@ -443,7 +443,6 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
                 browserViewController.loadViewIfNeeded()
                 browserViewController.view.frame = navigationBounds
                 browserViewController.view.layoutIfNeeded()
-                browserViewController.seedNavigationTitles()
             }
             if initialDisplayMode == .collectionBrowser {
                 chrome.pagerProvider?.deactivatePagerForCollectionBrowser()

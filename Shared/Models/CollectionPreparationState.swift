@@ -164,16 +164,23 @@ final class CollectionPreparationState {
             self.task = nil
             isLoading = false
             guard isCurrent(), !Task.isCancelled else { return nil }
+            if let preparedCollection, preparedCollection.item.id != collectionId {
+                throw PlayerPlaybackConfiguration.Failure.mismatchedCollection
+            }
             return CollectionCatalog.Source(id: collectionId, preparedCollection: preparedCollection)
         } catch {
             guard self.generation == generation else { return nil }
             self.task = nil
             isLoading = false
-            guard isCurrent(), !Task.isCancelled, !(error is CancellationError) else { return nil }
-            errorMessage = error.localizedDescription
-            retryAction = retry
+            guard isCurrent(), !Task.isCancelled else { return nil }
+            fail(error, retry: retry)
             return nil
         }
+    }
+
+    func fail(_ error: any Error, retry: @escaping @MainActor () -> Void) {
+        errorMessage = error is CancellationError ? Strings.artworkUnavailable : error.localizedDescription
+        retryAction = retry
     }
 
     func retry() {

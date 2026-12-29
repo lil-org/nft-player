@@ -120,7 +120,7 @@ nonisolated enum RawHtmlGenerator {
         forceLibScript: String? = nil,
         libraryScriptProvider: ((Script.Kind) -> String?)? = nil
     ) -> ArtworkDocument {
-        guard !script.kind.isNativeRenderer, let hash = token.hash else { return ArtworkDocument(html: "") }
+        guard !script.kind.isNativeRenderer, let hash = token.webGenerativeHash else { return ArtworkDocument(html: "") }
 
         let plan = script.renderPlan
         func librarySource(_ library: Library, force: String? = nil) -> String {

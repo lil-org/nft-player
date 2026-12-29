@@ -10,7 +10,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     private let playbackSession: MobilePlaybackSession
     private let chrome: MobilePlayerChromeController
     private let contentViewController: VerticalCollectionBrowserViewController
-    private let tokenProvider: @MainActor (PlayerPagePosition) -> GeneratedToken
+    private let tokenProvider: @MainActor (PlayerPagePosition) -> GeneratedToken?
     private let externalDisplayTokenUpdater: @MainActor (GeneratedToken) -> Void
     private var playerPageBackgroundColor = MobilePlayerBackgroundColor.defaultColor
     private lazy var moreMenu = makeMoreMenu()
@@ -23,7 +23,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     init(
         playbackSession: MobilePlaybackSession,
         chrome: MobilePlayerChromeController,
-        tokenProvider: (@MainActor (PlayerPagePosition) -> GeneratedToken)? = nil,
+        tokenProvider: (@MainActor (PlayerPagePosition) -> GeneratedToken?)? = nil,
         externalDisplayTokenUpdater:
             (@MainActor (GeneratedToken) -> Void)? = nil
     ) {
@@ -33,7 +33,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
             playbackSession.getToken(pagePosition: $0)
         }
         self.externalDisplayTokenUpdater = externalDisplayTokenUpdater ?? {
-            updateExternalDisplayToken($0)
+            updateExternalDisplayToken($0, from: playbackSession)
         }
         self.contentViewController = VerticalCollectionBrowserViewController(
             playbackSession: playbackSession
@@ -41,6 +41,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
 
         navigationItem.backButtonDisplayMode = .minimal
+        navigationItem.backButtonTitle = playbackSession.config.initialToken.collectionName
         navigationItem.rightBarButtonItem = moreBarButtonItem
 
         contentViewController.onFocusedPagePosition = { [weak self] pagePosition in
@@ -125,19 +126,11 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         applyPlayerPageBackground()
     }
 
-    func seedNavigationTitles() {
-        let token = tokenProvider(playbackSession.startPagePosition())
-        refreshNavigationTitles(with: token)
-    }
-
     func setBrowserActive(_ active: Bool) {
         contentViewController.setActive(active)
         guard active else { return }
-        let pagePosition = currentMenuPagePosition
-        updatePlayerNavigationTitle(
-            for: pagePosition,
-            token: tokenProvider(pagePosition)
-        )
+        let pagePosition = contentViewController.currentPagePosition ?? playbackSession.startPagePosition()
+        updatePlayerNavigationTitle(for: pagePosition)
     }
 
     func flushSettledPosition() {
@@ -177,12 +170,6 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     func commitPreparedDisplay(
         _ preparation: PlayerCollectionBrowsePreparation
     ) {
-        if let pagePosition = preparation.snapshot.pagePosition(
-            forTokenIndex: preparation.focusedTokenIndex
-        ) {
-            let token = tokenProvider(pagePosition)
-            refreshNavigationTitles(with: token)
-        }
         contentViewController.commitPreparedDisplay(preparation)
     }
 
@@ -205,13 +192,12 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         view.isOpaque = true
     }
 
-    private func makeMoreMenu(for token: GeneratedToken? = nil) -> UIMenu {
-        let token = token ?? currentMenuToken
-        let collectionId = token.fullCollectionId
+    private func makeMoreMenu() -> UIMenu {
+        let collectionId = playbackSession.config.collectionId
         let deferredElement = UIDeferredMenuElement.uncached { [weak self] completion in
             completion(self?.moreMenuElements(forCollectionId: collectionId) ?? [])
         }
-        return UIMenu(title: token.collectionName, children: [deferredElement])
+        return UIMenu(title: playbackSession.config.initialToken.collectionName, children: [deferredElement])
     }
 
     static func makeOpeningMoreButton(for destination: CollectionOpeningDestination) -> UIBarButtonItem {
@@ -270,15 +256,6 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         return elements
     }
 
-    private var currentMenuPagePosition: PlayerPagePosition {
-        contentViewController.currentPagePosition
-            ?? playbackSession.startPagePosition()
-    }
-
-    private var currentMenuToken: GeneratedToken {
-        tokenProvider(currentMenuPagePosition)
-    }
-
     private static func artistLinkMenus(
         forCollectionId collectionId: String,
         openURL: @escaping (URL) -> Void
@@ -324,8 +301,8 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool
     ) -> Bool {
-        let token = tokenProvider(pagePosition)
-        updatePlayerNavigationTitle(for: pagePosition, token: token)
+        guard let token = tokenProvider(pagePosition) else { return false }
+        updatePlayerNavigationTitle(for: pagePosition)
         if playbackSession.isActive {
             externalDisplayTokenUpdater(token)
         }
@@ -337,50 +314,25 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
                 collectionBrowserAvailable: true
             )
         )
-        refreshNavigationTitles(with: token)
         return playbackSession.markViewed(
             pagePosition: pagePosition,
             hasViewedToEnd: hasViewedToEnd
         ) != nil
     }
 
-    private func updatePlayerNavigationTitle(
-        for pagePosition: PlayerPagePosition,
-        token: GeneratedToken
-    ) {
+    private func updatePlayerNavigationTitle(for pagePosition: PlayerPagePosition) {
         chrome.setPlayerNavigationTitle(
-            collectionTitle: token.collectionName,
-            pageLabel: playbackSession.pageLabel(
-                pagePosition: pagePosition
-            ) ?? ""
+            collectionTitle: playbackSession.config.initialToken.collectionName,
+            pageLabel: playbackSession.pageLabel(pagePosition: pagePosition) ?? ""
         )
-    }
-
-    private func refreshNavigationTitles(with token: GeneratedToken) {
-        refreshBackButtonTitle(with: token)
-        refreshMoreMenu(with: token)
-    }
-
-    private func refreshBackButtonTitle(with token: GeneratedToken) {
-        let title = token.collectionName
-        guard !title.isEmpty,
-              navigationItem.backButtonTitle != title else {
-            return
-        }
-        navigationItem.backButtonTitle = title
-    }
-
-    private func refreshMoreMenu(with token: GeneratedToken) {
-        moreMenu = makeMoreMenu(for: token)
-        if !chrome.isPlayerContentHiddenForCardTransition {
-            moreBarButtonItem.menu = moreMenu
-        }
     }
 
     private func openSelection(
         _ selection: MobilePlayerBrowserTransitionSelection
     ) -> Bool {
-        guard modeController?.activeMode == .collectionBrowser else { return false }
+        let pagePosition = selection.selectedSnapshot.pagePosition
+        guard modeController?.activeMode == .collectionBrowser,
+              playbackSession.canRender(pagePosition: pagePosition) else { return false }
 
         switch chrome.requestCollectionBrowserExpand(selection) {
         case .started:
@@ -389,11 +341,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         case .busy:
             return false
         case .fallbackToImmediateOpen:
-            modeController?.switchToOnePerPage(
-                targetPagePosition: selection.selectedSnapshot.pagePosition
-            )
-            Haptic.selectionChanged()
-            return true
+            return openImmediateSelection(pagePosition)
         case .rejected:
             return false
         }
@@ -401,7 +349,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
 
     private func openImmediateSelection(
         _ pagePosition: PlayerPagePosition,
-        onFailure: @escaping () -> Void
+        onFailure: @escaping () -> Void = {}
     ) -> Bool {
         guard let modeController, modeController.activeMode == .collectionBrowser else { return false }
 

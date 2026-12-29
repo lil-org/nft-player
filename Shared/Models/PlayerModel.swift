@@ -20,19 +20,9 @@ final class PlayerModel {
     var widgetTokenInsertion: PlayerWidgetTokenInsertion? { playback.activeWidgetTokenInsertion }
     var suppressesUnresolvedInitialProgress: Bool { playback.suppressesUnresolvedInitialProgress }
 
-    convenience init(collectionId: String, initialProgress: PlayerViewingProgress?) {
-        self.init(playback: PlayerPlaybackSession(collectionId: collectionId, initialProgress: initialProgress))
-    }
-
-    convenience init(widgetTokenInsertion: PlayerWidgetTokenInsertion) {
-        self.init(playback: PlayerPlaybackSession(
-            config: .init(widgetTokenInsertion: widgetTokenInsertion)
-        ))
-    }
-
     init(playback: PlayerPlaybackSession) {
         self.playback = playback
-        self.currentToken = playback.getToken(pagePosition: .initial)
+        self.currentToken = playback.initialToken
         self.isCurrentTokenInsertedWidgetToken = playback.isInsertedWidgetToken(pagePosition: .initial)
         configureBookmarkState()
     }
@@ -54,7 +44,7 @@ final class PlayerModel {
             baseTitle = Strings.nftPlayer
         }
 
-        guard let tokenContext = playback.source?.context(for: token) else {
+        guard let tokenContext = playback.source.context(for: token) else {
             return baseTitle
         }
 
@@ -81,9 +71,8 @@ final class PlayerModel {
         let page = isCurrentTokenInsertedWidgetToken
             ? PlayerPagePosition.initial
             : playback.pagePosition(forTokenIndex: currentContext.tokenIndex)
-        guard let next = playback.destination(from: page, direction: direction) else { return false }
-        let token = playback.getToken(pagePosition: next)
-        guard !token.fullCollectionId.isEmpty else { return false }
+        guard let next = playback.destination(from: page, direction: direction),
+              let token = playback.getToken(pagePosition: next) else { return false }
         acknowledgeIntentionalViewingPosition()
         isCurrentTokenInsertedWidgetToken = playback.isInsertedWidgetToken(pagePosition: next)
         currentToken = token
@@ -95,12 +84,12 @@ final class PlayerModel {
     }
 
     var currentContext: PlayerTokenContext? {
-        playback.source?.context(for: currentToken)
+        playback.source.context(for: currentToken)
     }
 
     var isCurrentCollectionComplete: Bool {
         guard !isCurrentTokenInsertedWidgetToken, let currentContext else { return false }
-        return currentContext.tokenIndex == currentContext.tokenCount - 1
+        return currentContext.tokenIndex == playback.playableTokenBounds.upperBound
     }
 
     var canBookmarkCurrentToken: Bool {
@@ -145,7 +134,8 @@ final class PlayerModel {
         tokenIndex: Int,
         hasViewedToEnd: Bool
     ) -> PlayerViewingPosition? {
-        guard !suppressesUnresolvedInitialProgress, let source = playback.source, source.id == collectionId,
+        let source = playback.source
+        guard !suppressesUnresolvedInitialProgress, source.id == collectionId,
               let identity = source.tokenIdentity(at: tokenIndex) else { return nil }
 
         return PlayerViewingPosition(
@@ -178,11 +168,11 @@ final class PlayerModel {
     @discardableResult
     func exitWidgetTokenInsertion(selectingTokenAt tokenIndex: Int) -> Bool {
         guard widgetTokenInsertion != nil,
-              let token = playback.source?.generateToken(at: tokenIndex) else { return false }
+              let token = playback.source.generateToken(at: tokenIndex) else { return false }
 
-        playback.exitWidgetInsertion(anchoringAt: tokenIndex)
-        acknowledgeIntentionalViewingPosition()
-        showPagedToken(token)
+        playback.commitBrowserFocus(at: tokenIndex, fromInsertedWidget: isCurrentTokenInsertedWidgetToken)
+        isCurrentTokenInsertedWidgetToken = false
+        currentToken = token
         return true
     }
 #endif

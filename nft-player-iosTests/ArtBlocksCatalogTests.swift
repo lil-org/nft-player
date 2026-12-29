@@ -481,7 +481,7 @@ extension ArtBlocksCatalogTests {
 
     func testDownloadableSelectionMatchesMediaResolutionAndPreservesDuplicates() throws {
         let collection = try XCTUnwrap(DownloadableCollectionIndexItem(item: collectionFixture(
-            metadata: ["urlPrefix": "https://example.com/"]
+            metadata: ["urlPrefix": "https://cdn.lil.org/artwork/"]
         )))
         let cases: [(suffixes: [String], exclusions: [Int])] = [
             (["a.png", "b?ext=html", "c.svg"], []),
@@ -597,7 +597,7 @@ extension ArtBlocksCatalogTests {
         let payload = try CollectionTokens(data: data)
         XCTAssertEqual(payload.downloadableItems, payload.items)
         let collection = try XCTUnwrap(DownloadableCollectionIndexItem(item: collectionFixture(
-            metadata: ["urlPrefix": "https://example.com/"]
+            metadata: ["urlPrefix": "https://cdn.lil.org/artwork/"]
         )))
         XCTAssertTrue(payload.downloadableItems.allSatisfy { $0.resolvedMedia(collection: collection) == nil })
     }

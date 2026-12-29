@@ -89,7 +89,7 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         XCTAssertEqual(ids, ["100", "101"], file: file, line: line)
         XCTAssertEqual(suffixes, ["100.png", "101.png"], file: file, line: line)
         XCTAssertEqual(manifest.names, ["First", nil], file: file, line: line)
-        XCTAssertEqual(manifest.hashes, ["0xabc", nil], file: file, line: line)
+        XCTAssertEqual(media.hashes, ["0xabc", nil], file: file, line: line)
         XCTAssertEqual(manifest.aspectRatios, [AspectRatio(width: 3, height: 4), nil], file: file, line: line)
         XCTAssertEqual(manifest.contractParameters, [["seed": "42"], nil], file: file, line: line)
         XCTAssertEqual(manifest.excludedMediaIndices, [1], file: file, line: line)
@@ -325,6 +325,250 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), manifest)
         let calls = await probe.calls
         XCTAssertEqual(calls, 2)
+    }
+
+    private func webWidget(hasMid: Bool = true) throws -> WidgetCollection {
+        try JSONDecoder().decode(WidgetCollection.self, from: Data("""
+        {"address":"collection","name":"Fidenza","internal_slug":"fidenza",
+         "manifestTokenCount":2,"script":{"kind":"js"},"hasMid":\(hasMid)}
+        """.utf8))
+    }
+
+    private func waitForReaders(_ count: Int, in cache: PersistentCollectionTokenCache) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await cache.pendingReaderCountForTesting == count { return }
+            await Task.yield()
+        }
+        XCTFail("Expected \(count) pending manifest readers")
+    }
+
+    func testConcurrentWidgetRefreshesShareFailureAndCancelIndependently() async throws {
+        for widget in [try webWidget(), try downloadableWidget()] {
+            let root = try directory()
+            let probe = TokenManifestTransportProbe(bytes: Data(), statusCode: 503, held: true)
+            let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+            let first = Task { try await widget.randomStaticImageReference(cache: cache) }
+            await probe.waitUntilCalled()
+            let others = (0..<2).map { _ in Task { try await widget.randomStaticImageReference(cache: cache) } }
+            await waitForReaders(3, in: cache)
+            first.cancel()
+            await waitForReaders(2, in: cache)
+            await probe.release()
+            do {
+                _ = try await first.value
+                XCTFail("The cancelled widget should stop waiting")
+            } catch is CancellationError {}
+            for reader in others {
+                do {
+                    _ = try await reader.value
+                    XCTFail("Expected the shared HTTP failure")
+                } catch PersistentCollectionTokenCache.Failure.httpStatus(503) {}
+            }
+            let calls = await probe.calls
+            XCTAssertEqual(calls, 1)
+        }
+    }
+
+    func testWidgetCannotJoinALessStrictManifestRead() async throws {
+        let widget = try webWidget()
+        let root = try directory()
+        let missing = Data(#"{"version":2,"count":2,"firstId":"100"}"#.utf8)
+        let probe = TokenManifestTransportProbe(bytes: missing, held: true)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let ordinary = Task { try await cache.manifest(for: fidenza) }
+        await probe.waitUntilCalled()
+        let preview = Task { try await widget.randomStaticImageReference(cache: cache) }
+        await waitForReaders(2, in: cache)
+        await probe.release()
+        let genericManifest = try await ordinary.value
+        XCTAssertNil(genericManifest.media.hashes)
+        do {
+            _ = try await preview.value
+            XCTFail("Widget validation must still reject the hashless response")
+        } catch PersistentCollectionTokenCache.Failure.invalidManifest {}
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testWidgetRepairsMissingWebHashesAndReusesTheManifestOffline() async throws {
+        let widget = try webWidget()
+        let root = try directory()
+        let file = root.appendingPathComponent("fidenza.json")
+        try Data(#"{"version":2,"count":2,"firstId":"100"}"#.utf8).write(to: file)
+        let repaired = Data(#"{"version":2,"count":2,"firstId":"100","hash":[null,"0xabc"]}"#.utf8)
+        let probe = TokenManifestTransportProbe(bytes: repaired)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let reference = try await widget.randomStaticImageReference(cache: cache)
+        XCTAssertEqual(reference?.tokenId, "101")
+        XCTAssertEqual(reference?.url.lastPathComponent, "1.webp")
+        XCTAssertEqual(try Data(contentsOf: file), repaired)
+
+        await probe.replace(bytes: Data(), offline: true)
+        let reopened = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let reused = try await widget.randomStaticImageReference(cache: reopened)
+        XCTAssertEqual(reused, reference)
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testWidgetRejectsAnUnplayableReplacementWithoutOverwritingTheCache() async throws {
+        let widget = try webWidget()
+        let root = try directory()
+        let file = root.appendingPathComponent("fidenza.json")
+        let original = Data(#"{"version":2,"count":2,"firstId":"100","hash":["",null]}"#.utf8)
+        try original.write(to: file)
+        let replacement = Data(#"{"version":2,"count":2,"firstId":"200","hash":[null,"   "]}"#.utf8)
+        let probe = TokenManifestTransportProbe(bytes: replacement)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        do {
+            _ = try await widget.randomStaticImageReference(cache: cache)
+            XCTFail("An all-blank hash column cannot repair the manifest")
+        } catch PersistentCollectionTokenCache.Failure.invalidManifest {}
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testWidgetRetriesAFirstDownloadWithoutHashesOnNextRefresh() async throws {
+        let widget = try webWidget()
+        let root = try directory()
+        let probe = TokenManifestTransportProbe(bytes: Data(#"{"version":2,"count":2,"firstId":"100"}"#.utf8))
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        do {
+            _ = try await widget.randomStaticImageReference(cache: cache)
+            XCTFail("A missing hash column cannot be cached for web playback")
+        } catch PersistentCollectionTokenCache.Failure.invalidManifest {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("fidenza.json").path))
+        await probe.replace(bytes: Data(#"{"version":2,"count":2,"firstId":"100","hash":["valid",null]}"#.utf8))
+        let preview = try await widget.randomStaticImageReference(cache: cache)
+        XCTAssertEqual(preview?.tokenId, "100")
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testWidgetDoesNotRedownloadPlayableArtworkWithoutAPreview() async throws {
+        let widget = try webWidget(hasMid: false)
+        let root = try directory()
+        let file = root.appendingPathComponent("fidenza.json")
+        let playable = Data(#"{"version":2,"count":2,"firstId":"100","hash":[null,"0xabc"]}"#.utf8)
+        try playable.write(to: file)
+        let probe = TokenManifestTransportProbe(bytes: manifest)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let reference = try await widget.randomStaticImageReference(cache: cache)
+        XCTAssertNil(reference)
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(try Data(contentsOf: file), playable)
+    }
+
+    private func downloadableWidget(hasMid: Bool = true, urlPrefix: String = "") throws -> WidgetCollection {
+        try JSONDecoder().decode(WidgetCollection.self, from: Data("""
+        {"address":"collection","name":"Quantizer","internal_slug":"quantizer",
+         "manifestTokenCount":2,"urlPrefix":"\(urlPrefix)","standardThumbsPathsAvailable":true,"hasMid":\(hasMid)}
+        """.utf8))
+    }
+
+    func testDownloadableWidgetRepairsInvalidOriginalsAndReusesTheResultOffline() async throws {
+        let widget = try downloadableWidget(urlPrefix: "https://cdn.lil.org/player/quantizer/")
+        let root = try directory()
+        let file = root.appendingPathComponent("quantizer.json")
+        let original = Data("""
+        {"version":2,"count":2,"firstId":"0","excludedMediaIndices":[0],
+         "urlSuffix":["0.png","1.txt"]}
+        """.utf8)
+        try original.write(to: file)
+        let repaired = Data("""
+        {"version":2,"count":2,"firstId":"0","excludedMediaIndices":[0],"urlTemplate":{"value":"index0","suffix":".gif"}}
+        """.utf8)
+        let probe = TokenManifestTransportProbe(bytes: repaired)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let preview = try await widget.randomStaticImageReference(cache: cache)
+        XCTAssertEqual(preview?.tokenId, "1")
+        XCTAssertEqual(preview?.url.lastPathComponent, "1.webp")
+        XCTAssertEqual(try Data(contentsOf: file), repaired)
+
+        await probe.replace(bytes: Data(), offline: true)
+        let reopened = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let reused = try await widget.randomStaticImageReference(cache: reopened)
+        XCTAssertEqual(reused, preview)
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testDownloadableWidgetRejectsDisallowedOriginalsBeforeCaching() async throws {
+        let widget = try downloadableWidget()
+        let root = try directory()
+        let invalid = Data("""
+        {"version":2,"count":2,"firstId":"0","urlSuffix":["https://example.com/0.png",null]}
+        """.utf8)
+        let probe = TokenManifestTransportProbe(bytes: invalid)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        do {
+            _ = try await widget.randomStaticImageReference(cache: cache)
+            XCTFail("A disallowed original cannot make a manifest playable")
+        } catch PersistentCollectionTokenCache.Failure.invalidManifest {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("quantizer.json").path))
+    }
+
+    func testDownloadableWidgetKeepsPlayableVideoWithoutAStaticPreview() async throws {
+        let widget = try downloadableWidget(hasMid: false)
+        let root = try directory()
+        let file = root.appendingPathComponent("quantizer.json")
+        let video = Data(#"{"version":2,"count":2,"firstId":"0","urlSuffix":[null,"https://cdn.lil.org/1.mp4"]}"#.utf8)
+        try video.write(to: file)
+        let probe = TokenManifestTransportProbe(bytes: Data(), offline: true)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let preview = try await widget.randomStaticImageReference(cache: cache)
+        XCTAssertNil(preview)
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(try Data(contentsOf: file), video)
+    }
+
+    func testConcurrentRepairsReplaceUnplayableManifestOnce() async throws {
+        let root = try directory()
+        let file = root.appendingPathComponent("fidenza.json")
+        try Data(#"{"version":2,"count":2,"firstId":"100"}"#.utf8).write(to: file)
+        let probe = TokenManifestTransportProbe(bytes: manifest)
+        let transport: PersistentCollectionTokenCache.Transport = { url in
+            try await Task.sleep(for: .milliseconds(100))
+            return try await probe.fetch(url)
+        }
+        let first = PersistentCollectionTokenCache(rootURL: root, transport: transport)
+        let second = PersistentCollectionTokenCache(rootURL: root, transport: transport)
+        let resource = fidenza
+        async let firstRepair = first.repairManifest(for: resource) {
+            CollectionTokens(manifest: $0).downloadableItems.first?.urlSuffix != nil
+        }
+        async let secondRepair = second.repairManifest(for: resource) {
+            CollectionTokens(manifest: $0).downloadableItems.first?.urlSuffix != nil
+        }
+        let repaired = try await [firstRepair, secondRepair]
+        for result in repaired { assertManifest(result) }
+        XCTAssertEqual(try Data(contentsOf: file), manifest)
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testUnplayableReplacementLeavesExistingBytesIntact() async throws {
+        let root = try directory()
+        let file = root.appendingPathComponent("fidenza.json")
+        let original = Data(#"{"version":2,"count":2,"firstId":"100","urlSuffix":[null,"101.png"]}"#.utf8)
+        try original.write(to: file)
+        let probe = TokenManifestTransportProbe(bytes: Data(#"{"version":2,"count":2,"firstId":"100"}"#.utf8))
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        do {
+            _ = try await cache.repairManifest(for: fidenza) {
+                CollectionTokens(manifest: $0).downloadableItems.first?.urlSuffix != nil
+            }
+            XCTFail("Unplayable replacement should fail")
+        } catch let failure as PersistentCollectionTokenCache.Failure {
+            XCTAssertEqual(failure, .invalidManifest)
+        }
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
     func testWrongRowCountIsACacheMissAndGetsRepaired() async throws {

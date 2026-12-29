@@ -3,7 +3,6 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
-import os
 import PlayerCatalog
 import PlayerMedia
 import PlayerPlayback
@@ -87,10 +86,6 @@ nonisolated extension PlayerMediaDescriptor {
 }
 
 nonisolated enum CollectionCatalog {
-    private static let shuffledCollectionIds = OSAllocatedUnfairLock(
-        initialState: Set<String>()
-    )
-
     static let allItems: [CollectionCatalogItem] = {
         dedupedItems(
             generativeItemsForGrid
@@ -106,11 +101,17 @@ nonisolated enum CollectionCatalog {
         case notCached
     }
 
+    struct Repair: Sendable {
+        let failed: PreparedCollection
+        let canOpen: @Sendable (Source) async -> Bool
+    }
+
     @discardableResult
     @concurrent
     static func prepareCollection(
         collectionId: String,
         allowsDownloads: Bool = true,
+        repair: Repair? = nil,
         cache: PersistentCollectionTokenCache = .shared
     ) async throws -> PreparedCollection? {
         try Task.checkCancellation()
@@ -118,19 +119,28 @@ nonisolated enum CollectionCatalog {
             throw PreparationFailure.unknownCollection
         }
         guard let expectedCount = item.manifestTokenCount else { return nil }
-        if let prepared = SuggestedItemsService.preparedCollection(id: item.id) { return prepared }
+        if let prepared = SuggestedItemsService.preparedCollection(id: item.id) {
+            guard allowsDownloads, let repair, prepared === repair.failed else { return prepared }
+            if await repair.canOpen(Source(id: item.id, preparedCollection: prepared)) { return prepared }
+            try Task.checkCancellation()
+        }
         let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
         let manifest: CompactTokenManifest
-        if allowsDownloads {
-            manifest = try await cache.manifest(for: resource)
-        } else {
+        if !allowsDownloads {
             guard let cached = try await cache.cachedManifest(for: resource) else {
                 throw PreparationFailure.notCached
             }
             manifest = cached
+        } else if let repair, repair.failed.item.id == item.id {
+            manifest = try await cache.repairManifest(for: resource) { candidate in
+                let prepared = PreparedCollection(item: item, tokens: CollectionTokens(manifest: candidate))
+                return await repair.canOpen(Source(id: item.id, preparedCollection: prepared))
+            }
+        } else {
+            manifest = try await cache.manifest(for: resource)
         }
         try Task.checkCancellation()
-        return SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
+        return SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item, replacing: repair?.failed)
     }
 
     @discardableResult
@@ -147,19 +157,6 @@ nonisolated enum CollectionCatalog {
         SuggestedItemsService.removePreparedTokens(collectionId: item.id)
     }
 #endif
-
-    static func nextShuffledCollectionId() -> String? {
-        shuffledCollectionIds.withLock { collectionIds in
-            if collectionIds.isEmpty {
-                collectionIds = Set(allItems.map(\.id))
-            }
-            let nextCollectionId = collectionIds.randomElement()
-            if let nextCollectionId {
-                collectionIds.remove(nextCollectionId)
-            }
-            return nextCollectionId
-        }
-    }
 
     nonisolated struct Source: Hashable, Sendable {
         let id: String
@@ -181,18 +178,30 @@ nonisolated enum CollectionCatalog {
             }
         }
 
+        var isPreparedForPlayback: Bool {
+            tokenCount > 0 && (preparedCollection != nil || TokenGenerator.isRangedNativeCollection(id))
+        }
+
         var hasMediaDescriptors: Bool {
             downloadable != nil || CollectionCatalog.isDescriptorBackedNativeCollection(id)
         }
 
         func tokenIndex(for tokenId: String) -> Int? {
+            guard isPreparedForPlayback else { return nil }
             if downloadable != nil {
                 return preparedCollection?.downloadableIndex.index(for: tokenId)
             }
             return TokenGenerator.tokenIndex(specificCollectionId: id, tokenId: tokenId, preparedCollection: preparedCollection)
         }
 
+        func widgetTokenIndex(for tokenId: String) -> Int? {
+            guard let preparedCollection else { return tokenIndex(for: tokenId) }
+            let index = downloadable == nil ? preparedCollection.sourceIndex : preparedCollection.downloadableIndex
+            return index.firstIndex(for: tokenId, where: canGenerateToken(at:))
+        }
+
         func generateToken(at index: Int) -> GeneratedToken? {
+            guard isPreparedForPlayback else { return nil }
             if let downloadable {
                 guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
                 return DownloadableCollectionService.generateToken(collection: downloadable, token: token, tokenIndex: index)
@@ -209,8 +218,13 @@ nonisolated enum CollectionCatalog {
         }
 
         func canGenerateToken(at index: Int) -> Bool {
-            guard index >= 0 else { return false }
-            return index < tokenCount && (downloadable == nil || mediaDescriptor(at: index) != nil)
+            guard isPreparedForPlayback, (0..<tokenCount).contains(index) else { return false }
+            if downloadable != nil { return mediaDescriptor(at: index) != nil }
+            return TokenGenerator.canGenerate(id: id, tokenIndex: index, preparedCollection: preparedCollection)
+        }
+
+        func firstPlayableTokenIndex(upTo playableIndex: Int) -> Int {
+            (0..<playableIndex).first(where: canGenerateToken(at:)) ?? playableIndex
         }
 
         func context(for token: GeneratedToken) -> PlayerTokenContext? {
@@ -279,7 +293,7 @@ nonisolated enum CollectionCatalog {
     ) -> PlayerWidgetTokenInsertion? {
         let collectionId = source.id
         guard allItems.contains(where: { $0.id == collectionId }),
-              let insertedTokenIndex = source.tokenIndex(for: widgetTokenId),
+              let insertedTokenIndex = source.widgetTokenIndex(for: widgetTokenId),
               let insertedToken = source.generateToken(at: insertedTokenIndex) else {
             return nil
         }
@@ -294,7 +308,8 @@ nonisolated enum CollectionCatalog {
             tokenId: matchingProgress?.tokenId,
             tokenIndex: matchingProgress?.tokenIndex
         )
-        guard let anchorTokenIndex = anchorResolution.tokenIndex else { return nil }
+        let anchorTokenIndex = anchorResolution.tokenIndex
+            ?? source.firstPlayableTokenIndex(upTo: insertedTokenIndex)
 
         guard let anchorToken = source.generateToken(at: anchorTokenIndex) else {
             return nil
@@ -313,7 +328,7 @@ nonisolated enum CollectionCatalog {
             insertedToken: insertedToken,
             insertedTokenIndex: insertedTokenIndex,
             anchorProgress: anchorProgress,
-            isAnchorProgressResolved: anchorResolution.didResolveRequestedPosition
+            isAnchorProgressResolved: matchingProgress == nil || anchorResolution.didResolveRequestedPosition
         )
     }
 
@@ -639,7 +654,7 @@ nonisolated extension CollectionTokens.Item {
 
     func resolvedMedia(collection: DownloadableCollectionIndexItem) -> GeneratedTokenMedia? {
         guard let urlString = resolvedURLString(collection: collection),
-              let resolved = ArtworkMediaResolver.resolve(urlString),
+              let resolved = ArtworkMediaResolver.resolveDownloadable(urlString),
               let fileExtension = resolved.fileExtension,
               let kind = resolved.kind else {
             return nil

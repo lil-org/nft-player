@@ -60,12 +60,39 @@ public actor PersistentCollectionTokenCache {
     }()
 
     public nonisolated struct Resource: Hashable, Sendable {
+        enum MediaRequirement: Hashable, Sendable {
+            case none
+            case webGenerative
+            case downloadable(urlPrefix: String)
+        }
+
         let name: String
         let expectedCount: Int
+        let requiredMedia: MediaRequirement
 
         public init(name: String, expectedCount: Int) {
+            self.init(name: name, expectedCount: expectedCount, requiredMedia: .none)
+        }
+
+        init(name: String, expectedCount: Int, requiredMedia: MediaRequirement) {
             self.name = name
             self.expectedCount = expectedCount
+            self.requiredMedia = requiredMedia
+        }
+
+        fileprivate func accepts(_ manifest: CompactTokenManifest) -> Bool {
+            guard manifest.media.count == expectedCount else { return false }
+            switch requiredMedia {
+            case .none:
+                return true
+            case .webGenerative:
+                return manifest.media.hashes?.contains(where: CollectionTokens.Item.hasWebGenerativeHash) == true
+            case let .downloadable(urlPrefix):
+                return CollectionTokens(manifest: manifest).downloadableItems.contains { item in
+                    guard let suffix = item.urlSuffix else { return false }
+                    return ArtworkMediaResolver.resolveDownloadable(urlPrefix + suffix) != nil
+                }
+            }
         }
     }
 
@@ -80,6 +107,10 @@ public actor PersistentCollectionTokenCache {
     private let activity: BackgroundActivity?
     private let lockTimeout: Duration
     private var pending: [Resource: Pending] = [:]
+
+    var pendingReaderCountForTesting: Int {
+        pending.values.reduce(0) { $0 + $1.waiters.count }
+    }
 
     public init(rootURL: URL? = nil, transport: @escaping Transport) {
         self.init(rootURL: rootURL, activity: Self.backgroundActivity, transport: transport)
@@ -151,6 +182,19 @@ public actor PersistentCollectionTokenCache {
         return manifest
     }
 
+    @concurrent
+    public nonisolated func repairManifest(
+        for resource: Resource,
+        validating isUsable: @escaping @Sendable (CompactTokenManifest) async -> Bool
+    ) async throws -> CompactTokenManifest {
+        try Self.validateResourceName(resource.name)
+        guard let rootURL else { throw Failure.sharedContainerUnavailable }
+        return try await Self.load(
+            resource, rootURL: rootURL, transport: transport, activity: activity,
+            lockTimeout: lockTimeout, isUsable: isUsable
+        )
+    }
+
     private func cancelWaiter(_ id: UUID, resource: Resource) {
         guard var request = pending[resource],
               let waiter = request.waiters.removeValue(forKey: id) else { return }
@@ -191,9 +235,9 @@ public actor PersistentCollectionTokenCache {
         }) else { throw Failure.invalidResourceName }
     }
 
-    private nonisolated static func decode(_ data: Data, expectedCount: Int) throws -> CompactTokenManifest {
+    private nonisolated static func decode(_ data: Data, for resource: Resource) throws -> CompactTokenManifest {
         guard let manifest = try? JSONDecoder().decode(CompactTokenManifest.self, from: data),
-              manifest.media.count == expectedCount else {
+              resource.accepts(manifest) else {
             throw Failure.invalidManifest
         }
         return manifest
@@ -212,7 +256,7 @@ public actor PersistentCollectionTokenCache {
         }
         guard info.st_mode & S_IFMT == S_IFREG else { throw Failure.unsafeCacheFile }
         let data = try Data(contentsOf: url)
-        return try? decode(data, expectedCount: resource.expectedCount)
+        return try? decode(data, for: resource)
     }
 
     private nonisolated static func acquireLock(at url: URL, timeout: Duration) async throws -> Int32 {
@@ -260,30 +304,35 @@ public actor PersistentCollectionTokenCache {
         rootURL: URL,
         transport: @escaping Transport,
         activity: BackgroundActivity?,
-        lockTimeout: Duration
+        lockTimeout: Duration,
+        isUsable: (@Sendable (CompactTokenManifest) async -> Bool)? = nil
     ) async throws -> CompactTokenManifest {
         try Task.checkCancellation()
-        if let manifest = try existing(resource, rootURL: rootURL) { return manifest }
+        if isUsable == nil, let manifest = try existing(resource, rootURL: rootURL) { return manifest }
+        let operation: @Sendable () async throws -> CompactTokenManifest = {
+            try await loadLocked(
+                resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout, isUsable: isUsable
+            )
+        }
         if let activity {
-            let operation = ExpiringLoad()
+            let load = ExpiringLoad()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    operation.start(continuation: continuation, activity: activity) {
-                        try await loadLocked(resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout)
-                    }
+                    load.start(continuation: continuation, activity: activity, operation: operation)
                 }
             } onCancel: {
-                operation.cancel()
+                load.cancel()
             }
         }
-        return try await loadLocked(resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout)
+        return try await operation()
     }
 
     private nonisolated static func loadLocked(
         _ resource: Resource,
         rootURL: URL,
         transport: Transport,
-        lockTimeout: Duration
+        lockTimeout: Duration,
+        isUsable: (@Sendable (CompactTokenManifest) async -> Bool)?
     ) async throws -> CompactTokenManifest {
         try Task.checkCancellation()
         let resourceName = resource.name
@@ -300,7 +349,11 @@ public actor PersistentCollectionTokenCache {
             close(descriptor)
         }
         try Task.checkCancellation()
-        if let manifest = try existing(resource, rootURL: rootURL) { return manifest }
+        if let manifest = try existing(resource, rootURL: rootURL) {
+            let usable = await isUsable?(manifest) ?? true
+            try Task.checkCancellation()
+            if usable { return manifest }
+        }
         let stagingPrefix = ".\(resourceName)."
         for file in try manager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
         where file.lastPathComponent.hasPrefix(stagingPrefix) && file.pathExtension == "partial" {
@@ -309,7 +362,10 @@ public actor PersistentCollectionTokenCache {
         let response = try await transport(baseURL.appendingPathComponent(resourceName + ".json"))
         try Task.checkCancellation()
         guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
-        let manifest = try decode(response.data, expectedCount: resource.expectedCount)
+        let manifest = try decode(response.data, for: resource)
+        let usable = await isUsable?(manifest) ?? true
+        try Task.checkCancellation()
+        guard usable else { throw Failure.invalidManifest }
         let staging = rootURL.appendingPathComponent(stagingPrefix + UUID().uuidString + ".partial")
         defer { try? manager.removeItem(at: staging) }
         try response.data.write(to: staging, options: .withoutOverwriting)

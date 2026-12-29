@@ -9,10 +9,7 @@ enum DownloadableMediaIndices {
         )
         let excludedIndices = groups.map { sources in
             sources.enumerated().compactMap { index, source -> Int? in
-                guard let source,
-                      let media = ArtworkMediaResolver.resolve(source),
-                      media.kind != nil,
-                      ArtworkAssetPolicy.allowsRemoteURL(media.url, allowsTerraforms: true) else {
+                guard let source, ArtworkMediaResolver.resolveDownloadable(source) != nil else {
                     return index
                 }
                 return nil

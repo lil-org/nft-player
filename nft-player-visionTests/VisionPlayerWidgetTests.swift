@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import PlayerCatalog
 @_spi(Testing) import PlayerSync
 import PlayerPlayback
 @testable import nft_player_vision
@@ -9,13 +10,14 @@ nonisolated final class VisionPlayerWidgetTests: XCTestCase {}
 @MainActor
 extension VisionPlayerWidgetTests {
     private func makePlayer(
-        syncWhileOpening: Bool = false
+        syncWhileOpening: Bool = false,
+        widgetTokenId: String = "0",
+        suffixes: [String?] = ["widget.svg", "catalog-next.png", "movie.mp4", "page.html", "saved.png"]
     ) async throws -> (VisionPlayerModel, PlayerViewingProgressStore) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let manifest = Data("""
-        {"version":2,"count":5,"firstId":"0",
-         "urlSuffix":["widget.svg","catalog-next.png","movie.mp4","page.html","saved.png"]}
-        """.utf8)
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": suffixes.count, "firstId": "0", "urlSuffix": suffixes
+        ])
         let suite = UUID().uuidString
         guard let defaults = UserDefaults(suiteName: suite) else {
             throw CocoaError(.fileWriteUnknown)
@@ -23,17 +25,15 @@ extension VisionPlayerWidgetTests {
         addTeardownBlock {
             await PlayerPersistenceUpdates.flush()
             UserDefaults.standard.removePersistentDomain(forName: suite)
-#if DEBUG
-            CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
-#endif
         }
-        try CollectionCatalog.installPreparedTokens(manifest, collectionId: item.id)
+        let preparedCollection = PreparedCollection(item: item, tokens: try CollectionTokens(data: manifest))
+        let source = CollectionCatalog.Source(id: item.id, preparedCollection: preparedCollection)
         let anchor = PlayerViewingProgress(
             collectionId: item.id,
             collectionName: item.name,
-            tokenId: "4",
-            tokenIndex: 4,
-            tokenCount: 5,
+            tokenId: String(suffixes.count - 1),
+            tokenIndex: suffixes.count - 1,
+            tokenCount: suffixes.count,
             updatedAt: .distantPast
         )
         let store = PlayerViewingProgressStore(userDefaults: defaults)
@@ -41,12 +41,12 @@ extension VisionPlayerWidgetTests {
         let prepared = await store.prepareWidgetOpening(collectionId: item.id)
         let opening = try XCTUnwrap(prepared)
         let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
-            collectionId: item.id, widgetTokenId: "0", progress: opening.progress
+            source: source, widgetTokenId: widgetTokenId, progress: opening.progress
         ))
         if syncWhileOpening {
             let next = await store.prepareContinueViewingUpdate(collectionId: item.id)
             let synced = PlayerViewingProgress(
-                collectionId: item.id, collectionName: item.name, tokenId: "2", tokenIndex: 2, tokenCount: 5,
+                collectionId: item.id, collectionName: item.name, tokenId: "2", tokenIndex: 2, tokenCount: suffixes.count,
                 updatedAt: try XCTUnwrap(next).updatedAt
             )
             _ = await store.mergeSyncedProgressData(try JSONEncoder().encode([item.id: synced]))
@@ -61,11 +61,26 @@ extension VisionPlayerWidgetTests {
             notificationCenter: NotificationCenter()
         )
         let model = VisionPlayerModel(
-            config: VisionPlayerConfig(initialItemId: item.id, continueViewingCollectionId: item.id, widgetTokenInsertion: insertion),
+            config: try VisionPlayerConfig(source: source, start: .widget(insertion)),
             progressStore: store,
             bookmarkController: bookmarks
         )
         return (model, store)
+    }
+
+    func testUnavailablePageKeepsTheDisplayedTokenAndProgress() async throws {
+        let (model, store) = try await makePlayer()
+        let token = model.currentToken
+        let saved = await store.progress(collectionId: token.fullCollectionId)
+        let missing = PlayerPagePosition.initial.advanced(by: 2)
+        XCTAssertFalse(model.canRender(missing))
+        XCTAssertNil(model.pageMedia(for: missing, direction: .forward, ownsWindow: true))
+        model.display(pagePosition: missing, direction: .forward)
+        XCTAssertEqual(model.currentPagePosition, .initial)
+        XCTAssertEqual(model.currentToken, token)
+        await PlayerPersistenceUpdates.flush()
+        let unchanged = await store.progress(collectionId: token.fullCollectionId)
+        XCTAssertEqual(unchanged, saved)
     }
 
     func testRetryCoversTheViewportAndAllowsPagingWhileArtworkIsZoomed() async throws {
@@ -133,6 +148,44 @@ extension VisionPlayerWidgetTests {
         }
         XCTAssertTrue(pager.canRestartCollection)
         XCTAssertNil(pager.pendingReplay)
+    }
+
+    func testSwipeAndCommandsSkipGapsAfterRestartingAtTheFirstPlayableRow() async throws {
+        let (model, store) = try await makePlayer(
+            widgetTokenId: "1", suffixes: [nil, "first.png", nil, nil, "last.png"]
+        )
+        let pager = VisionPlayerPageController(playerModel: model)
+        defer { pager.cleanup() }
+        pager.loadViewIfNeeded()
+        XCTAssertTrue(model.canGoBack)
+        let widget = try XCTUnwrap(pager.viewControllers?.first)
+        let previous = try XCTUnwrap(pager.pageViewController(pager, viewControllerBefore: widget) as? VisionPlayerPageHostController)
+        XCTAssertEqual(previous.pagePosition.position, -3)
+        XCTAssertTrue(pager.goForward(animated: false))
+        try await waitForSettlement(of: pager)
+        XCTAssertTrue(model.showsCompletionControls)
+
+        let restart = try XCTUnwrap(pager.restartCollection())
+        await restart.value
+        pager.update()
+        XCTAssertEqual(model.currentToken.tokenIndex, 1)
+        XCTAssertFalse(model.canGoBack)
+        XCTAssertTrue(model.canGoForward)
+        await PlayerPersistenceUpdates.flush()
+        let snapshot = await store.progressSnapshot()
+        XCTAssertEqual(snapshot.progress(collectionId: model.currentToken.fullCollectionId)?.tokenIndex, 1)
+        XCTAssertTrue(snapshot.recentContinueViewingProgresses.isEmpty)
+
+        let first = try XCTUnwrap(pager.viewControllers?.first)
+        let next = try XCTUnwrap(pager.pageViewController(pager, viewControllerAfter: first) as? VisionPlayerPageHostController)
+        XCTAssertEqual(next.pagePosition.position, 3)
+        XCTAssertTrue(pager.goForward(animated: false))
+        try await waitForSettlement(of: pager)
+        XCTAssertEqual(model.currentToken.tokenIndex, 4)
+        XCTAssertFalse(model.canGoForward)
+        XCTAssertTrue(pager.goBack(animated: false))
+        try await waitForSettlement(of: pager)
+        XCTAssertEqual(model.currentToken.tokenIndex, 1)
     }
 
     func testCompletedSwipeReplaysQueuedBackFromTheNewPage() async throws {
@@ -286,9 +339,9 @@ extension VisionPlayerWidgetTests {
         let saved = await store.progress(collectionId: collectionId)
         XCTAssertEqual(saved?.tokenId, "0")
         XCTAssertEqual(saved?.hasViewedToEnd, true)
-        let first = model.pageMedia(
+        let first = try XCTUnwrap(model.pageMedia(
             for: model.currentPagePosition, direction: model.preferredPrefetchDirection, ownsWindow: true
-        )
+        ))
         XCTAssertEqual(first.window?.adjacentDescriptor?.tokenId, "1")
         XCTAssertEqual(first.request?.adjacentImage?.tokenId, "1")
 
@@ -329,14 +382,14 @@ extension VisionPlayerWidgetTests {
         let last = PlayerPagePosition.initial.advanced(by: 1)
         model.display(pagePosition: last, direction: .forward)
         var transitioning = true
-        XCTAssertNil(model.restartCollection { !transitioning })
+        XCTAssertNil(model.restartCollection(ifCurrent: { !transitioning }))
         transitioning = false
-        let restart = try XCTUnwrap(model.restartCollection { !transitioning })
+        let restart = try XCTUnwrap(model.restartCollection(ifCurrent: { !transitioning }))
         transitioning = true
         await restart.value
         XCTAssertEqual(model.currentPagePosition, last)
         XCTAssertTrue(model.showsCompletionControls)
-        XCTAssertEqual(model.pageMedia(for: .initial.advanced(by: -1), direction: .backward, ownsWindow: false).token.id, "3")
+        XCTAssertEqual(model.pageMedia(for: .initial.advanced(by: -1), direction: .backward, ownsWindow: false)?.token.id, "3")
     }
 
     func testDismissingBeforeRestartCompletesPreservesSavedPosition() async throws {
@@ -365,8 +418,8 @@ extension VisionPlayerWidgetTests {
 
     func testImageFallbackAndPrefetchUseWidgetPageOrderInBothDirections() async throws {
         let (model, _) = try await makePlayer()
-        let widget = model.pageMedia(for: .initial, direction: .forward, ownsWindow: true)
-        let saved = model.pageMedia(for: .initial.advanced(by: 1), direction: .backward, ownsWindow: true)
+        let widget = try XCTUnwrap(model.pageMedia(for: .initial, direction: .forward, ownsWindow: true))
+        let saved = try XCTUnwrap(model.pageMedia(for: .initial.advanced(by: 1), direction: .backward, ownsWindow: true))
         let widgetURL = try XCTUnwrap(widget.descriptor?.url.absoluteString)
         let savedURL = try XCTUnwrap(saved.descriptor?.url.absoluteString)
 
@@ -382,17 +435,17 @@ extension VisionPlayerWidgetTests {
 
     func testFallbackOmitsIneligiblePreloadsAndPreservesNonImageHTML() async throws {
         let (model, _) = try await makePlayer()
-        let end = model.pageMedia(for: .initial.advanced(by: 1), direction: .forward, ownsWindow: true)
-        let inactive = model.pageMedia(for: .initial, direction: .forward, ownsWindow: false)
-        let beforeHTML = model.pageMedia(for: .initial, direction: .backward, ownsWindow: true)
-        let beforeVideo = model.pageMedia(for: .initial.advanced(by: -3), direction: .forward, ownsWindow: true)
+        let end = try XCTUnwrap(model.pageMedia(for: .initial.advanced(by: 1), direction: .forward, ownsWindow: true))
+        let inactive = try XCTUnwrap(model.pageMedia(for: .initial, direction: .forward, ownsWindow: false))
+        let beforeHTML = try XCTUnwrap(model.pageMedia(for: .initial, direction: .backward, ownsWindow: true))
+        let beforeVideo = try XCTUnwrap(model.pageMedia(for: .initial.advanced(by: -3), direction: .forward, ownsWindow: true))
         XCTAssertNil(inactive.window)
         for page in [end, inactive, beforeHTML, beforeVideo] {
             let url = try XCTUnwrap(page.descriptor?.url.absoluteString)
             XCTAssertEqual(page.request?.fallbackHTML, DownloadableTokenHTML.createImageHTML(imageURL: url))
         }
         for offset in [-1, -2] {
-            let page = model.pageMedia(for: .initial.advanced(by: offset), direction: .forward, ownsWindow: true)
+            let page = try XCTUnwrap(model.pageMedia(for: .initial.advanced(by: offset), direction: .forward, ownsWindow: true))
             let descriptor = try XCTUnwrap(page.descriptor)
             let expected = offset == -1
                 ? DownloadableTokenHTML.createHTMLDocumentPlaceholder()
