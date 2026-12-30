@@ -220,7 +220,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             case let .web(string):
                 coordinator.localFile.reset()
                 target?.perform(container.loadSelector, with: string, with: nil)
-                coordinator.applyFallback(url, in: target)
+                coordinator.applyFallback(url, in: target, required: string == unloadedHTML)
             case let .localHTML(string, directoryURL):
                 coordinator.clearFallbackView()
                 coordinator.localFile.prepare(string, in: directoryURL) { [weak coordinator, weak target] fileURL in
@@ -425,6 +425,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
             probeHost = nil
             localFile.cancel()
+            currentFallbackImageTask?.cancel()
             document = nil
 
             dependencyLoadGate.cancel()
@@ -448,7 +449,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             onDependencyFailureChange?(false)
         }
 
-        func showDependencyStatus(failed: Bool) {
+        func showDependencyStatus(failed: Bool, message: String = "The artwork could not load its required files.") {
             clearDependencyStatus()
             guard let webView = delegatedWebView else { return }
             let overlay = UIView(frame: webView.bounds)
@@ -459,12 +460,13 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             guard failed else { return }
 
             let label = UILabel()
-            label.text = "The artwork could not load its required files."
+            label.text = message
             label.textColor = .white
             label.textAlignment = .center
             label.numberOfLines = 0
             let retry = UIButton(type: .system)
             retry.setTitle(Strings.retry, for: .normal)
+            retry.accessibilityIdentifier = "artwork.retry"
             retry.addTarget(self, action: #selector(retryDependencyLoad), for: .primaryActionTriggered)
             let stack = UIStackView(arrangedSubviews: [label, retry])
             stack.axis = .vertical
@@ -481,7 +483,8 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             webView.setNeedsFocusUpdate()
         }
 
-        @objc private func retryDependencyLoad() {
+        @objc private func retryDependencyLoad(_ sender: UIButton) {
+            guard let dependencyStatusView, sender.isDescendant(of: dependencyStatusView) else { return }
             retryDependencies?()
         }
 
@@ -497,8 +500,13 @@ struct TvGeneratedTokenView: UIViewRepresentable {
         }
 
         func loadPreparedContent(_ request: LoadRequest<String>) {
-            if case let .web(html) = request.webContent {
-                document = html == unloadedHTML ? nil : Document(isLocal: false, fallback: fallbackMedia)
+            if case .web = request.webContent {
+                if needsImageFallback == true, let url = request.fallbackURL {
+                    document = nil
+                    loadContent?(.web(unloadedHTML), url)
+                    return
+                }
+                document = Document(isLocal: false, fallback: fallbackMedia)
             }
             loadContent?(request.webContent, needsImageFallback == false ? nil : request.fallbackURL)
         }
@@ -544,7 +552,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
                 guard let self else { return }
                 guard outcome.isPresented else {
                     if let fallback { return handleFallbackFailure(fallback) }
-                    return handleLocalLoadFailure(failure)
+                    return handleLocalLoadFailure(media?.kind == .video ? failure : outcome.failure ?? .navigation)
                 }
                 media?.onPresented()
                 fallback?.onPresented()
@@ -635,7 +643,11 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             handleLocalLoadFailure(.navigation)
         }
 
-        func applyFallback(_ url: URL?, in parentView: UIView?) {
+        func applyFallback(
+            _ url: URL?, in parentView: UIView?, required: Bool = false,
+            cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
+            session: URLSession = ArtworkAssetPolicy.cdnSession
+        ) {
             guard let url, let parentView else {
                 clearFallbackView()
                 return
@@ -644,16 +656,53 @@ struct TvGeneratedTokenView: UIViewRepresentable {
             fallbackView.image = nil
             currentFallbackImageTask?.cancel()
 
-            currentFallbackImageTask = Task { @MainActor [weak fallbackView] in
-                guard ArtworkAssetPolicy.allowsRemoteURL(url),
-                      let (data, response) = try? await ArtworkAssetPolicy.cdnSession.data(from: url),
-                      let response = response as? HTTPURLResponse,
-                      (200..<300).contains(response.statusCode),
-                      !Task.isCancelled,
-                      let image = UIImage(data: data) else {
+            let generation = loadGeneration
+            currentFallbackImageTask = Task { @MainActor [weak self, weak fallbackView] in
+                guard !Task.isCancelled else { return }
+                let image: UIImage?
+                do {
+                    try ArtworkAssetPolicy.validateRemoteURL(url)
+                    let request = URLRequest(url: url, cachePolicy: cachePolicy)
+                    let (data, response) = try await session.data(for: request)
+                    guard !Task.isCancelled else { return }
+                    if let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) {
+                        image = UIImage(data: data)
+                    } else {
+                        image = nil
+                    }
+                    if image == nil, let cache = session.configuration.urlCache,
+                       cache.cachedResponse(for: request)?.data == data {
+                        cache.removeCachedResponse(for: request)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .cancelled {
+                    return
+                } catch {
+                    image = nil
+                }
+
+                guard !Task.isCancelled, let self, isCurrentGeneration(generation), let fallbackView else { return }
+                fallbackView.image = image
+                guard required, document == nil else { return }
+                if let fallbackMedia, fallbackMedia.kind == .image {
+                    if image != nil {
+                        fallbackMedia.onPresented()
+                    } else {
+                        fallbackMedia.onFailure(0)
+                    }
                     return
                 }
-                fallbackView?.image = image
+                guard image == nil else { return }
+                retryDependencies = { [weak self] in
+                    guard let self, isCurrentGeneration(generation) else { return }
+                    clearDependencyStatus()
+                    applyFallback(
+                        url, in: delegatedWebView, required: true,
+                        cachePolicy: .reloadIgnoringLocalCacheData, session: session
+                    )
+                }
+                showDependencyStatus(failed: true, message: Strings.artworkUnavailable)
             }
         }
 

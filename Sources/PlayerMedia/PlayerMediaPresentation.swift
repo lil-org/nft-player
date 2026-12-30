@@ -64,6 +64,14 @@ public final class PlayerMediaPresentation {
             if case .presented = self { return true }
             return false
         }
+
+        public var failure: PlayerMediaFailure? {
+            switch self {
+            case .navigationFailed: .navigation
+            case .failed: .media()
+            case .presented, .stale: nil
+            }
+        }
     }
 
     private enum Phase {
@@ -114,6 +122,20 @@ public final class PlayerMediaPresentation {
         }
     }
 
+    private static let documentChecks = #"""
+    function isLoadingDocument(frame) {
+        const doc = frame.contentDocument;
+        return doc?.readyState !== "complete" || doc.URL === "about:blank";
+    }
+    function isBlankDocument(frame) {
+        const doc = frame.contentDocument;
+        if (doc?.URL !== "about:srcdoc" || !doc.body || doc.body.textContent.trim()) return false;
+        if (/<script\b|\son\w+\s*=/i.test(frame.srcdoc)) return false;
+        return !doc.querySelector("canvas, svg, img, video, iframe, style, link[rel~=stylesheet], " +
+            "[style], [background], [bgcolor], meta[http-equiv=refresh i]");
+    }
+    """#
+
     public static func poll(
         kind: PlayerMediaDescriptor.WebMediaKind,
         expectedURL: URL?,
@@ -133,6 +155,7 @@ public final class PlayerMediaPresentation {
                         () => element.playerDecodeStatus = "failed"
                     );
                 }
+                if (element.playerDecodeStatus === "failed") return "failed";
                 if (!element.complete) return element.playerDecodeStatus === "decoding" ? "decoding" : "pending";
                 if (!element.naturalWidth || !element.naturalHeight) return "failed";
                 return element.playerDecodeStatus ?? "loaded";
@@ -142,8 +165,10 @@ public final class PlayerMediaPresentation {
                 if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return "pending";
                 return element.videoWidth && element.videoHeight ? "loaded" : "failed";
             }
-            if (!(element instanceof HTMLIFrameElement) || !element.srcdoc) return "failed";
-            return element.contentDocument?.readyState === "complete" ? "loaded" : "pending";
+            if (!(element instanceof HTMLIFrameElement) || !element.srcdoc) return "navigationFailed";
+            \(documentChecks)
+            if (isLoadingDocument(element)) return "pending";
+            return isBlankDocument(element) ? "failed" : "loaded";
         })()
         """
         let retries: [Duration] = [.milliseconds(50), .milliseconds(200), .milliseconds(750)]
@@ -161,6 +186,7 @@ public final class PlayerMediaPresentation {
             switch status {
             case "loaded": return .presented(nil)
             case "failed": return .failed
+            case "navigationFailed": return .navigationFailed
             case "stale": return .stale
             case "decoding" where kind == .image && !waitingForDecode:
                 waitingForDecode = true
@@ -168,7 +194,7 @@ public final class PlayerMediaPresentation {
             default: continue
             }
         }
-        return .failed
+        return kind == .video ? .failed : .navigationFailed
     }
 }
 
@@ -294,11 +320,16 @@ extension PlayerMediaPresentation {
     }
     if (element instanceof HTMLIFrameElement) {
         if (!element.srcdoc) return "navigationFailed";
-        if (!elementID) {
-            if (!element.dataset.artworkPresented && !await waitFor("artworkPresented")) return null;
-        } else {
-            if (element.contentDocument?.readyState !== "complete" && !await waitFor("load")) return "navigationFailed";
-            await painted();
+        \(documentChecks)
+        const artworkPresented = () => !elementID && element.dataset.artworkPresented;
+        if (!artworkPresented() && isLoadingDocument(element)) {
+            const events = elementID ? ["load"] : ["load", "artworkPresented"];
+            if (!await waitFor(...events)) return "navigationFailed";
+        }
+        if (!artworkPresented()) {
+            if (isBlankDocument(element)) return null;
+            if (elementID) await painted();
+            else if (!await waitFor("artworkPresented")) return null;
         }
         if (!isCurrent()) return "stale";
     } else {

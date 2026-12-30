@@ -28,6 +28,13 @@ public nonisolated struct PlayerMediaFileVersion: Hashable, Sendable {
         self.generation = generation
     }
 
+    public init(descriptor: PlayerMediaDescriptor, revision: PlayerMediaFileRevision) {
+        self.init(
+            fileURL: revision.url, descriptor: descriptor, fileSize: nil,
+            contentModificationDate: nil, generation: revision.generation
+        )
+    }
+
     public var revision: PlayerMediaFileRevision {
         PlayerMediaFileRevision(url: fileURL, generation: generation)
     }

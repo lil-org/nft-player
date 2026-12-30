@@ -40,6 +40,10 @@ extension PlayerMediaLoaderTests {
         Descriptor(collectionId: "sample", tokenId: media.url.lastPathComponent, tokenIndex: 0, media: media)
     }
 
+    private func fileVersion(_ media: PlayerMediaDescriptor.Media) -> PlayerMediaFileVersion {
+        .init(descriptor: descriptor(media), revision: .init(url: media.url, generation: nil))
+    }
+
     @MainActor
     private final class Source {
         var cachedImage: ImageEntry?
@@ -54,7 +58,7 @@ extension PlayerMediaLoaderTests {
         var file: (Descriptor) async -> URL? = { _ in nil }
         var render: (Descriptor, URL) async -> PlayerMediaHTML.Document? = { _, _ in nil }
 
-        var discarded = [PlayerMediaFileRevision]()
+        var discarded = [PlayerMediaFileVersion]()
 
         func imageURL(for item: Descriptor) -> URL {
             PlayerMediaFileVersion(
@@ -87,7 +91,7 @@ extension PlayerMediaLoaderTests {
                 },
                 file: { await self.file($0) },
                 renderDocument: { await self.render($0, $1) },
-                discardDocument: { self.discarded.append($0.revision) }
+                discardFile: { self.discarded.append($0) }
             ))
         }
     }
@@ -1360,7 +1364,167 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(page.html, PlayerMediaHTML.createVideoHTML(videoURL: local.absoluteString))
     }
 
-    func testPresentedRemoteAnimationSurvivesCacheArrivalAndRefresh() async throws {
+    func testFailedAnimationFallbackOffersRetryAndRejectsStaleCallbacks() async throws {
+        let item = descriptor(.animatedImage(url: URL(string: "https://cdn.lil.org/art.gif")!, fileExtension: "gif"))
+        let source = Source()
+        let loader = source.makeLoader()
+        let first = try await openFallback(item, in: loader)
+        first.onFailure(0)
+        guard case let .unavailable(attempt) = loader.content(for: item) else { return XCTFail("Missing image Retry") }
+        XCTAssertNil(loader.fallback(for: item))
+        XCTAssertNil(source.leasedFile)
+
+        loader.retry(attempt)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        let second = try XCTUnwrap(loader.fallback(for: item))
+        XCTAssertNotEqual(first.id, second.id)
+        first.onPresented()
+        first.onFailure(0)
+        loader.retry(attempt)
+        XCTAssertEqual(loader.fallback(for: item)?.id, second.id)
+
+        second.onPresented()
+        second.onFailure(0)
+        guard case let .unavailable(current) = loader.content(for: item) else { return XCTFail("Lost image Retry") }
+        XCTAssertNotEqual(current, attempt)
+        source.files[item] = URL(fileURLWithPath: "/art.gif")
+        let recovered = nextChange(loader, for: item)
+        await publish(.becameAvailable, for: item, to: loader)
+        await fulfillment(of: [recovered], timeout: 2)
+        second.onFailure(0)
+        loader.retry(current)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Lost replacement") }
+        XCTAssertEqual(page.fileURL, source.files[item])
+        XCTAssertNotNil(source.leasedFile)
+    }
+
+    func testUnchangedAnimationCannotReplaceRetryWhenFallbackFailsDuringPreparation() async throws {
+        let item = descriptor(.animatedImage(url: URL(fileURLWithPath: "/broken.gif"), fileExtension: "gif"))
+        let source = Source()
+        source.files[item] = item.url
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local animation") }
+        await loader.webPageDidFail(page.id)
+        let remote = try XCTUnwrap(loader.fallback(for: item))
+        loader.load(.init(item))
+        remote.onFailure(0)
+        guard case .loading = loader.content(for: item) else { return XCTFail("Expected pending file check") }
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .unavailable(attempt) = loader.content(for: item) else { return XCTFail("Reused bad file") }
+        XCTAssertNil(source.leasedFile)
+
+        source.generation += 1
+        let changed = nextChange(loader, for: item)
+        await publish(.becameAvailable, for: item, to: loader)
+        await fulfillment(of: [changed], timeout: 2)
+        loader.retry(attempt)
+        guard case let .web(replacement) = loader.content(for: item) else { return XCTFail("Lost new file") }
+        XCTAssertEqual(replacement.version.generation, source.generation)
+        XCTAssertTrue(source.discarded.isEmpty)
+    }
+
+    func testAnimationRetryDiscardsOnlyTheFailedMediaVersion() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let item = descriptor(.animatedImage(url: url, fileExtension: "gif"))
+        for failure in [PlayerMediaFailure.media(), .navigation] {
+            let source = Source()
+            try Data([1]).write(to: url)
+            source.files[item] = url
+            source.file = { _ in url }
+            let loader = source.makeLoader()
+            loader.load(.init(item))
+            await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+            guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local image") }
+            await loader.webPageDidFail(page.id, failure: failure)
+            let fallback = try XCTUnwrap(loader.fallback(for: item))
+            fallback.onFailure(0)
+            guard case let .unavailable(attempt) = loader.content(for: item) else { return XCTFail("Expected Retry") }
+            XCTAssertTrue(source.discarded.isEmpty)
+
+            try Data([2, 3]).write(to: url, options: .atomic)
+            loader.retry(attempt)
+            await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+            guard case let .web(replacement) = loader.content(for: item) else { return XCTFail("Expected replacement") }
+            XCTAssertNotEqual(replacement.version, page.version)
+            XCTAssertEqual(source.discarded, failure == .navigation ? [] : [page.version])
+        }
+    }
+
+    func testAnimationRetryAfterAutomaticReacquisitionIsExhausted() async throws {
+        let item = descriptor(.animatedImage(url: URL(string: "https://cdn.lil.org/art.gif")!, fileExtension: "gif"))
+        let source = Source()
+        let local = URL(fileURLWithPath: "/art.gif")
+        source.files[item] = local
+        let loader = source.makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local image") }
+
+        source.files[item] = nil
+        var requests = 0
+        source.file = { [weak source] descriptor in
+            requests += 1
+            guard requests == 2 else { return nil }
+            source?.files[descriptor] = local
+            return local
+        }
+        await loader.webPageDidFail(page.id)
+        if case .loading = loader.content(for: item) {
+            await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        }
+        let fallback = try XCTUnwrap(loader.fallback(for: item))
+        fallback.onFailure(0)
+        XCTAssertEqual(requests, 1)
+        guard case let .unavailable(attempt) = loader.content(for: item) else { return XCTFail("Expected Retry") }
+        loader.retry(attempt)
+        loader.retry(attempt)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        XCTAssertEqual(requests, 2)
+        guard case let .web(replacement) = loader.content(for: item) else { return XCTFail("Expected replacement") }
+        XCTAssertNotEqual(replacement.id, page.id)
+        XCTAssertEqual(replacement.fileURL, local)
+        XCTAssertNotNil(source.leasedFile)
+    }
+
+    func testFailedAnimationFallbackWaitsForThePendingFileBeforeOfferingRetry() async throws {
+        let item = descriptor(.animatedImage(url: URL(string: "https://cdn.lil.org/art.gif")!, fileExtension: "gif"))
+        for available in [true, false] {
+            let source = Source()
+            let loader = source.makeLoader()
+            let fallback = try await openFallback(item, in: loader)
+            let started = expectation(description: "Replacement download started")
+            var pending: CheckedContinuation<URL?, Never>?
+            source.file = { _ in
+                let file = await withCheckedContinuation {
+                    pending = $0
+                    started.fulfill()
+                }
+                XCTAssertFalse(Task.isCancelled)
+                return file
+            }
+            loader.load(.init(item))
+            await fulfillment(of: [started], timeout: 2)
+            fallback.onFailure(0)
+            fallback.onPresented()
+            XCTAssertNil(loader.fallback(for: item))
+            XCTAssertNotNil(source.leasedFile)
+            if case .unavailable = loader.content(for: item) { XCTFail("Offered Retry with a pending file") }
+            let finished = nextChange(loader, for: item)
+            if available { source.files[item] = URL(fileURLWithPath: "/art.gif") }
+            try XCTUnwrap(pending).resume(returning: source.files[item])
+            await fulfillment(of: [finished], timeout: 2)
+            switch loader.content(for: item) {
+            case .web where available: XCTAssertNotNil(source.leasedFile)
+            case .unavailable where !available: XCTAssertNil(source.leasedFile)
+            default: XCTFail("Unexpected recovery result")
+            }
+        }
+    }
+
+    func testPresentedRemoteAnimationUsesCachedReplacementOnlyAfterFailure() async throws {
         let item = descriptor(.animatedImage(url: URL(string: "https://cdn.lil.org/art.gif")!, fileExtension: "gif"))
         let source = Source()
         let loader = source.makeLoader()
@@ -1371,6 +1535,69 @@ extension PlayerMediaLoaderTests {
         loader.load(.init(item))
         XCTAssertEqual(loader.fallback(for: item)?.id, animation.id)
         XCTAssertNil(source.leasedFile)
+
+        source.file = { _ in XCTFail("Downloaded an available animation"); return nil }
+        animation.onFailure(0)
+        animation.onFailure(0)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected cached animation") }
+        XCTAssertEqual(page.fileURL, source.files[item])
+        XCTAssertNotNil(source.leasedFile)
+        animation.onFailure(0)
+        guard case let .web(current) = loader.content(for: item) else { return XCTFail("Lost cached animation") }
+        XCTAssertEqual(current.id, page.id)
+    }
+
+    func testWebAnimationFallbackUsesCachedReplacementAfterDisplayedImageError() async throws {
+        let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+        let url = try XCTUnwrap(URL(string: "data:image/gif;base64,\(gif)"))
+        let next = try XCTUnwrap(URL(string: "data:image/gif;name=next;base64,\(gif)"))
+        let item = descriptor(.animatedImage(url: url, fileExtension: "gif"))
+        let source = Source()
+        let loader = source.makeLoader()
+        let animation = try await openFallback(item, in: loader)
+        loader.load(.init(item, adjacent: descriptor(.animatedImage(url: next, fileExtension: "gif"))))
+        guard case let .fallback(html, preload) = loader.content(for: item) else { return XCTFail("Missing fallback") }
+        let web = VisionPlayerWebView.make()
+        let window = try attachToWindow(web)
+        defer {
+            web.unloadContent()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let previous = PlayerMediaLoader.Fallback(
+            id: UUID(), kind: .image, url: url, onPresented: {},
+            onFailure: { _ in XCTFail("Received an error from the previous document") }, onStall: animation.onStall
+        )
+        let first = loadFallback(previous, html: html, preload: nil, in: web)
+        await fulfillment(of: [first], timeout: 30)
+        func replaceWhileErrorIsInFlight() -> XCTestExpectation {
+            web.evaluateJavaScript("tokenImage.dispatchEvent(new Event('error'))", completionHandler: nil)
+            return loadFallback(animation, html: html, preload: preload, in: web)
+        }
+        let presented = replaceWhileErrorIsInFlight()
+        await fulfillment(of: [presented], timeout: 30)
+        try await waitForScript(in: web, "window.__downloadableTokenImagePreloads?.[0]?.didLoad")
+        _ = try await web.evaluateJavaScript("window.__downloadableTokenImagePreloads[0].image.dispatchEvent(new Event('error'))")
+
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gif")
+        defer { try? FileManager.default.removeItem(at: local) }
+        try XCTUnwrap(Data(base64Encoded: gif)).write(to: local)
+        source.files[item] = local
+        source.file = { _ in XCTFail("Downloaded the cached animation"); return nil }
+        await publish(.becameAvailable, for: item, to: loader)
+        XCTAssertEqual(loader.fallback(for: item)?.id, animation.id)
+        XCTAssertNil(source.leasedFile)
+
+        let recovered = nextChange(loader, for: item)
+        _ = try await web.evaluateJavaScript("tokenImage.dispatchEvent(new Event('error'))")
+        await fulfillment(of: [recovered], timeout: 5)
+        if case .loading = loader.content(for: item) {
+            await fulfillment(of: [nextChange(loader, for: item)], timeout: 5)
+        }
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected cached animation") }
+        XCTAssertEqual(page.fileURL, local)
+        XCTAssertNotNil(source.leasedFile)
     }
 
     func testRemoteFallbackFollowsNeighborChangesWithoutReloadingCurrentImage() async throws {
@@ -1441,6 +1668,81 @@ extension PlayerMediaLoaderTests {
         let existing = await cache.existingFileURL(for: item)
         XCTAssertEqual(existing, location.mediaURL)
         return (item, cache, downloader)
+    }
+
+    func testAnimationRetryRejectsLeasedFailedCopyUntilItCanBeReplaced() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (item, cache, downloader) = try await seedCachedGIF(in: root)
+        defer { cache.cancelAllDownloads() }
+        let otherViewer = cache.fileLease(for: item)
+        defer { otherViewer.release() }
+        let loader = PlayerMediaLoader(dependencies: .live(cache: cache))
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 5)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local animation") }
+        await loader.webPageDidFail(page.id, failure: .media())
+        let fallback = try XCTUnwrap(loader.fallback(for: item))
+        fallback.onFailure(0)
+        guard case let .unavailable(first) = loader.content(for: item) else { return XCTFail("Expected Retry") }
+
+        loader.retry(first)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 5)
+        guard case let .unavailable(second) = loader.content(for: item) else { return XCTFail("Reopened leased file") }
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(cache.fileGeneration(for: page.fileURL), page.version.generation)
+        let beforeRelease = await downloader.requests
+        XCTAssertEqual(beforeRelease, 0)
+
+        otherViewer.release()
+        loader.retry(second)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 5)
+        guard case let .web(replacement) = loader.content(for: item) else { return XCTFail("Expected replacement") }
+        XCTAssertNotEqual(replacement.version.generation, page.version.generation)
+        let afterRelease = await downloader.requests
+        XCTAssertEqual(afterRelease, 1)
+    }
+
+    func testSlowImageDecodeRetriesTheCachedFileWithoutDownloading() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (item, cache, downloader) = try await seedCachedGIF(in: root)
+        defer { cache.cancelAllDownloads() }
+        let loader = PlayerMediaLoader(dependencies: .live(cache: cache))
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 5)
+        guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected local animation") }
+        let html = page.html.replacingOccurrences(of: "</body>", with: """
+            <script>tokenImage.decode = () => new Promise(() => {});</script></body>
+            """)
+        let web = VisionPlayerWebView.make()
+        defer { web.unloadContent() }
+        web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
+        let timedOut = expectation(description: "Readiness check expired during decode")
+        web.load(.localHTML(
+            page: .init(html: html, version: page.version, viewportSize: nil),
+            kind: .image, htmlDirectoryURL: cache.webViewHTMLDirectoryURL, readAccessURL: cache.webViewReadAccessURL
+        ), onLocalMediaPresented: {
+            XCTFail("Presented an animation before decoding finished")
+        }, onLocalFailure: { failure in
+            XCTAssertEqual(failure, .navigation)
+            Task { @MainActor in
+                await loader.webPageDidFail(page.id, failure: failure)
+                timedOut.fulfill()
+            }
+        })
+        await fulfillment(of: [timedOut], timeout: 30)
+        let status = try await web.evaluateJavaScript("tokenImage.playerDecodeStatus")
+        XCTAssertEqual(status as? String, "decoding")
+        let remote = try XCTUnwrap(loader.fallback(for: item))
+        remote.onFailure(0)
+        guard case let .unavailable(attempt) = loader.content(for: item) else { return XCTFail("Expected Retry") }
+        loader.retry(attempt)
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 5)
+        guard case let .web(retry) = loader.content(for: item) else { return XCTFail("Expected cached animation") }
+        XCTAssertEqual(retry.version, page.version)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 0)
     }
 
     func testMissingImageWithStaleIndexIsRestoredEvenWhenWebKitLoadsTheDocument() async throws {
@@ -1596,7 +1898,8 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let presented = expectation(description: "Image confirmed on the third check")
         let page = PlayerMediaLoader.WebPage(
-            html: html, revision: .init(url: file, generation: nil), viewportSize: nil, imageURL: file, nextImageURL: neighbor
+            html: html, version: fileVersion(.animatedImage(url: file, fileExtension: "gif")),
+            viewportSize: nil, nextImageURL: neighbor
         )
         web.load(.localHTML(page: page, kind: .image, htmlDirectoryURL: root, readAccessURL: root),
                  onLocalMediaPresented: { presented.fulfill() },
@@ -1712,11 +2015,11 @@ extension PlayerMediaLoaderTests {
         await fulfillment(of: [localFailed], timeout: 2)
     }
 
-    private func loadVideoFallback(
+    private func loadFallback(
         _ stream: PlayerMediaLoader.Fallback, html: String, preload: PlayerMediaLoader.ImagePreload?,
         in web: VisionPlayerWebView, onStall: @escaping @MainActor () -> Void = {}
     ) -> XCTestExpectation {
-        let presented = expectation(description: "Remote playback advanced")
+        let presented = expectation(description: "Remote media presented")
         let media = PlayerMediaLoader.Fallback(
             id: stream.id, kind: stream.kind, url: stream.url,
             onPresented: {
@@ -1776,7 +2079,7 @@ extension PlayerMediaLoaderTests {
         guard case let .fallback(html, preload) = loader.content(for: item) else { return XCTFail("Expected stream") }
         let stream = try XCTUnwrap(loader.fallback(for: item))
         XCTAssertEqual(html, PlayerMediaHTML.createVideoHTML(videoURL: url.absoluteString, startTime: time))
-        let playing = loadVideoFallback(stream, html: html, preload: preload, in: web)
+        let playing = loadFallback(stream, html: html, preload: preload, in: web)
         await fulfillment(of: [playing], timeout: 30)
         try await waitForScript(in: web, """
             tokenVideo.getAttribute("src").startsWith("data:video/") && !tokenVideo.paused && tokenVideo.currentTime > \(time)
@@ -1842,7 +2145,7 @@ extension PlayerMediaLoaderTests {
             </script>
             </body>
             """)
-        let playing = loadVideoFallback(stream, html: buffering, preload: preload, in: web)
+        let playing = loadFallback(stream, html: buffering, preload: preload, in: web)
         await fulfillment(of: [requested], timeout: 30)
         let stalledAt = try await web.evaluateJavaScript(PlayerVideoSignals.stallCheck(at: position))
         XCTAssertEqual(stalledAt as? Double, position)
@@ -1900,7 +2203,7 @@ extension PlayerMediaLoaderTests {
             window.rootViewController = nil
         }
         var stalls = 0
-        let playing = loadVideoFallback(stream, html: html, preload: preload, in: web) { stalls += 1 }
+        let playing = loadFallback(stream, html: html, preload: preload, in: web) { stalls += 1 }
         await fulfillment(of: [playing], timeout: 30)
         let local = URL(fileURLWithPath: "/movie.mp4")
 
@@ -2011,7 +2314,7 @@ extension PlayerMediaLoaderTests {
         try Data("unsupported media".utf8).write(to: file)
         let page = PlayerMediaLoader.WebPage(
             html: PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString),
-            revision: .init(url: file, generation: nil), viewportSize: nil
+            version: fileVersion(.video(url: file, fileExtension: "mp4")), viewportSize: nil
         )
         let web = VisionPlayerWebView.make()
         let window = try attachToWindow(web)
@@ -2039,7 +2342,8 @@ extension PlayerMediaLoaderTests {
             documentHTML: "<html><body>Artwork</body></html>", baseURL: nil
         )
         let page = PlayerMediaLoader.WebPage(
-            html: html, revision: .init(url: root.appendingPathComponent("art.html"), generation: nil), viewportSize: nil
+            html: html, version: fileVersion(.html(url: root.appendingPathComponent("art.html"), fileExtension: "html")),
+            viewportSize: nil
         )
         let web = VisionPlayerWebView.make()
         let window = try attachToWindow(web)
@@ -2071,7 +2375,7 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let html = PlayerMediaHTML.createImageHTML(imageURL: current.absoluteString)
         var page = PlayerMediaLoader.WebPage(
-            html: html, revision: .init(url: current, generation: nil), viewportSize: nil, imageURL: current
+            html: html, version: fileVersion(.animatedImage(url: current, fileExtension: "gif")), viewportSize: nil
         )
         let ready = expectation(description: "WebKit finished loading the local image document")
         func load(_ nextImage: URL?) {
@@ -2371,6 +2675,19 @@ extension PlayerMediaLoaderTests {
         XCTAssertNotEqual(page.id, first.id)
         XCTAssertNotEqual(page.revision, first.revision)
         XCTAssertEqual(page.fileURL, item.url)
+    }
+
+    func testReactivatingAnOfflineStaticImageRestoresItsFallback() async {
+        let item = descriptor(.staticImage(url: URL(string: "https://cdn.lil.org/art.png")!, fileExtension: "png"))
+        let loader = Source().makeLoader()
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Expected fallback") }
+        loader.load(.init(item), ownsWindow: false)
+        guard case .loading = loader.content(for: item) else { return XCTFail("Expected preview request") }
+        loader.load(.init(item))
+        await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
+        guard case .fallback = loader.content(for: item) else { return XCTFail("Lost fallback on reactivation") }
     }
 
     func testAsyncImageRetryAndSwitchToDownloadedVideo() async {
@@ -2684,7 +3001,7 @@ extension PlayerMediaLoaderTests {
         loader.retry(second)
         loader.retry(second)
         await fulfillment(of: [ready], timeout: 2)
-        XCTAssertEqual(source.discarded, [.init(url: item.url, generation: 0)])
+        XCTAssertEqual(source.discarded.map(\.revision), [.init(url: item.url, generation: 0)])
         guard case let .web(page) = loader.content(for: item) else { return XCTFail("Expected retry to succeed") }
         XCTAssertEqual(page.html, "ready")
     }

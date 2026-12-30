@@ -7,10 +7,10 @@ final class PlayerMediaHTMLTests: XCTestCase {
     func testBlankDocumentsAreRejectedBeforeInsertingBaseURL() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        for source in ["", " \t\r\n", "\u{2003}\u{00a0}"] {
+        for source in ["", " \t\r\n", "\u{2003}\u{00a0}", "\u{FEFF}\n"] {
             try Data(source.utf8).write(to: file)
             let document = await PlayerMediaHTML.renderDocument(at: file, baseURL: "https://cdn.lil.org/art/")
-            XCTAssertNil(document)
+            XCTAssertNil(document, source)
         }
         try Data("  <svg/>\n".utf8).write(to: file)
         let valid = await PlayerMediaHTML.renderDocument(at: file, baseURL: "https://cdn.lil.org/art/")

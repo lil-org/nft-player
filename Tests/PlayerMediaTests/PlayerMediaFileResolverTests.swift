@@ -28,6 +28,7 @@ final class PlayerMediaFileResolverTests: XCTestCase {
         var result: PlayerMediaFileResolver.Outcome?
         let started = resolver.resolve(item, policy: .download) { result = $0 }
         XCTAssertFalse(started)
+        XCTAssertFalse(resolver.isResolving)
         XCTAssertEqual(result, .ready(.init(url: local, generation: nil)))
         XCTAssertNotNil(lease)
         resolver.reset()
@@ -116,7 +117,9 @@ final class PlayerMediaFileResolverTests: XCTestCase {
         }
         XCTAssertTrue(started)
         XCTAssertFalse(duplicate)
+        XCTAssertTrue(resolver.isResolving)
         await fulfillment(of: [resolved], timeout: 2)
+        XCTAssertFalse(resolver.isResolving)
         XCTAssertEqual(downloads, 1)
     }
 

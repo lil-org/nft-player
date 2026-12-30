@@ -73,6 +73,28 @@ extension ArtworkAssetHTMLTests {
         XCTAssertEqual(missingFrame, .navigationFailed)
     }
 
+    func testPollingDistinguishesBlankFramesFromArtworkThatCanStillDraw() async throws {
+        let view = webView()
+        defer { view.stopLoading() }
+        let cases: [(String, PlayerMediaPresentation.Outcome)] = [
+            ("<head><title>Loading</title></head><body><!-- <canvas> --><div>&nbsp;</div></body>", .failed),
+            ("<body style='background:orange'></body>", .presented(nil)),
+            ("<head><style>body { background:red }</style></head>", .presented(nil)),
+            ("<body><script>document.currentScript.remove()</script></body>", .presented(nil)),
+            ("<body onload='void 0'></body>", .presented(nil)),
+            ("<svg></svg>", .presented(nil))
+        ]
+        for (source, expected) in cases {
+            let html = PlayerMediaHTML.createInlineHTMLDocumentHTML(documentHTML: source, baseURL: nil)
+            view.loadHTMLString(html, baseURL: nil)
+            try await waitUntil { !view.isLoading }
+            let outcome = await PlayerMediaPresentation.poll(kind: .htmlDocument, expectedURL: nil) { script in
+                try? await view.evaluateJavaScript(script) as? String
+            }
+            XCTAssertEqual(outcome, expected, source)
+        }
+    }
+
     func testImageWithDimensionsStillRequiresSuccessfulDecode() async throws {
         let view = webView()
         defer { view.stopLoading() }
@@ -88,6 +110,17 @@ extension ArtworkAssetHTMLTests {
         }
         XCTAssertEqual(direct, .failed)
         XCTAssertEqual(polled, .failed)
+        XCTAssertEqual(polled.failure, .media())
+
+        _ = try await view.evaluateJavaScript("""
+            delete tokenImage.playerDecodeStatus;
+            Object.defineProperty(tokenImage, 'complete', {value: false});
+            true
+            """)
+        let rejected = await PlayerMediaPresentation.poll(kind: .image, expectedURL: source) { script in
+            try? await view.evaluateJavaScript(script) as? String
+        }
+        XCTAssertEqual(rejected.failure, .media())
     }
 
     func testPollingDistinguishesFrameReadinessVideoFailureAndStaleImages() async throws {

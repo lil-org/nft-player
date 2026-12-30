@@ -287,6 +287,67 @@ extension DownloadableMediaCacheTests {
         coordinator.clear()
     }
 
+    func testManualRetryRejectsLeasedFailedGIFAndPlaysReplacementAfterRelease() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let cache = fixture.cache
+        let item = try playerGIFWindow().currentDescriptor
+        let url = try await indexMediaFile(for: item, in: fixture, data: Data("invalid GIF".utf8))
+        let generation = try XCTUnwrap(cache.fileGeneration(for: url))
+        let lease = cache.fileLease(for: item)
+        defer { lease.release() }
+        let renderer = PageMediaRendererSpy()
+        let player = mediaPlayer(cache: cache, renderer: renderer)
+        defer { player.clear() }
+
+        let presented = expectation(description: "Original GIF requested")
+        renderer.onLocalContent = { presented.fulfill() }
+        player.render(.downloadable(.init(item)))
+        await fulfillment(of: [presented], timeout: 3)
+        renderer.onLocalContent = nil
+        let original = try XCTUnwrap(renderer.localContents.first)
+        await original.fail()
+        let fallback = try XCTUnwrap(renderer.inlineContents.first)
+        await fallback.fail()
+
+        let retry = try XCTUnwrap(renderer.retry)
+        renderer.retry = nil
+        retry()
+        try await waitForControlledEvent("Retry offered again for the leased GIF") { @MainActor in
+            while renderer.localContents.count == 1 && renderer.retry == nil {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        XCTAssertEqual(renderer.localContents.count, 1)
+        XCTAssertEqual(cache.fileGeneration(for: url), generation)
+        let held = await fixture.downloader.snapshot()
+        XCTAssertTrue(held.startedRequestIDs.isEmpty)
+        let retryAfterRelease = try XCTUnwrap(renderer.retry)
+
+        lease.release()
+        await cache.waitForFileLeaseCountForTesting(for: item, expectedCount: 0)
+        renderer.retry = nil
+        retryAfterRelease()
+        try await waitForControlledEvent("Replacement GIF transfer") {
+            await fixture.downloader.waitForStartedRequestCount(1)
+        }
+        let transfer = await fixture.downloader.startedRequest(at: 0)
+        XCTAssertEqual(transfer.sourceURL, item.url)
+        let replacement = expectation(description: "Replacement GIF requested")
+        renderer.onLocalContent = { replacement.fulfill() }
+        let gif = try gifData()
+        let saved = await fixture.downloader.succeed(requestID: transfer.id, data: gif)
+        XCTAssertTrue(saved)
+        await fulfillment(of: [replacement], timeout: 3)
+        let accepted = await renderer.localContents.last?.succeed()
+        XCTAssertEqual(accepted, true)
+        XCTAssertEqual(renderer.localContents.count, 2)
+        XCTAssertEqual(renderer.inlineContents.count, 1)
+        XCTAssertNil(renderer.retry)
+        XCTAssertNotEqual(try XCTUnwrap(cache.fileGeneration(for: url)), generation)
+        XCTAssertEqual(try Data(contentsOf: url), gif)
+    }
+
     func testPlayerUsesRemoteMediaAfterWindowFailureAndRejectsLateFallbackAfterRecovery() async throws {
         try await checkWindowFallback(remoteSucceeds: false)
     }

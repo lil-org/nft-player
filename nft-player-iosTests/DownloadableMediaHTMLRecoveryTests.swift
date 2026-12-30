@@ -240,14 +240,21 @@ extension DownloadableMediaCacheTests {
     }
 
     func testProtectedHTMLWindowFailureOffersOneDirectRetryAndRecovers() async throws {
-        try await checkProtectedHTMLWindowFailure(latePreview: nil)
+        try await checkProtectedHTMLWindowFailure(preview: nil)
     }
 
     func testProtectedHTMLWindowFailureKeepsLateThumbnailBehindRetry() async throws {
-        try await checkProtectedHTMLWindowFailure(latePreview: makeImage(.gray))
+        try await checkProtectedHTMLWindowFailure(preview: .beforeRetry)
     }
 
-    private func checkProtectedHTMLWindowFailure(latePreview: UIImage?) async throws {
+    func testProtectedHTMLRetryUpdatesZoomMetricsForLateThumbnail() async throws {
+        try await checkProtectedHTMLWindowFailure(preview: .duringRetry)
+    }
+
+    private enum PreviewTiming { case beforeRetry, duringRetry }
+
+    private func checkProtectedHTMLWindowFailure(preview: PreviewTiming?) async throws {
+        let latePreview = preview == nil ? nil : makeImage(.gray)
         let fixture = try makeControlledCacheFixture()
         let item = PlayerMediaDescriptor(
             collectionId: "protected", tokenId: "0", tokenIndex: 0,
@@ -305,11 +312,15 @@ extension DownloadableMediaCacheTests {
         let failed = await fixture.downloader.snapshot()
         XCTAssertEqual(failed.startedRequestIDs, [first.id])
 
-        let retry = try XCTUnwrap(retryButton())
-        if let latePreview, let displayed {
+        func showLatePreview() async {
+            guard let latePreview, let displayed else { return }
             await gate.resume()
             await fulfillment(of: [displayed], timeout: 3)
             XCTAssertTrue(visibleViews(in: view).contains { ($0 as? UIImageView)?.image === latePreview })
+        }
+        let retry = try XCTUnwrap(retryButton())
+        if preview == .beforeRetry {
+            await showLatePreview()
             XCTAssertTrue(retryButton() === retry)
             let frontmostView = try XCTUnwrap(view.subviews.last)
             XCTAssertTrue(retry.isDescendant(of: frontmostView))
@@ -318,6 +329,7 @@ extension DownloadableMediaCacheTests {
         try await waitForControlledEvent("direct HTML retry") {
             await fixture.downloader.waitForStartedRequestCount(2)
         }
+        if preview == .duringRetry { await showLatePreview() }
         fixture.notificationCenter.post(name: .downloadableMediaWindowDownloadDidFail, object: item)
         XCTAssertNil(retryButton())
         XCTAssertEqual(fixture.cache.fileDemandCountForTesting(for: item), 1)

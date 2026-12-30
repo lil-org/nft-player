@@ -61,6 +61,7 @@ final class PlayerMediaPresentationTests: XCTestCase {
             await PlayerMediaPresentation.poll(kind: .image, expectedURL: url) { _ in "failed" }
         } completion: { outcome in
             XCTAssertEqual(outcome, .failed)
+            XCTAssertEqual(outcome.failure, .media())
             files.finishPresentation(outcome, for: item)
             failed.fulfill()
         }
@@ -85,7 +86,7 @@ final class PlayerMediaPresentationTests: XCTestCase {
                     return nil
                 }
             } completion: { outcome in
-                XCTAssertEqual(outcome, .failed)
+                XCTAssertEqual(outcome.failure, .navigation)
                 failed.fulfill()
             }
         }
@@ -100,8 +101,18 @@ final class PlayerMediaPresentationTests: XCTestCase {
             checks += 1
             return checks <= 3 ? "pending" : "decoding"
         }
-        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(outcome.failure, .navigation)
         XCTAssertEqual(checks, 7)
+    }
+
+    func testExplicitDecodeRejectionAfterPendingChecksIsAMediaFailure() async {
+        var checks = 0
+        let outcome = await PlayerMediaPresentation.poll(kind: .image, expectedURL: nil) { _ in
+            checks += 1
+            return checks == 1 ? "decoding" : "failed"
+        }
+        XCTAssertEqual(outcome.failure, .media())
+        XCTAssertEqual(checks, 2)
     }
 
     func testStaleDocumentDoesNotConsumeTheCurrentPresentation() async {

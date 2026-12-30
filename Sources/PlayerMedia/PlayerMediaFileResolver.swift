@@ -59,6 +59,8 @@ public final class PlayerMediaFileResolver {
     private var pending: PendingLookup?
     private var recovery = PlayerMediaPresentation.Recovery.awaitingFile
 
+    public var isResolving: Bool { pending != nil }
+
     public init(
         knownFile: @escaping @MainActor (PlayerMediaDescriptor) -> URL?,
         generation: @escaping @MainActor (URL) -> UInt64? = { _ in nil },

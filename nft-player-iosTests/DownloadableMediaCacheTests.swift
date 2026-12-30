@@ -25,6 +25,10 @@ extension DownloadableMediaCacheTests {
         try playerWindow(for: makeAnimatedDescriptor(name: "motion", collectionId: "web", tokenIndex: 0))
     }
 
+    func gifData() throws -> Data {
+        try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+    }
+
     func playerVideoWindow() throws -> PlayerDownloadableMediaWindow {
         try playerWindow(for: PlayerMediaDescriptor(
             collectionId: "web", tokenId: "0", tokenIndex: 0,

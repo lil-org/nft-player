@@ -14,7 +14,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
     private final class Presentation {
         let readiness = PlayerMediaPresentation()
         let retry: () -> Void
-        var confirmLocalMedia: (@MainActor (PlayerMediaPresentation.Outcome) async -> Bool)?
+        var confirmMedia: (@MainActor (PlayerMediaPresentation.Outcome) async -> Bool)?
         var imageRetryURL: String?
         var timeout: Task<Void, Never>?
         var visibleSince: SuspendingClock.Instant?
@@ -379,8 +379,11 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         dependencyLoader.load(source, baseURL: nil)
     }
 
-    func loadMediaFallback(_ fallback: PlayerMediaPresentation.Fallback, retry: @escaping () -> Void) {
-        invalidateRequestedContent()
+    func loadMediaFallback(
+        _ fallback: PlayerMediaPresentation.Fallback,
+        onPresentationRetry: @escaping () -> Void,
+        onFailure: @escaping () -> Void
+    ) {
         let html: String
         switch fallback {
         case let .image(url, _):
@@ -390,13 +393,13 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         case .unavailable:
             return
         }
-        contentLoadCoordinator.loadHTMLString(
-            html, baseURL: nil, onPresentationRetry: retry,
-            onFailure: { [weak self] in
-                guard let self else { return }
-                cancelPresentation()
-                showArtworkError("The artwork could not be displayed.", retry: retry)
-            }
+        loadWebMedia(
+            html, fileAccess: nil, onPresentationRetry: onPresentationRetry,
+            confirmPresentation: { outcome in
+                if !outcome.isPresented { onFailure() }
+                return outcome.isPresented
+            },
+            onNavigationFailure: onFailure
         )
         if case let .image(_, next) = fallback { updateImageFallbackPreload(next) }
     }
@@ -449,7 +452,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         }
     }
 
-    func loadLocalArtwork(
+    func loadWebMedia(
         _ html: String,
         fileAccess: (directory: URL, readAccess: URL)?,
         onPresentationRetry: @escaping () -> Void,
@@ -458,7 +461,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
     ) {
         invalidateRequestedContent()
         let loaded: () -> Void = { [weak self] in
-            self?.presentation?.confirmLocalMedia = confirmPresentation
+            self?.presentation?.confirmMedia = confirmPresentation
         }
         if let fileAccess {
             contentLoadCoordinator.loadLocalHTMLString(
@@ -502,9 +505,14 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         contentLoadCoordinator.unloadContent()
     }
 
-    func showArtworkDownloadError(retry: @escaping () -> Void) {
-        unloadContent()
-        showArtworkError("The artwork could not be downloaded.", retry: retry)
+    func showMediaError(preservingDocument: Bool, retry: @escaping () -> Void) {
+        if preservingDocument {
+            invalidateRequestedContent()
+            showArtworkError("The artwork could not be displayed.", retry: retry)
+        } else {
+            unloadContent()
+            showArtworkError("The artwork could not be downloaded.", retry: retry)
+        }
     }
 
     override func stopLoading() {
@@ -641,7 +649,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
             return await PlayerMediaPresentation.probe(self, kind: nil)
         }) { [weak self, weak presentation] outcome in
             guard let self, let presentation, self.presentation === presentation else { return }
-            if let confirm = presentation.confirmLocalMedia {
+            if let confirm = presentation.confirmMedia {
                 guard await confirm(outcome), self.presentation === presentation else { return }
             }
             guard case let .presented(size) = outcome else {

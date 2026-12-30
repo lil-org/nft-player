@@ -20,10 +20,6 @@ extension DownloadableMediaCacheTests {
         try await checkReconnectedFileEviction(.bothReads, in: playerHTMLWindow())
     }
 
-    private func gifData() throws -> Data {
-        try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
-    }
-
     func testReconnectedGIFReacquiresEvictedFileOnlyOnceAfterFallbackFails() async throws {
         let gif = try gifData()
         try await checkReconnectedFileEviction(.firstRead, in: playerGIFWindow(), mediaData: gif)

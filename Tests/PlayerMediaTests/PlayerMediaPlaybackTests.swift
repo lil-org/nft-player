@@ -30,6 +30,167 @@ final class PlayerMediaPlaybackTests: XCTestCase {
         .init(.init(collectionId: "video", tokenId: "0", tokenIndex: 0, media: .video(url: url, fileExtension: "mp4")))
     }
 
+    private var animation: PlayerMediaSelection {
+        let image = URL(string: "https://cdn.lil.org/player/image.gif")!
+        return .init(.init(
+            collectionId: "images", tokenId: "0", tokenIndex: 0, media: .animatedImage(url: image, fileExtension: "gif")
+        ))
+    }
+
+    func testFailedFallbackOffersOneRetryUnlessAnotherFileIsPending() {
+        for observation in [Playback.Observation.oneShot, .continuous] {
+            for pending in [true, false] {
+                let state = Playback(observation: observation)
+                let action = state.recover(.local(1, failure: .media(), replacement: nil), for: animation)
+                guard case let .fallback(id, fallback) = action else { return XCTFail("Expected a remote animation") }
+                XCTAssertEqual(fallback, .image(animation.descriptor.url, adjacent: nil))
+                XCTAssertEqual(state.recover(.fileUnavailable, for: animation), .ignore)
+                var result = state.recover(.fallbackFailed(id, filePending: pending), for: animation)
+                XCTAssertFalse(state.fallbackPresented(id))
+                if pending {
+                    XCTAssertEqual(result, .waitForFile)
+                    XCTAssertEqual(state.recover(.fallbackFailed(id), for: animation), .ignore)
+                    result = state.recover(.fileUnavailable, for: animation)
+                }
+                guard case let .retry(attempt) = result else { return XCTFail("Missing Retry") }
+                XCTAssertEqual(state.recover(.fileUnavailable, for: animation), .ignore)
+                XCTAssertEqual(state.recover(.fallbackFailed(id), for: animation), .ignore)
+                XCTAssertTrue(state.retry(attempt) { XCTAssertEqual($0, 1) })
+                XCTAssertFalse(state.retry(attempt))
+            }
+        }
+    }
+
+    func testArrivingFileWinsOverFailedFallbackAndInvalidatesRetry() {
+        for pending in [true, false] {
+            let state = Playback()
+            guard case let .fallback(id, _) = state.recover(.fileUnavailable, for: animation) else {
+                return XCTFail("Expected a remote animation")
+            }
+            let result = state.recover(.fallbackFailed(id, filePending: pending), for: animation)
+            XCTAssertEqual(replacement(state, with: 2), .play(2))
+            if case let .retry(attempt) = result { XCTAssertFalse(state.retry(attempt)) }
+            XCTAssertEqual(state.recover(.fallbackFailed(id), for: animation), .ignore)
+            XCTAssertEqual(state.source, .local)
+        }
+    }
+
+    func testRecoveryPrefersANewerFileEvenForPreviewsAndProtectedDocuments() {
+        let document = PlayerMediaSelection(.init(
+            collectionId: "doc", tokenId: "0", tokenIndex: 0, media: .html(url: url, fileExtension: "html")
+        ))
+        let revision = PlayerMediaFileRevision(url: url, generation: 2)
+        for policy in [Playback.LocalFailurePolicy.cacheOnly, .preferRetry, .allowFallback] {
+            let state = Playback()
+            let action = state.recover(.local(1, failure: .media(), replacement: revision, policy: policy), for: document)
+            XCTAssertEqual(action, .replacement(revision))
+            XCTAssertEqual(replacement(state, with: 2), .play(2))
+            let failed = state.recover(.local(2, failure: .navigation, replacement: nil, policy: policy), for: document)
+            XCTAssertNil(state.remoteID)
+            if policy == .cacheOnly {
+                XCTAssertEqual(failed, .ignore)
+                XCTAssertEqual(state.source, .local)
+            } else {
+                guard case let .retry(attempt) = failed else { return XCTFail("Expected document retry") }
+                XCTAssertTrue(state.retry(attempt) { XCTAssertNil($0) })
+            }
+        }
+    }
+
+    func testExplicitRetryCanRestartStreamButCannotReuseFailedFile() {
+        for cached in [true, false] {
+            let state = Playback()
+            let result = state.recover(
+                .local(1, failure: .media(position: 4), replacement: nil, policy: .preferRetry), for: video
+            )
+            guard case let .retry(id) = result else { return XCTFail("Expected retry with preview") }
+            XCTAssertTrue(state.retry(id, waitingForFile: true) { XCTAssertEqual($0, 1) })
+            if cached {
+                XCTAssertEqual(replacement(state, with: 1), .unavailable)
+                let next = state.recover(.replacementUnavailable(keepStream: false), for: video)
+                guard case let .retry(attempt) = next else { return XCTFail("Replayed the failed copy") }
+                XCTAssertNotEqual(attempt, id)
+            } else {
+                let next = state.recover(.fileUnavailable, for: video)
+                guard case let .fallback(_, fallback) = next else { return XCTFail("Expected fallback on retry") }
+                XCTAssertEqual(fallback, .video(url, startTime: 4))
+            }
+        }
+    }
+
+    func testFailedPreviewDefersStreamingUntilActivationRejectsTheCachedCopy() {
+        let state = Playback()
+        let preview = state.recover(
+            .local(1, failure: .media(position: 3), replacement: nil, policy: .cacheOnly), for: video
+        )
+        XCTAssertEqual(preview, .ignore)
+        XCTAssertNil(state.remoteID)
+        XCTAssertEqual(replacement(state, with: 1), .ignore)
+        let active = state.recover(.replacementUnavailable(keepStream: false), for: video)
+        guard case let .fallback(_, fallback) = active else { return XCTFail("Expected stream after activation") }
+        XCTAssertEqual(fallback, .video(url, startTime: 3))
+    }
+
+    func testStallRecoveryRespectsRendererLifetimeAndStreamErrorPosition() throws {
+        for keepStream in [true, false] {
+            let state = Playback()
+            let id = try presentStream(state)
+            state.interrupt(.init(position: 2, isStall: true), for: id) { $0(2.5) }
+            XCTAssertEqual(state.recover(.fileUnavailable, for: video), .resolveInterruption)
+            XCTAssertEqual(replacement(state, with: nil), .unavailable)
+            let result = state.recover(.replacementUnavailable(keepStream: keepStream), for: video)
+            guard case let .retry(attempt) = result else { return XCTFail("Missing stream retry") }
+            XCTAssertEqual(state.interrupt(.init(position: 4, isStall: false), for: id), keepStream)
+            XCTAssertEqual(state.retry(attempt), !keepStream)
+            XCTAssertEqual(state.startTime, keepStream ? 4 : 2.5)
+        }
+    }
+
+    func testStartupStallCanOfferRetryWhileTheSameStreamStarts() {
+        let state = Playback()
+        guard case let .fallback(id, _) = state.recover(.fileUnavailable, for: video) else {
+            return XCTFail("Expected a stream")
+        }
+        guard case let .retry(attempt) = state.recover(.fallbackStalled(id), for: video) else {
+            return XCTFail("Expected a startup retry")
+        }
+        XCTAssertEqual(state.recover(.fallbackStalled(id), for: video), .ignore)
+        XCTAssertTrue(state.fallbackPresented(id))
+        XCTAssertFalse(state.retry(attempt))
+        XCTAssertEqual(state.recover(.fallbackStalled(id), for: video), .ignore)
+        XCTAssertEqual(state.recover(.fallbackFailed(id), for: video), .ignore)
+    }
+
+    func testPresentedAnimationRechecksTheCacheOnceAndRejectsTheFailedCopy() {
+        let state = Playback(observation: .continuous)
+        let result = state.recover(.local(1, failure: .media(), replacement: nil), for: animation)
+        guard case let .fallback(id, _) = result else { return XCTFail("Expected remote animation") }
+        XCTAssertTrue(state.fallbackPresented(id))
+        XCTAssertEqual(state.recover(.fallbackFailed(id), for: animation), .resolveInterruption)
+        XCTAssertEqual(state.recover(.fallbackFailed(id), for: animation), .ignore)
+        XCTAssertFalse(state.fallbackPresented(id))
+        XCTAssertFalse(state.beginLocal(1))
+        let unavailable = state.recover(.replacementUnavailable(keepStream: false), for: animation)
+        guard case let .retry(attempt) = unavailable else { return XCTFail("Expected Retry") }
+        XCTAssertTrue(state.retry(attempt, waitingForFile: true) { XCTAssertEqual($0, 1) })
+        XCTAssertFalse(state.beginLocal(1))
+        XCTAssertTrue(state.beginLocal(2))
+        XCTAssertNil(state.failedVersion)
+    }
+
+    func testContinuousVideoWaitsForTheNextAvailabilityEventAfterAStreamError() throws {
+        let state = Playback(observation: .continuous)
+        let id = try presentStream(state)
+        let stall = Playback.RecoveryEvent.fallbackStalled(id, position: 2, check: { $0(2) })
+        XCTAssertEqual(state.recover(stall, for: video), .resolveInterruption)
+        XCTAssertEqual(state.recover(.fallbackFailed(id, position: 4), for: video), .resolveInterruption)
+        XCTAssertFalse(state.isStalled)
+        XCTAssertEqual(state.recover(.fileUnavailable, for: video), .ignore)
+        XCTAssertEqual(state.recover(.fallbackFailed(id), for: video), .ignore)
+        XCTAssertEqual(replacement(state, with: 3), .play(3))
+        XCTAssertEqual(state.startTime, 4)
+    }
+
     private func presentStream(_ state: Playback) throws -> UUID {
         _ = state.beginFallback(video)
         let id = try XCTUnwrap(state.remoteID)
@@ -93,19 +254,23 @@ final class PlayerMediaPlaybackTests: XCTestCase {
     func testLocalRecoveryPrefersReplacementAndRetryDiscardsOnlyFailedMedia() {
         let state = Playback()
         let revision = PlayerMediaFileRevision(url: url, generation: 2)
-        XCTAssertEqual(state.recoverLocal(
-            1, failure: .media(position: 3), replacement: revision, preferRetry: true
+        XCTAssertEqual(state.recover(
+            .local(1, failure: .media(position: 3), replacement: revision, policy: .preferRetry), for: video
         ), .replacement(revision))
         XCTAssertEqual(replacement(state, with: 2), .play(2))
-        XCTAssertEqual(state.recoverLocal(2, failure: .navigation, replacement: nil, preferRetry: true), .retry)
+        let navigation = state.recover(.local(2, failure: .navigation, replacement: nil, policy: .preferRetry), for: video)
+        guard case let .retry(reopen) = navigation else { return XCTFail("Expected wrapper retry") }
         var discards = [Int?]()
-        state.retry(state.offerRetry()) { discards.append($0) }
+        state.retry(reopen) { discards.append($0) }
         XCTAssertEqual(discards, [nil])
         XCTAssertEqual(state.startTime, 3)
 
-        XCTAssertEqual(state.recoverLocal(2, failure: .media(position: 5), replacement: nil), .fallback)
-        XCTAssertEqual(state.beginFallback(video), .video(url, startTime: 5))
-        let retry = state.offerRetry()
+        let media = state.recover(.local(2, failure: .media(position: 5), replacement: nil), for: video)
+        guard case let .fallback(id, fallback) = media else { return XCTFail("Expected stream") }
+        XCTAssertEqual(fallback, .video(url, startTime: 5))
+        guard case let .retry(retry) = state.recover(.fallbackFailed(id), for: video) else {
+            return XCTFail("Expected Retry after both sources failed")
+        }
         state.retry(retry) { discards.append($0) }
         state.retry(retry) { _ in XCTFail("Reused the discard request") }
         XCTAssertEqual(discards, [nil, 2])

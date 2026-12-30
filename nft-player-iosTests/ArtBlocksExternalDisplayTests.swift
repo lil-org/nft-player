@@ -1450,7 +1450,7 @@ extension ArtBlocksExternalDisplayTests {
         try await waitUntil { await downloader.requests.count == 1 }
         await downloader.fail(0)
         let stack = try await waitForUnavailable(fixture)
-        let html = "<html><body data-token='recovered'></body></html>"
+        let html = "<html><body data-token='recovered'>Recovered</body></html>"
         _ = try await cacheFile(Data(html.utf8), for: item, cache: cache, downloader: downloader)
         try await waitUntil {
             guard stack.isHidden else { return false }

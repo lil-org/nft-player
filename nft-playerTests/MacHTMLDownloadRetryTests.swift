@@ -17,6 +17,16 @@ extension MacHTMLDownloadRetryTests {
         try await verifyRetry(failures: [Data(" \t\r\n".utf8)])
     }
 
+    func testRetryReplacesEmptyHTMLAfterWebKitParsesIt() async throws {
+        try await verifyRetry(failures: [
+            Data("<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>".utf8),
+            Data(#"<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body></body></html>"#.utf8),
+            Data("<body><!--placeholder--></body>".utf8),
+            Data("<head><title lang='en'>Loading</title></head><body><div id='root'></div></body>".utf8),
+            Data("<body>&nbsp;</body>".utf8)
+        ], withThumbnail: false)
+    }
+
     func testRetryDownloadsMissingUnreadableAndBlankHTMLBeforeRevealingArtwork() async throws {
         var failures: [Data?] = [nil, Data([0xff, 0xfe, 0xff]), Data(" \t\r\n".utf8)]
 #if DEBUG
@@ -26,6 +36,108 @@ extension MacHTMLDownloadRetryTests {
     }
 
 #if DEBUG
+    func testTimeoutDuringGIFValidationRetriesTheCachedImageOffline() async throws {
+        let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let downloader = ArtworkFixtureDownloader(failures: [gif, nil], artwork: gif)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var reads = 0
+        let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
+            let version = await PlayerMediaFileVersion.load(fileURL: file, descriptor: descriptor)
+            reads += 1
+            if reads == 2 {
+                for await _ in gate {}
+            }
+            return version
+        }
+        defer {
+            release.finish()
+            cleanup()
+        }
+        let descriptor = PlayerMediaDescriptor(
+            collectionId: "slow-gif", tokenId: "1", tokenIndex: 0,
+            media: .animatedImage(url: URL(string: "https://example.invalid/1.gif")!, fileExtension: "gif")
+        )
+        let token = GeneratedToken(
+            fullCollectionId: "", collectionName: "", address: "", id: "1",
+            content: .downloadable(descriptor), displayName: "1", displayTokenId: "1", url: nil
+        )
+        let cached = await cache.file(for: descriptor)
+        let file = try XCTUnwrap(cached)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: file))
+        media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        media.layoutSubtreeIfNeeded()
+        try await waitUntil { reads == 2 }
+        let web = try XCTUnwrap(descendants(media).compactMap { $0 as? PlayerWebView }.first)
+        let decoded = try await web.evaluateJavaScript("tokenImage.complete && tokenImage.naturalWidth === 1")
+        XCTAssertEqual(decoded as? Bool, true)
+        func retryButton() -> NSButton? {
+            descendants(media).compactMap { $0 as? NSButton }.first { $0.title == Strings.retry }
+        }
+        web.presentationTimeoutForTesting = .zero
+        try await waitUntil { retryButton() != nil }
+        web.presentationTimeoutForTesting = nil
+        try XCTUnwrap(retryButton()).performClick(nil)
+        release.finish()
+        try await waitUntil { web.presentedMediaSize == CGSize(width: 1, height: 1) }
+        XCTAssertNil(retryButton())
+        XCTAssertEqual(cache.fileGeneration(for: file), generation)
+        XCTAssertEqual(try Data(contentsOf: file), gif)
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testRetrySurvivesEvictionDuringPreparationAndFailedReacquisition() async throws {
+        let html = Data("<svg width='50' height='50'><rect width='50' height='50'/></svg>".utf8)
+        let downloader = ArtworkFixtureDownloader(failures: [nil, html, nil], artwork: html)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var preparing: PlayerMediaFileVersion?
+        let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
+            let version = await PlayerMediaFileVersion.load(fileURL: file, descriptor: descriptor)
+            if preparing == nil {
+                preparing = version
+                for await _ in gate {}
+            }
+            return version
+        }
+        defer {
+            release.finish()
+            cleanup()
+        }
+        let descriptor = PlayerMediaDescriptor(
+            collectionId: "retry-html", tokenId: "1", tokenIndex: 0,
+            media: .html(url: URL(string: "https://example.invalid/1.html")!, fileExtension: "html")
+        )
+        let token = GeneratedToken(
+            fullCollectionId: "", collectionName: "", address: "", id: "1",
+            content: .downloadable(descriptor), displayName: "1", displayTokenId: "1", url: nil
+        )
+        func retryButton() -> NSButton? {
+            descendants(media).compactMap { $0 as? NSButton }.first { $0.title == Strings.retry }
+        }
+        media.render(token, mode: .transitionDestination, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        media.layoutSubtreeIfNeeded()
+        try await waitUntil { retryButton() != nil }
+        let button = try XCTUnwrap(retryButton())
+        media.render(token, mode: .active, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+        try await waitUntil { preparing != nil }
+        let metadata = try XCTUnwrap(preparing)
+        let generation = try XCTUnwrap(cache.fileGeneration(for: metadata.fileURL))
+        await cache.discardFailedWebMedia(metadata.withGeneration(generation))
+        XCTAssertNil(cache.knownLocalFileURL(for: descriptor))
+        release.finish()
+        try await waitUntil { await downloader.requests == 3 && !media.isResolvingMediaForTesting }
+        XCTAssertTrue(retryButton() === button)
+        XCTAssertFalse(button.isHiddenOrHasHiddenAncestor)
+        button.performClick(nil)
+        try await waitUntil {
+            guard let web = self.descendants(media).compactMap({ $0 as? PlayerWebView }).first else { return false }
+            return (try? await web.evaluateJavaScript("!!window.frames[0]?.document.querySelector('svg rect')")) as? Bool == true
+        }
+        XCTAssertNil(retryButton())
+        let requests = await downloader.requests
+        XCTAssertEqual(requests, 4)
+    }
+
     func testBlankHTMLWithoutThumbnailOffersRetryAndRevealsReplacement() async throws {
         try await verifyRetry(failures: [Data("<html><body></body></html>".utf8)], withThumbnail: false)
     }
@@ -53,6 +165,14 @@ extension MacHTMLDownloadRetryTests {
 
     func testFailedGIFFallbackUsesRecoveredFileImmediately() async throws {
         try await verifyGIFRecovery(remoteFails: true)
+    }
+
+    func testFailedGIFFallbackOffersRetryAndPreservesZoom() async throws {
+        let broken = try XCTUnwrap(URL(string: "data:image/gif;base64,AAAA"))
+        let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        try await verifyRetry(
+            kind: .animatedImage(url: broken, fileExtension: "gif"), failures: [nil], artwork: gif
+        )
     }
 
     func testPendingRemoteGIFSurvivesLocalEvictionAndFailedRetry() async throws {
@@ -572,9 +692,6 @@ extension MacHTMLDownloadRetryTests {
         }
         let web = try XCTUnwrap(webView())
         let scrollView = try XCTUnwrap(media.subviews.compactMap { $0 as? NSScrollView }.first)
-#if DEBUG
-        web.presentationTimeoutForTesting = .seconds(1)
-#endif
         for attempt in 1...failures.count {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while retryButton() == nil, ContinuousClock.now < deadline {
@@ -584,10 +701,17 @@ extension MacHTMLDownloadRetryTests {
             let button = try XCTUnwrap(retryButton(), "Expected Retry after response \(attempt), received \(requests) responses")
             XCTAssertEqual(requests, attempt)
             if let preview { XCTAssertTrue(preview.isHidden) }
-            if attempt == failures.count { scrollView.magnification = 2 }
 #if DEBUG
-            if attempt == failures.count { web.presentationTimeoutForTesting = nil }
+            if cached {
+                for mode in [MacPlayerMediaRenderMode.preview, .active] {
+                    media.render(token, mode: mode, downloadableMediaWindow: nil, adjacentDescriptor: nil)
+                    await media.waitForMediaPreparationForTesting()
+                    XCTAssertTrue(retryButton() === button)
+                    XCTAssertFalse(button.isHiddenOrHasHiddenAncestor)
+                }
+            }
 #endif
+            if attempt == failures.count { scrollView.magnification = 2 }
             button.performClick(nil)
             if let preview { XCTAssertFalse(preview.isHidden) }
         }

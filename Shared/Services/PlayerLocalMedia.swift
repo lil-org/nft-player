@@ -212,15 +212,15 @@ final class PlayerLocalMedia {
 
     func recover(
         _ load: Load, failure: PlayerMediaFailure, using playback: PlayerMediaPlayback<Version>,
-        preferRetry: Bool = false
-    ) -> PlayerMediaPlayback<Version>.LocalRecovery {
+        for selection: PlayerMediaSelection, policy: PlayerMediaPlayback<Version>.LocalFailurePolicy = .allowFallback
+    ) -> PlayerMediaPlayback<Version>.Recovery {
+        guard current == load, selection.descriptor == load.version.descriptor else { return .ignore }
         let version = load.version
         let replacement = versions.replacement(for: version.descriptor, since: version.revision)
-        let recovery = playback.recoverLocal(
-            version, failure: failure, replacement: replacement, preferRetry: preferRetry
-        )
         clearPresentation(keepingPreparation: replacement != nil)
-        return recovery
+        return playback.recover(
+            .local(version, failure: failure, replacement: replacement, policy: policy), for: selection
+        )
     }
 
     func resolveReplacement(

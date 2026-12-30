@@ -33,6 +33,7 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
     public enum Source: Equatable, Sendable {
         case local
         case waitingForFile
+        case retryingFile
         case failed(UUID)
         case fallback(UUID)
         case remote(UUID)
@@ -46,10 +47,30 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         case unavailable
     }
 
-    public enum LocalRecovery: Equatable, Sendable {
+    public enum LocalFailurePolicy: Sendable {
+        case allowFallback
+        case preferRetry
+        case cacheOnly
+    }
+
+    public enum RecoveryEvent: Sendable {
+        case local(
+            Version, failure: PlayerMediaFailure, replacement: PlayerMediaFileRevision?,
+            policy: LocalFailurePolicy = .allowFallback
+        )
+        case fileUnavailable
+        case fallbackFailed(UUID, position: TimeInterval = 0, filePending: Bool = false)
+        case fallbackStalled(UUID, position: TimeInterval = 0, check: StallCheck? = nil)
+        case replacementUnavailable(keepStream: Bool)
+    }
+
+    public enum Recovery: Equatable, Sendable {
+        case ignore
         case replacement(PlayerMediaFileRevision)
-        case fallback
-        case retry
+        case fallback(UUID, PlayerMediaPresentation.Fallback)
+        case waitForFile
+        case resolveInterruption
+        case retry(UUID)
     }
 
     public enum VideoFileEvent {
@@ -138,7 +159,7 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
     public var remoteID: UUID? {
         switch source {
         case let .fallback(id), let .remote(id), let .interrupted(id, _): id
-        case .local, .waitingForFile, .failed: nil
+        case .local, .waitingForFile, .retryingFile, .failed: nil
         }
     }
 
@@ -168,11 +189,6 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         isRemote || isStalled || evictionRetry == .requested
     }
 
-    public func waitForFile(discarding version: Version? = nil) {
-        if let version { failure = .media(version) }
-        source = .waitingForFile
-    }
-
     public func offerRetry(whileStreaming: Bool = false) -> UUID {
         let id = UUID()
         if whileStreaming, remoteID != nil {
@@ -184,11 +200,11 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
     }
 
     @discardableResult
-    public func retry(_ id: UUID, resolve: (Version?) -> Void = { _ in }) -> Bool {
+    public func retry(_ id: UUID, waitingForFile: Bool = false, resolve: (Version?) -> Void = { _ in }) -> Bool {
         guard source == .failed(id) || streamRetry == id else { return false }
         let discard = versionToDiscard
-        failure = nil
-        source = .local
+        failure = waitingForFile ? discard.map(LocalFailure.media) : nil
+        source = waitingForFile ? .retryingFile : .local
         resolve(discard)
         return true
     }
@@ -197,6 +213,61 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         guard streamRetry == id, isStalled else { return false }
         resumeStream()
         return true
+    }
+
+    public func recover(_ event: RecoveryEvent, for selection: PlayerMediaSelection) -> Recovery {
+        switch event {
+        case let .local(version, failure, replacement, policy):
+            guard source == .local else { return .ignore }
+            switch failure {
+            case .navigation: navigationFailed(version)
+            case let .media(position): localFailed(version, at: position)
+            }
+            if let replacement { return .replacement(replacement) }
+            switch policy {
+            case .cacheOnly: return .ignore
+            case .preferRetry: return .retry(offerRetry())
+            case .allowFallback: break
+            }
+        case .fileUnavailable:
+            switch source {
+            case .fallback, .remote, .failed: return .ignore
+            case .interrupted: return observation == .continuous ? .ignore : .resolveInterruption
+            case .waitingForFile: return .retry(offerRetry())
+            case .local, .retryingFile: break
+            }
+        case let .fallbackStalled(id, position, check):
+            guard selection.mediaKind == .video else { return .ignore }
+            if observation == .oneShot {
+                guard source == .fallback(id), streamRetry == nil else { return .ignore }
+                return .retry(offerRetry(whileStreaming: true))
+            }
+            let stall = PlayerVideoInterruption(position: position, isStall: true)
+            return interrupt(stall, for: id, check: check) ? .resolveInterruption : .ignore
+        case let .fallbackFailed(id, position, filePending):
+            if observation == .continuous, selection.mediaKind == .video {
+                let error = PlayerVideoInterruption(position: position, isStall: false)
+                return interrupt(error, for: id) ? .resolveInterruption : .ignore
+            }
+            let activeImage = selection.mediaKind == .image && observation == .continuous && source == .remote(id)
+            guard source == .fallback(id) || activeImage else { return .ignore }
+            if filePending || activeImage {
+                source = .waitingForFile
+                return filePending ? .waitForFile : .resolveInterruption
+            }
+            return .retry(offerRetry())
+        case let .replacementUnavailable(keepStream):
+            switch source {
+            case .local:
+                guard failedVersion != nil else { return .ignore }
+            case .waitingForFile, .retryingFile, .interrupted:
+                return .retry(offerRetry(whileStreaming: keepStream && isStalled))
+            case .fallback, .remote, .failed: return .ignore
+            }
+        }
+        let fallback = beginFallback(selection)
+        guard let id = remoteID else { return .retry(offerRetry()) }
+        return .fallback(id, fallback)
     }
 
     public func beginFallback(_ selection: PlayerMediaSelection) -> PlayerMediaPresentation.Fallback {
@@ -317,7 +388,9 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         guard isCurrent() else { return }
         guard !isPlayingRemote else { return completion(.ignore) }
         let rejected = candidate != nil && candidate == failedVersion
-        if rejected, source == .waitingForFile { return completion(.unavailable) }
+        if rejected, source == .waitingForFile || source == .retryingFile {
+            return completion(.unavailable)
+        }
         if files != nil, pendingCheck != nil, isStalled || rejected { return }
         if files == nil { cancelCheck() }
         if rejected, let files {
@@ -412,8 +485,9 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         completion(.play(version))
     }
 
-    public func beginLocal() -> Bool {
+    public func beginLocal(_ version: Version? = nil) -> Bool {
         guard !isPlayingRemote else { return false }
+        if let version, version == failedVersion, !isRemote { return false }
         source = .local
         if failedVersion != nil { failure = nil }
         return true
@@ -423,18 +497,6 @@ public final class PlayerMediaPlayback<Version: Equatable & Sendable> {
         guard source == .local else { return }
         failure = nil
         startTime = 0
-    }
-
-    public func recoverLocal(
-        _ version: Version, failure: PlayerMediaFailure,
-        replacement: PlayerMediaFileRevision?, preferRetry: Bool = false
-    ) -> LocalRecovery {
-        switch failure {
-        case .navigation: navigationFailed(version)
-        case let .media(position): localFailed(version, at: position)
-        }
-        if let replacement { return .replacement(replacement) }
-        return preferRetry ? .retry : .fallback
     }
 
     public func localFailed(_ version: Version, at position: TimeInterval? = nil) {

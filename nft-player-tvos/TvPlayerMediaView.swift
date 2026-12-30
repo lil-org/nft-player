@@ -42,6 +42,7 @@ struct TvPlayerMediaView: View {
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black)
+                    .onAppear { onDependencyFailureChange?(false) }
             case let .web(page):
                 TvGeneratedTokenView(
                     webContent: localWebContent(for: descriptor, page: page),

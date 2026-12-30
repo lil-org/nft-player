@@ -532,6 +532,43 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.inlineContents.count, 1)
     }
 
+    func testFailedRemoteAnimationAcceptsNewFileAndRejectsStaleCallbacksOnBothSurfaces() async throws {
+        for surface in [PlayerPageMediaCoordinator.Surface.player, .externalDisplay] {
+            let fixture = PageMediaFixture()
+            let renderer = fixture.renderer
+            var unavailable = 0
+            let coordinator = fixture.makeCoordinator(surface: surface) { unavailable += 1 }
+            defer { coordinator.clear() }
+
+            let initial = expectation(description: "First local animation")
+            renderer.onLocalContent = { initial.fulfill() }
+            coordinator.render(fixture.request())
+            await fulfillment(of: [initial], timeout: 2)
+            try await XCTUnwrap(renderer.localContents.first).fail()
+            let fallback = try XCTUnwrap(renderer.inlineContents.first)
+            await fallback.fail()
+            let retry = renderer.retry
+            XCTAssertEqual(retry != nil, surface == .player)
+            XCTAssertEqual(unavailable, surface == .externalDisplay ? 1 : 0)
+
+            let replacement = expectation(description: "Replacement animation")
+            renderer.onLocalContent = { replacement.fulfill() }
+            fixture.files[fixture.descriptor] = URL(fileURLWithPath: "/tmp/player-media-replacement.gif")
+            fixture.publishAvailability()
+            await fulfillment(of: [replacement], timeout: 2)
+            let current = try XCTUnwrap(renderer.localContents.last)
+            retry?()
+            await fallback.fail()
+            let stale = await fallback.succeed()
+            XCTAssertFalse(stale)
+            let accepted = await current.succeed()
+            XCTAssertTrue(accepted)
+            XCTAssertEqual(renderer.localContents.count, 2)
+            XCTAssertEqual(renderer.inlineContents.count, 1)
+            XCTAssertEqual(unavailable, surface == .externalDisplay ? 1 : 0)
+        }
+    }
+
     private func renderInlineVideo() throws -> (PlayerPageMediaCoordinator, PageMediaRendererSpy, URL) {
         let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,AAAA"))
         let fixture = PageMediaFixture(.video(url: url, fileExtension: "mp4"))

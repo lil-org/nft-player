@@ -321,7 +321,7 @@ extension MacArtworkPresentationTests {
         defer { release.finish() }
         var confirming = false
         var cancelled = false
-        web.loadLocalArtwork(
+        web.loadWebMedia(
             PlayerMediaHTML.createImageHTML(
                 imageURL: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
             ),
@@ -350,6 +350,29 @@ extension MacArtworkPresentationTests {
         fixture.assertWaiting()
         _ = try await web.evaluateJavaScript("window.frames[0].draw(); true")
         try await waitFor { fixture.preview == nil }
+    }
+
+    func testInlineDrawingRevealsArtworkBeforeFrameLoadFinishes() async throws {
+        let fixture = ArtworkFixture()
+        defer { fixture.close() }
+        let web = try await fixture.open("loading-frame", script: """
+            Object.defineProperty(document, "readyState", { value: "interactive" });
+            window.frameElement.addEventListener("load", event => event.stopImmediatePropagation(), true);
+            """, embedded: true)
+        fixture.assertWaiting()
+        _ = try await web.evaluateJavaScript("window.frames[0].draw(); true")
+        try await waitFor { fixture.preview == nil }
+        XCTAssertNil(fixture.retry)
+    }
+
+    func testInlineDocumentWaitsForScriptedArtworkWithAnInitiallyEmptyBody() async throws {
+        let fixture = ArtworkFixture()
+        defer { fixture.close() }
+        let web = try await fixture.open("delayed", body: "", script: "document.currentScript.remove()", embedded: true)
+        fixture.assertWaiting()
+        _ = try await web.evaluateJavaScript("window.frames[0].document.body.textContent = 'Artwork'; true")
+        try await waitFor { fixture.preview == nil }
+        XCTAssertNil(fixture.retry)
     }
 
     func testInlineLoadingTextWaitsForTextArtwork() async throws {

@@ -39,19 +39,29 @@ In the iOS collection browser, [CollectionBrowserViewport](nft-player-ios/Collec
 
 The [image pipeline](nft-player-ios/MobilePlayerCollectionBrowserImagePipeline.swift) sends one thumbnail request through the playback session to the [shared planner](Features/CollectionBrowser/CollectionBrowseThumbnailWindowPlanner.swift), which also serves the Mac browser.
 
-[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) owns source selection, stall checks, file replacement and Retry for a single presentation. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Each check has its own identity, even for two stalls at the same position. A new interruption cancels the previous check and any pending file verification. A playback error takes priority over a stall, and its position survives until the replacement starts playing.
+[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) makes recovery decisions for animated images, videos and HTML across all four apps and the iOS external display. Its `recover` method takes a failure and the current media selection. A newer cached file gets first priority. Otherwise the player can try a remote source, wait for a pending file or offer Retry. Mac previews stay cache-only. The renderers handle thumbnails, zoom and error presentation.
 
-The renderers supply playback events and file access. On iOS and Mac, the shared player watches a cached movie for errors and a stream for both errors and stalls. During a stall it keeps listening for an error while it checks the replacement. Resuming the stream restores stall detection. A callback from an old presentation cannot interrupt a newer one.
+Each remote load and Retry action has its own identity. A late callback cannot take over a newer presentation. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Each stall check has its own identity, even for two stalls at the same position. A new interruption cancels the previous check and any pending file verification. A playback error takes priority over a stall, and its position survives until the replacement starts playing.
+
+On iOS and Mac, the shared player watches a cached movie for errors and a stream for both errors and stalls. During a stall it keeps listening for an error while it checks the replacement. Resuming the stream restores stall detection.
 
 On tvOS and visionOS, playback signals stay active and the shared player checks that the cached video is readable just before switching to it. A refresh can finish downloading a video even if the stream has already recovered. A missing file reported by a delayed disk check can only trigger a retry for the interruption that started the check.
 
-[PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) checks the cache, waits for a playback window or requests a download. When retrying a failed file, it passes the exact version to the cache for cleanup. Mac previews only check the cache.
+[PlayerMediaFileResolver](Sources/PlayerMedia/PlayerMediaFileResolver.swift) checks the cache, waits for a playback window or requests a download. When retrying a failed file, it passes the exact version to the cache for cleanup.
+
+If a remote animation fails on tvOS or visionOS, the player lets any pending local replacement finish. If the animation had already started playing, the player checks for a copy cached during playback. On visionOS, the web view listens for errors on the displayed image until its document is replaced. Errors from preloaded images cannot interrupt playback.
+
+If neither source works, the player shows Retry. A timeout or navigation failure leaves the cached artwork intact. An explicit decode failure marks that version for replacement on Retry. If another viewer still holds the failed file, Retry stays available until the player can replace it.
+
+On tvOS, a native image that is the only way to display an animation stays visible when a cached file arrives. The native Retry button bypasses the local HTTP cache. A failed animation also drops the matching cached response before handing recovery back to the shared player. An optional preview can fail without interrupting a working web view.
 
 [PlayerMediaWindowBuilder](Sources/PlayerMediaCache/PlayerMediaWindowBuilder.swift) keeps one catalog lookup function and reuses overlapping descriptors as the viewer moves through a collection. Each playback session owns its builder. A window keeps its original lookup function so network changes can resize it independently.
 
 The iOS pager waits for its playback window to download the file. If that transfer fails, the pager keeps the thumbnail visible until a remote image or video is ready and preserves the current zoom when switching to it. The pager waits for the current remote image to load before asking WebKit to preload its neighbor. A thumbnail that arrives after an artwork failure appears behind the Retry button.
 
-On Mac, a cached video that fails during playback resumes from a newer file when available, otherwise from the stream. A stream error triggers a local file request. A stalled stream keeps playing if it recovers before the file is ready. If both sources fail, Retry keeps the saved position and replaces only the failed file version. A wrapper navigation failure leaves the cached movie available for Retry.
+On Mac, a cached video that fails during playback resumes from a newer file when available, otherwise from the stream. A stream error triggers a local file request. A stalled stream keeps playing if it recovers before the file is ready. If both sources fail, Retry keeps the saved position and replaces only the failed file version. If a replacement disappears during preparation and the next download fails, the Retry button stays available.
+
+On Mac, Retry reopens the cached artwork after a presentation timeout or wrapper navigation failure. Confirmed decode failures and empty HTML documents still trigger replacement on Retry.
 
 The iOS pager offers Retry if a stream stalls before its first frame. Once playback has started, two seconds of buffering trigger a disk check. The pager reuses a cached video or requests the file once if it’s missing. A recovered stream keeps playing. If the stream fails during the download, the pager shows the cached thumbnail while the download finishes. Switching to the local video preserves zoom and the latest playback position. If the download fails and the stream is still stalled, the pager offers Retry at the saved position. The prompt disappears if playback resumes. When WebKit denies autoplay without reporting a media error, Retry reuses the cached video.
 
@@ -63,7 +73,7 @@ When a playing stream stalls, the player confirms the stall before verifying an 
 
 [PlayerMediaPresentation](Sources/PlayerMedia/PlayerMediaPresentation.swift) checks the artwork after its HTML wrapper loads. Each document gets one check at a time. Replacing a document cancels the old check. Local images must load successfully before the player preloads a neighbor or resets the limit of one automatic recovery attempt for a missing animated image. HTML and video can retry on a later refresh.
 
-[PlayerMediaHTML](Sources/PlayerMedia/PlayerMediaHTML.swift) generates the image, video and protected document wrappers. HTML artwork stays inside the protected document viewer. All four platforms reject empty or whitespace-only HTML before building the wrapper. The player checks for a replacement before acting on a failure from an older document.
+[PlayerMediaHTML](Sources/PlayerMedia/PlayerMediaHTML.swift) rejects whitespace-only files before building the protected document wrapper. Once WebKit loads the frame, the player checks its body for artwork. Metadata, comments and empty containers alone count as blank. Scripts and styles can draw later. The player checks for a replacement before acting on a failure from an older document.
 
 If a wrapper cannot be written or opened, Retry reuses the cached artwork. On iOS, tvOS and visionOS, Retry checks the file on disk and downloads it again if it disappeared. The Mac player preserves zoom while retrying.
 

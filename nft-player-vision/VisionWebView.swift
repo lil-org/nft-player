@@ -84,9 +84,16 @@ final class VisionPlayerWebView: WKWebView {
         let id: UUID
         let presentation = PlayerMediaPresentation()
         var preload: PlayerMediaLoader.ImagePreload?
+        var onImageFailure: (@MainActor () -> Void)?
     }
 
-    private var mediaDocument: MediaDocument?
+    private var mediaDocument: MediaDocument? {
+        didSet {
+            guard let oldValue, oldValue.onImageFailure != nil,
+                  oldValue.presentation !== mediaDocument?.presentation else { return }
+            evaluateJavaScript("window.cancelImageFailureObservation?.()", in: nil, in: .defaultClient, completionHandler: nil)
+        }
+    }
 
     private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
         hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
@@ -276,8 +283,8 @@ final class VisionPlayerWebView: WKWebView {
         } completion: { [weak self, weak presentation = document.presentation] outcome in
             guard let self, let presentation, mediaDocument?.presentation === presentation else { return }
             guard outcome.isPresented else {
-                if outcome == .navigationFailed, let onLocalFailure {
-                    onLocalFailure(.navigation)
+                if let onLocalFailure, let failure = outcome.failure, kind == .image || failure == .navigation {
+                    onLocalFailure(failure)
                     return
                 }
                 guard kind == .video else {
@@ -295,9 +302,45 @@ final class VisionPlayerWebView: WKWebView {
             }
             if kind == .video, fallback == nil {
                 observeVideo(presentation, onFailure: onMediaFailure, onStall: nil)
+            } else if kind == .image, let fallback {
+                observeImageFailure(presentation, url: fallback.url) { onMediaFailure(0) }
             }
             updatePreload(mediaDocument?.preload)
             onPresented?()
+        }
+    }
+
+    private func observeImageFailure(
+        _ presentation: PlayerMediaPresentation, url: URL, onFailure: @escaping @MainActor () -> Void
+    ) {
+        mediaDocument?.onImageFailure = onFailure
+        callAsyncJavaScript(
+            """
+            const id = "\(PlayerMediaHTML.imageElementId)";
+            const image = document.getElementById(id);
+            const isCurrent = () => document.getElementById(id) === image && image.getAttribute("src") === expectedURL;
+            if (!(image instanceof HTMLImageElement) || !isCurrent()) return false;
+            if (image.complete && (!image.naturalWidth || !image.naturalHeight)) return true;
+            return await new Promise(resolve => {
+                const listeners = new AbortController();
+                const options = { signal: listeners.signal };
+                function finish(failed) {
+                    listeners.abort();
+                    delete window.cancelImageFailureObservation;
+                    resolve(failed);
+                }
+                window.cancelImageFailureObservation = () => finish(false);
+                window.addEventListener("pagehide", window.cancelImageFailureObservation, options);
+                image.addEventListener("error", event => {
+                    if (event.target === image && isCurrent()) finish(true);
+                }, options);
+            });
+            """,
+            arguments: ["expectedURL": url.absoluteString], in: nil, in: .defaultClient
+        ) { [weak self, weak presentation] result in
+            guard let self, let presentation, mediaDocument?.presentation === presentation,
+                  (try? result.get()) as? Bool == true else { return }
+            mediaDocument?.onImageFailure?()
         }
     }
 
