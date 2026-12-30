@@ -163,7 +163,7 @@ public actor PlayerBookmarksStore {
         guard admission.admitted else { return false }
         let edit = PlayerBookmark.edit(admission.existingBookmark, isBookmarked: isBookmarked)
         NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)
-        PlayerPersistenceUpdates.enqueue {
+        PlayerPersistenceUpdates.bookmarks.enqueue {
             let stored = await shared.applyBookmark(edit, to: key)
             snapshot.withLock { _ = $0.pendingToggleKeys.remove(key) }
             NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)

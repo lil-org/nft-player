@@ -1057,6 +1057,26 @@ final class PlayerSyncMergeTests: XCTestCase {
         await PlayerBookmarksStore.shared.resetForTesting()
     }
 
+    @MainActor
+    func testBookmarkSaveDoesNotWaitForPendingViewingWrites() async {
+        await PlayerPersistenceUpdates.flush()
+        await PlayerBookmarksStore.shared.resetForTesting()
+        let gate = PlayerSyncTestGate()
+        PlayerPersistenceUpdates.viewing.enqueue { await gate.wait() }
+        let saved = expectation(description: "Bookmark saved while the viewing queue is blocked")
+        let admitted = PlayerBookmarksStore.enqueueBookmarkUpdate(
+            collectionId: "collection", tokenId: "token", isBookmarked: true
+        ) { isBookmarked in
+            XCTAssertTrue(isBookmarked)
+            saved.fulfill()
+        }
+        XCTAssertTrue(admitted)
+        await fulfillment(of: [saved], timeout: 2)
+        await gate.open()
+        await PlayerPersistenceUpdates.flush()
+        await PlayerBookmarksStore.shared.resetForTesting()
+    }
+
     func testQueuedBookmarkTogglePreservesIntentAcrossInterveningMerge() async throws {
         await PlayerPersistenceUpdates.flush()
         await PlayerBookmarksStore.shared.resetForTesting()
@@ -1066,7 +1086,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         let tokenId = "token"
 
         let admitted = await MainActor.run {
-            PlayerPersistenceUpdates.enqueue {
+            PlayerPersistenceUpdates.bookmarks.enqueue {
                 await gate.wait()
             }
             return PlayerBookmarksStore.enqueueBookmarkUpdate(
@@ -1518,7 +1538,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(incorrectNow)
 
         let admitted = await MainActor.run {
-            PlayerPersistenceUpdates.enqueue {
+            PlayerPersistenceUpdates.bookmarks.enqueue {
                 await gate.wait()
             }
             return PlayerBookmarksStore.enqueueBookmarkUpdate(
@@ -1562,7 +1582,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(incorrectNow)
 
         let admitted = await MainActor.run {
-            PlayerPersistenceUpdates.enqueue {
+            PlayerPersistenceUpdates.bookmarks.enqueue {
                 await gate.wait()
             }
             return PlayerBookmarksStore.enqueueBookmarkUpdate(
@@ -2443,15 +2463,15 @@ final class PlayerSyncMergeTests: XCTestCase {
             case .widget:
                 let prepared = await store.prepareWidgetOpening(collectionId: "A")
                 let opening = try XCTUnwrap(prepared)
-                PlayerPersistenceUpdates.enqueue { await store.applyWidgetOpening(opening, anchor: anchor.position) }
+                PlayerPersistenceUpdates.viewing.enqueue { await store.applyWidgetOpening(opening, anchor: anchor.position) }
             case .collection:
                 let prepared = await store.prepareContinueViewingUpdate(collectionId: "A")
                 let opening = try XCTUnwrap(prepared)
-                PlayerPersistenceUpdates.enqueue { await store.applyContinueViewingUpdate(opening) }
+                PlayerPersistenceUpdates.viewing.enqueue { await store.applyContinueViewingUpdate(opening) }
             }
             PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
             let restart = await tracker.prepareRestartUpdate(collectionId: "A")
-            PlayerPersistenceUpdates.enqueue { await tracker.beginRestart(update: restart) }
+            PlayerPersistenceUpdates.viewing.enqueue { await tracker.beginRestart(update: restart) }
             tracker.enqueueViewed(zero.position)
             await PlayerPersistenceUpdates.flush()
             let restarted = await store.progressSnapshot()

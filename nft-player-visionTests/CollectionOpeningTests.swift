@@ -32,7 +32,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
         }
         let opening = CollectionOpeningCoordinator(gate: gate, dependencies: .init(
             progressStore: store,
-            flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+            flushPersistenceUpdates: CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates,
             prepareCollection: { _, _ in collection },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         ))

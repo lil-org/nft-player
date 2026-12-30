@@ -70,7 +70,7 @@ struct CollectionOpeningCoordinator {
 
         static let live = Dependencies(
             progressStore: PlayerViewingProgressStore.shared,
-            flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+            flushPersistenceUpdates: { await PlayerPersistenceUpdates.viewing.flush() },
             prepareCollection: { try await CollectionCatalog.prepareCollection(collectionId: $0, repair: $1) },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         )

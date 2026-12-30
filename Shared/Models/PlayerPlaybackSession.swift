@@ -311,7 +311,7 @@ final class PlayerPlaybackSession {
         if let presentation {
             presentation.enqueueWhenPresented(update)
         } else {
-            PlayerPersistenceUpdates.enqueue(update)
+            PlayerPersistenceUpdates.viewing.enqueue(update)
         }
     }
 

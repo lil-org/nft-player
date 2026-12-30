@@ -111,7 +111,7 @@ extension PlayerSessionPersistenceTests {
                     if evictWhileOpening {
                         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
                     }
-                    await PlayerPersistenceUpdates.flush()
+                    await CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates()
                 },
                 prepareCollection: { id, _ in
                     try await CollectionCatalog.prepareCollection(collectionId: id, allowsDownloads: false)
@@ -126,10 +126,10 @@ extension PlayerSessionPersistenceTests {
         )
         XCTAssertTrue(accepted)
         let player = try XCTUnwrap(model)
-        await PlayerPersistenceUpdates.flush()
+        await PlayerPersistenceUpdates.viewing.flush()
         XCTAssertEqual(UserDefaults(suiteName: suite)?.data(forKey: key), original)
         present(player)
-        await PlayerPersistenceUpdates.flush()
+        await PlayerPersistenceUpdates.viewing.flush()
         if withUnreadableHistory {
             XCTAssertEqual(UserDefaults(suiteName: suite)?.data(forKey: key), broken)
         }
@@ -224,7 +224,7 @@ extension PlayerSessionPersistenceTests {
             let queueSave: @MainActor () -> Void = {
                 let (blocked, release) = AsyncStream<Void>.makeStream()
                 releaseSave = release
-                PlayerPersistenceUpdates.enqueue {
+                PlayerPersistenceUpdates.viewing.enqueue {
                     for await _ in blocked {}
                     await store.save(progress)
                 }
@@ -244,7 +244,7 @@ extension PlayerSessionPersistenceTests {
                 progressStore: store,
                 flushPersistenceUpdates: {
                     releaseSave?.finish()
-                    await PlayerPersistenceUpdates.flush()
+                    await CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates()
                 },
                 prepareCollection: { id, repair in
                     try await CollectionCatalog.prepareCollection(collectionId: id, repair: repair, cache: cache)
@@ -309,7 +309,7 @@ extension PlayerSessionPersistenceTests {
         let gate = PlayerPresentationRequestGate()
         let opening = CollectionOpeningCoordinator(gate: gate, dependencies: .init(
             progressStore: store,
-            flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+            flushPersistenceUpdates: CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates,
             prepareCollection: { id, repair in
                 try await CollectionCatalog.prepareCollection(collectionId: id, repair: repair, cache: cache)
             },
@@ -450,7 +450,7 @@ extension PlayerSessionPersistenceTests {
             defer { resume.finish() }
             let navigator = Navigator(navigation: navigation, openingDependencies: .init(
                 progressStore: store,
-                flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+                flushPersistenceUpdates: CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates,
                 prepareCollection: { _, _ in
                     for await _ in pause { break }
                     try Task.checkCancellation()
@@ -600,7 +600,7 @@ extension PlayerSessionPersistenceTests {
         }
         let opening = CollectionOpeningCoordinator(gate: fixture.navigation.playerPresentationGate, dependencies: .init(
             progressStore: store,
-            flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+            flushPersistenceUpdates: CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates,
             prepareCollection: { _, _ in collection },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         ))
@@ -736,7 +736,7 @@ extension PlayerSessionPersistenceTests {
             let before = await store.progressSnapshot()
             let opening = CollectionOpeningCoordinator(gate: .init(), dependencies: .init(
                 progressStore: store,
-                flushPersistenceUpdates: { await PlayerPersistenceUpdates.flush() },
+                flushPersistenceUpdates: CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates,
                 prepareCollection: { _, _ in collection },
                 makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
             ))
@@ -778,6 +778,26 @@ extension PlayerSessionPersistenceTests {
             XCTAssertTrue(model.navigate(.forward))
             XCTAssertEqual(model.currentToken.tokenIndex, expectedAnchor)
         }
+    }
+
+    func testResumeAndRestartDoNotWaitForPendingBookmarks() async throws {
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        PlayerPersistenceUpdates.bookmarks.enqueue { for await _ in blocked {} }
+        let restarted = expectation(description: "Resumed and restarted while a bookmark is pending")
+        let task = Task {
+            let (model, store) = try await open(.resume(), savedIndex: 2)
+            XCTAssertEqual(model.currentToken.tokenIndex, 2)
+            await model.restartCollection(ifCurrent: { true }, onCommit: {}).value
+            model.markViewed(model.currentProgress)
+            await PlayerPersistenceUpdates.viewing.flush()
+            let snapshot = await store.progressSnapshot()
+            XCTAssertEqual(snapshot.progress(collectionId: model.currentToken.fullCollectionId)?.tokenIndex, 0)
+            XCTAssertTrue(snapshot.recentContinueViewingProgresses.isEmpty)
+            restarted.fulfill()
+        }
+        await fulfillment(of: [restarted], timeout: 2)
+        release.finish()
+        try await task.value
     }
 
     func testOpeningAndRestartUseTheInjectedStore() async throws {

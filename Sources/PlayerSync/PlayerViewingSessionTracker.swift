@@ -3,39 +3,6 @@
 import Foundation
 
 @MainActor
-public enum PlayerPersistenceUpdates {
-    public typealias Operation = @MainActor @Sendable () async -> Void
-
-    private struct PendingUpdate {
-        let id: UUID
-        let task: Task<Void, Never>
-    }
-
-    private static var pendingUpdate: PendingUpdate?
-
-    public static func enqueue(_ operation: @escaping Operation) {
-        let previousTask = pendingUpdate?.task
-        let updateID = UUID()
-        let task = Task { @MainActor in
-            await previousTask?.value
-            await operation()
-            guard pendingUpdate?.id == updateID else { return }
-            pendingUpdate = nil
-        }
-        pendingUpdate = PendingUpdate(id: updateID, task: task)
-    }
-
-    public static func flush() async {
-        while let update = pendingUpdate {
-            await update.task.value
-            if pendingUpdate?.id == update.id {
-                pendingUpdate = nil
-            }
-        }
-    }
-}
-
-@MainActor
 public final class PlayerPresentationRequestGate {
 
     public init() {}
@@ -71,7 +38,7 @@ public final class PlayerPresentationRequestGate {
         public func enqueueWhenPresented(_ update: @escaping PlayerPersistenceUpdates.Operation) {
             switch phase {
             case .preparing, .ready: updates.append(update)
-            case .presented: PlayerPersistenceUpdates.enqueue(update)
+            case .presented: PlayerPersistenceUpdates.viewing.enqueue(update)
             case .cancelled: break
             }
         }
@@ -79,7 +46,7 @@ public final class PlayerPresentationRequestGate {
         public func didPresent() {
             guard phase == .ready else { return }
             phase = .presented
-            updates.forEach(PlayerPersistenceUpdates.enqueue)
+            updates.forEach(PlayerPersistenceUpdates.viewing.enqueue)
             updates.removeAll()
         }
 
@@ -188,7 +155,7 @@ public extension PlayerViewingSessionTracking {
 
     func enqueueViewed(_ position: PlayerViewingPosition?) {
         guard let position else { return }
-        PlayerPersistenceUpdates.enqueue(prepareViewingUpdate(position))
+        PlayerPersistenceUpdates.viewing.enqueue(prepareViewingUpdate(position))
     }
 }
 
@@ -236,7 +203,7 @@ public actor PlayerViewingSessionTracker: PlayerViewingSessionTracking {
 
     public func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? {
         guard let collectionId, !collectionId.isEmpty else { return nil }
-        await PlayerPersistenceUpdates.flush()
+        await PlayerPersistenceUpdates.viewing.flush()
         return await progressStore.prepareContinueViewingUpdate(
             collectionId: collectionId,
             isRemoved: true

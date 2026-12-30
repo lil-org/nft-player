@@ -503,6 +503,40 @@ final class PlayerICloudSyncTests: XCTestCase {
         await fulfillment(of: [flushed], timeout: 2)
     }
 
+    func testBackgroundFlushWaitsForFollowUpWritesAcrossBothQueues() async throws {
+        let sync = try makeSync()
+        let (bookmarkGate, releaseBookmark) = AsyncStream<Void>.makeStream()
+        let (pageGate, releasePage) = AsyncStream<Void>.makeStream()
+        let pageStarted = expectation(description: "Follow-up page write started")
+        let flushed = expectation(description: "Background flush returned")
+        var events = [String]()
+        PlayerPersistenceUpdates.bookmarks.enqueue {
+            for await _ in bookmarkGate {}
+            events.append("first bookmark")
+        }
+        PlayerPersistenceUpdates.bookmarks.enqueue {
+            events.append("second bookmark")
+            PlayerPersistenceUpdates.viewing.enqueue {
+                pageStarted.fulfill()
+                for await _ in pageGate {}
+                events.append("page")
+            }
+        }
+        Task.immediate { @MainActor in
+            await sync.flushPendingPersistenceAndChanges()
+            events.append("flush")
+            flushed.fulfill()
+        }
+        releaseBookmark.finish()
+        await fulfillment(of: [pageStarted], timeout: 2)
+        XCTAssertEqual(events, ["first bookmark", "second bookmark"])
+        XCTAssertTrue(cloud.fetches.isEmpty)
+        releasePage.finish()
+        await fulfillment(of: [flushed], timeout: 2)
+        XCTAssertEqual(events, ["first bookmark", "second bookmark", "page", "flush"])
+        await flush(sync)
+    }
+
     func testCancellationAfterRemoteCommitReportsChangeWithoutUploading() async throws {
         let suite = UUID().uuidString
         let store = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)

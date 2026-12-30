@@ -50,7 +50,7 @@ Collection preparation and playback share an immutable rendering plan for each v
 
 For the pinned LeWitt Generator Generator script, macOS and the iOS simulator periodically drain the WebGL draw queue during setup. This prevents virtual GPUs from losing the context between tokens. The wrapper restores the original drawing methods after setup. Physical iOS devices use the original script without this wrapper.
 
-[CollectionOpeningCoordinator](../Shared/Models/CollectionOpeningCoordinator.swift) prepares the selected collection, flushes pending edits and reads the latest progress on every attempt. Retry keeps the selected collection or widget token. If another device updates progress during the download, playback resumes at the newer position. Shuffle prefers unfinished collections and starts at the beginning if the selected collection is now complete.
+[CollectionOpeningCoordinator](../Shared/Models/CollectionOpeningCoordinator.swift) prepares the selected collection, waits for pending viewing writes and reads the latest progress on every attempt. Retry keeps the selected collection or widget token. If another device updates progress during the download, playback resumes at the newer position. Shuffle prefers unfinished collections and starts at the beginning if the selected collection is now complete.
 
 Each opening holds its Continue Viewing update, widget anchor and any page positions reported during layout until the player or collection browser appears. The first matching presentation queues the opening update before those positions. Back or a new selection discards an unseen opening, even if its configuration is ready. Switching display modes or showing the same player again cannot repeat the opening update.
 
