@@ -50,7 +50,7 @@ public final class DownloadableMediaCache {
     private let files: DownloadableMediaAvailabilityCoordinator
     private let network: PlayerMediaNetwork?
     public var notificationCenter: NotificationCenter { files.publisher.notificationCenter }
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     private struct FileLeaseCountWaiter {
         let id: UUID
         let expectedCount: Int
@@ -91,7 +91,7 @@ public final class DownloadableMediaCache {
 #if os(iOS)
     private var memoryWarningObserver: NSObjectProtocol?
 #endif
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     private var imageRequestCountForTesting = 0
 #endif
     private static let signposter = OSSignposter(
@@ -180,7 +180,7 @@ public final class DownloadableMediaCache {
     }
 #endif
 
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     func installRecoveryHooksForTesting(
         beforeCorruptFileRemoval: (@Sendable () async -> Void)?,
         afterCorruptFileRecovery: (@Sendable () async -> Void)?,
@@ -503,7 +503,7 @@ public final class DownloadableMediaCache {
             demand.acquire(descriptor, key: key) { register(&$0, id) }
             let image = demand[key]?.images[id]
             if let image {
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
                 imageRequestCountForTesting += 1
 #endif
                 Self.signposter.emitEvent("Image Request", id: .exclusive)
@@ -621,7 +621,7 @@ public final class DownloadableMediaCache {
         let descriptor = location.descriptor
         demand.release(key) { $0.leases -= 1 }
         let count = demand[key]?.leases ?? 0
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         resumeFileLeaseCountWaitersForTesting(forKey: key, count: count)
 #endif
         if count == 0 {
@@ -830,7 +830,7 @@ public final class DownloadableMediaCache {
         return protectedFileNames
     }
 
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     private func resumeFileLeaseCountWaitersForTesting(forKey key: String, count: Int) {
         var pendingWaiters = [FileLeaseCountWaiter]()
         for waiter in fileLeaseCountWaitersForTesting.removeValue(forKey: key)
@@ -1125,7 +1125,7 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
                 finishImage(callback, id: id, key: key, descriptor: location.descriptor, with: nil)
             }
         }
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         let isLeased = hasLease(atPath: location.mediaPath)
 #endif
         let path = location.mediaPath
@@ -1139,7 +1139,7 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
             requestReplacementIfNeeded(at: location)
         }
         downloads.startIfNeeded()
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         if !isLeased { await runAfterCorruptFileRecoveryForTestingIfNeeded() }
         if let generation, failedDecodes[path]?.generation == generation {
             await runAfterRetainedDecodeFailureForTestingIfNeeded()
@@ -1147,7 +1147,7 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
 #endif
     }
 
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     private func runAfterCorruptFileRecoveryForTestingIfNeeded() async {
         guard let afterCorruptFileRecoveryForTesting else { return }
         self.afterCorruptFileRecoveryForTesting = nil
@@ -1172,12 +1172,13 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
 }
 #endif
 
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
 @_spi(Testing) public extension DownloadableMediaCache {
     func fileDemandCountForTesting(for descriptor: PlayerMediaDescriptor) -> Int {
         demand[cacheKey(for: descriptor)]?.files.values.filter { !$0.isCancelled }.count ?? 0
     }
 
+#if os(iOS)
     func installDecodedImageForTesting(
         _ image: DownloadableMediaImage,
         for descriptor: PlayerMediaDescriptor,
@@ -1190,6 +1191,7 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
             variant: variant
         )
     }
+#endif
 
     func setDecodedImageCacheAcceptsInsertionsForTesting(_ acceptsInsertions: Bool) {
         memoryCache.setAcceptsInsertionsForTesting(acceptsInsertions)
@@ -1203,6 +1205,7 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
         cache(image, for: descriptor, variant: variant)
     }
 
+#if os(iOS)
     func removeMemoryCachedImageForTesting(
         for descriptor: PlayerMediaDescriptor,
         variant: DownloadableMediaImageDecodeVariant = .full
@@ -1227,6 +1230,7 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
     func waitForDecodedImageRetirementForTesting() async -> Bool? {
         await memoryCache.waitForRetirementForTesting()
     }
+#endif
 
     func cachedFileURLForTesting(
         for descriptor: PlayerMediaDescriptor
@@ -1258,9 +1262,11 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
         }
     }
 
+#if os(iOS)
     func handleMemoryWarningForTesting() {
         handleMemoryWarning()
     }
+#endif
 
     func waitForWindowWorkForTesting() async throws {
         try await files.waitForWindowWorkForTesting()
@@ -1279,12 +1285,14 @@ extension DownloadableMediaCache: DownloadableMediaDecodeDelegate {
         decodes.hasActiveImageDecodeForTesting(for: descriptor)
     }
 
+#if os(iOS)
     func decodedVariantMetadataCountsForTesting() -> (
         count: Int,
         capacity: Int
     ) {
         memoryCache.metadataCountsForTesting
     }
+#endif
 
     func hasForegroundFileWorkForTesting(
         for descriptor: PlayerMediaDescriptor

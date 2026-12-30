@@ -1,5 +1,4 @@
 import Foundation
-import os
 import XCTest
 import PlayerCatalog
 import PlayerSync
@@ -25,22 +24,23 @@ nonisolated enum CollectionTokenFixtures {
         )
     }
 
-    private static let retained = OSAllocatedUnfairLock(initialState: [String: SuggestedItemsService.PreparedCollection]())
-
-    private static func install(_ data: Data, collectionId: String) throws {
-        let collection = try CollectionCatalog.installPreparedTokens(data, collectionId: collectionId)
-        retained.withLock { $0[collection.item.id] = collection }
+    static func data(collectionId: String) throws -> Data {
+        guard let url = url(collectionId: collectionId) else { throw Failure.missingManifest(collectionId) }
+        return try Data(contentsOf: url)
     }
 
-    private static let preparation = Result<Void, Error> {
-        for item in SuggestedItemsService.allItems where item.manifestTokenCount != nil {
-            guard let url = url(collectionId: item.id) else { throw Failure.missingManifest(item.resourceName) }
-            try install(Data(contentsOf: url), collectionId: item.id)
-        }
+    static func tokens(collectionId: String) throws -> CollectionTokens {
+        try CollectionTokens(data: data(collectionId: collectionId))
     }
 
-    static func prepareAll() throws {
-        try preparation.get()
+    static func preparedCollection(collectionId: String) throws -> PreparedCollection {
+        let item = try XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: collectionId))
+        return PreparedCollection(item: item, tokens: try tokens(collectionId: item.id))
+    }
+
+    static func source(collectionId: String) throws -> CollectionCatalog.Source {
+        let prepared = try preparedCollection(collectionId: collectionId)
+        return CollectionCatalog.Source(id: prepared.item.id, preparedCollection: prepared)
     }
 
     static func twoTokenWebManifest(firstId: String) -> Data {
@@ -48,19 +48,40 @@ nonisolated enum CollectionTokenFixtures {
         {"version":2,"count":2,"firstId":"\(firstId)","hash":["hash-\(firstId)-0","hash-\(firstId)-1"]}
         """.utf8)
     }
-
-#if DEBUG
-    static func restore(_ data: Data, collectionId: String) throws {
-        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: collectionId)
-        try install(data, collectionId: collectionId)
-    }
-#endif
 }
 
 nonisolated class CollectionTokenFixtureTestCase: XCTestCase {
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        try CollectionTokenFixtures.prepareAll()
+    @MainActor private var installedFixtures = Set<UUID>()
+
+    @MainActor
+    @discardableResult
+    func prepareCollectionFixture(_ collectionId: String) throws -> PreparedCollection {
+        guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId),
+              item.manifestTokenCount != nil else { throw CollectionTokenFixtures.Failure.missingManifest(collectionId) }
+        let current = SuggestedItemsService.preparedCollection(id: item.id)
+        if let current, installedFixtures.contains(current.identity) { return current }
+        let tokens = try CollectionTokenFixtures.tokens(collectionId: item.id)
+        let prepared = SuggestedItemsService.installTokens(tokens, for: item, replacing: current)
+        installedFixtures.insert(prepared.identity)
+        addTeardownBlock {
+#if DEBUG
+            if SuggestedItemsService.preparedCollection(id: item.id) === prepared {
+                CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+            }
+#else
+            withExtendedLifetime(prepared) {}
+#endif
+        }
+        return prepared
+    }
+
+    @MainActor
+    func preparePlaybackFixture(_ collectionId: String) throws {
+        guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
+            throw CollectionTokenFixtures.Failure.missingManifest(collectionId)
+        }
+        guard !TokenGenerator.isRangedNativeCollection(item.id) else { return }
+        try prepareCollectionFixture(item.id)
     }
 }
 
@@ -102,10 +123,33 @@ private actor CollectionPreparationTransportProbe {
     }
 }
 
-nonisolated final class CollectionTokenColdPreparationTests: XCTestCase {}
+nonisolated final class CollectionTokenColdPreparationTests: CollectionTokenFixtureTestCase {}
 
 @MainActor
 extension CollectionTokenColdPreparationTests {
+    func testNamedFixturePinsOnlyRequestedManifestUntilTeardown() throws {
+        let requested = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let unrelated = try XCTUnwrap(SuggestedItemsService.item(resourceName: "terraforms"))
+        for item in [requested, unrelated] {
+            CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id)
+        }
+        addTeardownBlock {
+            XCTAssertNil(SuggestedItemsService.preparedCollection(id: requested.id))
+        }
+
+        let raw = try CollectionTokenFixtures.tokens(collectionId: unrelated.id)
+        XCTAssertEqual(raw.items.count, unrelated.manifestTokenCount)
+        let stale = try CollectionCatalog.installPreparedTokens(
+            CollectionTokenFixtures.twoTokenWebManifest(firstId: "700"), collectionId: requested.id
+        )
+        let prepared = try prepareCollectionFixture(requested.resourceName)
+        XCTAssertFalse(prepared === stale)
+        XCTAssertEqual(prepared.tokens.items.count, requested.manifestTokenCount)
+        XCTAssertTrue(try prepareCollectionFixture(requested.id) === prepared)
+        XCTAssertTrue(SuggestedItemsService.preparedCollection(id: requested.id) === prepared)
+        XCTAssertNil(SuggestedItemsService.preparedCollection(id: unrelated.id))
+    }
+
     private struct Fixture {
         let item: SuggestedItem
         let data: Data
@@ -114,13 +158,8 @@ extension CollectionTokenColdPreparationTests {
 
     private func fixture(_ slug: String = "fidenza") throws -> Fixture {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: slug))
-        let url = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id))
-        let data = try Data(contentsOf: url)
+        let data = try CollectionTokenFixtures.data(collectionId: item.id)
         return Fixture(item: item, data: data, tokens: try CollectionTokens(data: data))
-    }
-
-    private func restore(_ fixture: Fixture) {
-        XCTAssertNoThrow(try CollectionTokenFixtures.restore(fixture.data, collectionId: fixture.item.id))
     }
 
     private func directory() throws -> URL {
@@ -150,7 +189,7 @@ extension CollectionTokenColdPreparationTests {
     func testDefaultBrowserSnapshotsBindEachManifestAndRetryColdLookups() throws {
         let fixture = try fixture()
         let id = fixture.item.id
-        defer { restore(fixture) }
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
         func snapshot() -> PlayerCollectionBrowseSnapshot {
             PlayerCollectionBrowseSnapshot(collectionId: id, itemCount: 2, initialTokenIndex: 0)
         }
@@ -184,7 +223,7 @@ extension CollectionTokenColdPreparationTests {
 
     func testColdPreparationDownloadsAndInstallsCanonicalTokenModels() async throws {
         let fixture = try fixture()
-        defer { restore(fixture) }
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: "FIDENZA")
         XCTAssertNil(SuggestedItemsService.cachedTokens(collectionId: fixture.item.id))
         XCTAssertNil(CollectionCatalog.generateToken(specificCollectionId: fixture.item.id, tokenIndex: 0))
@@ -207,7 +246,7 @@ extension CollectionTokenColdPreparationTests {
 
     func testColdFailureLeavesModelsUnavailableAndCanRetry() async throws {
         let fixture = try fixture()
-        defer { restore(fixture) }
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id)
         let probe = CollectionPreparationTransportProbe(data: fixture.data, statusCode: 503)
         let cache = PersistentCollectionTokenCache(rootURL: try directory(), transport: { try await probe.fetch($0) })
@@ -234,7 +273,7 @@ extension CollectionTokenColdPreparationTests {
 
     func testRecreatedCachePreparesOfflineAfterClearingAllInMemoryModels() async throws {
         let fixture = try fixture()
-        defer { restore(fixture) }
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id)
         let root = try directory()
         let first = CollectionPreparationTransportProbe(data: fixture.data)
@@ -261,7 +300,7 @@ extension CollectionTokenColdPreparationTests {
     func testDuplicateIDsKeepTheRestoredIndexThroughPagingAndRendering() async throws {
         for slug in ["nouns", "fidenza"] {
             let fixture = try fixture(slug)
-            defer { restore(fixture) }
+            defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
             let collectionId = fixture.item.id
             var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.data) as? [String: Any])
             var ids = fixture.tokens.items.map(\.id)
@@ -307,7 +346,7 @@ extension CollectionTokenColdPreparationTests {
 
     func testColdDownloadablePreparationPreservesIDsMediaAndExclusions() async throws {
         let fixture = try fixture("terraforms")
-        defer { restore(fixture) }
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
         CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id)
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.data) as? [String: Any])
         payload["excludedMediaIndices"] = [0, 2]

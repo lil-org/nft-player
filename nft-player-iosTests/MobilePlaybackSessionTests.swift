@@ -156,28 +156,17 @@ private final class MobilePlaybackSessionTestWeakDisplayReference {
 @MainActor
 extension MobilePlaybackSessionTests {
 
-    private func testCollectionIDs() throws -> (String, String) {
-        let collectionIDs = SuggestedItemsService.visibleItems
-            .map(\.id)
-            .filter {
-                PlayerCollectionBrowserSupport.isAvailable(
-                    forCollectionId: $0
-                ) && CollectionCatalog.tokenCount(
-                    specificCollectionId: $0
-                ) > 0
-            }
-        guard collectionIDs.count >= 2 else {
-            throw XCTSkip("Two playable collections are required")
-        }
-        return (collectionIDs[0], collectionIDs[1])
+    private func browserCollectionID(_ slug: String) throws -> String {
+        let id = try prepareCollectionFixture(slug).item.id
+        XCTAssertTrue(PlayerCollectionBrowserSupport.isAvailable(forCollectionId: id))
+        return id
     }
 
     private func dependencyFreeCollectionID() throws -> String {
-        try XCTUnwrap(SuggestedItemsService.visibleItems.first { item in
-            !TokenGenerator.needsArtworkPreparation(collectionId: item.id)
-                && CollectionCatalog.tokenCount(specificCollectionId: item.id) >= 4
-                && CollectionCatalog.canGenerateToken(specificCollectionId: item.id, tokenIndex: 0)
-        }?.id)
+        let id = try browserCollectionID("landscape_sublime")
+        XCTAssertFalse(TokenGenerator.needsArtworkPreparation(collectionId: id))
+        XCTAssertGreaterThanOrEqual(CollectionCatalog.tokenCount(specificCollectionId: id), 4)
+        return id
     }
 
     private func unresolvedConfiguration() throws -> MobilePlayerConfig {
@@ -202,7 +191,7 @@ extension MobilePlaybackSessionTests {
     }
 
     private func dependencyCollection() throws -> SuggestedItem {
-        try XCTUnwrap(SuggestedItemsService.visibleItems.first { $0.internalSlug == "hypertype" })
+        try prepareCollectionFixture("hypertype").item
     }
 
     private func dependencyAnchorInsertion(item: SuggestedItem) throws -> PlayerWidgetTokenInsertion {
@@ -455,8 +444,9 @@ extension MobilePlaybackSessionTests {
     }
 
     func testRestoringProgressUsesSavedIndexThenTokenIdentity() throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let collection = try prepareCollectionFixture("nouns")
+        let item = collection.item
+        let tokens = collection.tokens.items
         let first = try XCTUnwrap(tokens.first)
         let last = try XCTUnwrap(tokens.last)
         XCTAssertNotEqual(first.id, last.id)
@@ -478,8 +468,9 @@ extension MobilePlaybackSessionTests {
     }
 
     func testUnresolvedRestoreDisplaysFirstTokenWithoutRecordingItUntilNavigation() throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let collection = try prepareCollectionFixture("nouns")
+        let item = collection.item
+        let tokens = collection.tokens.items
         let first = try XCTUnwrap(tokens.first)
         let progress = PlayerViewingProgress(
             collectionId: item.id,
@@ -567,8 +558,9 @@ extension MobilePlaybackSessionTests {
     }
 
     func testWidgetPagePrefetchesTheSavedLastPageAndPreservesItsProgress() throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let collection = try prepareCollectionFixture("nouns")
+        let item = collection.item
+        let tokens = collection.tokens.items
         let first = try XCTUnwrap(tokens.first)
         let last = try XCTUnwrap(tokens.last)
         let anchor = PlayerViewingProgress(
@@ -605,8 +597,9 @@ extension MobilePlaybackSessionTests {
     }
 
     func testUnresolvedWidgetAnchorIsNeverRecordedAsAnAutomaticView() throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let collection = try prepareCollectionFixture("nouns")
+        let item = collection.item
+        let tokens = collection.tokens.items
         let saved = PlayerViewingProgress(
             collectionId: item.id,
             collectionName: item.name,
@@ -632,7 +625,7 @@ extension MobilePlaybackSessionTests {
     }
 
     func testWidgetSettlementAndRevisitsNeverStampTheOpeningAnchorAgain() async throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let item = try prepareCollectionFixture("nouns").item
         let widget = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 3))
         let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
             collectionId: item.id, widgetTokenId: widget.id, progress: nil
@@ -656,8 +649,9 @@ extension MobilePlaybackSessionTests {
     }
 
     func testWidgetRestartRestoresCatalogOrderOnlyAfterCommit() async throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let collection = try prepareCollectionFixture("nouns")
+        let item = collection.item
+        let tokens = collection.tokens.items
         let widget = try XCTUnwrap(tokens.dropFirst(3).first)
         let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
             collectionId: item.id, widgetTokenId: widget.id, progress: nil
@@ -781,7 +775,8 @@ extension MobilePlaybackSessionTests {
                 cancelAllMediaDownloads: {}
             )
         )
-        let (firstCollectionID, secondCollectionID) = try testCollectionIDs()
+        let firstCollectionID = try browserCollectionID("hyperhash")
+        let secondCollectionID = try browserCollectionID("spectron")
         let sharedConfigID = UUID()
         let firstSession = registry.startSession(
             config: try .fixture(collectionId: firstCollectionID, id: sharedConfigID)
@@ -828,7 +823,7 @@ extension MobilePlaybackSessionTests {
                 cancelAllMediaDownloads: {}
             )
         )
-        let (collectionID, _) = try testCollectionIDs()
+        let collectionID = try browserCollectionID("hyperhash")
         let session = registry.startSession(
             config: try .fixture(collectionId: collectionID)
         )
@@ -1021,8 +1016,7 @@ extension MobilePlaybackSessionTests {
             cancelAllMediaDownloads: {},
             renderExternalDisplay: { item, _ in shown.append(item) }
         ))
-        let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
-        let config = try MobilePlayerConfig.fixture(collectionId: collection.id)
+        let config = try MobilePlayerConfig.fixture(collectionId: browserCollectionID("landscape_sublime"))
         let first = registry.startSession(config: config)
         let second = registry.startSession(config: config)
         let token = config.initialToken
@@ -1139,7 +1133,7 @@ extension MobilePlaybackSessionTests {
 
     func testThumbnailWindowPreparationCancellationRejectsPendingTask()
         async throws {
-        let collectionID = try testCollectionIDs().0
+        let collectionID = try browserCollectionID("hyperhash")
         let preparationStarted = expectation(
             description: "Thumbnail preparation started"
         )
@@ -1183,7 +1177,7 @@ extension MobilePlaybackSessionTests {
 
     func testThumbnailWindowPreparationReportsPlannedAndUnavailable()
         async throws {
-        let collectionID = try testCollectionIDs().0
+        let collectionID = try browserCollectionID("hyperhash")
         let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let descriptor = CollectionCatalogDownloadableMediaDescriptor(
@@ -1304,7 +1298,7 @@ extension MobilePlaybackSessionTests {
     }
 
     func testThumbnailWindowReplacementIsReentrantSafe() async throws {
-        let collectionID = try testCollectionIDs().0
+        let collectionID = try browserCollectionID("hyperhash")
         let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             let descriptor = CollectionCatalogDownloadableMediaDescriptor(
@@ -1414,7 +1408,8 @@ extension MobilePlaybackSessionTests {
         ],
         installedCollectionIDs: [String]
     ) {
-        let (olderCollectionID, newerCollectionID) = try testCollectionIDs()
+        let olderCollectionID = try browserCollectionID("hyperhash")
+        let newerCollectionID = try browserCollectionID("spectron")
         let olderStarted = expectation(description: "Older preparation started")
         let newerStarted = expectation(description: "Newer preparation started")
         let olderPlanner = MobilePlaybackSessionTestThumbnailWindowPlanner(

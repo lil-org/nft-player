@@ -7,8 +7,7 @@ import PlayerCatalog
 import PlayerPlayback
 @testable import nft_player_ios
 
-nonisolated final class MobilePlayerCollectionBrowserCoordinatorContractTests:
-    CollectionTokenFixtureTestCase {}
+nonisolated final class MobilePlayerCollectionBrowserCoordinatorContractTests: CollectionTokenFixtureTestCase {}
 
 @MainActor
 private final class CollectionBrowserDecodeVariantState {
@@ -253,11 +252,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
 #if DEBUG
     private func makeGridModeCoordinatorFixture() throws
         -> GridModeCoordinatorContractFixture {
-        let collectionId = try XCTUnwrap(
-            SuggestedItemsService.visibleItems.first {
-                $0.internalSlug == "in_your_dreams"
-            }?.id
-        )
+        let collectionId = try prepareCollectionFixture("in_your_dreams").item.id
         let itemCount = CollectionCatalog.tokenCount(
             specificCollectionId: collectionId
         )

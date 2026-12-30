@@ -149,7 +149,13 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
     private var mediaByKey = [String: CachedMedia]()
 #if DEBUG && os(iOS)
     private var injectedImages = [DownloadableMediaMemoryKey: DownloadableMediaImage]()
+#endif
+#if DEBUG && (os(iOS) || os(macOS))
     private var acceptsInsertionsForTesting = true
+
+    public func setAcceptsInsertionsForTesting(_ acceptsInsertions: Bool) {
+        acceptsInsertionsForTesting = acceptsInsertions
+    }
 #endif
 
     public convenience init() {
@@ -249,7 +255,7 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
         collectionId: String,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> Bool {
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         guard acceptsInsertionsForTesting else { return false }
 #endif
         let key = DownloadableMediaMemoryKey(mediaKey, variant: variant)
@@ -419,10 +425,6 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
         let key = DownloadableMediaMemoryKey(mediaKey, variant: variant)
         injectedImages.removeValue(forKey: key)
         evictionRecorder.recordEviction(forKey: key)
-    }
-
-    public func setAcceptsInsertionsForTesting(_ acceptsInsertions: Bool) {
-        acceptsInsertionsForTesting = acceptsInsertions
     }
 
     func waitForRetirementForTesting() async -> Bool? {

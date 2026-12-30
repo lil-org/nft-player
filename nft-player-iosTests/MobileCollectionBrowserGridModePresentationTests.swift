@@ -9,8 +9,7 @@ import PlayerSync
 import PlayerPlayback
 @testable import nft_player_ios
 
-nonisolated final class MobileCollectionBrowserGridModePresentationTests:
-    CollectionTokenFixtureTestCase {}
+nonisolated final class MobileCollectionBrowserGridModePresentationTests: CollectionTokenFixtureTestCase {}
 
 @MainActor
 extension MobileCollectionBrowserGridModePresentationTests {
@@ -124,37 +123,26 @@ extension MobileCollectionBrowserGridModePresentationTests {
         id: String,
         internalSlug: String
     ) {
-        let item = try XCTUnwrap(
-            SuggestedItemsService.visibleItems.first { item in
-                guard PlayerCollectionBrowserSupport.isAvailable(
-                          forCollectionId: item.id
-                      ) else {
-                    return false
-                }
-                let tokenCount = CollectionCatalog.tokenCount(
-                    specificCollectionId: item.id
-                )
-                return tokenCount >= minimumTokenCount && tokenCount <= 512
-                    && CollectionCatalog.canGenerateToken(
-                        specificCollectionId: item.id,
-                        tokenIndex: 0
-                    )
-                    && (!requiresWebGenerativeToken
-                        || TokenGenerator.webGenerativeToken(
-                            specificCollectionId: item.id,
-                            tokenIndex: 0
-                        ) != nil)
-            }
-        )
+        let item = try prepareCollectionFixture("hyperhash").item
+        XCTAssertTrue(PlayerCollectionBrowserSupport.isAvailable(forCollectionId: item.id))
+        let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
+        XCTAssertGreaterThanOrEqual(count, minimumTokenCount)
+        XCTAssertLessThanOrEqual(count, 512)
+        XCTAssertTrue(CollectionCatalog.canGenerateToken(specificCollectionId: item.id, tokenIndex: 0))
+        if requiresWebGenerativeToken {
+            XCTAssertNotNil(TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: 0))
+        }
         return (item.id, item.internalSlug)
     }
 
     func collectionId(internalSlug: String) throws -> String {
-        try XCTUnwrap(
+        let id = try XCTUnwrap(
             SuggestedItemsService.visibleItems.first {
                 $0.internalSlug == internalSlug
             }?.id
         )
+        try preparePlaybackFixture(id)
+        return id
     }
 
     func makeFixture(

@@ -243,7 +243,7 @@ final class DownloadableMediaDecodeCoordinator {
         } else {
             runningPrefetchKey = key
         }
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         imageDecodeCountForTesting += 1
 #endif
         let interval = Self.signposter.beginInterval("Decode", id: Self.signposter.makeSignpostID())
@@ -283,7 +283,7 @@ final class DownloadableMediaDecodeCoordinator {
         }
     }
 
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     private(set) var imageDecodeCountForTesting = 0
 
     func hasActiveImageDecodeForTesting(for descriptor: Descriptor) -> Bool {

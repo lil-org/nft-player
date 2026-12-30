@@ -5,7 +5,7 @@ import PlayerMedia
 import XCTest
 @testable import nft_player_ios
 
-nonisolated final class PlayerPageMediaCoordinatorTests: XCTestCase {}
+nonisolated final class PlayerPageMediaCoordinatorTests: CollectionTokenFixtureTestCase {}
 
 @MainActor
 extension PlayerPageMediaCoordinatorTests {
@@ -202,9 +202,7 @@ extension PlayerPageMediaCoordinatorTests {
     }
 
     func testPlanetPeppaPreviewsUseTheRequestedOriginalInsteadOfTheGlobalRow() throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "planet_peppa"))
-        let manifest = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id))
-        try CollectionCatalog.installPreparedTokens(Data(contentsOf: manifest), collectionId: item.id)
+        let item = try prepareCollectionFixture("planet_peppa").item
         let global = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
             specificCollectionId: item.id, tokenIndex: 0
         ))

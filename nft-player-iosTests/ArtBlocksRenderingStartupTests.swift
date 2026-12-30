@@ -6,7 +6,7 @@ import XCTest
 import PlayerCatalog
 @testable import nft_player_ios
 
-nonisolated final class ArtBlocksRenderingStartupTests: CollectionTokenFixtureTestCase {}
+nonisolated final class ArtBlocksRenderingStartupTests: XCTestCase {}
 
 private struct SavedStartupCalibration: Decodable, Equatable {
     let zoom: Double
@@ -520,9 +520,10 @@ extension ArtBlocksRenderingStartupTests {
 
     private func syntheticStartupFixture() throws -> (StartupFixture, Script, [CollectionTokens.Item], StartupReadinessProbe) {
         let id = "0x47a91457a3a1f700097199fd63c039c4784384ab3"
-        let tokensURL = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: id))
         let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: id))
-        let tokens = try CollectionTokens(data: Data(contentsOf: tokensURL)).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: id)).aspectRatio)
+        let tokens = try CollectionTokenFixtures.tokens(collectionId: id).items.resolvingAspectRatios(
+            default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: id)).aspectRatio
+        )
         AutoReloadingWebView.resetStartupCalibrationsForTesting()
         let fixture = try StartupFixture(size: CGSize(width: 300, height: 300))
         let probe = StartupReadinessProbe()
@@ -706,9 +707,9 @@ extension ArtBlocksRenderingStartupTests {
 
     func testStartupWithoutVisibleDrawingReportsAStallAfterDOMCompletes() async throws {
         let id = "0x47a91457a3a1f700097199fd63c039c4784384ab3"
-        let tokensURL = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: id))
         let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: id))
-        let token = try XCTUnwrap(CollectionTokens(data: Data(contentsOf: tokensURL)).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: id)).aspectRatio).first)
+        let token = try XCTUnwrap(CollectionTokenFixtures.tokens(collectionId: id).items.first)
+            .resolvingAspectRatio(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: id)).aspectRatio)
         let fixture = try StartupFixture(size: CGSize(width: 300, height: 300))
         defer { fixture.close() }
         fixture.webView.startupTimeoutForTesting = .seconds(1)
@@ -890,9 +891,9 @@ extension ArtBlocksRenderingStartupTests {
 
     private func verifyRedundantRequest(_ request: RedundantRequest) async throws {
         let collectionId = "0x47a91457a3a1f700097199fd63c039c4784384ab3"
-        let tokenURL = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: collectionId))
         let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: collectionId))
-        let token = try XCTUnwrap(CollectionTokens(data: Data(contentsOf: tokenURL)).items.resolvingAspectRatios(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: collectionId)).aspectRatio).first)
+        let token = try XCTUnwrap(CollectionTokenFixtures.tokens(collectionId: collectionId).items.first)
+            .resolvingAspectRatio(default: XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: collectionId)).aspectRatio)
         let profile = try XCTUnwrap(script.renderPlan.profile)
         let size = CGSize(width: 300, height: 300)
         AutoReloadingWebView.resetStartupCalibrationsForTesting()

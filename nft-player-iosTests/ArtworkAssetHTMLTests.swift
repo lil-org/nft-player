@@ -5,7 +5,7 @@ import PlayerCatalog
 import PlayerMedia
 @testable import nft_player_ios
 
-nonisolated final class ArtworkAssetHTMLTests: CollectionTokenFixtureTestCase {}
+nonisolated final class ArtworkAssetHTMLTests: XCTestCase {}
 
 @MainActor
 private final class FallbackImageHandler: NSObject, WKURLSchemeHandler {
@@ -339,7 +339,7 @@ extension ArtworkAssetHTMLTests {
     func testDopamineUsesNativeEmojiWithSavedPreferenceAndHeadlessBrowser() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "dopamine_machines"))
         let script = try JavaScriptLibraryFixtures.script(collectionId: item.id)
-        let token = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)?.items.first)
+        let token = try XCTUnwrap(CollectionTokenFixtures.tokens(collectionId: item.id).items.first)
         XCTAssertEqual(script.kind, .twemoji)
         XCTAssertTrue(script.renderPlan.dependencies.isEmpty)
         let html = RawHtmlGenerator.createHtml(script: script, token: token, forceLibScript: "throw new Error('Twemoji must not load');")
@@ -376,7 +376,7 @@ extension ArtworkAssetHTMLTests {
     func testHypertypeLoadsPinnedCachedDependencyWithEmptyGatewayDefaults() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "hypertype"))
         let script = try JavaScriptLibraryFixtures.script(collectionId: item.id)
-        let token = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)?.items.first)
+        let token = try XCTUnwrap(CollectionTokenFixtures.tokens(collectionId: item.id).items.first)
         let html = try await RawHtmlGenerator.resolveDependencies(
             in: RawHtmlGenerator.createHtml(script: script, token: token),
             collectionId: item.id, cache: JavaScriptLibraryFixtures.cache

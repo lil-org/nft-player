@@ -25,7 +25,7 @@ final class DownloadableMediaEviction {
     private let signposter = OSSignposter(subsystem: "org.lil.nft-player", category: "media-cache")
     private var revision: UInt64 = 0
     private var windowPaths = Set<String>()
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     private(set) var windowUpdates = 0
     private(set) var deltas = 0
     private(set) var pathAdjustments = 0
@@ -46,7 +46,7 @@ final class DownloadableMediaEviction {
 
     func setWindowPaths(_ paths: Set<String>) {
         guard paths != windowPaths else { return }
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         windowUpdates += 1
 #endif
         apply(adding: paths.subtracting(windowPaths), removing: windowPaths.subtracting(paths))
@@ -65,7 +65,7 @@ final class DownloadableMediaEviction {
         guard !added.isEmpty || !removed.isEmpty else { return }
         revision &+= 1
         store.applyProtectedPathDelta(adding: added, removing: removed, revision: revision)
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         deltas += 1
         pathAdjustments += added.count + removed.count
 #endif

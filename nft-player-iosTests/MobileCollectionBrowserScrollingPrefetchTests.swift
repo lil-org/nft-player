@@ -15,7 +15,7 @@ import PlayerSync
 extension MobileCollectionBrowserGridModePresentationTests {
 
     func testThumbnailOnlyPlannerMatchesDesktopWindowAndSharesCellSources() async throws {
-        let collectionId = "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd27088"
+        let collectionId = try collectionId(internalSlug: "orthogone")
         let snapshot = PlayerCollectionBrowseSnapshot(
             collectionId: collectionId,
             itemCount: CollectionCatalog.tokenCount(specificCollectionId: collectionId),
@@ -463,7 +463,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testThumbnailWindowPlannerRetainsVisibleSourcesBeyondCacheCapacity()
         async throws {
-        let collectionId = "0xa7d8d9ef8d8ce8992df33d8b8cf4aebabd5bd27088"
+        let collectionId = try collectionId(internalSlug: "orthogone")
         let snapshot = PlayerCollectionBrowseSnapshot(
             collectionId: collectionId,
             itemCount: CollectionCatalog.tokenCount(

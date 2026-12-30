@@ -19,7 +19,7 @@ final class DownloadableMediaAvailabilityCoordinator {
 #if DEBUG
     var beforeCorruptFileRemovalForTesting: (@Sendable () async -> Void)?
 #endif
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
     var beforeWindowAvailabilityCommitForTesting: (@Sendable () async -> Void)?
     var beforeDownloadFinalizationCommitForTesting: (@Sendable () async -> Void)?
 
@@ -80,7 +80,7 @@ final class DownloadableMediaAvailabilityCoordinator {
                     for: locations,
                     windowForegroundKey: foregroundKey
                 )
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
                 if generation == windowGeneration, let pause = beforeWindowAvailabilityCommitForTesting {
                     beforeWindowAvailabilityCommitForTesting = nil
                     await pause()
@@ -183,7 +183,7 @@ final class DownloadableMediaAvailabilityCoordinator {
 #endif
             return false
         }
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
         if let pause = beforeDownloadFinalizationCommitForTesting {
             beforeDownloadFinalizationCommitForTesting = nil
             await pause()

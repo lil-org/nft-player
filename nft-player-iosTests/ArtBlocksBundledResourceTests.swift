@@ -7,7 +7,7 @@ import PlayerCatalog
 import PlayerMedia
 @testable import nft_player_ios
 
-nonisolated final class ArtBlocksBundledResourceTests: CollectionTokenFixtureTestCase {}
+nonisolated final class ArtBlocksBundledResourceTests: XCTestCase {}
 
 @MainActor
 private final class HypertypeFixtureAssetHandler: NSObject, WKURLSchemeHandler {
@@ -308,10 +308,9 @@ extension ArtBlocksBundledResourceTests {
 
     private func hypertypeResources() throws -> (Script, CollectionTokens) {
         let identifier = "0xbb5471c292065d3b01b2e81e299267221ae9a2500"
-        let tokensURL = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: identifier))
         return (
             try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: identifier)),
-            try CollectionTokens(data: Data(contentsOf: tokensURL))
+            try CollectionTokenFixtures.tokens(collectionId: identifier)
         )
     }
 

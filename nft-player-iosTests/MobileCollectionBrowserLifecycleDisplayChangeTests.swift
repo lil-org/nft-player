@@ -11,7 +11,7 @@ import PlayerPlayback
 extension MobileCollectionBrowserGridModePresentationTests {
 
     func testMixedAspectPlaceholdersKeepTokenRatiosBeforeImageSourcesArrive() throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "maps_for_grief"))
+        let item = try prepareCollectionFixture("maps_for_grief").item
         let fixture = try makeDeterministicFixture(collectionId: item.id)
         defer { tearDownFixture(fixture) }
 

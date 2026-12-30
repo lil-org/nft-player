@@ -5,7 +5,7 @@ import XCTest
 import PlayerCatalog
 @testable import nft_player_ios
 
-nonisolated final class ArtBlocksRenderingResolutionTests: CollectionTokenFixtureTestCase {}
+nonisolated final class ArtBlocksRenderingResolutionTests: XCTestCase {}
 
 @MainActor
 private final class ResolutionDocumentProbe: NSObject, WKScriptMessageHandler {
@@ -536,10 +536,9 @@ extension ArtBlocksRenderingResolutionTests {
         let catalog = try JSONDecoder().decode([SuggestedItem].self, from: Data(contentsOf: catalogURL))
         let item = try XCTUnwrap(catalog.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == name })
         let scriptURL = try XCTUnwrap(JavaScriptLibraryFixtures.scriptURL(collectionId: item.id))
-        let tokenURL = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id))
         let originalSource = try Data(contentsOf: scriptURL)
         let script = try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: item.id))
-        let tokens = try CollectionTokens(data: Data(contentsOf: tokenURL)).items.resolvingAspectRatios(default: item.aspectRatio)
+        let tokens = try CollectionTokenFixtures.tokens(collectionId: item.id).items.resolvingAspectRatios(default: item.aspectRatio)
         let token = try XCTUnwrap(tokens.indices.contains(tokenIndex) ? tokens[tokenIndex] : nil)
         let ratio = try XCTUnwrap(token.aspectRatio)
         let fixture = try ResolutionFixture(size: CGSize(width: 300, height: 300 / ratio.value))

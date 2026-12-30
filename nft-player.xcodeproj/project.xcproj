@@ -83,6 +83,7 @@
     },
     { "kind": "folder", "path": "nft-playerTests", "target-membership": [ "nft-playerTests" ] },
     { "kind": "folder", "path": "Tests/MediaFixtures", "target-membership": [ "nft-playerTests", "nft-player-iosTests", "nft-player-visionTests" ] },
+    { "kind": "folder", "path": "Tests/PlayerMediaCacheTests/Support", "target-membership": [ "nft-player-iosTests" ] },
     { "kind": "folder", "path": "Models", "target-membership": [ "nft-player", "nft-player-ios", "nft-player-tvos", "nft-player-vision" ] },
     { "kind": "folder", "path": "Player", "target-membership": [ "nft-player" ] },
     { "kind": "folder", "path": "Features/NativeCards", "target-membership": [ "nft-player", "nft-player-ios" ] },

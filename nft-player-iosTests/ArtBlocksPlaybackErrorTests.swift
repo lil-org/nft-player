@@ -20,6 +20,7 @@ private final class PlaybackErrorDocumentProbe: NSObject, WKScriptMessageHandler
 extension ArtBlocksPlaybackErrorTests {
     func testArtworkErrorUsesGenericNativeRetryAndRejectsStaleErrorsAfterRecovery() async throws {
         let collectionId = "0x47a91457a3a1f700097199fd63c039c4784384ab80"
+        try prepareCollectionFixture(collectionId)
         let token = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: collectionId, tokenIndex: 0))
         XCTAssertTrue(token.isWebGenerative)
         XCTAssertNil(token.media)

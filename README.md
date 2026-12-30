@@ -100,10 +100,12 @@ scripts/test.sh tools
 scripts/test.sh swift
 scripts/test.sh swift --filter BookmarkPartitionSyncTests
 scripts/test.sh swift --filter PlayerMediaPlaybackTests
+scripts/test.sh swift --filter PlayerMediaCacheTests
 scripts/test.sh swift --filter DownloadableMediaFileCleanupTests
 scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
 scripts/test.sh macos
 scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests
+scripts/test.sh ios nft-player-iosTests/DownloadableMediaCacheTests
 scripts/test.sh ios nft-player-iosTests/MobileCollectionBrowserGridModePresentationTests/testCachedGridScrollingAndTransitionPerformance
 scripts/test.sh visionos
 scripts/test.sh artblocks
@@ -113,6 +115,8 @@ scripts/test.sh exec xcrun simctl list devices available
 ```
 
 With no arguments, the runner executes tooling, Swift package, macOS, visionOS and iOS tests. Pass Xcode test identifiers after the platform to focus on a target, class or method. Test runs fail if no cases run or if any requested Xcode identifier or Swift package filter matches no cases.
+
+The [SwiftPM cache suites](Tests/PlayerMediaCacheTests) cover scheduling, file leases, availability, decoding and recovery using generated media and controlled transfers. The [iOS cache tests](nft-player-iosTests/DownloadableMediaCacheTests.swift) cover UIKit images, memory warnings, platform-specific cache policies and player integration. Both targets compile the same [test fixtures](Tests/PlayerMediaCacheTests/Support).
 
 The [browser performance test](nft-player-iosTests/CollectionBrowserPerformanceTests.swift) uses the Fidenza manifest and a synthetic cached thumbnail. It checks that all visible cells display images before each switch and before and after scrolling. At least one newly visible cell must already show an image during the drag.
 

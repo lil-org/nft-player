@@ -54,7 +54,8 @@ extension ArtworkContentResolverTests {
     }
 
     private func token(_ item: SuggestedItem, index: Int = 0) throws -> GeneratedToken {
-        try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: index))
+        try prepareCollectionFixture(item.id)
+        return try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: index))
     }
 
     private func waitUntil(_ condition: () async -> Bool) async throws {
@@ -69,8 +70,10 @@ extension ArtworkContentResolverTests {
 
     func testCatalogAndGenerationProduceStableReferencesWithoutSourcePreparation() throws {
         for item in SuggestedItemsService.allItems where item.scriptDependency != nil {
-            let first = try token(item)
-            let repeated = try token(item)
+            let prepared = PreparedCollection(item: item, tokens: try CollectionTokenFixtures.tokens(collectionId: item.id))
+            let catalog = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+            let first = try XCTUnwrap(catalog.generateToken(at: 0))
+            let repeated = try XCTUnwrap(catalog.generateToken(at: 0))
             XCTAssertEqual(first.content, repeated.content, item.name)
             let source = try first.webSource()
             XCTAssertTrue(ArtworkContentResolver.requiresPreparation(source), item.name)
@@ -79,7 +82,9 @@ extension ArtworkContentResolverTests {
             XCTAssertEqual(artwork.tokenId, first.id)
             XCTAssertEqual(artwork.tokenIndex, 0)
             XCTAssertEqual(artwork.sha256, try XCTUnwrap(item.scriptDependency).sha256)
-            XCTAssertEqual(artwork.token, TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: 0))
+            XCTAssertEqual(artwork.token, TokenGenerator.webGenerativeToken(
+                specificCollectionId: item.id, tokenIndex: 0, preparedCollection: prepared
+            ))
             XCTAssertTrue(TokenGenerator.needsArtworkPreparation(collectionId: item.id), item.name)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: SuggestedItemsService.bundle.bundleURL.appendingPathComponent("Scripts").path))
@@ -323,6 +328,7 @@ extension ArtworkContentResolverTests {
 
     func testFailedSourceFetchShowsRetryBeforeLoadingAnyDocumentAndRecovers() async throws {
         let item = try item("hypertype")
+        try prepareCollectionFixture(item.id)
         let dependency = try XCTUnwrap(item.scriptDependency)
         let probe = ArtworkSourceTransport(failures: 1)
         let cache = PersistentArtworkDependencyCache(rootURL: root(), transport: { try await probe.download($0) })
@@ -344,6 +350,7 @@ extension ArtworkContentResolverTests {
 
     func testWebViewWaitsForSourceAndOnlyLoadsLatestToken() async throws {
         let item = try item("hypertype")
+        try prepareCollectionFixture(item.id)
         let probe = ArtworkSourceTransport(held: true)
         let cache = PersistentArtworkDependencyCache(rootURL: root(), transport: { try await probe.download($0) })
         let fixture = try DependencyRendererFixture(cache: cache, collectionId: item.id)
@@ -472,6 +479,11 @@ final class DependencyRendererFixture {
 
 @MainActor
 extension PersistentArtworkDependencyLoadingTests {
+    private func hypertypeRenderer(cache: PersistentArtworkDependencyCache) throws -> DependencyRendererFixture {
+        try prepareCollectionFixture(PersistentArtworkDependency.hypertype.collectionId)
+        return try DependencyRendererFixture(cache: cache)
+    }
+
     private func asset() throws -> Data {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "dependency", withExtension: "js", subdirectory: "Hypertype"))
         return try Data(contentsOf: url)
@@ -498,8 +510,8 @@ extension PersistentArtworkDependencyLoadingTests {
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await transport.download($0) })
         let preload = Task { try await cache.data(for: .hypertype) }
         try await waitUntil { await transport.requests == 1 }
-        let stopped = try DependencyRendererFixture(cache: cache)
-        let active = try DependencyRendererFixture(cache: cache)
+        let stopped = try hypertypeRenderer(cache: cache)
+        let active = try hypertypeRenderer(cache: cache)
         defer { stopped.close(); active.close() }
         try stopped.load()
         try active.load(index: 1)
@@ -523,7 +535,7 @@ extension PersistentArtworkDependencyLoadingTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = DependencyLoadingTransport()
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await transport.download($0) })
-        let fixture = try DependencyRendererFixture(cache: cache)
+        let fixture = try hypertypeRenderer(cache: cache)
         defer { fixture.close() }
         try fixture.load()
         try await waitUntil { await transport.requests == 1 }
@@ -539,7 +551,7 @@ extension PersistentArtworkDependencyLoadingTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = DependencyLoadingTransport()
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await transport.download($0) })
-        let fixture = try DependencyRendererFixture(cache: cache)
+        let fixture = try hypertypeRenderer(cache: cache)
         defer { fixture.close() }
         try fixture.load()
         try await waitUntil { await transport.requests == 1 }
@@ -560,7 +572,7 @@ extension PersistentArtworkDependencyLoadingTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = DependencyLoadingTransport()
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await transport.download($0) })
-        let fixture = try DependencyRendererFixture(cache: cache)
+        let fixture = try hypertypeRenderer(cache: cache)
         defer { fixture.close() }
         try fixture.load()
         try await waitUntil { await transport.requests == 1 }
@@ -577,7 +589,7 @@ extension PersistentArtworkDependencyLoadingTests {
         let online = JavaScriptLibraryFixtures.makeCache(rootURL: directory)
         try await ArtworkContentResolver.prepareCollection(collectionId: PersistentArtworkDependency.hypertype.collectionId, cache: online)
         let offline = PersistentArtworkDependencyCache(rootURL: directory) { _ in throw URLError(.notConnectedToInternet) }
-        let fixture = try DependencyRendererFixture(cache: offline)
+        let fixture = try hypertypeRenderer(cache: offline)
         defer { fixture.close() }
         try fixture.load(index: 149)
         try await waitUntil { await fixture.renderedTokenID() == "149" }
@@ -590,7 +602,7 @@ extension PersistentArtworkDependencyLoadingTests {
         let directory = root()
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = JavaScriptLibraryFixtures.makeCache(rootURL: directory)
-        let fixture = try DependencyRendererFixture(cache: cache)
+        let fixture = try hypertypeRenderer(cache: cache)
         defer { fixture.close() }
         try fixture.load()
         try await waitUntil { await fixture.renderedTokenID() == "0" }
@@ -616,7 +628,7 @@ extension PersistentArtworkDependencyLoadingTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = DependencyLoadingTransport()
         let cache = PersistentArtworkDependencyCache(rootURL: directory, transport: { try await transport.download($0) })
-        let fixture = try DependencyRendererFixture(cache: cache)
+        let fixture = try hypertypeRenderer(cache: cache)
         defer { fixture.close() }
         fixture.webView.loadHTMLString("<html><body><script>window.previousArtwork = true</script></body></html>", baseURL: nil)
         try await waitUntil { (try? await fixture.webView.evaluateJavaScript("window.previousArtwork === true")) as? Bool == true }

@@ -344,6 +344,7 @@ extension ArtBlocksExternalDisplayTests {
     private func assertExternalDisplayPreview(_ scenario: DisplayPreview) async throws {
         let (cache, downloader) = try htmlCache()
         let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "letters_to_my_future_self"))
+        try prepareCollectionFixture(collection.id)
         let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: collection.id, tokenIndex: 0))
         let descriptor = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
             for: CollectionCatalog.tokenContext(for: token)
@@ -1633,6 +1634,7 @@ extension ArtBlocksExternalDisplayTests {
 
     private func terraformsToken(index: Int) throws -> GeneratedToken {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "terraforms"))
+        try prepareCollectionFixture(item.id)
         return try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: index))
     }
 
@@ -1707,6 +1709,7 @@ extension ArtBlocksExternalDisplayTests {
     }
 
     private func token(collectionId: String, index: Int) throws -> (generated: GeneratedToken, bundled: CollectionTokens.Item) {
+        try prepareCollectionFixture(collectionId)
         let generated = try XCTUnwrap(TokenGenerator.generateToken(specificCollectionId: collectionId, tokenIndex: index))
         let bundled = try XCTUnwrap(TokenGenerator.webGenerativeToken(specificCollectionId: collectionId, tokenIndex: index))
         XCTAssertEqual(generated.id, bundled.id)

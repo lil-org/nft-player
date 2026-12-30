@@ -184,7 +184,7 @@ extension ArtBlocksCatalogTests {
 
     func testTerraformsURLHintsPreserveHTMLMediaAndThumbnails() throws {
         let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == "terraforms" })
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id))
+        let tokens = try prepareCollectionFixture(item.id).tokens
         XCTAssertEqual(tokens.items.count, 9844)
         XCTAssertEqual(CollectionCatalog.tokenCount(specificCollectionId: item.id), 9844)
 
@@ -269,6 +269,7 @@ extension ArtBlocksCatalogTests {
 
     func testDownloadableTokenCarriesItsDescriptorAndBuildsImageFallbackWithNeighbor() throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "tigerbob"))
+        try prepareCollectionFixture(item.id)
         let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
         XCTAssertGreaterThan(count, 1)
         for index in [0, count - 1] {
@@ -653,6 +654,7 @@ extension ArtBlocksCatalogTests {
         }
         for slug in ["fidenza", "terraforms", "card_nft_2"] {
             let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: slug))
+            try preparePlaybackFixture(slug)
             try await CollectionCatalog.prepareCollection(collectionId: item.id, allowsDownloads: false, cache: cache)
             XCTAssertNotNil(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 0), slug)
         }
@@ -726,7 +728,7 @@ extension ArtBlocksCatalogTests {
     func testMixedProfilesAndResolvedTokensPreserveCollectionDefaultsAndOverrides() throws {
         for slug in ["focus", "degenerative"] {
             let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == slug })
-            let raw = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+            let raw = try prepareCollectionFixture(item.id).tokens.items
             let resolved = raw.resolvingAspectRatios(default: item.aspectRatio)
             XCTAssertEqual(item.hasUniformAspectRatio, false, slug)
             XCTAssertEqual(TokenGenerator.aspectRatioProfile(specificCollectionId: item.id), .variable(resolved.compactMap(\.aspectRatio)))
@@ -756,6 +758,10 @@ extension ArtBlocksCatalogTests {
             } else {
                 let url = try XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id), item.name)
                 XCTAssertEqual(url.lastPathComponent, slug + ".json")
+                try CollectionCatalog.installPreparedTokens(Data(contentsOf: url), collectionId: item.id)
+#if DEBUG
+                defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: item.id) }
+#endif
                 XCTAssertNotNil(SuggestedItemsService.cachedTokens(collectionId: item.id), item.name)
             }
 
@@ -813,6 +819,7 @@ extension ArtBlocksCatalogTests {
             XCTAssertEqual(resolvedItem.scriptDependency, item.scriptDependency)
         }
 
+        try prepareCollectionFixture(item.id)
         let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id))
         let uppercaseTokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: uppercaseId))
         let encoder = JSONEncoder()
@@ -830,6 +837,7 @@ extension ArtBlocksCatalogTests {
     func testNativeGenerationUsesCatalogMetadataWithoutSourceFiles() throws {
         for slug in ["card_nft_2", "poncho_drifella"] {
             let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: slug))
+            try preparePlaybackFixture(item.id)
             let script = try XCTUnwrap(Script(item: item, value: ""))
             XCTAssertNil(item.scriptDependency)
             XCTAssertTrue(script.kind.isNativeRenderer)
@@ -929,11 +937,16 @@ extension ArtBlocksCatalogTests {
             XCTAssertFalse(CollectionCatalog.isDownloadableCollection(specificCollectionId: item.id))
             XCTAssertTrue(PlayerCollectionBrowserSupport.isAvailable(forCollectionId: item.id))
             XCTAssertTrue(CollectionCatalog.collectionBrowseMidImagesAvailable(specificCollectionId: item.id))
-            let descriptor = try XCTUnwrap(CollectionCatalog.collectionBrowseThumbnailDescriptor(specificCollectionId: item.id, tokenIndex: 0))
+            let prepared = PreparedCollection(item: item, tokens: try CollectionTokenFixtures.tokens(collectionId: item.id))
+            let descriptor = try XCTUnwrap(CollectionCatalog.collectionBrowseThumbnailDescriptor(
+                specificCollectionId: item.id, tokenIndex: 0, preparedCollection: prepared
+            ))
             XCTAssertTrue(PlayerCollectionBrowserSupport.isAvailable(for: descriptor))
             XCTAssertTrue(descriptor.isStaticImage)
             XCTAssertTrue(descriptor.isCollectionBrowserThumbnail)
-            let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 0))
+            let token = try XCTUnwrap(CollectionCatalog.generateToken(
+                specificCollectionId: item.id, tokenIndex: 0, preparedCollection: prepared
+            ))
             XCTAssertNil(token.media)
             XCTAssertTrue(token.isWebGenerative)
         }
@@ -943,22 +956,28 @@ extension ArtBlocksCatalogTests {
 
     func testAllMintedRecordsDecodeWithHashesAndStableNavigationIdentity() throws {
         for item in artBlocksCollections {
-            let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id))
+            let tokens = try CollectionTokenFixtures.tokens(collectionId: item.id)
+            let prepared = PreparedCollection(item: item, tokens: tokens)
+            let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
             XCTAssertFalse(tokens.items.isEmpty, item.name)
             XCTAssertEqual(Set(tokens.items.map(\.id)).count, tokens.items.count, item.name)
-            XCTAssertEqual(CollectionCatalog.tokenCount(specificCollectionId: item.id), tokens.items.count)
+            XCTAssertEqual(source.tokenCount, tokens.items.count)
             let projectID = try XCTUnwrap(item.abId.flatMap(Int.init))
             let slug = item.internalSlug
             for (index, token) in tokens.items.resolvingAspectRatios(default: item.aspectRatio).enumerated() {
                 XCTAssertEqual(token.id, String(projectID * 1_000_000 + index), item.name)
                 XCTAssertNotNil(token.hash?.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression), item.name + " " + token.id)
                 XCTAssertNotNil(token.aspectRatio, item.name + " " + token.id)
-                XCTAssertEqual(CollectionCatalog.tokenIndex(specificCollectionId: item.id, tokenId: token.id), index)
+                XCTAssertEqual(source.tokenIndex(for: token.id), index)
             }
             for index in Set([0, tokens.items.count / 2, tokens.items.count - 1]) {
                 let token = tokens.items[index].resolvingAspectRatio(default: item.aspectRatio)
-                XCTAssertEqual(TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: token.id), index)
-                let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(specificCollectionId: item.id, tokenIndex: index))
+                XCTAssertEqual(TokenGenerator.tokenIndex(
+                    specificCollectionId: item.id, tokenId: token.id, preparedCollection: prepared
+                ), index)
+                let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(
+                    specificCollectionId: item.id, tokenIndex: index, preparedCollection: prepared
+                ))
                 let base = "https://cdn.lil.org/player/\(slug)"
                 XCTAssertEqual(sources.thumbnailDescriptor.url.absoluteString, "\(base)/thumbs/\(index).webp")
                 XCTAssertEqual(sources.smallThumbnailDescriptor.url.absoluteString, "\(base)/thumbs/260/\(index).webp")
@@ -973,14 +992,17 @@ extension ArtBlocksCatalogTests {
                 XCTAssertEqual(sources.smallestThumbnailDescriptor?.tokenId, token.id)
                 XCTAssertEqual(sources.smallestThumbnailDescriptor?.aspectRatio, token.aspectRatio)
             }
-            XCTAssertNil(CollectionCatalog.collectionBrowseThumbnailDescriptor(specificCollectionId: item.id, tokenIndex: -1))
-            XCTAssertNil(CollectionCatalog.collectionBrowseThumbnailDescriptor(specificCollectionId: item.id, tokenIndex: tokens.items.count))
+            for index in [-1, tokens.items.count] {
+                XCTAssertNil(CollectionCatalog.collectionBrowseThumbnailDescriptor(
+                    specificCollectionId: item.id, tokenIndex: index, preparedCollection: prepared
+                ))
+            }
         }
     }
 
     func testNeighborhoodUsesPerTokenAspectRatiosForBrowsingAndPlayback() throws {
         let item = try XCTUnwrap(artBlocksCollections.first { $0.internalSlug == "neighborhood" })
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let tokens = try prepareCollectionFixture(item.id).tokens.items
             .resolvingAspectRatios(default: item.aspectRatio)
         for (index, width, height) in [(0, 16, 9), (3, 1, 1), (7, 9, 16)] {
             let ratio = AspectRatio(width: width, height: height)
@@ -1005,8 +1027,8 @@ extension ArtBlocksCatalogTests {
             ("assembly", [AspectRatio(width: 5, height: 6)])
         ] {
             let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == slug })
-            let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
-            .resolvingAspectRatios(default: item.aspectRatio)
+            let tokens = try prepareCollectionFixture(item.id).tokens.items
+                .resolvingAspectRatios(default: item.aspectRatio)
             for ratio in expected {
                 let index = try XCTUnwrap(tokens.firstIndex { $0.aspectRatio == ratio })
                 XCTAssertEqual(TokenGenerator.webGenerativeToken(specificCollectionId: item.id, tokenIndex: index)?.aspectRatio, ratio)
@@ -1026,6 +1048,7 @@ extension ArtBlocksCatalogTests {
     func testLargeCollectionsGenerateOnlyRequestedTokensWithoutImages() throws {
         for name in ["Friendship Bracelets", "Trademark", "Flowers"] {
             let item = try XCTUnwrap(artBlocksCollections.first { $0.name == name })
+            try prepareCollectionFixture(item.id)
             let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
             XCTAssertGreaterThan(count, 1_000)
             for index in [0, count / 2, count - 1] {
@@ -1109,8 +1132,8 @@ extension ArtBlocksCatalogTests {
             XCTAssertEqual(CollectionCatalog.collectionWebURL(specificCollectionId: item.id)?.absoluteString, item.collectionWebURL)
             XCTAssertEqual(CollectionCatalogItem(item: item).coverAssetName, slug)
 
-            let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
-            .resolvingAspectRatios(default: item.aspectRatio)
+            let tokens = try prepareCollectionFixture(item.id).tokens.items
+                .resolvingAspectRatios(default: item.aspectRatio)
             XCTAssertEqual(tokens.count, count)
             for (index, expected) in tokens.enumerated() {
                 XCTAssertFalse(try XCTUnwrap(expected.name).isEmpty)
@@ -1175,7 +1198,7 @@ extension ArtBlocksCatalogTests {
             XCTAssertEqual(CollectionCatalogItem(item: item).coverAssetName, slug)
 
             let projectID = try XCTUnwrap(item.abId.flatMap(Int.init))
-            let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id))
+            let tokens = try prepareCollectionFixture(item.id).tokens
             XCTAssertEqual(tokens.items.count, count)
             XCTAssertEqual(Set(tokens.items.map(\.id)).count, count)
             let base = "https://cdn.lil.org/player/\(slug)"
@@ -1209,7 +1232,7 @@ extension ArtBlocksCatalogTests {
 
     func testPrimaveraPreservesMixedArtworkAspectRatios() throws {
         let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == "primavera" })
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let tokens = try prepareCollectionFixture(item.id).tokens.items
             .resolvingAspectRatios(default: item.aspectRatio)
         let expectations = [(0, 6, 5), (1, 9, 16), (2, 16, 9), (4, 5, 6), (15, 1, 1)]
         for (index, width, height) in expectations {

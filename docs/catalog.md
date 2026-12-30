@@ -167,6 +167,8 @@ If an image cannot load, widgets retain an image cached under the current policy
 
 ## Test fixtures
 
+iOS tests load [collection fixtures](../nft-player-iosTests/CollectionTokenFixtures.swift) on demand. Use `prepareCollectionFixture(_:)` with a slug or collection ID when a test needs catalog lookups. The test retains the prepared collection until teardown. Use `preparePlaybackFixture(_:)` when the selection can include the ranged native collection. For raw manifest checks, `CollectionTokenFixtures.tokens(collectionId:)` decodes one collection without installing it in the app cache.
+
 The VM retains valid artwork and collection fixtures across jobs. Before native tests or `exec` commands, the guest can repair missing or invalid fixtures using validated copies from the host cache. To check the resulting files offline in the guest, use
 
 ```sh

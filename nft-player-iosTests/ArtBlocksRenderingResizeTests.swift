@@ -29,7 +29,7 @@ private final class PreviewResizeDocumentProbe: NSObject, WKScriptMessageHandler
 extension ArtBlocksRenderingResizeTests {
     func testVisiblePreviewReloadsOnceAfterSettledResizeAndCanPageForward() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.allItems.filter { $0.generativeOnly == true }.first { $0.name == "Afterimage" })
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id))
+        let tokens = try prepareCollectionFixture(item.id).tokens
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
             makeViewingSessionTracker: { _ in PreviewResizeViewingTracker() },
             clearActiveMediaWindow: { _ in },
@@ -139,7 +139,7 @@ extension ArtBlocksRenderingResizeTests {
 
     func testFittedPlaybackFollowsPerTokenRatiosAcrossNavigationAndResize() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == "neighborhood" })
-        let tokens = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)).items
+        let tokens = try prepareCollectionFixture(item.id).tokens.items
             .resolvingAspectRatios(default: item.aspectRatio)
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
             makeViewingSessionTracker: { _ in PreviewResizeViewingTracker() },

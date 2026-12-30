@@ -6,7 +6,7 @@ import XCTest
 import PlayerCatalog
 @testable import nft_player_ios
 
-nonisolated final class ArtBlocksRenderingTests: CollectionTokenFixtureTestCase {}
+nonisolated final class ArtBlocksRenderingTests: XCTestCase {}
 
 @MainActor
 private final class FinalReviewOperation<Value: Sendable> {

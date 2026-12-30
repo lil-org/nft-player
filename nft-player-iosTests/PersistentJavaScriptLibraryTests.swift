@@ -41,15 +41,23 @@ private actor LibraryDownloadProbe {
 
 @MainActor
 extension PersistentJavaScriptLibraryTests {
-    private func scripts() throws -> [Script] {
-        try SuggestedItemsService.allItems.filter { $0.script != nil }
-            .sorted { $0.resourceName < $1.resourceName }
-            .map { try XCTUnwrap(JavaScriptLibraryFixtures.script(collectionId: $0.id), $0.name) }
+    private var scriptedItems: [SuggestedItem] {
+        SuggestedItemsService.allItems.filter { $0.script != nil }.sorted { $0.resourceName < $1.resourceName }
     }
 
-    private func token(for script: Script) -> CollectionTokens.Item {
-        SuggestedItemsService.cachedTokens(collectionId: script.id)?.items.first(where: { $0.hash != nil })
-            ?? CollectionTokens.Item(id: script.abId + "000000", name: nil, hash: "0x" + String(repeating: "1", count: 64))
+    private func legacyP5Script() throws -> Script {
+        let item = try XCTUnwrap(scriptedItems.first {
+            $0.script?.kind == .p5js100 && $0.script?.renderingProfile != .artBlocks
+        })
+        return try JavaScriptLibraryFixtures.script(collectionId: item.id)
+    }
+
+    private func token(for script: Script) throws -> CollectionTokens.Item {
+        if script.kind.isNativeRenderer {
+            return CollectionTokens.Item(id: script.abId + "000000", name: nil, hash: "0x" + String(repeating: "1", count: 64))
+        }
+        let tokens = try CollectionTokenFixtures.tokens(collectionId: script.id)
+        return try XCTUnwrap(tokens.items.first { $0.webGenerativeHash != nil }, script.name)
     }
 
     private func directory() throws -> URL {
@@ -86,19 +94,20 @@ extension PersistentJavaScriptLibraryTests {
     }
 
     func testEveryActiveScriptResolvesToTheSameHTMLAsInlineLibraryFixtures() async throws {
-        let scripts = try scripts()
-        XCTAssertEqual(scripts.count, 407)
+        let items = scriptedItems
+        XCTAssertEqual(items.count, 407)
         let sources = try JavaScriptLibraryFixtures.sources()
         let cache = JavaScriptLibraryFixtures.makeCache(rootURL: try directory())
         var usingLibraries = 0
         var references = 0
-        for script in scripts {
+        for item in items {
+            let script = try JavaScriptLibraryFixtures.script(collectionId: item.id)
             let dependencies = script.renderPlan.dependencies
             let libraries = dependencies.filter { $0.id.hasPrefix("library:") }
             if !libraries.isEmpty { usingLibraries += 1 }
             references += libraries.count
             XCTAssertEqual(TokenGenerator.needsArtworkPreparation(collectionId: script.id), !script.kind.isNativeRenderer, script.name)
-            let token = token(for: script)
+            let token = try token(for: script)
             let deferred = RawHtmlGenerator.createHtml(script: script, token: token)
             XCTAssertEqual(PersistentJavaScriptLibrary.requiredDependencies(in: deferred), dependencies, script.name)
             let actual = try await PersistentJavaScriptLibrary.resolve(deferred, cache: cache)
@@ -118,25 +127,28 @@ extension PersistentJavaScriptLibraryTests {
     }
 
     func testCollectionsShareOneCachedCopyAndReopenOffline() async throws {
-        let scripts = Array(try scripts().filter { $0.kind == .p5js100 }.prefix(2))
+        let scripts = try scriptedItems.filter { $0.script?.kind == .p5js100 }.prefix(2).map {
+            try JavaScriptLibraryFixtures.script(collectionId: $0.id)
+        }
         XCTAssertEqual(scripts.count, 2)
         let root = try directory()
         let probe = LibraryDownloadProbe()
         let cache = PersistentArtworkDependencyCache(rootURL: root, transport: { try await probe.download($0) })
         for script in scripts {
-            let html = RawHtmlGenerator.createHtml(script: script, token: token(for: script))
+            let html = RawHtmlGenerator.createHtml(script: script, token: try token(for: script))
             _ = try await PersistentJavaScriptLibrary.resolve(html, cache: cache)
         }
         let urls = await probe.urls
         XCTAssertEqual(urls, [try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "p5js100")).remoteURL])
         let offline = PersistentArtworkDependencyCache(rootURL: root) { _ in throw URLError(.notConnectedToInternet) }
-        let html = RawHtmlGenerator.createHtml(script: scripts[1], token: token(for: scripts[1]))
+        let html = RawHtmlGenerator.createHtml(script: scripts[1], token: try token(for: scripts[1]))
         let resolved = try await PersistentJavaScriptLibrary.resolve(html, cache: offline)
         XCTAssertTrue(PersistentJavaScriptLibrary.requiredDependencies(in: resolved).isEmpty)
     }
 
     func testPreparingCollectionKeepsSourceAndLibraryInMemoryForDifferentTokens() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.scriptItem(collectionId: "archetype"))
+        try prepareCollectionFixture(item.id)
         let root = try directory()
         let cache = JavaScriptLibraryFixtures.makeCache(rootURL: root)
         try await ArtworkContentResolver.prepareCollection(collectionId: item.id, cache: cache)
@@ -151,9 +163,10 @@ extension PersistentJavaScriptLibraryTests {
     }
 
     func testModuleAndToneOrderingAndUnusedPaperTemplate() async throws {
-        let scripts = try scripts()
-        let module = try XCTUnwrap(scripts.first { $0.kind == .three167 })
-        let html = RawHtmlGenerator.createHtml(script: module, token: token(for: module))
+        let items = scriptedItems
+        let moduleItem = try XCTUnwrap(items.first { $0.script?.kind == .three167 })
+        let module = try JavaScriptLibraryFixtures.script(collectionId: moduleItem.id)
+        let html = RawHtmlGenerator.createHtml(script: module, token: try token(for: module))
         let tone = try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "tone1504"))
         let three = try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "three167"))
         XCTAssertEqual(PersistentJavaScriptLibrary.requiredDependencies(in: html), [tone, three])
@@ -163,18 +176,19 @@ extension PersistentJavaScriptLibraryTests {
         let importRange = try XCTUnwrap(resolved.range(of: "<script type=\"importmap\">"))
         XCTAssertLessThan(toneRange.lowerBound, importRange.lowerBound)
         XCTAssertTrue(resolved.contains("data:text/javascript;base64," + (try JavaScriptLibraryFixtures.data(for: three)).base64EncodedString()))
-        let paperSource = try XCTUnwrap(scripts.first { $0.kind == .p5js100 })
+        let paperItem = try XCTUnwrap(items.first { $0.script?.kind == .p5js100 })
+        let paperSource = try JavaScriptLibraryFixtures.script(collectionId: paperItem.id)
         let paper = paperSource.replacing(value: "document.body.dataset.paper = String(typeof paper);")
             .modifyingMetadata {
                 $0.kind = .paper
                 $0.renderingProfile = nil
             }
-        let template = RawHtmlGenerator.createHtml(script: paper, token: token(for: paper))
+        let template = RawHtmlGenerator.createHtml(script: paper, token: try token(for: paper))
         XCTAssertEqual(PersistentJavaScriptLibrary.requiredDependencies(in: template), [try XCTUnwrap(PersistentJavaScriptLibrary.library(named: "paper"))])
     }
 
     func testLegacyRendererIgnoresTerminationUntilDependencyContentStarts() async throws {
-        let script = try XCTUnwrap(scripts().first { $0.kind == .p5js100 && !$0.usesArtBlocksRenderer })
+        let script = try legacyP5Script()
         let root = try directory()
         let probe = LibraryDownloadProbe(held: true)
         addTeardownBlock { await probe.release() }
@@ -186,7 +200,7 @@ extension PersistentJavaScriptLibraryTests {
         try await waitUntil { (try await fixture.webView.evaluateJavaScript("window.previousArtwork")) as? Bool == true }
 
         let simple = script.replacing(value: "window.libraryFixture = typeof p5;")
-        let html = RawHtmlGenerator.createHtml(script: simple, token: token(for: script))
+        let html = RawHtmlGenerator.createHtml(script: simple, token: try token(for: script))
         fixture.renderer.renderWebContent(.html(html))
         try await waitUntil { await probe.urls.count == 1 }
         XCTAssertTrue(fixture.webView.hasPersistentDependencyContent)
@@ -216,13 +230,13 @@ extension PersistentJavaScriptLibraryTests {
     }
 
     func testHiddenLegacyRendererIgnoresTerminationAfterNativeArtworkAndCanResume() async throws {
-        let script = try XCTUnwrap(scripts().first { $0.kind == .p5js100 && !$0.usesArtBlocksRenderer })
+        let script = try legacyP5Script()
         let probe = LibraryDownloadProbe()
         let cache = PersistentArtworkDependencyCache(rootURL: try directory(), transport: { try await probe.download($0) })
         let fixture = try DependencyRendererFixture(cache: cache, collectionId: script.id)
         defer { fixture.close() }
         let simple = script.replacing(value: "window.libraryFixture = typeof p5;")
-        let html = RawHtmlGenerator.createHtml(script: simple, token: token(for: script))
+        let html = RawHtmlGenerator.createHtml(script: simple, token: try token(for: script))
         fixture.renderer.renderWebContent(.html(html))
         fixture.window.layoutIfNeeded()
         try await waitUntil { (try await fixture.webView.evaluateJavaScript("window.libraryFixture")) as? String == "function" }
@@ -247,11 +261,11 @@ extension PersistentJavaScriptLibraryTests {
     }
 
     func testNonwebArtworkDismissesPreviousLibraryFailure() async throws {
-        let script = try XCTUnwrap(scripts().first { $0.kind == .p5js100 && !$0.usesArtBlocksRenderer })
+        let script = try legacyP5Script()
         let cache = PersistentArtworkDependencyCache(rootURL: try directory()) { _ in (Data(), 503) }
         let fixture = try DependencyRendererFixture(cache: cache, collectionId: script.id)
         defer { fixture.close() }
-        let html = RawHtmlGenerator.createHtml(script: script, token: token(for: script))
+        let html = RawHtmlGenerator.createHtml(script: script, token: try token(for: script))
 
         fixture.renderer.renderNativeMetalCard(tokenId: "0", renderKind: .cardNft2)
         fixture.renderer.renderWebContent(.html(html))
@@ -276,14 +290,14 @@ extension PersistentJavaScriptLibraryTests {
     }
 
     func testLegacyLibraryFailureUsesNativeRetryAndKeepsRendererChoice() async throws {
-        let script = try XCTUnwrap(scripts().first { $0.kind == .p5js100 && !$0.usesArtBlocksRenderer })
+        let script = try legacyP5Script()
         let probe = LibraryDownloadProbe(failNext: true)
         let cache = PersistentArtworkDependencyCache(rootURL: try directory(), transport: { try await probe.download($0) })
         let fixture = try DependencyRendererFixture(cache: cache, collectionId: script.id)
         defer { fixture.close() }
         XCTAssertTrue(fixture.webView.configuration.suppressesIncrementalRendering)
         let simple = script.replacing(value: "window.libraryFixture = typeof p5;")
-        let html = RawHtmlGenerator.createHtml(script: simple, token: token(for: script))
+        let html = RawHtmlGenerator.createHtml(script: simple, token: try token(for: script))
         fixture.renderer.renderWebContent(.html(html))
         fixture.window.layoutIfNeeded()
         try await waitUntil { fixture.showsRetry }

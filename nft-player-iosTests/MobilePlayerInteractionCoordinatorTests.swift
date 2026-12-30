@@ -98,6 +98,7 @@ private final class PlayerInteractionTestFixture {
     init(
         displayMode: MobilePlayerDisplayMode,
         config: MobilePlayerConfig,
+        windowSize: CGSize = CGSize(width: 390, height: 844),
         registry sharedRegistry: MobilePlaybackSessionRegistry? = nil,
         viewingTracker: (any PlayerViewingSessionTracking)? = nil,
         tokenProvider:
@@ -188,12 +189,7 @@ private final class PlayerInteractionTestFixture {
         )
 
         let window = UIWindow(windowScene: foregroundScene)
-        window.frame = CGRect(
-            x: 0,
-            y: 0,
-            width: 390,
-            height: 844
-        )
+        window.frame = CGRect(origin: .zero, size: windowSize)
         window.rootViewController = navigationController
         window.isHidden = false
         navigationController.view.frame = window.bounds
@@ -243,7 +239,7 @@ extension MobilePlayerInteractionCoordinatorTests {
 #if DEBUG
         try cachedLandscape().item
 #else
-        try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        try prepareCollectionFixture("fidenza").item
 #endif
     }
 
@@ -263,7 +259,7 @@ extension MobilePlayerInteractionCoordinatorTests {
 
 #if DEBUG
     private func cachedLandscape() throws -> (item: SuggestedItem, media: [DownloadableMediaDescriptor], images: [UIImage]) {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "landscape_sublime"))
+        let item = try prepareCollectionFixture("landscape_sublime").item
         let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
         let media = try (0..<count).map { index in
             try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(specificCollectionId: item.id, tokenIndex: index))
@@ -615,8 +611,9 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     func testViewAgainReloadsExternalArtworkOnlyForTheCommittingSession() async throws {
-        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "hypertype"))
-        let first = try XCTUnwrap(SuggestedItemsService.cachedTokens(collectionId: item.id)?.items.first)
+        let prepared = try prepareCollectionFixture("hypertype")
+        let item = prepared.item
+        let first = try XCTUnwrap(prepared.tokens.items.first)
         let data = try JSONSerialization.data(withJSONObject: [
             "version": 2, "count": 2, "ids": [first.id, "missing"],
             "hash": [try XCTUnwrap(first.hash), NSNull()] as [Any]
@@ -719,6 +716,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         var outputs = [GeneratedToken]()
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage, config: .fixture(collectionId: item.id),
+            windowSize: CGSize(width: 390, height: 450),
             externalDisplayTokenUpdater: { outputs.append($0) }
         )
         defer { fixture.tearDown() }
@@ -730,19 +728,21 @@ extension MobilePlayerInteractionCoordinatorTests {
             fixture.browserViewController.view.frame = fixture.window.bounds
             fixture.browserViewController.view.layoutIfNeeded()
         }
-        resize(width: 390, height: 450)
-        let ready = await waitUntil(timeout: 5) { mode.canRestartCollection && !outputs.isEmpty }
-        XCTAssertTrue(ready)
+        let ready = await waitUntil(timeout: 5) {
+            mode.canRestartCollection && fixture.chrome.layoutInteractionState.pagePosition == .initial && !outputs.isEmpty
+        }
+        guard ready else { return XCTFail("The initial page did not settle") }
         for target in [MobilePlayerDisplayMode.collectionBrowser, .onePerPage, .collectionBrowser] {
-            var completed = false
+            var completed: Bool?
             if target == .collectionBrowser {
                 mode.switchToCollectionBrowser(targetPagePosition: nil) { completed = $0 }
             } else {
                 mode.switchToOnePerPage(targetPagePosition: .initial) { completed = $0 }
             }
-            let settled = await waitUntil(timeout: 5) { completed && mode.canRestartCollection }
-            XCTAssertTrue(settled)
+            let settled = await waitUntil(timeout: 5) { completed != nil && mode.canRestartCollection }
+            guard settled, completed == true else { return XCTFail("Could not switch to \(target)") }
             XCTAssertEqual(mode.activeMode, target)
+            await waitForNextMainQueueTurn()
         }
         XCTAssertEqual(fixture.browserViewController.currentPagePosition, .initial)
         await PlayerPersistenceUpdates.flush()
