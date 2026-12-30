@@ -25,6 +25,8 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
+The [player-catalog](Sources/PlayerCatalogTool) SwiftPM executable uses `PlayerCatalog` to [import and update manifests, check fixtures and generate widget resources](docs/catalog.md#updating-metadata). The VM builds the tool once for jobs that need it. Run `scripts/test.sh exec player-catalog --help` for the commands.
+
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid, [pager](Features/Pager) and native cards use folder-level target membership under `Features`.
 
 The iOS and visionOS pagers share [edge tap recognition](Sources/PlayerPlayback/PlayerEdgeTap.swift), [zoomed pan handling](Sources/PlayerPlayback/PlayerZoomPagingPan.swift) and [page navigation](Sources/PlayerPlayback/PlayerPagerNavigation.swift). A pan releases the pager once it moves outward at the edge of the zoomed artwork. During a transition, iOS ignores additional page turns. On visionOS, the latest navigation command replaces any queued turn. The pager rechecks the destination after the transition finishes or is cancelled. A new swipe, navigation command or accepted View Again request cancels a turn still waiting to run.
@@ -98,6 +100,7 @@ The VM lives under `~/Library/Application Support/NFT Player Test VM`. It uses 4
 scripts/test.sh
 scripts/test.sh tools
 scripts/test.sh swift
+scripts/test.sh swift --filter PlayerCatalogToolTests
 scripts/test.sh swift --filter BookmarkPartitionSyncTests
 scripts/test.sh swift --filter PlayerMediaPlaybackTests
 scripts/test.sh swift --filter PlayerMediaCacheTests

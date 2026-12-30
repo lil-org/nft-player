@@ -72,28 +72,43 @@ On macOS, collections with more than 1,000 logical pages keep up to 300 renderab
 
 ## Updating metadata
 
-Keep manifests in a separate directory, named `<internal_slug>.json`. Run the updater and regenerate widget metadata before publishing:
+The [player-catalog](../Sources/PlayerCatalogTool) SwiftPM executable shares the app's manifest decoder, aspect ratios, media resolver and widget model. Keep manifests in a separate directory, named `<internal_slug>.json`. The VM puts the executable on the guest path. Check the cached manifests and committed widget resources offline with
 
 ```sh
-node scripts/update-token-metadata.mjs --manifest-directory /path/to/collections
-node scripts/generate-widget-resources.mjs
-node scripts/update-token-metadata.mjs --manifest-directory /path/to/collections --check
-node scripts/generate-widget-resources.mjs --check
+scripts/test.sh exec player-catalog update --manifest-directory build/test-collection-manifests/CollectionManifests --check
+scripts/test.sh exec player-catalog widgets --check
 ```
 
-The updater defaults to the repository catalog; use `--items-path` for another catalog. It validates every input before writing, verifies that canonical encoding preserves ordered token values, and recomputes media exclusions with the same Foundation resolver as the app using Xcode's Swift toolchain. It preserves `tokenCount` and rejects missing manifests, malformed data, or downloadable counts that differ from supported media records. Update an intentionally changed `tokenCount` before regenerating.
+For publication, use a checkout with `player-catalog` on the path and run the following commands from its root. Paths must be available in the environment running the tool. A VM job uses its own copy of the checkout and leaves the working Mac's files unchanged.
+
+```sh
+player-catalog update --manifest-directory /path/to/collections
+player-catalog widgets
+```
+
+The updater defaults to `Suggested Items/items.json`. Use `--items-path` for another catalog and `widgets --directory` for another widget resource directory. The existing Node commands for update, import and widget generation launch the executable through SwiftPM when a prebuilt binary is unavailable.
+
+The catalog tool accepts up to 1,000,000 rows per manifest. It checks that limit before expanding ranges, preparing fixtures or generating widget resources. Use UTF-8 JSON without a byte order mark. The tool rejects trailing commas and duplicate keys, including distinct spellings that Swift treats as the same Unicode string. Rename colliding keys before importing so both parameter values survive. A collection's `urlPrefix` must be a string, null or absent.
+
+The updater processes one manifest at a time and stages changed files on disk until every input passes validation. It checks that canonical encoding preserves ordered token values, keeps the original aspect-ratio pairs and recomputes media exclusions. It preserves `tokenCount` and rejects missing manifests, malformed data, or downloadable counts that differ from supported media records. Update an intentionally changed `tokenCount` before regenerating.
+
+When generated metadata changes, the updater rewrites the whole catalog. Foundation may change the spelling of decimal numbers in custom fields, for example from `9.99` to `9.9900000000000002`. Use `--check` to detect stale metadata without rewriting the file.
+
+Catalog, manifest and widget updates follow symlinks and replace ordinary files atomically. Files with multiple hard links are written in place so all linked paths see the update. An interruption during an in-place write can leave a partial file. Widget generation and checks reject a `widget-items.json` that points to either `items.json` or `widget-eligible-collections.json`.
+
+Collections can share a manifest through symlinks or hard links when they require identical file contents. The updater writes that file once and computes each collection's metadata separately. If the required contents differ, both update and check report the conflicting slugs before publication. Give those collections separate manifest files.
 
 The updater's `--check` mode writes nothing and detects stale metadata, exclusions, and noncanonical formatting. Widget generation needs only the catalog and eligibility list; its check detects missing or stale `widget-items.json`.
 
-Row-based source imports shaped as `{"items":[{"id":"1","urlSuffix":"1.png","name":"Artwork"}]}` must first be converted explicitly:
+Convert row-based sources shaped like `{"items":[{"id":"1","urlSuffix":"1.png","name":"Artwork"}]}` before running the updater.
 
 ```sh
-node scripts/import-token-manifests.mjs \
+player-catalog import \
   --input-directory /path/to/imports \
   --output-directory /path/to/collections
 ```
 
-The importer reads flat `.json` files and also accepts version 2 files, so mixed source directories are supported. It preserves token order, values, and any sorted `excludedMediaIndices`. Input and output directories must be separate. Every source and existing output is validated before writes; conflicting output files are rejected and identical files are skipped. Then run the metadata commands above to compute catalog fields and media exclusions for publication.
+The importer reads flat `.json` files and also accepts version 2 files, so mixed source directories are supported. It preserves token order, values, and any sorted `excludedMediaIndices`. Input and output directories must be separate. The importer validates every source and existing output before writing files. It skips identical outputs and rejects conflicting files and dangling output symlinks. Then run the metadata commands above to compute catalog fields and media exclusions for publication.
 
 ## CDN sources and caching
 

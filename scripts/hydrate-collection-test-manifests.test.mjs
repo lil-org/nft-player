@@ -3,7 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { collectionManifestDescriptors, hydrateCollectionTestManifests } from "./hydrate-collection-test-manifests.mjs";
+import {
+  collectionManifestDescriptors, hydrateCollectionTestManifests, seedCollectionTestManifests,
+} from "./hydrate-collection-test-manifests.mjs";
 import { updateTokenMetadata } from "./update-token-metadata.mjs";
 
 async function fixture(t) {
@@ -28,6 +30,35 @@ test("descriptors use collection slugs and omit the native ranged collection", (
   }
 });
 
+test("descriptor output can exceed the default one MiB child process buffer", () => {
+  const items = Array.from({ length: 3000 }, (_, index) => ({
+    internal_slug: String(index).padStart(120, "x"), manifestTokenCount: 1,
+  }));
+  const descriptors = collectionManifestDescriptors(items);
+  assert.deepEqual(descriptors.map(item => item.slug), items.map(item => item.internal_slug));
+});
+
+test("duplicate fields and a leading BOM are rejected before seeding or hydrating fixtures", async (t) => {
+  const options = await fixture(t);
+  const stagingDirectory = path.join(options.outputDirectory, "..", "seeds");
+  await fs.mkdir(stagingDirectory);
+  const seed = path.join(stagingDirectory, "sample.json");
+  await fs.writeFile(seed, validData);
+  const valid = await fs.readFile(options.itemsPath, "utf8");
+  for (const [source, expected] of [
+    [Buffer.from(valid.replace('"manifestTokenCount":2', '"manifestTokenCount":2,"manifestTokenCount":2')), /Duplicate/u],
+    [Buffer.from("\uFEFF" + valid), SyntaxError],
+  ]) {
+    await fs.writeFile(options.itemsPath, source);
+    await assert.rejects(seedCollectionTestManifests(source, options.outputDirectory, stagingDirectory));
+    await assert.rejects(hydrateCollectionTestManifests({
+      ...options, stagingDirectory, transport: async () => assert.fail("invalid catalogs must not download"),
+    }), expected);
+    await assert.rejects(fs.access(options.outputDirectory), { code: "ENOENT" });
+    assert.deepEqual(await fs.readFile(seed), validData);
+  }
+});
+
 test("native ranged collections cannot retain generated manifest metadata", async (t) => {
   const options = await fixture(t);
   const native = { internal_slug: "card_nft_2", script: { kind: "native.card-nft-2" } };
@@ -35,6 +66,38 @@ test("native ranged collections cannot retain generated manifest metadata", asyn
     await fs.writeFile(options.itemsPath, JSON.stringify([{ ...native, ...stale }]));
     await assert.rejects(hydrateCollectionTestManifests(options), /card_nft_2: unexpected manifest metadata/u);
   }
+});
+
+test("an invalid later descriptor leaves staged and cached fixtures untouched", async (t) => {
+  const options = await fixture(t);
+  const stagingDirectory = path.join(options.outputDirectory, "..", "seeds");
+  await fs.mkdir(stagingDirectory);
+  const seed = path.join(stagingDirectory, "sample.json");
+  await fs.writeFile(seed, validData);
+  const transport = async () => assert.fail("invalid descriptors must not download");
+  for (const manifestTokenCount of [false, 1_000_001]) {
+    await fs.writeFile(options.itemsPath, JSON.stringify([
+      { internal_slug: "sample", manifestTokenCount: 2, hasUniformAspectRatio: false },
+      { internal_slug: "bad", manifestTokenCount },
+    ]));
+    await assert.rejects(hydrateCollectionTestManifests({
+      ...options, stagingDirectory, transport,
+    }), /bad: invalid manifestTokenCount/u);
+    assert.deepEqual(await fs.readFile(seed), validData);
+    await assert.rejects(fs.access(options.outputDirectory), { code: "ENOENT" });
+  }
+});
+
+test("a stale range count fails before downloadable eligibility checks", async (t) => {
+  const options = await fixture(t);
+  await fs.writeFile(options.itemsPath, JSON.stringify([
+    { internal_slug: "sample", manifestTokenCount: 2, hasUniformAspectRatio: false, tokenCount: 2 },
+  ]));
+  const data = Buffer.from('{"version":2,"count":3,"firstId":"1"}\n');
+  await assert.rejects(hydrateCollectionTestManifests({
+    ...options, transport: async () => ({ statusCode: 200, data }),
+  }), /manifest metadata does not match/u);
+  assert.deepEqual(await fs.readdir(options.outputDirectory), []);
 });
 
 test("hydration downloads once and remains usable with an offline transport", async (t) => {
@@ -50,6 +113,13 @@ test("hydration downloads once and remains usable with an offline transport", as
   assert.deepEqual(await hydrateCollectionTestManifests({ ...options, transport: offline }), { manifests: 1, cached: 1, downloaded: 0 });
   await hydrateCollectionTestManifests({ ...options, check: true, transport: offline });
   assert.equal(calls, 1);
+  assert.deepEqual(await fs.readFile(path.join(options.outputDirectory, "sample.json")), validData);
+});
+
+test("hydration accepts an ArrayBuffer from the transport", async (t) => {
+  const options = await fixture(t);
+  const transport = async () => ({ statusCode: 200, data: Uint8Array.from(validData).buffer });
+  await hydrateCollectionTestManifests({ ...options, transport });
   assert.deepEqual(await fs.readFile(path.join(options.outputDirectory, "sample.json")), validData);
 });
 

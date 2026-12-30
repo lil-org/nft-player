@@ -4,107 +4,22 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import suggestedItems from "../tools/suggested_items.js";
+import { catalog } from "../tools/catalog.mjs";
 import { downloadCDNAsset } from "../tools/cdn-assets.mjs";
-import {
-  canonicalManifest, decodeManifest, matchesTokenMetadata, requiresManifest, resolveMediaExclusions,
-} from "./update-token-metadata.mjs";
 
-const { assertValidInternalSlugs } = suggestedItems;
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const defaultItemsPath = path.join(repositoryRoot, "Suggested Items/items.json");
 const defaultOutputDirectory = path.join(repositoryRoot, "build/test-collection-manifests/CollectionManifests");
 
-export function collectionManifestDescriptors(items) {
-  if (!Array.isArray(items)) throw new Error("items.json must contain an array.");
-  assertValidInternalSlugs(items);
-  return items.flatMap((item) => {
-    if (!requiresManifest(item)) {
-      if (!matchesTokenMetadata(item, {})) throw new Error(`${item.internal_slug}: unexpected manifest metadata.`);
-      return [];
-    }
-    if (!Number.isSafeInteger(item.manifestTokenCount) || item.manifestTokenCount < 0) {
-      throw new Error(`${item.internal_slug}: invalid manifestTokenCount.`);
-    }
-    return [{
-      slug: item.internal_slug,
-      filename: `${item.internal_slug}.json`,
-      url: `https://cdn.lil.org/player/collections/${item.internal_slug}.json`,
-      count: item.manifestTokenCount,
-    }];
-  });
-}
-
-function manifestFixtures(items) {
-  const descriptors = collectionManifestDescriptors(items);
-  const catalog = new Map(items.map(item => [item.internal_slug, item]));
-  return descriptors.map(descriptor => ({ ...descriptor, item: catalog.get(descriptor.slug) }));
-}
-
-function prepareManifest(data, { item, slug }) {
-  const payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
-  const { items, metadata } = decodeManifest(item, payload);
-  if (!matchesTokenMetadata(item, metadata)) {
-    throw new Error(`${slug}: manifest metadata does not match the catalog.`);
-  }
-  return { item, items, data };
-}
-
-function validateCanonical(manifest) {
-  if (!manifest.data.equals(Buffer.from(canonicalManifest(manifest)))) {
-    throw new Error(`${manifest.item.internal_slug}: noncanonical test manifest or stale media exclusions.`);
-  }
-}
-
-async function readFixture(filePath) {
-  try { return await fs.readFile(filePath); } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-function validFiles(candidates) {
-  const manifests = [];
-  for (const { file, data, descriptor } of candidates) {
-    if (!data) continue;
-    try { manifests.push({ file, ...prepareManifest(data, descriptor) }); } catch { continue; }
-  }
-  resolveMediaExclusions(manifests);
-  const valid = new Set();
-  for (const manifest of manifests) {
-    try { validateCanonical(manifest); } catch { continue; }
-    valid.add(manifest.file);
-  }
-  return valid;
-}
-
-async function prepareLocalManifests(descriptors, directory, staging, { seedOnly = false } = {}) {
-  const candidates = [];
-  const seeds = [];
-  for (const descriptor of descriptors) {
-    const source = staging && path.join(staging, descriptor.filename);
-    const seed = source && await readFixture(source);
-    if (seedOnly && !seed) continue;
-    const destination = path.join(directory, descriptor.filename);
-    const cached = await readFixture(destination);
-    if (seed && !cached?.equals(seed)) seeds.push({ file: source, data: seed, descriptor, destination });
-    else if (seedOnly) continue;
-    candidates.push({ file: destination, data: cached, descriptor });
-  }
-  const valid = validFiles(candidates);
-  const replacements = seeds.filter(({ destination }) => !valid.has(destination));
-  const validSeeds = validFiles(replacements);
-  for (const { file, destination } of replacements) {
-    if (!validSeeds.has(file)) continue;
-    await fs.mkdir(directory, { recursive: true });
-    await fs.rename(file, destination);
-    valid.add(destination);
-  }
-  return valid;
+export function collectionManifestDescriptors(items, args = []) {
+  const input = Buffer.isBuffer(items) ? items : JSON.stringify(items);
+  return JSON.parse(catalog("fixtures", args, input));
 }
 
 export async function seedCollectionTestManifests(items, directory, staging) {
-  await prepareLocalManifests(manifestFixtures(items), directory, staging, { seedOnly: true });
+  collectionManifestDescriptors(items, [
+    "--manifest-directory", directory, "--staging-directory", staging, "--seed-only",
+  ]);
 }
 
 export async function hydrateCollectionTestManifests({
@@ -114,9 +29,13 @@ export async function hydrateCollectionTestManifests({
   check = false,
   transport = downloadCDNAsset,
 } = {}) {
-  const descriptors = manifestFixtures(JSON.parse(await fs.readFile(itemsPath, "utf8")));
+  const source = await fs.readFile(itemsPath);
+  const items = JSON.parse(source);
+  const args = ["--manifest-directory", outputDirectory];
+  if (!check && stagingDirectory) args.push("--staging-directory", stagingDirectory);
+  const descriptors = collectionManifestDescriptors(source, args);
+  const bySlug = new Map(items.map(item => [item.internal_slug, item]));
   if (!check) await fs.mkdir(outputDirectory, { recursive: true });
-  const valid = await prepareLocalManifests(descriptors, outputDirectory, check ? undefined : stagingDirectory);
   let next = 0;
   let cached = 0;
   let downloaded = 0;
@@ -126,7 +45,7 @@ export async function hydrateCollectionTestManifests({
       const descriptor = descriptors[next++];
       const destination = path.join(outputDirectory, descriptor.filename);
       try {
-        if (valid.has(destination)) {
+        if (descriptor.cached) {
           cached += 1;
           continue;
         }
@@ -137,13 +56,10 @@ export async function hydrateCollectionTestManifests({
         if (response.statusCode !== 200) {
           throw new Error(`${descriptor.slug}: collection manifest download returned HTTP ${response.statusCode}.`);
         }
-        const data = Buffer.from(response.data);
-        const manifest = prepareManifest(data, descriptor);
-        resolveMediaExclusions([manifest]);
-        validateCanonical(manifest);
         const staging = `${destination}.${crypto.randomUUID()}.partial`;
         try {
-          await fs.writeFile(staging, data, { flag: "wx" });
+          await fs.writeFile(staging, Buffer.from(response.data), { flag: "wx" });
+          collectionManifestDescriptors([bySlug.get(descriptor.slug)], ["--download", staging]);
           await fs.rename(staging, destination);
         } finally {
           await fs.rm(staging, { force: true });

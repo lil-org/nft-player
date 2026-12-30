@@ -6,9 +6,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { importTokenManifests } from "./import-token-manifests.mjs";
-import tokenManifest from "../tools/token_manifest.js";
 
-const { decodeTokenManifest, serializeTokenManifest } = tokenManifest;
+const singleTokenBytes = '{"version":2,"count":1,"firstId":"1"}\n';
 
 async function fixture(t, manifests) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "nft-import-manifests-"));
@@ -22,6 +21,23 @@ async function fixture(t, manifests) {
   return { inputDirectory, outputDirectory };
 }
 
+test("invalid import paths cannot create output through argument coercion", async (t) => {
+  const options = await fixture(t, { "sample.json": { items: [] } });
+  const root = path.dirname(options.inputDirectory);
+  const previous = process.cwd();
+  try {
+    process.chdir(root);
+    for (const key of ["inputDirectory", "outputDirectory"]) {
+      for (const value of [false, 0, null, undefined, "", [options[key]], { toString: () => options[key] }]) {
+        await assert.rejects(importTokenManifests({ ...options, [key]: value }), TypeError);
+      }
+    }
+    assert.deepEqual(await fs.readdir(root), ["input"]);
+  } finally {
+    process.chdir(previous);
+  }
+});
+
 test("imports mixed legacy and v2 directories without changing ordered values, exclusions, or sources", async (t) => {
   const rows = [
     { id: "same", name: "", hash: "abc", urlSuffix: "0.png", aspectRatio: [8, 6], contractParameters: { z: "2", a: "1" } },
@@ -31,13 +47,17 @@ test("imports mixed legacy and v2 directories without changing ordered values, e
   ];
   const compact = { version: 2, count: 2, firstId: "9223372036854775806", excludedMediaIndices: [1] };
   const options = await fixture(t, { "legacy.json": { items: rows, excludedMediaIndices: [0, 2] }, "current.json": compact });
-  const before = await fs.readFile(path.join(options.inputDirectory, "legacy.json"), "utf8");
+  const sources = ["legacy.json", "current.json"].map((name) => path.join(options.inputDirectory, name));
+  const before = await Promise.all(sources.map((file) => fs.readFile(file, "utf8")));
   assert.deepEqual(await importTokenManifests(options), { manifests: 2, tokens: 6, written: 2 });
   const imported = await fs.readFile(path.join(options.outputDirectory, "legacy.json"), "utf8");
-  assert.equal(imported, serializeTokenManifest(rows, { excludedMediaIndices: [0, 2] }));
-  assert.deepEqual(decodeTokenManifest(JSON.parse(imported)), { items: rows, excludedMediaIndices: [0, 2] });
-  assert.equal(await fs.readFile(path.join(options.outputDirectory, "current.json"), "utf8"), serializeTokenManifest(compact));
-  assert.equal(await fs.readFile(path.join(options.inputDirectory, "legacy.json"), "utf8"), before);
+  assert.equal(imported,
+    '{"version":2,"count":4,"ids":["same","same","0007","9223372036854775808"],' +
+    '"name":["",null,null,null],"hash":["abc",null,null,null],"urlTemplate":{"value":"index0","suffix":".png"},' +
+    '"aspectRatio":[[8,6],null,null,null],"contractParameters":[{"a":"1","z":"2"},null,null,null],"excludedMediaIndices":[0,2]}\n');
+  assert.equal(await fs.readFile(path.join(options.outputDirectory, "current.json"), "utf8"),
+    '{"version":2,"count":2,"firstId":"9223372036854775806","excludedMediaIndices":[1]}\n');
+  assert.deepEqual(await Promise.all(sources.map((file) => fs.readFile(file, "utf8"))), before);
   assert.deepEqual(await importTokenManifests(options), { manifests: 2, tokens: 6, written: 0 });
 });
 
@@ -46,6 +66,9 @@ test("validates every source before creating any output", async (t) => {
   const invalidFile = path.join(options.inputDirectory, "z_invalid.json");
   for (const invalid of [
     "{", "null", "[]", "{}",
+    '{"items":[{"id":"1","contractParameters":{"é":"one","e\\u0301":"two"}}]}',
+    '{"items":[{"id":"1"},]}',
+    '{"version":2,"count":1,"firstId":"1","name":["first"],"name":["second"]}',
     JSON.stringify({ items: [{ id: "1", unsupported: "lost" }] }),
     JSON.stringify({ items: [{ id: "1", aspectRatio: [0, 1] }] }),
     JSON.stringify({ items: [{ id: "1", contractParameters: { amount: 1 } }] }),
@@ -55,6 +78,7 @@ test("validates every source before creating any output", async (t) => {
   ]) {
     await fs.writeFile(invalidFile, invalid);
     await assert.rejects(importTokenManifests(options), /z_invalid.json:/u);
+    assert.equal(await fs.readFile(invalidFile, "utf8"), invalid);
     await assert.rejects(fs.access(options.outputDirectory), { code: "ENOENT" });
   }
 });
@@ -67,10 +91,12 @@ test("conflicting outputs prevent all writes and identical outputs remain untouc
   await assert.rejects(importTokenManifests(options), /already exists with different content/u);
   assert.deepEqual(await fs.readdir(options.outputDirectory), ["z_existing.json"]);
   assert.equal(await fs.readFile(existingPath, "utf8"), "existing");
-  await fs.writeFile(existingPath, serializeTokenManifest([{ id: "1" }]));
+  await fs.writeFile(existingPath, singleTokenBytes);
   const modificationTime = (await fs.stat(existingPath)).mtimeMs;
   assert.deepEqual(await importTokenManifests(options), { manifests: 2, tokens: 1, written: 1 });
   assert.equal((await fs.stat(existingPath)).mtimeMs, modificationTime);
+  assert.equal(await fs.readFile(path.join(options.outputDirectory, "a_new.json"), "utf8"),
+    '{"version":2,"count":0,"ids":[]}\n');
 });
 
 test("rejects the same directory including symlink aliases", async (t) => {
@@ -84,15 +110,16 @@ test("rejects the same directory including symlink aliases", async (t) => {
 test("CLI requires both explicit directories and imports using the documented flags", async (t) => {
   const script = fileURLToPath(new URL("./import-token-manifests.mjs", import.meta.url));
   const options = await fixture(t, { "sample.json": { items: [{ id: "1" }] } });
-  for (const flags of [[], ["--input-directory", options.inputDirectory], ["--unknown"],
-    ["--input-directory", options.inputDirectory, "--input-directory", options.inputDirectory]]) {
+  const input = ["--input-directory", options.inputDirectory];
+  const output = ["--output-directory", options.outputDirectory];
+  for (const flags of [[], input, output, ["--unknown"], ["--input-directory", ...output],
+    [...input, "--output-directory"], [...input, ...input, ...output], [...input, ...output, ...output]]) {
     const result = spawnSync(process.execPath, [script, ...flags], { encoding: "utf8" });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Usage:/u);
   }
-  const result = spawnSync(process.execPath, [script, "--input-directory", options.inputDirectory,
-    "--output-directory", options.outputDirectory], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [script, ...input, ...output], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Imported 1 manifests, 1 tokens; 1 files written/u);
-  assert.equal(await fs.readFile(path.join(options.outputDirectory, "sample.json"), "utf8"), serializeTokenManifest([{ id: "1" }]));
+  assert.equal(await fs.readFile(path.join(options.outputDirectory, "sample.json"), "utf8"), singleTokenBytes);
 });

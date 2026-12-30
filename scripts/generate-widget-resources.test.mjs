@@ -69,7 +69,7 @@ test("check detects missing and stale output without writing", async (t) => {
 test("invalid eligibility never replaces existing output", async (t) => {
   const { directory, outputPath } = await fixture(t);
   await fs.writeFile(outputPath, "existing");
-  for (const invalid of ["{}", '["missing"]', '["first","first"]', '["../first"]', "[2]"]) {
+  for (const invalid of ["{}", '["missing"]', '["first","first"]', '["../first"]', "[2]", '["first",]']) {
     await fs.writeFile(path.join(directory, "widget-eligible-collections.json"), invalid);
     await assert.rejects(generateWidgetResources(directory));
     assert.equal(await fs.readFile(outputPath, "utf8"), "existing");
@@ -93,7 +93,7 @@ test("invalid widget runtime fields fail before replacing output", async (t) => 
     { address: "" }, { name: null }, { name: 1 }, { name: "   " }, { name: "\t\n\r" },
     { name: "\u0085" }, { name: "\u200B" }, { name: "\u200B \t\u0085\n\u200B" },
     { abId: 7 }, { collectionId: [] },
-    { manifestTokenCount: undefined }, { manifestTokenCount: -1 }, { manifestTokenCount: 1.5 },
+    { manifestTokenCount: undefined }, { manifestTokenCount: -1 }, { manifestTokenCount: 1.5 }, { manifestTokenCount: 1_000_001 },
     { urlPrefix: {} }, { hasMid: "false" }, { standardThumbsPathsAvailable: 0 },
     { standardThumbsBaseURL: true }, { iosOnly: 1 }, { generativeOnly: "true" },
     { script: [] }, { script: {} }, { script: { kind: "" } },
@@ -103,6 +103,15 @@ test("invalid widget runtime fields fail before replacing output", async (t) => 
     await assert.rejects(generateWidgetResources(directory, { check: true }), /first:/u);
     assert.equal(await fs.readFile(outputPath, "utf8"), "existing");
   }
+});
+
+test("widgets accept the upper bound on manifest size", async (t) => {
+  const { directory, items, outputPath } = await fixture(t);
+  items[0].manifestTokenCount = 1_000_000;
+  await fs.writeFile(path.join(directory, "items.json"), JSON.stringify(items));
+  await generateWidgetResources(directory);
+  await generateWidgetResources(directory, { check: true });
+  assert.equal(JSON.parse(await fs.readFile(outputPath, "utf8"))[1].manifestTokenCount, 1_000_000);
 });
 
 test("projection preserves optional nulls and omits absent fields", async (t) => {

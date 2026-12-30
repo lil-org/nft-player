@@ -35,7 +35,7 @@ class FixtureSeedTests(unittest.TestCase):
             "script": {"kind": "js", "expectedByteCount": len(self.artwork), "sha256": digest},
         }]))
 
-    def stage(self, suite, *, hydrate=False):
+    def stage(self, suite, *, hydrate=False, capture_output=False):
         with tempfile.TemporaryFile() as archive:
             with patch.object(runner, "ROOT", self.host), patch.object(
                     runner.subprocess, "check_output", return_value=b"Suggested Items/items.json\0"):
@@ -45,7 +45,23 @@ class FixtureSeedTests(unittest.TestCase):
         command = ["node", runner.TOOLS / "seed-fixtures.mjs"]
         if hydrate:
             command.append("--hydrate")
-        subprocess.run(command, cwd=self.guest, check=True)
+        subprocess.run(command, cwd=self.guest, check=True, capture_output=capture_output)
+
+    def test_oversized_descriptor_leaves_both_staged_caches_untouched(self):
+        (self.host / self.script).write_bytes(self.artwork)
+        (self.host / self.manifest).write_bytes(self.valid)
+        catalog = self.host / "Suggested Items/items.json"
+        items = json.loads(catalog.read_text())
+        items.append({"internal_slug": "oversize", "manifestTokenCount": 1_000_001})
+        catalog.write_text(json.dumps(items))
+        for hydrate in (False, True):
+            with self.subTest(hydrate=hydrate):
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    self.stage("ios", hydrate=hydrate, capture_output=True)
+                self.assertIn(b"oversize: invalid manifestTokenCount", failure.exception.stderr)
+                for path in (self.script, self.manifest):
+                    self.assertFalse((self.guest / path).exists())
+                    self.assertTrue((self.guest / ".vm-fixtures" / path).is_file())
 
     def test_stale_host_fixtures_cannot_overwrite_guest_repairs(self):
         (self.host / self.script).write_bytes(b"junk();")

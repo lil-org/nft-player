@@ -20,16 +20,20 @@ async function seed(directory, descriptors, valid) {
 }
 
 const itemsPath = "Suggested Items/items.json";
-const items = JSON.parse(await fs.readFile(itemsPath, "utf8"));
+const catalogData = await fs.readFile(itemsPath);
+const artworkDescriptors = artworkSourceDescriptors(JSON.parse(catalogData));
+const hydrate = process.argv.includes("--hydrate");
 const artwork = "build/test-artwork-sources/ArtworkScripts";
 const outputDirectory = "build/test-collection-manifests/CollectionManifests";
 const stagingDirectory = path.join(".vm-fixtures", outputDirectory);
-await seed(artwork, artworkSourceDescriptors(items), hasValidSource);
-if (process.argv.includes("--hydrate")) {
-  const { sources, cached, downloaded } = await hydrateArtworkTestSources({ itemsPath, outputDirectory: artwork });
-  console.log(`Artwork test sources verified: ${sources} (${cached} cached, ${downloaded} downloaded).`);
+if (hydrate) {
   const result = await hydrateCollectionTestManifests({ itemsPath, outputDirectory, stagingDirectory });
   console.log(`Collection test manifests and metadata verified: ${result.manifests} (${result.cached} cached, ${result.downloaded} downloaded).`);
 } else {
-  await seedCollectionTestManifests(items, outputDirectory, stagingDirectory);
+  await seedCollectionTestManifests(catalogData, outputDirectory, stagingDirectory);
+}
+await seed(artwork, artworkDescriptors, hasValidSource);
+if (hydrate) {
+  const { sources, cached, downloaded } = await hydrateArtworkTestSources({ itemsPath, outputDirectory: artwork });
+  console.log(`Artwork test sources verified: ${sources} (${cached} cached, ${downloaded} downloaded).`);
 }

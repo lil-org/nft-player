@@ -101,14 +101,23 @@ package_tests() {
     swift scripts/vm/CheckTests.swift swift "$@" < "$work/swift.log"
 }
 
+prepare_catalog() {
+    swift build --scratch-path "$work/swift-build" -c release --product player-catalog || return 1
+    export NFT_PLAYER_CATALOG="$work/swift-build/release/player-catalog"
+    export PATH="$work/swift-build/release:$PATH"
+}
+
 tooling() {
     /usr/bin/python3 -B scripts/vm/test_runner.py
     node --test scripts/*.test.mjs
-    node scripts/generate-widget-resources.mjs --check
+    player-catalog widgets --check
 }
 
 suite=$1
 shift
+case "$suite" in
+    all|tools|macos|ios|visionos|artblocks|build-for-testing) prepare_catalog ;;
+esac
 case "$suite" in
     setup)
         prepare_xcode
@@ -145,7 +154,7 @@ case "$suite" in
         native visionos build-for-testing
         ;;
     exec)
-        seed_fixtures || echo "Warning: could not seed guest fixtures. Continuing with the existing cache." >&2
+        prepare_catalog && seed_fixtures || echo "Warning: could not seed guest fixtures. Continuing with the existing cache." >&2
         exec "$@"
         ;;
     *) exit 2 ;;
