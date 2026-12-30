@@ -26,12 +26,12 @@ final class MobileCollectionsSessionCoordinator {
         let id = UUID()
         let opening: CollectionOpeningCoordinator.Dependencies
         let canOpenCollection: (String) -> Bool
-        let schedulePlayerPrewarm: (MobileViewingProgress?, [String]) -> Void
+        let schedulePlayerPrewarm: (PlayerViewingProgress?, [String]) -> Void
         let emitSelectionHaptic: () -> Void
 
         static let live = Dependencies(
             opening: .live,
-            canOpenCollection: MobileCollectionCatalog.canOpenCollection,
+            canOpenCollection: CollectionCatalog.canOpenCollection,
             schedulePlayerPrewarm: { continueViewingProgress, collectionIds in
                 MobilePlayerPrewarmer.scheduleAfterLaunch(
                     continueViewingProgress: continueViewingProgress,
@@ -58,7 +58,7 @@ final class MobileCollectionsSessionCoordinator {
     let collectionPreparation = CollectionPreparationState()
 
     private(set) var openingDestination: CollectionOpeningDestination?
-    private(set) var playerConfig: MobilePlayerConfig?
+    private(set) var playerConfig: PlayerPlaybackConfiguration?
     private(set) var playerPresentationTransition:
         PlayerPresentationTransition = .animated
     private(set) var continueViewingScrollResetID = 0
@@ -70,7 +70,7 @@ final class MobileCollectionsSessionCoordinator {
     private var widgetPlayerHandoff: WidgetPlayerHandoff?
 
     init(
-        collectionItems: [MobileCollectionItem],
+        collectionItems: [CollectionCatalogItem],
         widgetLaunchPresentationState: WidgetLaunchPresentationState,
         dependencies: Dependencies = .live,
         initialCollectionIdsForPrewarm: @escaping () -> [String]
@@ -102,7 +102,7 @@ final class MobileCollectionsSessionCoordinator {
         viewingProgressSnapshot.viewedToEndCollectionIds
     }
 
-    var recentContinueViewingProgresses: [MobileViewingProgress] {
+    var recentContinueViewingProgresses: [PlayerViewingProgress] {
         viewingProgressSnapshot.recentContinueViewingProgresses.filter {
             progress in
             visibleCollectionIds.contains(progress.collectionId)
@@ -125,7 +125,7 @@ final class MobileCollectionsSessionCoordinator {
     }
 
     func update(
-        collectionItems: [MobileCollectionItem],
+        collectionItems: [CollectionCatalogItem],
         widgetLaunchPresentationState: WidgetLaunchPresentationState,
         dependencies: Dependencies,
         initialCollectionIdsForPrewarm: @escaping () -> [String]
@@ -161,7 +161,7 @@ final class MobileCollectionsSessionCoordinator {
     func requestCollectionOpen(
         collectionId: String,
         transition: PlayerPresentationTransition = .animated,
-        fallback: MobileViewingProgress? = nil
+        fallback: PlayerViewingProgress? = nil
     ) -> Task<Bool, Never> {
         guard visibleCollectionIds.contains(collectionId),
               dependencies.canOpenCollection(collectionId) else {
@@ -186,7 +186,7 @@ final class MobileCollectionsSessionCoordinator {
 
     @discardableResult
     func requestResumeViewing(
-        _ progress: MobileViewingProgress
+        _ progress: PlayerViewingProgress
     ) -> Task<Bool, Never> {
         requestCollectionOpen(collectionId: progress.collectionId, fallback: progress)
     }
@@ -266,7 +266,7 @@ final class MobileCollectionsSessionCoordinator {
         }
     }
 
-    func didPresentPlayer(_ config: MobilePlayerConfig) {
+    func didPresentPlayer(_ config: PlayerPlaybackConfiguration) {
         guard playerConfig?.id == config.id, openingDestination != nil else { return }
         config.presentation?.didPresent()
         Task { @MainActor [weak self, id = config.id] in
@@ -278,7 +278,7 @@ final class MobileCollectionsSessionCoordinator {
         }
     }
 
-    func dismissPlayer(_ config: MobilePlayerConfig) {
+    func dismissPlayer(_ config: PlayerPlaybackConfiguration) {
         guard playerConfig?.id == config.id else { return }
         if openingDestination != nil { cancelPendingOpening() }
         playerPresentationTransition = .animated

@@ -13,7 +13,7 @@ protocol PlayerPageMediaRendering: PlayerVideoObserving {
     func showMediaUnavailable(retry: @escaping () -> Void)
     func hideArtworkError()
     func observeVideoProgress(after position: TimeInterval, _ resumed: @escaping @MainActor () -> Void)
-    func displayLoadedImage(_ image: UIImage?, key: DownloadableMediaDescriptor, animated: Bool)
+    func displayLoadedImage(_ image: UIImage?, key: PlayerMediaDescriptor, animated: Bool)
     func displayProvisionalImageOverLoadingWebContent(_ image: UIImage)
     func invalidateWebMediaLoad()
     func observeVideoStartupStall(_ onStall: @escaping @MainActor () -> Void)
@@ -24,7 +24,7 @@ protocol PlayerPageMediaRendering: PlayerVideoObserving {
     )
     func renderWebMedia(
         _ html: String,
-        contentKind: DownloadableWebMediaKind,
+        contentKind: PlayerMediaDescriptor.WebMediaKind,
         location: PlayerMediaHTMLLocation,
         provisionalImage: UIImage?,
         complete: @escaping (PlayerMediaPresentation.Outcome) async -> Bool
@@ -49,11 +49,11 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     }
 
     enum Request {
-        case downloadable(PlayerMediaRequest, cached: DownloadableMediaImageEntry? = nil)
+        case downloadable(PlayerMediaSelection, cached: DownloadableMediaImageEntry? = nil)
         case nativeCard(
             tokenId: String,
             kind: NativeMetalCardRenderKind,
-            descriptor: DownloadableMediaDescriptor?
+            descriptor: PlayerMediaDescriptor?
         )
         case web(ArtworkSource, onBegin: (() -> Void)? = nil)
     }
@@ -71,15 +71,15 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     }
 
     struct Dependencies {
-        var thumbnailDescriptor: (DownloadableMediaDescriptor) -> DownloadableMediaDescriptor?
-        var cachedImage: (DownloadableMediaDescriptor) -> UIImage?
-        var image: (DownloadableMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?
+        var thumbnailDescriptor: (PlayerMediaDescriptor) -> PlayerMediaDescriptor?
+        var cachedImage: (PlayerMediaDescriptor) -> UIImage?
+        var image: (PlayerMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?
         var imageSize: (URL) async -> CGSize?
         let media: PlayerLocalMedia.Sources
 
         static func live(cache: DownloadableMediaCache = .shared, fitsHTMLToViewport: Bool = false) -> Self {
             Self(
-                thumbnailDescriptor: { MobileCollectionCatalog.collectionBrowseThumbnailDescriptor(for: $0) },
+                thumbnailDescriptor: { CollectionCatalog.collectionBrowseThumbnailDescriptor(for: $0) },
                 cachedImage: { cache.cachedDecodedImage(for: $0) },
                 image: { await cache.image(for: $0, policy: $1) },
                 imageSize: { await PlayerMediaMetadata.imageSize(at: $0, allowSVGFallback: false) },
@@ -165,7 +165,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         }
     }
 
-    func cachedPlaybackImage(for descriptor: DownloadableMediaDescriptor) -> DownloadableMediaImageEntry? {
+    func cachedPlaybackImage(for descriptor: PlayerMediaDescriptor) -> DownloadableMediaImageEntry? {
         cache.sharpestCachedDecodedImageEntry(for: descriptor)
     }
 
@@ -188,24 +188,24 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
             case preparingReplacement
         }
 
-        var request: PlayerMediaRequest
+        var request: PlayerMediaSelection
         let state = PlayerMediaPlayback<PlayerMediaFileVersion>()
         var preview: UIImage?
         var fileLoad: FileLoad?
 
-        var descriptor: DownloadableMediaDescriptor { request.descriptor }
-        var kind: DownloadableWebMediaKind { request.mediaKind }
+        var descriptor: PlayerMediaDescriptor { request.descriptor }
+        var kind: PlayerMediaDescriptor.WebMediaKind { request.mediaKind }
 
-        init(_ request: PlayerMediaRequest) { self.request = request }
+        init(_ request: PlayerMediaSelection) { self.request = request }
     }
 
     private var playback: WebPlayback?
     private var imageSizeTask: Task<Void, Never>?
     var isShowingLocalMedia: Bool { localMedia.current != nil }
 
-    func updateAdjacentImage(_ adjacent: DownloadableMediaDescriptor?) {
+    func updateAdjacentImage(_ adjacent: PlayerMediaDescriptor?) {
         guard let playback, playback.request.adjacentImage != adjacent else { return }
-        playback.request = PlayerMediaRequest(playback.descriptor, adjacent: adjacent)
+        playback.request = PlayerMediaSelection(playback.descriptor, adjacent: adjacent)
         if surface == .player, playback.state.isPlayingRemote, playback.kind == .image {
             renderer.updateImageFallbackPreload(playback.request.adjacentImage?.url)
         } else {
@@ -214,14 +214,14 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     }
 
     private func standardThumbnailDescriptor(
-        matching descriptor: DownloadableMediaDescriptor
-    ) -> DownloadableMediaDescriptor? {
+        matching descriptor: PlayerMediaDescriptor
+    ) -> PlayerMediaDescriptor? {
         let thumbnailDescriptor = dependencies.thumbnailDescriptor(descriptor)
         return thumbnailDescriptor == descriptor ? nil : thumbnailDescriptor
     }
 
     private func observeDecodedImages(
-        for descriptor: DownloadableMediaDescriptor, onChange: @escaping @MainActor () -> Void
+        for descriptor: PlayerMediaDescriptor, onChange: @escaping @MainActor () -> Void
     ) {
         imageObserver = notificationCenter.addObserver(
             forName: .downloadableMediaCacheDecodedImageDidBecomeAvailable, object: nil, queue: .main
@@ -233,7 +233,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         }
     }
 
-    private func renderImage(_ request: PlayerMediaRequest, cached: DownloadableMediaImageEntry?) {
+    private func renderImage(_ request: PlayerMediaSelection, cached: DownloadableMediaImageEntry?) {
         let descriptor = request.descriptor
         if let cached, cached.variant == .full {
             showImage(cached.image, for: descriptor, original: true)
@@ -291,7 +291,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         }
     }
 
-    private func bestPreview(_ image: UIImage?, alternatives: [DownloadableMediaDescriptor]) -> UIImage? {
+    private func bestPreview(_ image: UIImage?, alternatives: [PlayerMediaDescriptor]) -> UIImage? {
         var best = image
         for descriptor in alternatives {
             guard let next = cachedPlaybackImage(for: descriptor)?.image else { continue }
@@ -301,7 +301,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         return best
     }
 
-    private func showImage(_ image: UIImage, for descriptor: DownloadableMediaDescriptor, original: Bool = false) {
+    private func showImage(_ image: UIImage, for descriptor: PlayerMediaDescriptor, original: Bool = false) {
         let width = image.size.width * image.scale
         guard original || width > displayedWidth else { return }
         let replacing = displayedWidth > 0 || staticImageRecovery != nil
@@ -315,7 +315,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     private func renderNativeMetalCard(
         tokenId: String,
         renderKind: NativeMetalCardRenderKind,
-        descriptor: DownloadableMediaDescriptor?
+        descriptor: PlayerMediaDescriptor?
     ) {
         let dependencies = self.dependencies
         publishContentMetrics(.nativeCard)
@@ -343,7 +343,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         )
     }
 
-    private func renderDownloadableWebMedia(_ request: PlayerMediaRequest) {
+    private func renderDownloadableWebMedia(_ request: PlayerMediaSelection) {
         let item = WebPlayback(request)
         playback = item
         if request.descriptor.url.scheme == "data", request.mediaKind != .htmlDocument {
@@ -369,7 +369,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
             failureObserver = notificationCenter.addObserver(
                 forName: .downloadableMediaWindowDownloadDidFail, object: nil, queue: .main
             ) { [weak self, weak item] notification in
-                guard let descriptor = notification.object as? DownloadableMediaDescriptor else { return }
+                guard let descriptor = notification.object as? PlayerMediaDescriptor else { return }
                 MainActor.assumeIsolated {
                     guard let self, let item, self.playback === item, item.descriptor == descriptor,
                           item.state.source == .local, self.localMedia.current == nil else { return }
@@ -662,7 +662,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
             renderLocal(load.imageHTML, load: load, for: item)
         case .video:
             if surface == .player { localMedia.loadVideoSize(load) }
-            let html = DownloadableTokenHTML.createVideoHTML(
+            let html = PlayerMediaHTML.createVideoHTML(
                 videoURL: load.version.fileURL.absoluteString, startTime: item.state.startTime
             )
             renderLocal(html, load: load, for: item)

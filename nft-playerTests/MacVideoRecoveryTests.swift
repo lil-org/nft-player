@@ -1,4 +1,5 @@
 import AppKit
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
@@ -352,7 +353,7 @@ extension MacHTMLDownloadRetryTests {
 
     private func videoToken(_ video: Data) throws -> GeneratedToken {
         let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,\(video.base64EncodedString())"))
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "local-video", tokenId: "1", tokenIndex: 0,
             media: .video(url: url, fileExtension: "mp4")
         )

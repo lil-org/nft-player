@@ -32,7 +32,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
 
     struct LocalMedia {
         let id: UUID
-        let kind: DownloadableWebMediaKind
+        let kind: PlayerMediaDescriptor.WebMediaKind
         let expectedURL: URL?
         let onPresented: () -> Void
         let onFailure: @MainActor (PlayerMediaLoader.Failure) async -> Void

@@ -11,7 +11,7 @@ nonisolated final class ArtBlocksRenderingResizeTests: CollectionTokenFixtureTes
 private actor PreviewResizeViewingTracker: PlayerViewingSessionTracking {
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
     func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async {}
-    func markViewed(_ progress: MobileViewingProgress) async {}
+    func markViewed(_ progress: PlayerViewingProgress) async {}
 }
 
 @MainActor

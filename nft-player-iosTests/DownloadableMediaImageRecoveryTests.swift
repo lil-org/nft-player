@@ -213,7 +213,7 @@ extension DownloadableMediaCacheTests {
     private func checkRecoveredImage(withThumbnail: Bool, navigateAway: Bool) async throws {
         let network = PlayerMediaNetwork()
         let fixture = try makeControlledCacheFixture(network: network)
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "recovery", tokenId: "0", tokenIndex: 0,
             media: .staticImage(url: URL(string: "https://cdn.lil.org/player/recovery/0.png")!, fileExtension: "png")
         )
@@ -335,7 +335,7 @@ extension DownloadableMediaCacheTests {
             }
             XCTAssertTrue(renderer.displayedImages.last === preview)
             let remote = try XCTUnwrap(renderer.inlineContents.first)
-            XCTAssertEqual(remote.html, PlayerMediaRequest(item).fallbackHTML)
+            XCTAssertEqual(remote.html, PlayerMediaSelection(item).fallbackHTML)
             let failed = await fixture.downloader.snapshot()
             XCTAssertEqual(failed.startedRequestIDs, [first.id])
             if remoteSucceeds {

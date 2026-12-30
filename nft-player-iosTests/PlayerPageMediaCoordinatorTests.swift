@@ -16,7 +16,7 @@ extension PlayerPageMediaCoordinatorTests {
         return UIGraphicsImageRenderer(size: CGSize(width: width, height: width), format: format).image { _ in }
     }
 
-    private func postDecode(_ descriptor: DownloadableMediaDescriptor, to center: NotificationCenter) {
+    private func postDecode(_ descriptor: PlayerMediaDescriptor, to center: NotificationCenter) {
         center.post(
             name: .downloadableMediaCacheDecodedImageDidBecomeAvailable,
             object: DownloadableMediaCacheDecodedImageAvailability(
@@ -118,7 +118,7 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertTrue(fixture.renderer.webContents.isEmpty)
     }
 
-    private func storeThumbnail(_ image: UIImage, for descriptor: DownloadableMediaDescriptor) throws {
+    private func storeThumbnail(_ image: UIImage, for descriptor: PlayerMediaDescriptor) throws {
         let cache = DownloadableMediaCache.shared
         let file = cache.cachedFileURLForTesting(for: descriptor)
         let directory = file.deletingLastPathComponent()
@@ -131,8 +131,8 @@ extension PlayerPageMediaCoordinatorTests {
         try XCTUnwrap(image.pngData()).write(to: file)
     }
 
-    private func makeThumbnailDescriptor() -> DownloadableMediaDescriptor {
-        DownloadableMediaDescriptor(
+    private func makeThumbnailDescriptor() -> PlayerMediaDescriptor {
+        PlayerMediaDescriptor(
             collectionId: UUID().uuidString, tokenId: "0", tokenIndex: 0,
             media: .staticImage(url: URL(string: "https://cdn.lil.org/player/test/thumbs/0.webp")!, fileExtension: "webp"),
             purpose: .collectionBrowserThumbnail
@@ -207,11 +207,11 @@ extension PlayerPageMediaCoordinatorTests {
             specificCollectionId: item.id, tokenIndex: 0
         ))
         let url = global.url.deletingLastPathComponent().appendingPathComponent("replacement.webp")
-        let requested = DownloadableMediaDescriptor(
+        let requested = PlayerMediaDescriptor(
             collectionId: item.id, tokenId: "replacement", tokenIndex: 0,
             media: .staticImage(url: url, fileExtension: "webp")
         )
-        let animated = DownloadableMediaDescriptor(
+        let animated = PlayerMediaDescriptor(
             collectionId: item.id, tokenId: requested.tokenId, tokenIndex: 0,
             media: .animatedImage(url: url.deletingPathExtension().appendingPathExtension("gif"), fileExtension: "gif")
         )
@@ -232,7 +232,7 @@ extension PlayerPageMediaCoordinatorTests {
         }
 
         func preview(
-            for descriptor: DownloadableMediaDescriptor, on surface: PlayerPageMediaCoordinator.Surface
+            for descriptor: PlayerMediaDescriptor, on surface: PlayerPageMediaCoordinator.Surface
         ) -> UIImage? {
             let renderer = PageMediaRendererSpy()
             let coordinator = PlayerPageMediaCoordinator(
@@ -260,8 +260,8 @@ extension PlayerPageMediaCoordinatorTests {
 
     private func checkOfflineUpgrade(onDisk: Bool) async throws {
         let id = UUID().uuidString
-        func descriptor(_ path: String, purpose: CollectionCatalogDownloadableMediaPurpose) -> DownloadableMediaDescriptor {
-            DownloadableMediaDescriptor(
+        func descriptor(_ path: String, purpose: PlayerMediaDescriptor.Purpose) -> PlayerMediaDescriptor {
+            PlayerMediaDescriptor(
                 collectionId: id, tokenId: "0", tokenIndex: 0,
                 media: .staticImage(url: URL(string: "https://cdn.lil.org/player/test/\(path)")!, fileExtension: "webp"),
                 purpose: purpose
@@ -365,7 +365,7 @@ extension PlayerPageMediaCoordinatorTests {
         let finished = expectation(description: "Validation completed after replacement")
         let gate = PageMediaGate()
         renderer.renderWebMedia(
-            DownloadableTokenHTML.createImageHTML(imageURL: source), contentKind: .image,
+            PlayerMediaHTML.createImageHTML(imageURL: source), contentKind: .image,
             location: .inline, provisionalImage: preview
         ) { outcome in
             XCTAssertTrue(outcome.isPresented)
@@ -500,7 +500,7 @@ extension PlayerPageMediaCoordinatorTests {
         await fulfillment(of: [rendered], timeout: 1)
         await fixture.renderer.localContents.last?.fail()
         let fallback = try XCTUnwrap(fixture.renderer.inlineContents.last)
-        XCTAssertEqual(fallback.html, PlayerMediaRequest(fixture.descriptor).fallbackHTML)
+        XCTAssertEqual(fallback.html, PlayerMediaSelection(fixture.descriptor).fallbackHTML)
         let accepted = await fallback.succeed()
         XCTAssertTrue(accepted)
         let readsAfterFallback = fixture.localFileReadCount
@@ -573,7 +573,7 @@ extension PlayerPageMediaCoordinatorTests {
             retry()
             retry()
             XCTAssertEqual(renderer.inlineContents.count, 2)
-            XCTAssertEqual(renderer.inlineContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+            XCTAssertEqual(renderer.inlineContents.last?.html, PlayerMediaHTML.createVideoHTML(
                 videoURL: url.absoluteString, startTime: 3.5
             ))
         }
@@ -620,7 +620,7 @@ extension PlayerPageMediaCoordinatorTests {
             retry()
             retry()
             XCTAssertEqual(renderer.inlineContents.count, 2)
-            XCTAssertEqual(renderer.inlineContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+            XCTAssertEqual(renderer.inlineContents.last?.html, PlayerMediaHTML.createVideoHTML(
                 videoURL: url.absoluteString, startTime: 7.5
             ))
         }
@@ -648,7 +648,7 @@ extension PlayerPageMediaCoordinatorTests {
         let failed = try XCTUnwrap(fixture.renderer.localContents.last)
         await failed.fail()
         let fallback = try XCTUnwrap(fixture.renderer.inlineContents.last)
-        XCTAssertEqual(fallback.html, PlayerMediaRequest(fixture.descriptor).fallbackHTML)
+        XCTAssertEqual(fallback.html, PlayerMediaSelection(fixture.descriptor).fallbackHTML)
 
         let second = expectation(description: "Local replacement")
         fixture.renderer.onLocalContent = { second.fulfill() }
@@ -761,7 +761,7 @@ extension PlayerPageMediaCoordinatorTests {
         afterStall(.init(position: 5, isStall: false))
         XCTAssertEqual(unavailableCount, 1)
         XCTAssertEqual(fixture.renderer.localContents.last?.html,
-                       DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 3.5))
+                       PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 3.5))
     }
 
     func testExternalVideoUsesPendingReplacementWhenLocalPlaybackAndFallbackFail() async throws {
@@ -794,7 +794,7 @@ extension PlayerPageMediaCoordinatorTests {
         try await XCTUnwrap(fixture.renderer.inlineContents.last).fail()
         await fulfillment(of: [recovered], timeout: 2)
         XCTAssertEqual(fixture.renderer.localContents.last?.html,
-                       DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 3.5))
+                       PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 3.5))
     }
 
     func testExternalVideoKeepsResumePositionUntilCurrentFilePlays() async throws {
@@ -815,7 +815,7 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(playing, true)
 
         let interrupt = try XCTUnwrap(fixture.renderer.onVideoFailure)
-        let resumedHTML = DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 3.5)
+        let resumedHTML = PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 3.5)
         fixture.revision += 1
         let pending = try await requestLocalVideo { interrupt(.init(position: 3.5, isStall: false)) }
         XCTAssertEqual(pending.html, resumedHTML)
@@ -831,7 +831,7 @@ extension PlayerPageMediaCoordinatorTests {
 
         fixture.revision += 1
         let next = try await requestLocalVideo { fixture.publishAvailability() }
-        XCTAssertEqual(next.html, DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString))
+        XCTAssertEqual(next.html, PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString))
     }
 
     func testStreamErrorOverridesPendingStallCheck() async throws {
@@ -862,7 +862,7 @@ extension PlayerPageMediaCoordinatorTests {
             let file = try XCTUnwrap(fixture.files[fixture.descriptor])
             XCTAssertEqual(fixture.renderer.localContents.count, 2)
             XCTAssertEqual(fixture.renderer.localContents.last?.html,
-                           DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 7.5))
+                           PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 7.5))
         }
     }
 
@@ -901,11 +901,11 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.waitingForFileCount, initialWaits + 1)
         let file = try XCTUnwrap(fixture.files[fixture.descriptor])
         XCTAssertEqual(fixture.renderer.localContents.last?.html,
-                       DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 7))
+                       PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 7))
     }
 
 #if DEBUG
-    private func isProtectedFromEviction(_ descriptor: DownloadableMediaDescriptor) -> Bool {
+    private func isProtectedFromEviction(_ descriptor: PlayerMediaDescriptor) -> Bool {
         let cache = DownloadableMediaCache.shared
         let filename = cache.cachedFileURLForTesting(for: descriptor).lastPathComponent
         return cache.fileNamesProtectedFromEvictionForTesting(
@@ -913,7 +913,7 @@ extension PlayerPageMediaCoordinatorTests {
         ).contains(filename)
     }
 
-    private func waitForLeaseRelease(for descriptor: DownloadableMediaDescriptor) async {
+    private func waitForLeaseRelease(for descriptor: PlayerMediaDescriptor) async {
         let released = expectation(description: "External file lease released")
         let waiter = Task {
             await DownloadableMediaCache.shared.waitForFileLeaseCountForTesting(for: descriptor, expectedCount: 0)
@@ -991,7 +991,7 @@ extension PlayerPageMediaCoordinatorTests {
         await fulfillment(of: [replacement], timeout: 2)
         let file = try XCTUnwrap(fixture.files[fixture.descriptor])
         XCTAssertEqual(renderer.localContents.last?.html,
-                       DownloadableTokenHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 2.5))
+                       PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString, startTime: 2.5))
         XCTAssertEqual(renderer.inlineContents.count, 1)
     }
 
@@ -1071,7 +1071,7 @@ extension PlayerPageMediaCoordinatorTests {
         await fulfillment(of: [rendered], timeout: 1)
         await fixture.renderer.localContents.last?.fail()
         let fallback = try XCTUnwrap(fixture.renderer.inlineContents.first)
-        XCTAssertEqual(fallback.html, DownloadableTokenHTML.createImageHTML(imageURL: fixture.descriptor.url.absoluteString))
+        XCTAssertEqual(fallback.html, PlayerMediaHTML.createImageHTML(imageURL: fixture.descriptor.url.absoluteString))
         coordinator.updateAdjacentImage(fixture.thumbnail)
         XCTAssertTrue(fixture.renderer.fallbackPreloads.isEmpty)
         let accepted = await fallback.succeed()
@@ -1314,7 +1314,7 @@ extension PlayerPageMediaCoordinatorTests {
         let current = fixture.version(url: currentURL, descriptor: fixture.descriptor)
         let initialNeighbor = fixture.version(url: adjacentURL, descriptor: fixture.adjacent)
         XCTAssertEqual(fixture.renderer.localContents.last?.html,
-                       DownloadableTokenHTML.createImageHTML(imageURL: current.imageURL.absoluteString))
+                       PlayerMediaHTML.createImageHTML(imageURL: current.imageURL.absoluteString))
         let first = expectation(description: "First neighbor checked after preload")
         fixture.renderer.onPreload = { [weak fixture] in
             fixture?.onVersionRead = { first.fulfill() }
@@ -1375,7 +1375,7 @@ extension PlayerPageMediaCoordinatorTests {
         coordinator.render(fixture.request())
         await fulfillment(of: [rendered], timeout: 1)
         let old = try XCTUnwrap(fixture.renderer.localContents.last)
-        XCTAssertEqual(old.html, DownloadableTokenHTML.createImageHTML(imageURL: original.imageURL.absoluteString))
+        XCTAssertEqual(old.html, PlayerMediaHTML.createImageHTML(imageURL: original.imageURL.absoluteString))
         let accepted = await old.succeed()
         XCTAssertEqual(accepted, true)
 
@@ -1386,7 +1386,7 @@ extension PlayerPageMediaCoordinatorTests {
         await fulfillment(of: [replaced], timeout: 1)
         await old.fail()
         let current = try XCTUnwrap(fixture.renderer.localContents.last)
-        XCTAssertEqual(current.html, DownloadableTokenHTML.createImageHTML(imageURL: replacement.imageURL.absoluteString))
+        XCTAssertEqual(current.html, PlayerMediaHTML.createImageHTML(imageURL: replacement.imageURL.absoluteString))
         let acceptedCurrent = await current.succeed()
         XCTAssertEqual(acceptedCurrent, true)
         XCTAssertTrue(fixture.renderer.webContents.isEmpty)
@@ -1483,7 +1483,7 @@ extension PlayerPageMediaCoordinatorTests {
     func testHTMLDocumentUsesPreparedViewportAndRestrictedReadAccess() async throws {
         let fixture = PageMediaFixture(.html(url: URL(fileURLWithPath: "/0.html"), fileExtension: "html"))
         let size = CGSize(width: 600, height: 400)
-        fixture.document = DownloadableTokenHTMLDocument(html: "prepared document", viewportSize: size)
+        fixture.document = PlayerMediaHTML.Document(html: "prepared document", viewportSize: size)
         let coordinator = fixture.makeCoordinator()
         let rendered = expectation(description: "Prepared HTML rendered")
         fixture.renderer.onLocalContent = { rendered.fulfill() }
@@ -1538,12 +1538,12 @@ private final class PageMediaFixture {
 
     let renderer = PageMediaRendererSpy()
     let notificationCenter = NotificationCenter()
-    let descriptor: DownloadableMediaDescriptor
+    let descriptor: PlayerMediaDescriptor
     let thumbnail = makeDescriptor(index: 10)
     let adjacent = makeDescriptor(index: 1)
     var htmlDirectoryURL: URL { DownloadableMediaCache.shared.webViewHTMLDirectoryURL }
     let thumbnailImage = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 30)).image { _ in }
-    var files: [DownloadableMediaDescriptor: URL]
+    var files: [PlayerMediaDescriptor: URL]
     var cachedThumbnail: UIImage?
     var revision = 1
     var localFileReadCount = 0
@@ -1551,10 +1551,10 @@ private final class PageMediaFixture {
     var videoSizeReadCount = 0
     var isZooming = false
     var videoSize: CGSize?
-    var document: DownloadableTokenHTMLDocument?
+    var document: PlayerMediaHTML.Document?
     var metrics = [Metrics]()
-    var imageLoader: ((DownloadableMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?)?
-    var versionLoader: ((URL, DownloadableMediaDescriptor) async -> PlayerLocalMedia.Version)?
+    var imageLoader: ((PlayerMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?)?
+    var versionLoader: ((URL, PlayerMediaDescriptor) async -> PlayerLocalMedia.Version)?
     var onVersionRead: (() -> Void)?
     var onMetrics: ((Coordinator.ContentMetrics, Coordinator.ReplacementPolicy) -> Void)?
 
@@ -1562,9 +1562,9 @@ private final class PageMediaFixture {
         PageMediaFixture(.staticImage(url: URL(fileURLWithPath: "/0.png"), fileExtension: "png"))
     }
 
-    init(_ media: GeneratedTokenMedia? = nil) {
+    init(_ media: PlayerMediaDescriptor.Media? = nil) {
         descriptor = media.map {
-            DownloadableMediaDescriptor(collectionId: "page-media-tests", tokenId: "0", tokenIndex: 0, media: $0)
+            PlayerMediaDescriptor(collectionId: "page-media-tests", tokenId: "0", tokenIndex: 0, media: $0)
         } ?? Self.makeDescriptor(index: 0)
         files = [descriptor: URL(fileURLWithPath: "/tmp/player-media-current.\(descriptor.fileExtension)")]
     }
@@ -1610,11 +1610,11 @@ private final class PageMediaFixture {
         )
     }
 
-    func request(adjacentDescriptor: DownloadableMediaDescriptor? = nil) -> Coordinator.Request {
+    func request(adjacentDescriptor: PlayerMediaDescriptor? = nil) -> Coordinator.Request {
         .downloadable(.init(descriptor, adjacent: adjacentDescriptor))
     }
 
-    func version(url: URL, descriptor: DownloadableMediaDescriptor) -> PlayerLocalMedia.Version {
+    func version(url: URL, descriptor: PlayerMediaDescriptor) -> PlayerLocalMedia.Version {
         .init(fileURL: url, descriptor: descriptor, fileSize: revision, contentModificationDate: nil)
     }
 
@@ -1622,8 +1622,8 @@ private final class PageMediaFixture {
         notificationCenter.post(name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil)
     }
 
-    private static func makeDescriptor(index: Int) -> DownloadableMediaDescriptor {
-        DownloadableMediaDescriptor(
+    private static func makeDescriptor(index: Int) -> PlayerMediaDescriptor {
+        PlayerMediaDescriptor(
             collectionId: "page-media-tests",
             tokenId: String(index),
             tokenIndex: index,
@@ -1685,7 +1685,7 @@ final class PageMediaRendererSpy: PlayerPageMediaRendering {
         onStallCheck?(position, completion)
     }
 
-    func displayLoadedImage(_ image: UIImage?, key: DownloadableMediaDescriptor, animated: Bool) {
+    func displayLoadedImage(_ image: UIImage?, key: PlayerMediaDescriptor, animated: Bool) {
         self.animated = animated
         if let image { displayedImages.append(image) }
     }
@@ -1699,7 +1699,7 @@ final class PageMediaRendererSpy: PlayerPageMediaRendering {
     }
     func renderWebMedia(
         _ html: String,
-        contentKind: DownloadableWebMediaKind,
+        contentKind: PlayerMediaDescriptor.WebMediaKind,
         location: PlayerMediaHTMLLocation,
         provisionalImage: UIImage?,
         complete: @escaping (PlayerMediaPresentation.Outcome) async -> Bool

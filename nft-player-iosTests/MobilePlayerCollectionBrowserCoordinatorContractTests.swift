@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import XCTest
 import PlayerCatalog
@@ -173,7 +174,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         var isApplyingPosition: Bool { false }
         func cell(at indexPath: IndexPath) -> MobilePlayerCollectionBrowserCell? { lookup(indexPath) }
         func projectedBrowserTokenRange(
-            around tokenIndex: Int, direction: DownloadableMediaCache.PrefetchDirection, refreshDistance: Int
+            around tokenIndex: Int, direction: PlayerMediaPrefetchDirection, refreshDistance: Int
         ) -> ClosedRange<Int>? { nil }
     }
 
@@ -767,9 +768,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         tokenIndex: Int
     ) -> (
         cell: MobilePlayerCollectionBrowserCell,
-        descriptor: DownloadableMediaDescriptor
+        descriptor: PlayerMediaDescriptor
     ) {
-        let descriptor = DownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: collectionID,
             tokenId: "token-\(tokenIndex)",
             tokenIndex: tokenIndex,
@@ -1010,7 +1011,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     func testWidenedCellRetriesUndersizedThumbnailOnMatchingFileAvailability() async {
         let id = UUID().uuidString
         let (cell, thumbnail) = makeDecodedAvailabilityCell(collectionID: id, tokenIndex: 4)
-        let large = DownloadableMediaDescriptor(
+        let large = PlayerMediaDescriptor(
             collectionId: id, tokenId: "4", tokenIndex: 4,
             media: .staticImage(url: URL(fileURLWithPath: "/large.webp"), fileExtension: "webp"),
             purpose: .collectionBrowserMid
@@ -1053,9 +1054,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         tokenIndex: Int
     ) -> (
         cell: MobilePlayerCollectionBrowserCell,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor
+        descriptor: PlayerMediaDescriptor
     ) {
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: collectionID,
             tokenId: String(tokenIndex),
             tokenIndex: tokenIndex,

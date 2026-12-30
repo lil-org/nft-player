@@ -6,7 +6,7 @@ import UIKit
 
 @MainActor @Observable
 final class PlayerMediaLoader {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
     typealias Playback = PlayerMediaPlayback<PlayerMediaFileRevision>
     typealias StallCheck = Playback.StallCheck
 
@@ -21,9 +21,9 @@ final class PlayerMediaLoader {
         let fileGeneration: @MainActor (URL) -> UInt64?
         let canReadVideo: @MainActor (URL) -> Bool
         var existingFile: @MainActor (Descriptor) async -> URL?
-        let fileLease: @MainActor (Descriptor) -> DownloadableMediaFileLease
+        let fileLease: @MainActor (Descriptor) -> PlayerMediaFileLease
         let file: @MainActor (Descriptor) async -> URL?
-        let renderDocument: @MainActor (Descriptor, URL) async -> DownloadableTokenHTMLDocument?
+        let renderDocument: @MainActor (Descriptor, URL) async -> PlayerMediaHTML.Document?
         let discardDocument: @MainActor (PlayerMediaFileVersion) async -> Void
 
         @MainActor
@@ -47,7 +47,7 @@ final class PlayerMediaLoader {
                 renderDocument: { descriptor, fileURL in
                     let source = await cache.downloadedSourceURL(for: descriptor)
                     guard !Task.isCancelled else { return nil }
-                    return await DownloadableTokenHTML.renderDocument(at: fileURL, baseURL: source.absoluteString)
+                    return await PlayerMediaHTML.renderDocument(at: fileURL, baseURL: source.absoluteString)
                 },
                 discardDocument: cache.discardFailedWebMedia
             )
@@ -59,13 +59,13 @@ final class PlayerMediaLoader {
         let next: URL
 
         var script: String {
-            DownloadableTokenHTML.preloadImageScript(current: current, next: next)
+            PlayerMediaHTML.preloadImageScript(current: current, next: next)
         }
     }
 
     struct Fallback {
         let id: UUID
-        let kind: DownloadableWebMediaKind
+        let kind: PlayerMediaDescriptor.WebMediaKind
         let url: URL
         let onPresented: @MainActor () -> Void
         let onFailure: @MainActor (TimeInterval) -> Void
@@ -111,7 +111,7 @@ final class PlayerMediaLoader {
     private let files: PlayerMediaFileResolver
     private var versions: PlayerMediaFileVersions { files.versions }
     private let dependencies: Dependencies
-    private var request: PlayerMediaRequest?
+    private var request: PlayerMediaSelection?
     private var content = Content.loading
     @ObservationIgnored private var playback = Playback(observation: .continuous)
     private(set) var fileAvailabilityGeneration = 0
@@ -202,7 +202,7 @@ final class PlayerMediaLoader {
         if changes.adjacent { refreshAdjacentImage() }
     }
 
-    func load(_ request: PlayerMediaRequest, ownsWindow: Bool = true) {
+    func load(_ request: PlayerMediaSelection, ownsWindow: Bool = true) {
         let descriptor = request.descriptor
         if self.request?.descriptor != descriptor { reset() }
         playback.resetNavigationRetry()
@@ -430,7 +430,7 @@ final class PlayerMediaLoader {
         playback.handleVideoFile(event, using: access) { [weak self] selected in
             guard let self else { return }
             files.cancel()
-            let html = DownloadableTokenHTML.createVideoHTML(
+            let html = PlayerMediaHTML.createVideoHTML(
                 videoURL: selected.url.absoluteString, startTime: playback.startTime
             )
             content = .web(WebPage(html: html, revision: selected, viewportSize: nil))
@@ -456,7 +456,7 @@ final class PlayerMediaLoader {
                 }
                 if case let .web(page) = content, page.revision == revision, page.imageURL == imageURL { return }
                 guard playback.beginLocal() else { return }
-                let html = DownloadableTokenHTML.createImageHTML(imageURL: imageURL.absoluteString)
+                let html = PlayerMediaHTML.createImageHTML(imageURL: imageURL.absoluteString)
                 content = .web(WebPage(html: html, revision: revision, viewportSize: nil, imageURL: imageURL))
                 refreshAdjacentImage()
             }

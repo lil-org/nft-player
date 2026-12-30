@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerMedia
 import PlayerMediaCache
 import PlayerPlayback
 import PlayerSync
@@ -47,7 +48,7 @@ final class MacCollectionBrowserViewController: NSViewController,
     private var lastDisplayScale: CGFloat = 0
     private var isApplyingPosition = false
     private var lastScrollOffsetY: CGFloat?
-    private var lastPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
+    private var lastPrefetchDirection: PlayerMediaPrefetchDirection = .forward
     private var lastThumbnailWindowRequest: CollectionBrowseThumbnailWindowRequest?
     private var thumbnailWindowTask: Task<Void, Never>?
     private var pendingInitialTokenIndex: Int?
@@ -696,7 +697,7 @@ final class MacCollectionBrowserViewController: NSViewController,
 
     // MARK: - Thumbnails
 
-    private func descriptor(for tokenIndex: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
+    private func descriptor(for tokenIndex: Int) -> PlayerMediaDescriptor? {
         thumbnailPlanner.imageSourcesCache.resolveImageSources(
             snapshot: snapshot,
             tokenIndex: tokenIndex
@@ -1196,7 +1197,7 @@ private final class MacCollectionBrowserItem: NSCollectionViewItem {
         planner: CollectionBrowseThumbnailWindowPlanner,
         mediaCache: DownloadableMediaCache
     )?
-    private(set) var descriptor: CollectionCatalogDownloadableMediaDescriptor? {
+    private(set) var descriptor: PlayerMediaDescriptor? {
         didSet {
             thumbnailView.usesNativeMetalCardCornerMask = descriptor?.usesNativeMetalCardPresentation == true
         }

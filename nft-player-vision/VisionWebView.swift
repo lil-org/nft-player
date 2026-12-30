@@ -8,7 +8,7 @@ enum VisionWebContent {
     case artwork(ArtworkSource, preload: PlayerMediaLoader.ImagePreload? = nil)
     case fallback(String, media: PlayerMediaLoader.Fallback, preload: PlayerMediaLoader.ImagePreload?)
     case localHTML(
-        page: PlayerMediaLoader.WebPage, kind: DownloadableWebMediaKind,
+        page: PlayerMediaLoader.WebPage, kind: PlayerMediaDescriptor.WebMediaKind,
         htmlDirectoryURL: URL, readAccessURL: URL
     )
 }
@@ -242,7 +242,7 @@ final class VisionPlayerWebView: WKWebView {
 
     private func checkMedia(
         id: UUID,
-        kind: DownloadableWebMediaKind,
+        kind: PlayerMediaDescriptor.WebMediaKind,
         expectedURL: URL?,
         preload: PlayerMediaLoader.ImagePreload?,
         onPresented: (@MainActor () -> Void)?,
@@ -304,7 +304,7 @@ final class VisionPlayerWebView: WKWebView {
     private func videoFailure() async -> (position: TimeInterval, isMediaError: Bool) {
         let result = try? await evaluateJavaScript("""
             (() => {
-                const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+                const video = document.getElementById("\(PlayerMediaHTML.videoElementId)");
                 if (!(video instanceof HTMLVideoElement)) return null;
                 const invalidSize = video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
                     && (!video.videoWidth || !video.videoHeight);

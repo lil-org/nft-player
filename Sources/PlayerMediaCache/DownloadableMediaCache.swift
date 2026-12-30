@@ -25,7 +25,6 @@ public nonisolated enum DownloadableMediaCacheFileAvailabilityChange: Equatable,
 @MainActor
 public final class DownloadableMediaCache {
 
-    public typealias PrefetchDirection = PlayerMediaPrefetchDirection
     public typealias PreviewHandler = @MainActor (DownloadableMediaImageEntry) -> Void
 
     public nonisolated enum WindowOwnership: Hashable, Sendable {
@@ -198,7 +197,7 @@ public final class DownloadableMediaCache {
     public func prepareWindow(
         at position: PlayerMediaWindowBuilder.Position,
         ownerId: UUID,
-        direction: PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         ownership: WindowOwnership = .exclusive,
         using builder: PlayerMediaWindowBuilder
     ) -> PlayerDownloadableMediaWindow? {
@@ -477,9 +476,9 @@ public final class DownloadableMediaCache {
 
     public func fileLease(
         for descriptor: PlayerMediaDescriptor
-    ) -> DownloadableMediaFileLease {
+    ) -> PlayerMediaFileLease {
         let release = makeFileRelease(for: descriptor)
-        return DownloadableMediaFileLease(release: release)
+        return PlayerMediaFileLease(release: release)
     }
 
     private func protectFromEviction(_ descriptor: PlayerMediaDescriptor) {

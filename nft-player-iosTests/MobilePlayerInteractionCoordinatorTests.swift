@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import PlayerCatalog
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import XCTest
 @_spi(Testing) import PlayerSync
@@ -12,7 +13,7 @@ nonisolated final class MobilePlayerInteractionCoordinatorTests: CollectionToken
 private actor PlayerInteractionTestViewingTracker:
     PlayerViewingSessionTracking {
 
-    private(set) var viewed = [MobileViewingProgress]()
+    private(set) var viewed = [PlayerViewingProgress]()
     var viewedIndices: [Int] { viewed.map(\.tokenIndex) }
     private(set) var didRestart = false
 
@@ -26,7 +27,7 @@ private actor PlayerInteractionTestViewingTracker:
         didRestart = true
     }
 
-    func markViewed(_ progress: MobileViewingProgress) async {
+    func markViewed(_ progress: PlayerViewingProgress) async {
         viewed.append(progress)
     }
 }
@@ -96,8 +97,8 @@ private final class PlayerInteractionTestFixture {
     var interactionController: PlayerInteractionController?
 
     init(
-        displayMode: MobilePlayerDisplayMode,
-        config: MobilePlayerConfig,
+        displayMode: PlayerDisplayMode,
+        config: PlayerPlaybackConfiguration,
         windowSize: CGSize = CGSize(width: 390, height: 844),
         registry sharedRegistry: MobilePlaybackSessionRegistry? = nil,
         viewingTracker: (any PlayerViewingSessionTracking)? = nil,
@@ -244,7 +245,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
     private func defaultFixture(
-        displayMode: MobilePlayerDisplayMode,
+        displayMode: PlayerDisplayMode,
         tokenProvider: (@MainActor (PlayerPagePosition) -> GeneratedToken?)? = nil,
         externalDisplayTokenUpdater: (@MainActor (GeneratedToken) -> Void)? = nil
     ) throws -> PlayerInteractionTestFixture {
@@ -258,7 +259,7 @@ extension MobilePlayerInteractionCoordinatorTests {
     }
 
 #if DEBUG
-    private func cachedLandscape() throws -> (item: SuggestedItem, media: [DownloadableMediaDescriptor], images: [UIImage]) {
+    private func cachedLandscape() throws -> (item: SuggestedItem, media: [PlayerMediaDescriptor], images: [UIImage]) {
         let item = try prepareCollectionFixture("landscape_sublime").item
         let count = CollectionCatalog.tokenCount(specificCollectionId: item.id)
         let media = try (0..<count).map { index in
@@ -356,7 +357,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         )
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
-            config: MobilePlayerConfig(source: source, start: .resume(removed))
+            config: PlayerPlaybackConfiguration(source: source, start: .resume(removed))
         )
         let ready = await waitUntil(timeout: 5) {
             fixture.chrome.pagerProvider != nil && fixture.navigationController.transitionCoordinator == nil
@@ -387,7 +388,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         XCTAssertEqual(insertion.anchorTokenIndex, 0)
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
-            config: MobilePlayerConfig(source: .init(id: item.id), start: .widget(insertion))
+            config: PlayerPlaybackConfiguration(source: .init(id: item.id), start: .widget(insertion))
         )
         defer { fixture.tearDown() }
 
@@ -565,7 +566,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
         let data = Data(#"{"version":2,"count":3,"firstId":"0","urlSuffix":["0.png",null,null]}"#.utf8)
         let collection = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
-        let config = try MobilePlayerConfig(source: .init(id: item.id, preparedCollection: collection))
+        let config = try PlayerPlaybackConfiguration(source: .init(id: item.id, preparedCollection: collection))
         let descriptor = try XCTUnwrap(config.initialToken.downloadableMediaDescriptor)
         let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { _ in }
         DownloadableMediaCache.shared.installDecodedImageForTesting(image, for: descriptor)
@@ -619,7 +620,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             "hash": [try XCTUnwrap(first.hash), NSNull()] as [Any]
         ])
         let collection = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
-        let config = try MobilePlayerConfig(source: .init(id: item.id, preparedCollection: collection))
+        let config = try PlayerPlaybackConfiguration(source: .init(id: item.id, preparedCollection: collection))
         updateExternalDisplayToken(.empty)
         let display = try ExternalDisplayIntegrationFixture(token: config.initialToken, size: CGSize(width: 360, height: 480))
         defer { display.close() }
@@ -732,7 +733,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             mode.canRestartCollection && fixture.chrome.layoutInteractionState.pagePosition == .initial && !outputs.isEmpty
         }
         guard ready else { return XCTFail("The initial page did not settle") }
-        for target in [MobilePlayerDisplayMode.collectionBrowser, .onePerPage, .collectionBrowser] {
+        for target in [PlayerDisplayMode.collectionBrowser, .onePerPage, .collectionBrowser] {
             var completed: Bool?
             if target == .collectionBrowser {
                 mode.switchToCollectionBrowser(targetPagePosition: nil) { completed = $0 }
@@ -851,7 +852,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         var window: PlayerDownloadableMediaWindow?
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
-            config: MobilePlayerConfig(source: .init(id: item.id), start: .widget(insertion)),
+            config: PlayerPlaybackConfiguration(source: .init(id: item.id), start: .widget(insertion)),
             installDownloadableMediaWindow: { installed, _ in window = installed }
         )
         defer { fixture.tearDown() }
@@ -1050,7 +1051,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             tokenIndex: 4, tokenCount: source.tokenCount, updatedAt: .distantPast
         )
         let fixture = try PlayerInteractionTestFixture(
-            displayMode: .onePerPage, config: MobilePlayerConfig(source: source, start: .resume(saved)),
+            displayMode: .onePerPage, config: PlayerPlaybackConfiguration(source: source, start: .resume(saved)),
             thumbnailPlanner: OfflineThumbnailPlanner()
         )
         defer { fixture.tearDown() }
@@ -1182,7 +1183,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             collectionId: item.id, collectionName: item.name, tokenId: "701",
             tokenIndex: 1, tokenCount: source.tokenCount, updatedAt: .distantPast
         )
-        let config = try MobilePlayerConfig(source: source, start: .resume(saved))
+        let config = try PlayerPlaybackConfiguration(source: source, start: .resume(saved))
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .collectionBrowser, config: config,
             externalDisplayTokenUpdater: { _ in }, thumbnailPlanner: OfflineThumbnailPlanner()
@@ -1303,7 +1304,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         var installations = [(request: CollectionBrowseThumbnailWindowPlanRequest, window: PlayerDownloadableMediaWindow)]()
         let fixture = try PlayerInteractionTestFixture(
             displayMode: .onePerPage,
-            config: MobilePlayerConfig(source: source, start: .widget(insertion)),
+            config: PlayerPlaybackConfiguration(source: source, start: .widget(insertion)),
             thumbnailPlanner: planner,
             installDownloadableMediaWindow: { window, _ in
                 guard browser?.hasPreparedTransition == false else { return }

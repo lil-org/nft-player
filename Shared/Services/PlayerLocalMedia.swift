@@ -9,7 +9,7 @@ import WebKit
 extension WKWebView {
     func preloadPlayerImage(_ imageURL: URL, completion: @escaping (Bool) -> Void = { _ in }) {
         callAsyncJavaScript(
-            DownloadableTokenHTML.preloadImageJavaScript,
+            PlayerMediaHTML.preloadImageJavaScript,
             arguments: ["imageURL": imageURL.absoluteString],
             in: nil, in: .page
         ) { result in
@@ -38,7 +38,7 @@ extension WKWebView {
             if (document.readyState === "loading") {
                 await new Promise(resolve => document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }));
             }
-            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+            const video = document.getElementById("\(PlayerMediaHTML.videoElementId)");
             if (!(video instanceof HTMLVideoElement)) return includingStalls ? { position: 0, isStall: false } : null;
             video.cancelFailureObservation?.();
             const interruption = isStall => ({ position: video.currentTime, isStall });
@@ -86,7 +86,7 @@ protocol PlayerLocalMediaPresenter: AnyObject {
 
 @MainActor
 final class PlayerLocalMedia {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
     typealias Version = PlayerMediaMetadata.FileVersion
 
     @MainActor
@@ -96,7 +96,7 @@ final class PlayerLocalMedia {
         let existingFile: (Descriptor) async -> URL?
         let fileVersion: (URL, Descriptor) async -> Version
         let videoSize: (URL) async -> CGSize?
-        let document: (Descriptor, URL) async -> DownloadableTokenHTMLDocument?
+        let document: (Descriptor, URL) async -> PlayerMediaHTML.Document?
 
         static func live(
             cache: DownloadableMediaCache,
@@ -112,7 +112,7 @@ final class PlayerLocalMedia {
                 document: { descriptor, file in
                     let url = await cache.downloadedSourceURL(for: descriptor)
                     guard !Task.isCancelled else { return nil }
-                    return await DownloadableTokenHTML.renderDocument(
+                    return await PlayerMediaHTML.renderDocument(
                         at: file, baseURL: url.absoluteString, includesViewportSizeInDocument: fitsHTMLToViewport
                     )
                 }
@@ -126,7 +126,7 @@ final class PlayerLocalMedia {
         let imageSize: CGSize?
 
         var imageHTML: String {
-            DownloadableTokenHTML.createImageHTML(imageURL: version.imageURL.absoluteString)
+            PlayerMediaHTML.createImageHTML(imageURL: version.imageURL.absoluteString)
         }
     }
 
@@ -310,7 +310,7 @@ final class PlayerLocalMedia {
         return valid
     }
 
-    func renderDocument(_ load: Load, completion: @escaping (DownloadableTokenHTMLDocument?) -> Void) {
+    func renderDocument(_ load: Load, completion: @escaping (PlayerMediaHTML.Document?) -> Void) {
         documentTask?.cancel()
         documentTask = Task { [weak self, sources] in
             guard !Task.isCancelled else { return }

@@ -558,7 +558,7 @@ final class CollectionBrowserViewport {
 
     func projectedBrowserTokenRange(
         around tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         refreshDistance: Int
     ) -> ClosedRange<Int>? {
         guard let browseSnapshot,

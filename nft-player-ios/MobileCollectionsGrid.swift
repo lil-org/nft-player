@@ -105,7 +105,7 @@ private struct MobileCollectionsGridScrollPosition: Codable, Equatable {
         return CGFloat(offsetFractionWithinItem.clamped(to: 0..<1))
     }
 
-    func resolvedSourceIndex(in items: [MobileCollectionItem]) -> Int? {
+    func resolvedSourceIndex(in items: [CollectionCatalogItem]) -> Int? {
         if let collectionIndex = items.firstIndex(where: { $0.id == collectionId }) {
             return collectionIndex
         }
@@ -115,7 +115,7 @@ private struct MobileCollectionsGridScrollPosition: Codable, Equatable {
 }
 
 private func resolvedInitialSourceIndex(
-    in items: [MobileCollectionItem],
+    in items: [CollectionCatalogItem],
     savedPosition: MobileCollectionsGridScrollPosition?
 ) -> Int? {
     savedPosition?.resolvedSourceIndex(in: items)
@@ -140,7 +140,7 @@ private enum MobileCollectionsGridScrollPositionStore {
 
 enum MobileCollectionsGridInitialState {
     static func prewarmCollectionIDs(
-        in collectionItems: [MobileCollectionItem],
+        in collectionItems: [CollectionCatalogItem],
         limit: Int
     ) -> [String] {
         guard let sourceIndex = resolvedInitialSourceIndex(
@@ -161,11 +161,11 @@ enum MobileCollectionsGridInitialState {
 }
 
 struct InfiniteCollectionsGridView: UIViewRepresentable {
-    let items: [MobileCollectionItem]
+    let items: [CollectionCatalogItem]
     let progressByCollectionId: [String: Int]
     let viewedToEndCollectionIds: Set<String>
     let animatesInitialAppearance: Bool
-    let onSelect: (MobileCollectionItem) -> Void
+    let onSelect: (CollectionCatalogItem) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -199,10 +199,10 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
     }
 
     class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
-        var items: [MobileCollectionItem]
+        var items: [CollectionCatalogItem]
         var progressByCollectionId: [String: Int]
         var viewedToEndCollectionIds: Set<String>
-        var onSelect: (MobileCollectionItem) -> Void
+        var onSelect: (CollectionCatalogItem) -> Void
         private var isRecentering = false
         private var isInitialCoverImageFadeActive = true
         private var pendingInitialCoverFadeIndexPaths = Set<IndexPath>()
@@ -216,11 +216,11 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
         }
 
         init(
-            items: [MobileCollectionItem],
+            items: [CollectionCatalogItem],
             progressByCollectionId: [String: Int],
             viewedToEndCollectionIds: Set<String>,
             animatesInitialAppearance: Bool,
-            onSelect: @escaping (MobileCollectionItem) -> Void
+            onSelect: @escaping (CollectionCatalogItem) -> Void
         ) {
             self.items = items
             self.progressByCollectionId = progressByCollectionId
@@ -230,7 +230,7 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
         }
 
         func update(
-            items: [MobileCollectionItem],
+            items: [CollectionCatalogItem],
             progressByCollectionId: [String: Int],
             viewedToEndCollectionIds: Set<String>
         ) -> UpdateResult {
@@ -475,7 +475,7 @@ struct InfiniteCollectionsGridView: UIViewRepresentable {
             )
         }
 
-        private func item(for virtualIndex: Int) -> MobileCollectionItem {
+        private func item(for virtualIndex: Int) -> CollectionCatalogItem {
             items[InfiniteCollectionsLoop.sourceIndex(for: virtualIndex, itemCount: items.count)]
         }
 
@@ -678,7 +678,7 @@ final class InfiniteCollectionsGridContainerView: UIView {
     }
 
     func update(
-        items: [MobileCollectionItem],
+        items: [CollectionCatalogItem],
         progressByCollectionId: [String: Int],
         viewedToEndCollectionIds: Set<String>,
         coordinator: InfiniteCollectionsGridView.Coordinator
@@ -861,7 +861,7 @@ private final class CollectionGridCell: UICollectionViewCell {
     }
 
     func configure(
-        item: MobileCollectionItem,
+        item: CollectionCatalogItem,
         progressPercent: Int?,
         hasViewedToEnd: Bool,
         coverSize: CGSize,

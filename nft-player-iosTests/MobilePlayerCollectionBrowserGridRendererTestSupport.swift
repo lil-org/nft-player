@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import QuartzCore
+import PlayerMedia
 import PlayerMediaCache
 import UIKit
 import XCTest
@@ -10,7 +11,7 @@ import PlayerPlayback
 
 extension GridMaterializer.ImageAccess {
     typealias LegacyCachedImage = (
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         quality: CollectionBrowseImageQuality,
         image: UIImage
     )
@@ -21,7 +22,7 @@ extension GridMaterializer.ImageAccess {
             CachedImageSelectionPolicy
         ) -> LegacyCachedImage?,
         loadImage: @escaping (
-            DownloadableMediaDescriptor,
+            PlayerMediaDescriptor,
             @escaping @MainActor @Sendable (UIImage?) -> Void
         ) -> (@MainActor @Sendable () -> Void)?
     ) {
@@ -136,7 +137,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
     }
 
     func makeImageSources() -> CollectionBrowseImageSources {
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "0",
             tokenIndex: 0,
@@ -153,7 +154,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
     }
 
     func makeDistinctImageSources() -> CollectionBrowseImageSources {
-        let thumbnailDescriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let thumbnailDescriptor = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "0",
             tokenIndex: 0,
@@ -163,7 +164,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             ),
             purpose: .collectionBrowserThumbnail
         )
-        let largeDescriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let largeDescriptor = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "0",
             tokenIndex: 0,

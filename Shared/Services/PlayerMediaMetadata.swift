@@ -20,7 +20,7 @@ nonisolated enum PlayerMediaMetadata {
               let document = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return nil
         }
-        return DownloadableTokenHTMLLayout.rootSVGViewBoxSize(in: document)
+        return PlayerMediaHTML.rootSVGViewBoxSize(in: document)
     }
 
     nonisolated struct VideoSizeCache {

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerMedia
 import XCTest
 import PlayerCatalog
 @_spi(Testing) import PlayerMediaCache
@@ -42,7 +43,7 @@ private actor MobilePlaybackSessionTestViewingTracker:
         restartCount += 1
     }
 
-    func markViewed(_ progress: MobileViewingProgress) async {
+    func markViewed(_ progress: PlayerViewingProgress) async {
         viewed.append(progress)
     }
 
@@ -90,7 +91,7 @@ private actor MobilePlaybackSessionTestThumbnailWindowPlanner:
             }
         }
         let request = plan.window
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: plan.snapshot.collectionId,
             tokenId: String(request.tokenIndex),
             tokenIndex: request.tokenIndex,
@@ -169,7 +170,7 @@ extension MobilePlaybackSessionTests {
         return id
     }
 
-    private func unresolvedConfiguration() throws -> MobilePlayerConfig {
+    private func unresolvedConfiguration() throws -> PlayerPlaybackConfiguration {
         let source = CollectionCatalog.Source(id: try dependencyFreeCollectionID())
         let token = try XCTUnwrap(source.generateToken(at: 0))
         let progress = PlayerViewingProgress(
@@ -212,9 +213,9 @@ extension MobilePlaybackSessionTests {
         var requests = [String]()
         let registry = dependencyRegistry { requests.append($0) }
         let configurations = [
-            try MobilePlayerConfig.fixture(collectionId: item.id),
-            try MobilePlayerConfig.fixture(collectionId: item.id, index: 7),
-            try MobilePlayerConfig(source: .init(id: item.id), start: .widget(dependencyAnchorInsertion(item: item)))
+            try PlayerPlaybackConfiguration.fixture(collectionId: item.id),
+            try PlayerPlaybackConfiguration.fixture(collectionId: item.id, index: 7),
+            try PlayerPlaybackConfiguration(source: .init(id: item.id), start: .widget(dependencyAnchorInsertion(item: item)))
         ]
         for (index, config) in configurations.enumerated() {
             let session = registry.startSession(config: config)
@@ -233,15 +234,15 @@ extension MobilePlaybackSessionTests {
             collectionId: other.id, collectionName: foreignToken.collectionName, tokenId: foreignToken.id,
             tokenIndex: 0, tokenCount: other.tokenCount, updatedAt: .distantPast
         )
-        XCTAssertThrowsError(try MobilePlayerConfig(source: source, start: .resume(foreignProgress)))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: source, start: .resume(foreignProgress)))
 
         let insertion = try dependencyAnchorInsertion(item: item)
-        XCTAssertThrowsError(try MobilePlayerConfig(source: other, start: .widget(insertion)))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: other, start: .widget(insertion)))
         let mismatched = PlayerWidgetTokenInsertion(
             insertedToken: foreignToken, insertedTokenIndex: 0,
             anchorProgress: insertion.anchorProgress, isAnchorProgressResolved: true
         )
-        XCTAssertThrowsError(try MobilePlayerConfig(source: source, start: .widget(mismatched)))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: source, start: .widget(mismatched)))
     }
 
     func testWidgetMustMatchThePinnedManifestAndAnchor() throws {
@@ -257,9 +258,9 @@ extension MobilePlaybackSessionTests {
         let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
             source: original, widgetTokenId: "1", progress: nil
         ))
-        let config = try MobilePlayerConfig(source: original, start: .widget(insertion))
+        let config = try PlayerPlaybackConfiguration(source: original, start: .widget(insertion))
         XCTAssertEqual(config.initialToken, insertion.insertedToken)
-        XCTAssertThrowsError(try MobilePlayerConfig(source: replacement, start: .widget(insertion)))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: replacement, start: .widget(insertion)))
 
         let invalidAnchor = PlayerWidgetTokenInsertion(
             insertedToken: insertion.insertedToken, insertedTokenIndex: insertion.insertedTokenIndex,
@@ -268,12 +269,12 @@ extension MobilePlaybackSessionTests {
             ),
             isAnchorProgressResolved: true
         )
-        XCTAssertThrowsError(try MobilePlayerConfig(source: original, start: .widget(invalidAnchor)))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: original, start: .widget(invalidAnchor)))
     }
 
     func testConfigurationRequiresAPlayableInitialToken() throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        XCTAssertThrowsError(try MobilePlayerConfig(source: .init(id: "missing-collection")))
+        XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: .init(id: "missing-collection")))
         for manifest in [
             #"{"version":2,"count":0,"firstId":"0"}"#,
             #"{"version":2,"count":1,"firstId":"0","excludedMediaIndices":[0]}"#,
@@ -283,7 +284,7 @@ extension MobilePlaybackSessionTests {
             let source = CollectionCatalog.Source(
                 id: item.id, preparedCollection: PreparedCollection(item: item, tokens: tokens)
             )
-            XCTAssertThrowsError(try MobilePlayerConfig(source: source))
+            XCTAssertThrowsError(try PlayerPlaybackConfiguration(source: source))
         }
     }
 
@@ -318,7 +319,7 @@ extension MobilePlaybackSessionTests {
         let target = try XCTUnwrap(session.getToken(pagePosition: next)?.downloadableMediaDescriptor)
         XCTAssertEqual(target.tokenIndex, 2)
         let window = try XCTUnwrap(session.downloadableMediaWindow(pagePosition: .initial, direction: .forward))
-        let request = PlayerMediaRequest(window.currentDescriptor, adjacent: window.adjacentDescriptor)
+        let request = PlayerMediaSelection(window.currentDescriptor, adjacent: window.adjacentDescriptor)
         XCTAssertTrue(window.descriptors.contains(target))
         XCTAssertEqual(request.adjacentImage, target)
     }
@@ -906,7 +907,7 @@ extension MobilePlaybackSessionTests {
         let original = application.isIdleTimerDisabled
         defer { application.isIdleTimerDisabled = original }
         application.isIdleTimerDisabled = false
-        let config = try MobilePlayerConfig.fixture(collectionId: dependencyFreeCollectionID())
+        let config = try PlayerPlaybackConfiguration.fixture(collectionId: dependencyFreeCollectionID())
         let first = MobilePlaybackController.shared.startSession(config: config)
         XCTAssertTrue(application.isIdleTimerDisabled)
         let second = MobilePlaybackController.shared.startSession(config: config)
@@ -929,7 +930,7 @@ extension MobilePlaybackSessionTests {
                 setPlaybackActive: { activityChanges.append($0) }
             )
         )
-        let config = try MobilePlayerConfig.fixture(collectionId: dependencyFreeCollectionID())
+        let config = try PlayerPlaybackConfiguration.fixture(collectionId: dependencyFreeCollectionID())
         let firstSession = registry.startSession(config: config)
         let secondSession = registry.startSession(config: config)
         let thirdSession = registry.startSession(config: config)
@@ -980,7 +981,7 @@ extension MobilePlaybackSessionTests {
                 shown.append(item?.token)
             }
         ))
-        let config = try MobilePlayerConfig.fixture(collectionId: dependencyFreeCollectionID())
+        let config = try PlayerPlaybackConfiguration.fixture(collectionId: dependencyFreeCollectionID())
         let first = registry.startSession(config: config)
         let second = registry.startSession(config: config)
         let third = registry.startSession(config: config)
@@ -1016,15 +1017,15 @@ extension MobilePlaybackSessionTests {
             cancelAllMediaDownloads: {},
             renderExternalDisplay: { item, _ in shown.append(item) }
         ))
-        let config = try MobilePlayerConfig.fixture(collectionId: browserCollectionID("landscape_sublime"))
+        let config = try PlayerPlaybackConfiguration.fixture(collectionId: browserCollectionID("landscape_sublime"))
         let first = registry.startSession(config: config)
         let second = registry.startSession(config: config)
         let token = config.initialToken
         let current = try XCTUnwrap(token.downloadableMediaDescriptor)
         let next = try XCTUnwrap(config.source.mediaDescriptor(at: 1))
-        let request = PlayerMediaRequest(current, adjacent: next)
+        let request = PlayerMediaSelection(current, adjacent: next)
         first.showOnExternalDisplay(token)
-        second.showOnExternalDisplay(token, media: PlayerMediaRequest(next, adjacent: current))
+        second.showOnExternalDisplay(token, media: PlayerMediaSelection(next, adjacent: current))
         first.showOnExternalDisplay(token, media: request, update: .preload)
         XCTAssertEqual(shown, [ExternalDisplayItem(token), ExternalDisplayItem(token)])
         second.stopAndDisconnect()
@@ -1180,7 +1181,7 @@ extension MobilePlaybackSessionTests {
         let collectionID = try browserCollectionID("hyperhash")
         let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -1301,7 +1302,7 @@ extension MobilePlaybackSessionTests {
         let collectionID = try browserCollectionID("hyperhash")
         let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -1550,7 +1551,7 @@ extension MobilePlaybackSessionTests {
         let warmed = try XCTUnwrap(PlayerTokenPrewarmer.PreparedToken(source: source, tokenId: nil))
         XCTAssertEqual(warmed.token(for: source)?.id, "1")
         XCTAssertEqual(warmed.token(for: source)?.nativeMetalCardRenderKind, .cardNft2)
-        let config = try MobilePlayerConfig(source: source)
+        let config = try PlayerPlaybackConfiguration(source: source)
         XCTAssertEqual(config.initialToken, warmed.token(for: source))
         let session = PlayerPlaybackSession(config: config)
         XCTAssertEqual(session.getToken(pagePosition: .initial.advanced(by: 1))?.id, "2")

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import AppKit
+import PlayerMedia
 import PlayerMediaCache
 import SwiftUI
 import PlayerPlayback
@@ -77,7 +78,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
     private var isContentActive = true
     private var transitionSourceIndex: Int?
     private var transitionDestinationIndex: Int?
-    private var lastActivePrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
+    private var lastActivePrefetchDirection: PlayerMediaPrefetchDirection = .forward
     private var pendingNavigationRequest: NavigationRequest?
     private weak var liveTransitionSourceViewController: MacPlayerPageViewController?
     private var liveTransitionSourcePageObject: MacPlayerPageObject?
@@ -681,7 +682,7 @@ final class MacPlayerPageController: NSPageController, NSPageControllerDelegate 
         }
     }
 
-    private func prefetchDirection(for pageObject: MacPlayerPageObject) -> DownloadableMediaCache.PrefetchDirection {
+    private func prefetchDirection(for pageObject: MacPlayerPageObject) -> PlayerMediaPrefetchDirection {
         guard let pageIndex = pageObjectIndices[pageObject.pagePosition] else {
             return lastActivePrefetchDirection
         }
@@ -1181,7 +1182,7 @@ private final class MacPlayerPageViewController: NSViewController {
         let window = mode.managesDownloadWindow
             ? dataSource?.downloadableMediaWindow(pagePosition: position, direction: direction)
             : nil
-        let adjacent: CollectionCatalogDownloadableMediaDescriptor?
+        let adjacent: PlayerMediaDescriptor?
         switch (mode, token.media) {
         case (.transitionDestination, .staticImage), (.transitionDestination, .animatedImage), (.preview, .animatedImage):
             adjacent = dataSource?.previewNeighbor(pagePosition: position, direction: direction)

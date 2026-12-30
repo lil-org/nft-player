@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
@@ -8,7 +9,7 @@ import PlayerCatalog
 nonisolated final class ArtBlocksExternalDisplayTests: CollectionTokenFixtureTestCase {}
 
 @MainActor
-func updateExternalDisplayToken(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
+func updateExternalDisplayToken(_ token: GeneratedToken, media: PlayerMediaSelection? = nil) {
     ExternalDisplayViewController.show(ExternalDisplayItem(token, media: media), replay: false)
 }
 
@@ -96,7 +97,7 @@ final class ExternalDisplayIntegrationFixture {
 
     init(
         token: GeneratedToken, size: CGSize, mediaCache: DownloadableMediaCache = .shared,
-        media: PlayerMediaRequest? = nil
+        media: PlayerMediaSelection? = nil
     ) throws {
         controller = ExternalDisplayViewController(
             artworkDependencyCache: JavaScriptLibraryFixtures.cache, mediaCache: mediaCache
@@ -300,7 +301,7 @@ final class ExternalDisplayIntegrationFixture {
 extension ArtBlocksExternalDisplayTests {
     func testExternalStaticImageShowsUnavailableUntilCacheRecovery() async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "offline", tokenId: "0", tokenIndex: 0,
             media: .staticImage(url: URL(string: "https://example.invalid/art.png")!, fileExtension: "png")
         )
@@ -580,11 +581,11 @@ extension ArtBlocksExternalDisplayTests {
 
     func testPlayerFallbackDefersNeighborUntilCurrentDocumentLoads() async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "fallback", tokenId: "0", tokenIndex: 0,
             media: .animatedImage(url: URL(string: "https://cdn.lil.org/player/test/0.gif")!, fileExtension: "gif")
         )
-        let neighbor = DownloadableMediaDescriptor(
+        let neighbor = PlayerMediaDescriptor(
             collectionId: item.collectionId, tokenId: "1", tokenIndex: 1,
             media: .animatedImage(url: URL(string: "data:image/gif;base64,\(Self.animatedGIF)")!, fileExtension: "gif")
         )
@@ -607,7 +608,7 @@ extension ArtBlocksExternalDisplayTests {
         let preview = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in }
         var dependencies = PlayerPageMediaCoordinator.Dependencies.live(cache: cache)
         dependencies.thumbnailDescriptor = { _ in
-            DownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: item.collectionId, tokenId: item.tokenId, tokenIndex: item.tokenIndex,
                 media: .staticImage(url: URL(string: "https://cdn.lil.org/player/test/thumbs/0.webp")!, fileExtension: "webp"),
                 purpose: .collectionBrowserThumbnail
@@ -777,7 +778,7 @@ extension ArtBlocksExternalDisplayTests {
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let data = try await PlayerVideoFixture.make(frameCount: 30)
         let url = try XCTUnwrap(URL(string: "data:video/mp4;base64,\(data.base64EncodedString())"))
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "startup", tokenId: "0", tokenIndex: 0,
             media: .video(url: url, fileExtension: "mp4")
         )
@@ -960,7 +961,7 @@ extension ArtBlocksExternalDisplayTests {
     @MainActor
     private struct VideoPreview {
         let display: ExternalDisplayIntegrationFixture
-        let item: DownloadableMediaDescriptor
+        let item: PlayerMediaDescriptor
         let cache: DownloadableMediaCache
         let downloader: ExternalDisplayHTMLDownloader
         let image: UIImageView
@@ -985,7 +986,7 @@ extension ArtBlocksExternalDisplayTests {
         }
 
         static func remoteScript(
-            item: DownloadableMediaDescriptor, remoteSource: String, rejectPlay: Bool = false
+            item: PlayerMediaDescriptor, remoteSource: String, rejectPlay: Bool = false
         ) -> String {
             """
             document.addEventListener("playing", event => {
@@ -1014,9 +1015,9 @@ extension ArtBlocksExternalDisplayTests {
         }
     }
 
-    private func videoWithThumbnail() throws -> DownloadableMediaDescriptor {
+    private func videoWithThumbnail() throws -> PlayerMediaDescriptor {
         let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "super_metal_mons_2"))
-        return DownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: collection.id, tokenId: "2", tokenIndex: 1,
             media: .video(url: URL(string: "https://cdn.lil.org/nft/smm2/002.mp4")!, fileExtension: "mp4")
         )
@@ -1152,7 +1153,7 @@ extension ArtBlocksExternalDisplayTests {
 
     func testExternalVideoWithoutThumbnailShowsLoadingIndicatorUntilPlayback() async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "offline", tokenId: "0", tokenIndex: 0,
             media: .video(url: URL(string: "https://example.invalid/0.mp4")!, fileExtension: "mp4")
         )
@@ -1176,7 +1177,7 @@ extension ArtBlocksExternalDisplayTests {
 
     func testExternalVideoWithoutThumbnailShowsUnavailableUntilCacheRecovery() async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "offline", tokenId: "0", tokenIndex: 0,
             media: .video(url: URL(string: "https://example.invalid/0.mp4")!, fileExtension: "mp4")
         )
@@ -1213,7 +1214,7 @@ extension ArtBlocksExternalDisplayTests {
 
     func testExternalGIFKeepsPlayingWhenLocalFileArrives() async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "offline", tokenId: "0", tokenIndex: 0,
             media: .animatedImage(url: URL(string: "https://cdn.lil.org/nft/demo/0.gif")!, fileExtension: "gif")
         )
@@ -1256,7 +1257,7 @@ extension ArtBlocksExternalDisplayTests {
         let (cache, downloader) = try htmlCache()
         let gif = try XCTUnwrap(Data(base64Encoded: Self.animatedGIF))
         let items = (0...1).map { index in
-            DownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: "offline", tokenId: String(index), tokenIndex: index,
                 media: .animatedImage(url: URL(string: "https://example.invalid/\(index).gif")!, fileExtension: "gif")
             )
@@ -1275,7 +1276,7 @@ extension ArtBlocksExternalDisplayTests {
             return source as? String == current.imageURL.absoluteString
         }
         _ = try await fixture.webView.evaluateJavaScript("window.original = tokenImage; true")
-        updateExternalDisplayToken(token, media: PlayerMediaRequest(items[0], adjacent: items[1]))
+        updateExternalDisplayToken(token, media: PlayerMediaSelection(items[0], adjacent: items[1]))
         try await waitUntil {
             let preload = try await fixture.webView.evaluateJavaScript("""
                 window.__downloadableTokenImagePreloads?.at(-1)?.didLoad &&
@@ -1292,7 +1293,7 @@ extension ArtBlocksExternalDisplayTests {
 
     func testCachedVideoPlaysFromDiskWithoutAnotherDownload() async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "offline", tokenId: "0", tokenIndex: 0,
             media: .video(url: URL(string: "https://example.invalid/0.mp4")!, fileExtension: "mp4")
         )
@@ -1319,7 +1320,7 @@ extension ArtBlocksExternalDisplayTests {
         XCTAssertEqual(requests.map(\.sourceURL), [item.url])
     }
 
-    private func downloadableToken(_ descriptor: DownloadableMediaDescriptor) -> GeneratedToken {
+    private func downloadableToken(_ descriptor: PlayerMediaDescriptor) -> GeneratedToken {
         GeneratedToken(
             fullCollectionId: descriptor.collectionId, collectionName: "Fixture", address: "",
             id: descriptor.tokenId, tokenIndex: descriptor.tokenIndex, content: .downloadable(descriptor),
@@ -1328,7 +1329,7 @@ extension ArtBlocksExternalDisplayTests {
     }
 
     private func cacheFile(
-        _ data: Data, for item: DownloadableMediaDescriptor,
+        _ data: Data, for item: PlayerMediaDescriptor,
         cache: DownloadableMediaCache, downloader: ExternalDisplayHTMLDownloader
     ) async throws -> PlayerMediaMetadata.FileVersion {
         let index = await downloader.requests.count
@@ -1346,7 +1347,7 @@ extension ArtBlocksExternalDisplayTests {
         let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
         let items = (0..<6).map { index in
             let url = URL(string: "data:image/gif;name=\(index);base64,\(gif)")!
-            return DownloadableMediaDescriptor(
+            return PlayerMediaDescriptor(
                 collectionId: "fixture", tokenId: String(index), tokenIndex: index,
                 media: .animatedImage(url: url, fileExtension: "gif")
             )
@@ -1362,10 +1363,10 @@ extension ArtBlocksExternalDisplayTests {
         let backward = try XCTUnwrap(builder.makeWindow(context: context, direction: .backward))
         let fixture = try ExternalDisplayIntegrationFixture(
             token: token, size: CGSize(width: 360, height: 480),
-            media: PlayerMediaRequest(current, adjacent: backward.adjacentDescriptor)
+            media: PlayerMediaSelection(current, adjacent: backward.adjacentDescriptor)
         )
         defer { fixture.close() }
-        func waitForPreload(_ item: DownloadableMediaDescriptor) async throws {
+        func waitForPreload(_ item: PlayerMediaDescriptor) async throws {
             try await waitUntil {
                 let url = try await fixture.webView.evaluateJavaScript("""
                     window.__downloadableTokenImagePreloads?.at(-1)?.didLoad &&
@@ -1386,7 +1387,7 @@ extension ArtBlocksExternalDisplayTests {
             isAnchorProgressResolved: true
         )
         let widget = try XCTUnwrap(builder.makeWindow(context: context, direction: .forward, insertion: insertion))
-        updateExternalDisplayToken(token, media: PlayerMediaRequest(current, adjacent: widget.adjacentDescriptor))
+        updateExternalDisplayToken(token, media: PlayerMediaSelection(current, adjacent: widget.adjacentDescriptor))
         try await waitForPreload(items[5])
         let same = try await fixture.webView.evaluateJavaScript("window.original === tokenImage")
         XCTAssertEqual(same as? Bool, true)
@@ -1497,7 +1498,7 @@ extension ArtBlocksExternalDisplayTests {
 
     private func verifyPlayerHTMLRetry(_ failure: HTMLFailure) async throws {
         let (cache, downloader) = try htmlCache()
-        let item = DownloadableMediaDescriptor(
+        let item = PlayerMediaDescriptor(
             collectionId: "protected", tokenId: "0", tokenIndex: 0,
             media: .html(url: URL(string: "https://cdn.lil.org/player/test/0.html")!, fileExtension: "html")
         )

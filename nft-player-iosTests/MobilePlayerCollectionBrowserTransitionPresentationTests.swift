@@ -2,6 +2,7 @@
 
 import QuartzCore
 import UIKit
+import PlayerMedia
 import XCTest
 @testable import nft_player_ios
 
@@ -113,7 +114,7 @@ extension MobilePlayerCollectionBrowserTransitionPresentationTests {
     }
 
     private func makeImageSources() -> CollectionBrowseImageSources {
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "0",
             tokenIndex: 0,
@@ -130,7 +131,7 @@ extension MobilePlayerCollectionBrowserTransitionPresentationTests {
     }
 
     private func makeDistinctImageSources() -> CollectionBrowseImageSources {
-        let thumbnail = CollectionCatalogDownloadableMediaDescriptor(
+        let thumbnail = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "0",
             tokenIndex: 0,
@@ -140,7 +141,7 @@ extension MobilePlayerCollectionBrowserTransitionPresentationTests {
             ),
             purpose: .collectionBrowserThumbnail
         )
-        let large = CollectionCatalogDownloadableMediaDescriptor(
+        let large = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "0",
             tokenIndex: 0,
@@ -1284,7 +1285,7 @@ extension MobilePlayerCollectionBrowserTransitionPresentationTests {
     }
 
     func testSameIdentityThumbnailPolicyRejectsDistinctLargeDescriptor() {
-        let thumbnail = CollectionCatalogDownloadableMediaDescriptor(
+        let thumbnail = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "19",
             tokenIndex: 19,
@@ -1294,7 +1295,7 @@ extension MobilePlayerCollectionBrowserTransitionPresentationTests {
             ),
             purpose: .collectionBrowserThumbnail
         )
-        let large = CollectionCatalogDownloadableMediaDescriptor(
+        let large = PlayerMediaDescriptor(
             collectionId: "collection",
             tokenId: "19",
             tokenIndex: 19,

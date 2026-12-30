@@ -12,7 +12,7 @@ struct TvPlayerMediaView: View {
 
     let token: GeneratedToken
     let context: PlayerTokenContext?
-    let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+    let preferredPrefetchDirection: PlayerMediaPrefetchDirection
     let mediaWindowBuilder: PlayerMediaWindowBuilder
     var onDependencyFailureChange: ((Bool) -> Void)?
 
@@ -109,11 +109,11 @@ struct TvPlayerMediaView: View {
             for: context, ownerId: ownerId, direction: preferredPrefetchDirection, using: mediaWindowBuilder
         )
         if window == nil { cache.clearActiveWindow(ownerId: ownerId) }
-        loader.load(PlayerMediaRequest(descriptor, adjacent: window?.adjacentDescriptor))
+        loader.load(PlayerMediaSelection(descriptor, adjacent: window?.adjacentDescriptor))
     }
 
     private func localWebContent(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        for descriptor: PlayerMediaDescriptor,
         page: PlayerMediaLoader.WebPage
     ) -> TvWebContent<ArtworkSource> {
         let html = appendingMediaSignals(
@@ -123,7 +123,7 @@ struct TvPlayerMediaView: View {
     }
 
     private func appendingMediaSignals(
-        to html: String, kind: DownloadableWebMediaKind, id: UUID, url: URL, isFallback: Bool
+        to html: String, kind: PlayerMediaDescriptor.WebMediaKind, id: UUID, url: URL, isFallback: Bool
     ) -> String {
         guard kind != .htmlDocument else { return html }
         let signals: String
@@ -163,7 +163,7 @@ struct TvPlayerMediaView: View {
 
     private func fallbackURL(
         for token: GeneratedToken,
-        descriptor: CollectionCatalogDownloadableMediaDescriptor?
+        descriptor: PlayerMediaDescriptor?
     ) -> URL? {
         if let imageURL = directlyDecodableImageFallbackURL(for: descriptor) {
             return imageURL
@@ -195,7 +195,7 @@ struct TvPlayerMediaView: View {
     }
 
     private func directlyDecodableImageFallbackURL(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor?
+        for descriptor: PlayerMediaDescriptor?
     ) -> URL? {
         guard let descriptor, ArtworkAssetPolicy.allowsRemoteURL(descriptor.url) else {
             return nil
@@ -214,8 +214,8 @@ private struct TvPlayerRenderKey: Hashable {
     let collectionId: String
     let tokenId: String
     let context: PlayerTokenContext?
-    let media: GeneratedTokenMedia?
-    let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+    let media: PlayerMediaDescriptor.Media?
+    let preferredPrefetchDirection: PlayerMediaPrefetchDirection
 }
 
 enum TvPlayerPrewarmer {

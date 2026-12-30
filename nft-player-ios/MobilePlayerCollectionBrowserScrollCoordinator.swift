@@ -18,7 +18,7 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
         let retainedFocusFocalBias: PlayerCollectionScrollFocalBias?
         let lastEmittedFocusedTokenIndex: Int?
         let lastScrollOffsetY: CGFloat?
-        let lastPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+        let lastPrefetchDirection: PlayerMediaPrefetchDirection
     }
 
     struct ContentAccess {
@@ -60,7 +60,7 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     var lastScrollOffsetY: CGFloat?
     private(set) var dragStartContentOffsetY: CGFloat?
     private(set) var lastPrefetchDirection:
-        DownloadableMediaCache.PrefetchDirection = .forward
+        PlayerMediaPrefetchDirection = .forward
 
     func configure(contentAccess: ContentAccess) {
         guard !isInvalidated else { return }
@@ -359,14 +359,14 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
     func updatePrefetchDirection(
         offsetDelta: CGFloat,
         epsilon: CGFloat
-    ) -> DownloadableMediaCache.PrefetchDirection? {
+    ) -> PlayerMediaPrefetchDirection? {
         guard !isInvalidated, abs(offsetDelta) > epsilon else { return nil }
         lastPrefetchDirection = offsetDelta > 0 ? .forward : .backward
         return lastPrefetchDirection
     }
 
     func setPrefetchDirection(
-        _ direction: DownloadableMediaCache.PrefetchDirection
+        _ direction: PlayerMediaPrefetchDirection
     ) {
         guard !isInvalidated else { return }
         lastPrefetchDirection = direction

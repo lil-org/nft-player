@@ -5,14 +5,12 @@ import PlayerMediaCache
 import PlayerSync
 import Observation
 
-typealias MacPlayerDisplayMode = PlayerDisplayMode
-
 enum MacRoute: Hashable {
     case collections
-    case opening(destinationId: UUID, mode: MacPlayerDisplayMode)
-    case player(sessionId: UUID, mode: MacPlayerDisplayMode)
+    case opening(destinationId: UUID, mode: PlayerDisplayMode)
+    case player(sessionId: UUID, mode: PlayerDisplayMode)
 
-    var displayMode: MacPlayerDisplayMode? {
+    var displayMode: PlayerDisplayMode? {
         switch self {
         case .collections, .opening:
             return nil
@@ -116,7 +114,7 @@ final class MacNavigationModel {
     ) {
         releaseSession()
         openingDestination = destination
-        let mode: MacPlayerDisplayMode
+        let mode: PlayerDisplayMode
         switch destination.layout {
         case .browser:
             mode = .collectionBrowser
@@ -135,7 +133,7 @@ final class MacNavigationModel {
     func present(playerModel: PlayerModel, transition: MacRouteTransition = .slide) {
         openingDestination = nil
         let session = MacPlayerSession(playerModel: playerModel)
-        let mode = MacPlayerDisplayMode.initialMode(
+        let mode = PlayerDisplayMode.initialMode(
             hasWidgetTokenInsertion: playerModel.widgetTokenInsertion != nil,
             collectionBrowserAvailable: session.supportsCollectionBrowser
         )

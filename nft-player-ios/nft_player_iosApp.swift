@@ -65,7 +65,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, ObservableObject 
                 connectionOptions.urlContexts.map(\.url),
                 isApplicationLaunch: true,
                 isSupportedCollection: { collectionId in
-                    MobileCollectionCatalog.allItems.contains { $0.id == collectionId }
+                    CollectionCatalog.allItems.contains { $0.id == collectionId }
                 }
             )
         }

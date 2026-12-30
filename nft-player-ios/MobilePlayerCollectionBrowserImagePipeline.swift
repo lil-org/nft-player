@@ -19,7 +19,7 @@ protocol CollectionBrowserImageViewport {
     var isForegroundActive: Bool { get }
     func cell(at indexPath: IndexPath) -> MobilePlayerCollectionBrowserCell?
     func projectedBrowserTokenRange(
-        around tokenIndex: Int, direction: DownloadableMediaCache.PrefetchDirection, refreshDistance: Int
+        around tokenIndex: Int, direction: PlayerMediaPrefetchDirection, refreshDistance: Int
     ) -> ClosedRange<Int>?
 }
 
@@ -247,7 +247,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
 
     func prepareThumbnailWindow(
         around tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         force: Bool,
         transitionWindow: TransitionWindow? = nil
     ) {
@@ -684,7 +684,7 @@ final class MobilePlayerCollectionBrowserImagePipeline {
 
     private func requiredThumbnailWindowTokenRange(
         around tokenIndex: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         refreshDistance: Int,
         visibleTokenRange: ClosedRange<Int>,
         contentAccess: ContentAccess

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerMedia
 import PlayerMediaCache
 import PlayerCatalog
 import PlayerSync
@@ -20,12 +21,12 @@ struct MobilePlayerFileShareItem {
     let fileURL: URL
     let previewTitle: String
     let previewImage: () -> UIImage?
-    private let fileLease: DownloadableMediaFileLease
+    private let fileLease: PlayerMediaFileLease
 
     init(
         fileURL: URL,
         previewTitle: String,
-        fileLease: DownloadableMediaFileLease,
+        fileLease: PlayerMediaFileLease,
         previewImage: @escaping () -> UIImage?
     ) {
         self.fileURL = fileURL
@@ -35,11 +36,9 @@ struct MobilePlayerFileShareItem {
     }
 }
 
-typealias MobilePlayerDisplayMode = PlayerDisplayMode
-
 extension PlayerDisplayMode {
     static func initialMode(
-        for config: MobilePlayerConfig,
+        for config: PlayerPlaybackConfiguration,
         collectionBrowserAvailable: Bool
     ) -> PlayerDisplayMode {
         initialMode(
@@ -50,7 +49,7 @@ extension PlayerDisplayMode {
 }
 
 extension PlayerCollectionBrowserSupport {
-    static func isAvailable(for config: MobilePlayerConfig) -> Bool {
+    static func isAvailable(for config: PlayerPlaybackConfiguration) -> Bool {
         isAvailable(forCollectionId: config.collectionId)
     }
 }
@@ -79,7 +78,7 @@ enum MobileCollectionBrowseMediaResolver {
         snapshot: PlayerCollectionBrowseSnapshot
     ) -> AspectRatioProfile? {
         guard snapshot.itemCount > 0,
-              let profile = MobileCollectionCatalog.collectionBrowseAspectRatioProfile(
+              let profile = CollectionCatalog.collectionBrowseAspectRatioProfile(
                 specificCollectionId: snapshot.collectionId,
                 preparedCollection: snapshot.preparedCollection
               ),
@@ -141,7 +140,7 @@ final class MobilePlaybackSession {
     private static let collectionBrowseThumbnailWindowPreparationOrder =
         MobileCollectionBrowseThumbnailWindowPreparationOrder()
 
-    let config: MobilePlayerConfig
+    let config: PlayerPlaybackConfiguration
 
     var id: UUID {
         config.id
@@ -171,7 +170,7 @@ final class MobilePlaybackSession {
         ) -> Void)?
 
     fileprivate init(
-        config: MobilePlayerConfig,
+        config: PlayerPlaybackConfiguration,
         viewingSessionTracker: any PlayerViewingSessionTracking,
         thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning,
         installDownloadableMediaWindow: @escaping @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void,
@@ -209,7 +208,7 @@ final class MobilePlaybackSession {
 
     @discardableResult
     func showOnExternalDisplay(
-        _ token: GeneratedToken, media: PlayerMediaRequest? = nil, update: ExternalDisplayUpdate = .focus
+        _ token: GeneratedToken, media: PlayerMediaSelection? = nil, update: ExternalDisplayUpdate = .focus
     ) -> Bool {
         guard isActive, let registry else { return false }
         return registry.show(ExternalDisplayItem(token, media: media), from: self, update: update)
@@ -300,12 +299,12 @@ final class MobilePlaybackSession {
 
     func collectionBrowseThumbnailDescriptor(
         pagePosition: PlayerPagePosition
-    ) -> DownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         guard let context = collectionTokenContext(pagePosition: pagePosition) else {
             return nil
         }
 
-        return MobileCollectionCatalog.collectionBrowseThumbnailDescriptor(
+        return CollectionCatalog.collectionBrowseThumbnailDescriptor(
             specificCollectionId: context.collectionId,
             tokenIndex: context.tokenIndex,
             preparedCollection: playback.preparedCollection
@@ -322,7 +321,7 @@ final class MobilePlaybackSession {
     }
 
     func layoutInteractionState(
-        displayMode: MobilePlayerDisplayMode,
+        displayMode: PlayerDisplayMode,
         pagePosition: PlayerPagePosition?,
         collectionBrowserAvailable expectedCollectionBrowserAvailability: Bool? = nil
     ) -> MobilePlayerLayoutInteractionState {
@@ -357,7 +356,7 @@ final class MobilePlaybackSession {
 
     func prepareDownloadableMediaWindow(
         pagePosition: PlayerPagePosition,
-        direction: DownloadableMediaCache.PrefetchDirection
+        direction: PlayerMediaPrefetchDirection
     ) -> PlayerDownloadableMediaWindow? {
         guard lifecycleState == .active else { return nil }
         let completion =
@@ -473,7 +472,7 @@ final class MobilePlaybackSession {
 
     func downloadableMediaDescriptor(
         pagePosition: PlayerPagePosition
-    ) -> DownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         guard let context = downloadableMediaTokenContext(pagePosition: pagePosition) else {
             return nil
         }
@@ -649,7 +648,7 @@ final class MobilePlaybackSessionRegistry {
         self.dependencies = dependencies
     }
 
-    func startSession(config: MobilePlayerConfig) -> MobilePlaybackSession {
+    func startSession(config: PlayerPlaybackConfiguration) -> MobilePlaybackSession {
         let session = MobilePlaybackSession(
             config: config,
             viewingSessionTracker: dependencies.makeViewingSessionTracker(config.collectionId),
@@ -716,14 +715,14 @@ final class MobilePlaybackController {
 
     private init() {}
 
-    func startSession(config: MobilePlayerConfig) -> MobilePlaybackSession {
+    func startSession(config: PlayerPlaybackConfiguration) -> MobilePlaybackSession {
         registry.startSession(config: config)
     }
 }
 
 enum MobilePlayerPrewarmer {
 
-    static func scheduleAfterLaunch(continueViewingProgress: MobileViewingProgress?, initialCollectionIds: [String]) {
+    static func scheduleAfterLaunch(continueViewingProgress: PlayerViewingProgress?, initialCollectionIds: [String]) {
         AutoReloadingWebView.scheduleFirstUsePrewarm()
         PlayerTokenPrewarmer.scheduleAfterLaunch(
             continueViewingProgress: continueViewingProgress,

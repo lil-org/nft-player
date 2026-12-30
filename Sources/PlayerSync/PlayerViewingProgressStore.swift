@@ -842,6 +842,3 @@ public actor PlayerViewingProgressStore {
         return state
     }
 }
-
-public typealias MobileViewingProgress = PlayerViewingProgress
-public typealias MobileViewingProgressStore = PlayerViewingProgressStore

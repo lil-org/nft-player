@@ -1,5 +1,6 @@
 // ∅ 2026 lil org
 
+import PlayerMedia
 import PlayerSync
 import PlayerMediaCache
 import SwiftUI
@@ -10,7 +11,7 @@ struct TvPlayerView: View {
     let playerModel: PlayerModel
     @State private var isChromeVisible = false
     @State private var hasDependencyFailure = false
-    @State private var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
+    @State private var preferredPrefetchDirection: PlayerMediaPrefetchDirection = .forward
     @State private var bookmarkHUDState: TvBookmarkHUDState?
 
     var body: some View {
@@ -207,7 +208,7 @@ struct TvPlayerView: View {
 private struct TvPlayerMediaIdentity: Hashable {
     let collectionId: String
     let tokenId: String?
-    let media: GeneratedTokenMedia?
+    let media: PlayerMediaDescriptor.Media?
 
     init(token: GeneratedToken, context: PlayerTokenContext?) {
         self.collectionId = context?.collectionId ?? token.fullCollectionId

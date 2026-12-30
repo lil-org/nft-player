@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import CoreGraphics
+import PlayerMedia
 import PlayerMediaCache
 import Foundation
 import PlayerPlayback
@@ -77,7 +78,7 @@ nonisolated enum PlayerCollectionBrowserSupport {
         return collectionIds
     }()
 
-    static func isAvailable(for descriptor: CollectionCatalogDownloadableMediaDescriptor?) -> Bool {
+    static func isAvailable(for descriptor: PlayerMediaDescriptor?) -> Bool {
         guard let descriptor,
               descriptor.isStaticImage else {
             return false
@@ -96,7 +97,7 @@ nonisolated enum PlayerCollectionBrowserSupport {
     }
 
     static func fallbackImageSize(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+        for descriptor: PlayerMediaDescriptor
     ) -> CGSize {
         if let aspectRatio = descriptor.aspectRatio {
             return aspectRatio.size
@@ -121,8 +122,8 @@ nonisolated enum PlayerCollectionBrowserSupport {
 
 nonisolated enum PlayerCollectionBrowseMediaWindowLayout {
     enum Candidate {
-        case request(CollectionCatalogDownloadableMediaDescriptor)
-        case retain(CollectionCatalogDownloadableMediaDescriptor)
+        case request(PlayerMediaDescriptor)
+        case retain(PlayerMediaDescriptor)
     }
 
     private static let fileDescriptorCapacity = 60
@@ -131,7 +132,7 @@ nonisolated enum PlayerCollectionBrowseMediaWindowLayout {
     static func makeWindow(
         centeredAt tokenIndex: Int,
         itemCount: Int,
-        direction: DownloadableMediaCache.PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         prefetchStride: Int,
         columnCount: Int,
         compactCoverage: PlayerCollectionBrowseMediaWindowPolicy.CompactCoverage? = nil,
@@ -146,8 +147,8 @@ nonisolated enum PlayerCollectionBrowseMediaWindowLayout {
         let compact = validatedCompactCoverage(compactCoverage, centeredAt: tokenIndex, itemCount: itemCount)
         let forward = direction == .forward
         var visited = Set<Int>()
-        var requests = [CollectionCatalogDownloadableMediaDescriptor]()
-        var retained = [CollectionCatalogDownloadableMediaDescriptor]()
+        var requests = [PlayerMediaDescriptor]()
+        var retained = [PlayerMediaDescriptor]()
 
         func append(_ indices: [Int], upTo capacity: Int) {
             for index in indices {

@@ -42,12 +42,10 @@ nonisolated extension NativeMetalCardRenderKind {
     }
 }
 
-typealias GeneratedTokenMedia = PlayerMediaDescriptor.Media
-
 nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
     enum Content: Hashable, Sendable {
         case web(ArtworkSource)
-        case downloadable(CollectionCatalogDownloadableMediaDescriptor)
+        case downloadable(PlayerMediaDescriptor)
         case nativeCard(NativeMetalCardRenderKind)
     }
 
@@ -61,12 +59,12 @@ nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
     let displayTokenId: String
     let url: URL?
 
-    var downloadableMediaDescriptor: CollectionCatalogDownloadableMediaDescriptor? {
+    var downloadableMediaDescriptor: PlayerMediaDescriptor? {
         guard case let .downloadable(descriptor) = content else { return nil }
         return descriptor
     }
 
-    var media: GeneratedTokenMedia? { downloadableMediaDescriptor?.media }
+    var media: PlayerMediaDescriptor.Media? { downloadableMediaDescriptor?.media }
 
     var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
         guard case let .nativeCard(kind) = content else { return nil }

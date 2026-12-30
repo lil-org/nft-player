@@ -45,7 +45,7 @@ extension DownloadableMediaCache {
     func prepareWindow(
         for context: PlayerTokenContext?,
         ownerId: UUID,
-        direction: PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         ownership: WindowOwnership = .exclusive,
         using builder: PlayerMediaWindowBuilder
     ) -> PlayerDownloadableMediaWindow? {

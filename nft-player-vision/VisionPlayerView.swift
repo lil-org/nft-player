@@ -11,8 +11,6 @@ import PlayerSync
 private let visionPlayerTitlePillWidth: CGFloat = 280
 private let visionPlayerCompactTitlePillWidth: CGFloat = 104
 
-typealias VisionPlayerConfig = PlayerPlaybackConfiguration
-
 struct VisionPlayerView: View {
     
     let playerModel: VisionPlayerModel
@@ -221,9 +219,9 @@ struct VisionPlayerView: View {
 @MainActor
 final class VisionPlayerModelOwner {
 
-    private let config: VisionPlayerConfig
+    private let config: PlayerPlaybackConfiguration
 
-    init(config: VisionPlayerConfig) {
+    init(config: PlayerPlaybackConfiguration) {
         self.config = config
     }
 
@@ -240,7 +238,7 @@ final class VisionPlayerModel {
     private let bookmarkController: PlayerBookmarkController
 
     init(
-        config: VisionPlayerConfig,
+        config: PlayerPlaybackConfiguration,
         progressStore: PlayerViewingProgressStore = .shared,
         bookmarkController: PlayerBookmarkController = PlayerBookmarkController()
     ) {
@@ -284,7 +282,7 @@ final class VisionPlayerModel {
         displayState.pageLabel
     }
 
-    var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection {
+    var preferredPrefetchDirection: PlayerMediaPrefetchDirection {
         displayState.preferredPrefetchDirection
     }
 
@@ -310,7 +308,7 @@ final class VisionPlayerModel {
 
     func pageMedia(
         for pagePosition: PlayerPagePosition,
-        direction: DownloadableMediaCache.PrefetchDirection,
+        direction: PlayerMediaPrefetchDirection,
         ownsWindow: Bool
     ) -> VisionPlayerPageMedia? {
         guard let token = playback.getToken(pagePosition: pagePosition) else { return nil }
@@ -331,7 +329,7 @@ final class VisionPlayerModel {
 
     func display(
         pagePosition: PlayerPagePosition,
-        direction: DownloadableMediaCache.PrefetchDirection
+        direction: PlayerMediaPrefetchDirection
     ) {
         guard let token = playback.getToken(pagePosition: pagePosition) else { return }
 
@@ -376,7 +374,7 @@ final class VisionPlayerModel {
         _ pagePosition: PlayerPagePosition,
         token: GeneratedToken,
         in playback: PlayerPlaybackSession,
-        direction: DownloadableMediaCache.PrefetchDirection
+        direction: PlayerMediaPrefetchDirection
     ) -> VisionPlayerDisplayState {
         playback.markViewed(pagePosition: pagePosition, resolvedToken: token)
         return VisionPlayerDisplayState(
@@ -390,13 +388,13 @@ final class VisionPlayerModel {
 
 struct VisionPlayerPageMedia {
     let token: GeneratedToken
-    var descriptor: CollectionCatalogDownloadableMediaDescriptor? { token.downloadableMediaDescriptor }
+    var descriptor: PlayerMediaDescriptor? { token.downloadableMediaDescriptor }
     let window: PlayerDownloadableMediaWindow?
-    let direction: DownloadableMediaCache.PrefetchDirection
+    let direction: PlayerMediaPrefetchDirection
     let ownsWindow: Bool
 
-    var request: PlayerMediaRequest? {
-        descriptor.map { PlayerMediaRequest($0, adjacent: window?.adjacentDescriptor) }
+    var request: PlayerMediaSelection? {
+        descriptor.map { PlayerMediaSelection($0, adjacent: window?.adjacentDescriptor) }
     }
 }
 
@@ -404,7 +402,7 @@ private struct VisionPlayerDisplayState {
     let pagePosition: PlayerPagePosition
     let token: GeneratedToken
     let pageLabel: String
-    let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+    let preferredPrefetchDirection: PlayerMediaPrefetchDirection
 }
 
 private final class VisionPlayerNavigationBridge {
@@ -700,7 +698,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
 
     private func setCurrentPage(
         pagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection,
+        preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         direction: UIPageViewController.NavigationDirection,
         animated: Bool
     ) {
@@ -713,7 +711,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
 
     private func makePage(
         pagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection,
+        preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         ownsDownloadableMediaWindow: Bool = true
     ) -> VisionPlayerPageHostController {
         let page = VisionPlayerPageHostController(
@@ -1255,7 +1253,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
     private var videoSizeLoad: Task<Void, Never>?
     private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
     private(set) var pagePosition: PlayerPagePosition
-    private(set) var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+    private(set) var preferredPrefetchDirection: PlayerMediaPrefetchDirection
     private(set) var ownsDownloadableMediaWindow: Bool
     var requiresZoomEdgeForPaging: Bool {
         retryView == nil && zoomScrollView.isZoomed
@@ -1264,7 +1262,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
     init(
         playerModel: VisionPlayerModel,
         pagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection,
+        preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         ownsDownloadableMediaWindow: Bool,
         shouldIgnoreDoubleTap: @escaping (CGPoint, CGRect) -> Bool
     ) {
@@ -1311,7 +1309,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
 
     func update(
         pagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection,
+        preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         ownsDownloadableMediaWindow: Bool = true,
         forceRefresh: Bool = false
     ) {
@@ -1872,7 +1870,7 @@ private struct VisionPlayerMediaView: View {
     }
 
     private func localWebContent(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        for descriptor: PlayerMediaDescriptor,
         page: PlayerMediaLoader.WebPage
     ) -> VisionWebContent {
         let cache = DownloadableMediaCache.shared
@@ -1939,14 +1937,14 @@ private struct VisionPlayerMediaView: View {
 private struct VisionPlayerRenderKey: Hashable {
     let collectionId: String
     let tokenId: String
-    let request: PlayerMediaRequest?
+    let request: PlayerMediaSelection?
     let ownsWindow: Bool
     let generation: Int
-    let preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+    let preferredPrefetchDirection: PlayerMediaPrefetchDirection
 }
 
 nonisolated private struct VisionMediaSizeRequest: Hashable, Sendable {
-    let descriptor: CollectionCatalogDownloadableMediaDescriptor
+    let descriptor: PlayerMediaDescriptor
     let revision: PlayerMediaFileRevision
     let generation: Int
     let availabilityGeneration: Int

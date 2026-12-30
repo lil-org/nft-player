@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Cocoa
+import PlayerMedia
 import PlayerMediaCache
 import Darwin
 
@@ -161,7 +162,7 @@ final class MacPlayerMediaActions: NSObject {
     private final class CopyMediaRequest {
         let pasteboardChangeCount: Int
         private let lock = NSLock()
-        private let fileLease: DownloadableMediaFileLease
+        private let fileLease: PlayerMediaFileLease
         private var task: Task<Void, Never>?
         private var isCancelledValue = false
 
@@ -171,7 +172,7 @@ final class MacPlayerMediaActions: NSObject {
 
         init(
             pasteboardChangeCount: Int,
-            fileLease: DownloadableMediaFileLease
+            fileLease: PlayerMediaFileLease
         ) {
             self.pasteboardChangeCount = pasteboardChangeCount
             self.fileLease = fileLease
@@ -403,7 +404,7 @@ final class MacPlayerMediaActions: NSObject {
     }
 
     private func beginCopyMediaRequest(
-        for descriptor: CollectionCatalogDownloadableMediaDescriptor
+        for descriptor: PlayerMediaDescriptor
     ) -> CopyMediaRequest {
         cancelActiveCopyMediaRequest()
         let request = CopyMediaRequest(
@@ -423,7 +424,7 @@ final class MacPlayerMediaActions: NSObject {
 
     struct MediaFileRequest {
         private let token: GeneratedToken
-        let descriptor: CollectionCatalogDownloadableMediaDescriptor
+        let descriptor: PlayerMediaDescriptor
 
         init?(token: GeneratedToken?) {
             guard let token, let descriptor = token.downloadableMediaDescriptor else { return nil }
@@ -473,7 +474,7 @@ final class MacPlayerMediaActions: NSObject {
     }
 
     private func saveMedia(
-        _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
+        _ descriptor: PlayerMediaDescriptor,
         to destinationURL: URL,
         stopAccessingWhenDone: Bool
     ) {

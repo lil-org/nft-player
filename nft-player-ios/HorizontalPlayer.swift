@@ -322,7 +322,7 @@ final class FullscreenTokenMediaRenderer {
     func observeVideoProgress(after position: TimeInterval, _ resumed: @escaping @MainActor () -> Void) {
         webView?.callAsyncJavaScript(
             """
-            const video = document.getElementById("\(DownloadableTokenHTML.videoElementId)");
+            const video = document.getElementById("\(PlayerMediaHTML.videoElementId)");
             if (!(video instanceof HTMLVideoElement) || video.error) return false;
             return await new Promise(resolve => {
                 const listeners = new AbortController();
@@ -381,7 +381,7 @@ final class FullscreenTokenMediaRenderer {
 
     func renderWebMedia(
         _ html: String,
-        contentKind: DownloadableWebMediaKind,
+        contentKind: PlayerMediaDescriptor.WebMediaKind,
         location: PlayerMediaHTMLLocation,
         provisionalImage: UIImage?,
         complete: @escaping (PlayerMediaPresentation.Outcome) async -> Bool
@@ -709,7 +709,7 @@ private final class PlayerEdgeTapHighlightView: UIView {
 
 private struct HorizontalPlayerFocus: Equatable {
     let pagePosition: PlayerPagePosition
-    let media: PlayerMediaRequest?
+    let media: PlayerMediaSelection?
 }
 
 struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
@@ -838,7 +838,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         }
         return gesture
     }()
-    private var renderedPages = [PlayerPagePosition: (count: Int, media: PlayerMediaRequest?)]()
+    private var renderedPages = [PlayerPagePosition: (count: Int, media: PlayerMediaSelection?)]()
     private var displayedFocus: HorizontalPlayerFocus?
     private var handledPagePosition: PlayerPagePosition?
     private var pendingEdgeTapHighlightSide: PlayerEdgeTapSide?
@@ -1207,7 +1207,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     fileprivate func prepareDownloadableMediaWindow(
         for pagePosition: PlayerPagePosition,
-        direction: DownloadableMediaCache.PrefetchDirection
+        direction: PlayerMediaPrefetchDirection
     ) -> PlayerDownloadableMediaWindow? {
         playbackSession.prepareDownloadableMediaWindow(
             pagePosition: pagePosition,
@@ -1219,7 +1219,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         playbackSession.clearDownloadableMediaWindow()
     }
 
-    fileprivate func downloadableMediaDescriptor(for pagePosition: PlayerPagePosition) -> DownloadableMediaDescriptor? {
+    fileprivate func downloadableMediaDescriptor(for pagePosition: PlayerPagePosition) -> PlayerMediaDescriptor? {
         playbackSession.downloadableMediaDescriptor(
             pagePosition: pagePosition
         )
@@ -1266,13 +1266,13 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         playbackSession.startPagePosition()
     }
 
-    fileprivate func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaRequest?) {
+    fileprivate func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaSelection?) {
         let count = renderedPages[pagePosition]?.count ?? 0
         renderedPages[pagePosition] = (count + 1, media)
         didUpdateRenderedPagePositions()
     }
 
-    fileprivate func didRefreshMedia(_ media: PlayerMediaRequest?, for pagePosition: PlayerPagePosition) {
+    fileprivate func didRefreshMedia(_ media: PlayerMediaSelection?, for pagePosition: PlayerPagePosition) {
         renderedPages[pagePosition]?.media = media
         guard pagingVC.isActive, displayedFocus?.pagePosition == pagePosition else { return }
         publishFocusIfNeeded(pagePosition, forceUpdate: false)
@@ -1334,10 +1334,10 @@ private protocol HorizontalPlayerDataSource: AnyObject {
     func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken?
     func prepareDownloadableMediaWindow(
         for pagePosition: PlayerPagePosition,
-        direction: DownloadableMediaCache.PrefetchDirection
+        direction: PlayerMediaPrefetchDirection
     ) -> PlayerDownloadableMediaWindow?
     func clearDownloadableMediaWindow()
-    func downloadableMediaDescriptor(for pagePosition: PlayerPagePosition) -> DownloadableMediaDescriptor?
+    func downloadableMediaDescriptor(for pagePosition: PlayerPagePosition) -> PlayerMediaDescriptor?
     func currentWebGenerativePresentationMode()
         -> MobileWebGenerativePresentationMode
     func webGenerativeAspectRatio(
@@ -1346,8 +1346,8 @@ private protocol HorizontalPlayerDataSource: AnyObject {
     func canRenderPagePosition(_ pagePosition: PlayerPagePosition) -> Bool
     var pageBounds: ClosedRange<Int> { get }
     func startPagePosition() -> PlayerPagePosition
-    func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaRequest?)
-    func didRefreshMedia(_ media: PlayerMediaRequest?, for pagePosition: PlayerPagePosition)
+    func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaSelection?)
+    func didRefreshMedia(_ media: PlayerMediaSelection?, for pagePosition: PlayerPagePosition)
     func didCleanupPagePosition(_ pagePosition: PlayerPagePosition)
     func didAttemptPagination()
     func didAttemptUnavailableHorizontalNavigation()
@@ -1410,7 +1410,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
     private var laidOutZoomViewportSize: CGSize = .zero
     private var artworkResizeTask: Task<Void, Never>?
     var onZoomStateChange: (() -> Void)?
-    var preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection = .forward
+    var preferredPrefetchDirection: PlayerMediaPrefetchDirection = .forward
     var isZoomed: Bool {
         zoomScrollView.isZoomed
     }
@@ -1814,7 +1814,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         }
         beginRenderingPagePosition(pagePosition)
 
-        var media: PlayerMediaRequest?
+        var media: PlayerMediaSelection?
         switch token.content {
         case let .nativeCard(kind):
             playerDataSource?.clearDownloadableMediaWindow()
@@ -1824,12 +1824,12 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
             renderWebContent(source)
         case let .downloadable(descriptor):
             guard let window = prepareCurrentDownloadableMediaWindow() else {
-                let request = PlayerMediaRequest(descriptor, direction: preferredPrefetchDirection)
-                renderWebContent(.html(PlayerMediaRequest(descriptor).fallbackHTML))
+                let request = PlayerMediaSelection(descriptor, direction: preferredPrefetchDirection)
+                renderWebContent(.html(PlayerMediaSelection(descriptor).fallbackHTML))
                 mediaRenderer.updateImageFallbackPreload(request.adjacentImage?.url)
                 break
             }
-            let request = PlayerMediaRequest(descriptor, adjacent: window.adjacentDescriptor)
+            let request = PlayerMediaSelection(descriptor, adjacent: window.adjacentDescriptor)
             pageMedia.render(.downloadable(request))
             media = request
         }
@@ -1861,7 +1861,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         }
 
         let request = prepareCurrentDownloadableMediaWindow().map {
-            PlayerMediaRequest(descriptor, adjacent: $0.adjacentDescriptor)
+            PlayerMediaSelection(descriptor, adjacent: $0.adjacentDescriptor)
         }
         pageMedia.updateAdjacentImage(request?.adjacentImage)
         playerDataSource?.didRefreshMedia(request, for: pagePosition)
@@ -1876,7 +1876,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
     fileprivate func replaceVisibleContentIfAvailable(
         targetPagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+        preferredPrefetchDirection: PlayerMediaPrefetchDirection
     ) -> Bool {
         guard canReplaceVisibleContent else { return false }
 
@@ -1905,9 +1905,9 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
 
     private func commitStaticImageReplacement(
         _ cached: DownloadableMediaImageEntry,
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         pagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: DownloadableMediaCache.PrefetchDirection
+        preferredPrefetchDirection: PlayerMediaPrefetchDirection
     ) -> Bool {
         guard let window = playerDataSource?.prepareDownloadableMediaWindow(
             for: pagePosition,
@@ -1920,7 +1920,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         self.pagePosition = pagePosition
         resetZoom(animated: false)
         beginRenderingPagePosition(pagePosition)
-        let request = PlayerMediaRequest(descriptor, adjacent: window.adjacentDescriptor)
+        let request = PlayerMediaSelection(descriptor, adjacent: window.adjacentDescriptor)
         pageMedia.render(.downloadable(request, cached: cached))
         playerDataSource?.didRenderPagePosition(pagePosition, media: request)
         return true

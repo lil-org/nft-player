@@ -4,14 +4,14 @@ import UIKit
 struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresentable {
 
     let rootView: RootView
-    let playerConfig: MobilePlayerConfig?
+    let playerConfig: PlayerPlaybackConfiguration?
     let openingDestination: CollectionOpeningDestination?
     let collectionPreparation: CollectionPreparationState
     let onDismissOpeningDestination: (CollectionOpeningDestination) -> Void
     let presentationTransition: PlayerPresentationTransition
     let onWillDismissPlayer: () -> ((Bool) -> Void)?
-    let onDidPresentPlayer: (MobilePlayerConfig) -> Void
-    let onDismissPlayer: (MobilePlayerConfig) -> Void
+    let onDidPresentPlayer: (PlayerPlaybackConfiguration) -> Void
+    let onDismissPlayer: (PlayerPlaybackConfiguration) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(startPlaybackSession: MobilePlaybackController.shared.startSession(config:))
@@ -94,7 +94,7 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
             let interactionController: PlayerInteractionController
             let initialStack: [UIViewController]
 
-            var config: MobilePlayerConfig {
+            var config: PlayerPlaybackConfiguration {
                 playbackSession.config
             }
 
@@ -137,7 +137,7 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
             let viewController: UIHostingController<CollectionOpeningView>
         }
 
-        private let startPlaybackSession: @MainActor (MobilePlayerConfig) -> MobilePlaybackSession
+        private let startPlaybackSession: @MainActor (PlayerPlaybackConfiguration) -> MobilePlaybackSession
         weak var rootViewController: UIHostingController<RootView>?
         private weak var navigationController: PlayerNavigationController?
         private var activeSession: PlayerPresentationSession?
@@ -146,17 +146,17 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
         private var collectionPreparation: CollectionPreparationState?
         private var onDismissOpeningDestination: ((CollectionOpeningDestination) -> Void)?
         private var dismissedOpeningIDAwaitingStateUpdate: UUID?
-        private var desiredPlayerConfig: MobilePlayerConfig?
+        private var desiredPlayerConfig: PlayerPlaybackConfiguration?
         private var desiredPresentationTransition: PlayerPresentationTransition = .animated
         private var onWillDismissPlayer: (() -> ((Bool) -> Void)?)?
-        private var onDidPresentPlayer: ((MobilePlayerConfig) -> Void)?
-        private var onDismissPlayer: ((MobilePlayerConfig) -> Void)?
+        private var onDidPresentPlayer: ((PlayerPlaybackConfiguration) -> Void)?
+        private var onDismissPlayer: ((PlayerPlaybackConfiguration) -> Void)?
         private var dismissedConfigIDAwaitingStateUpdate: UUID?
         private var isReconcileScheduled = false
         private var reconcileTask: Task<Void, Never>?
         private var isAwaitingNavigationTransition = false
 
-        init(startPlaybackSession: @escaping @MainActor (MobilePlayerConfig) -> MobilePlaybackSession) {
+        init(startPlaybackSession: @escaping @MainActor (PlayerPlaybackConfiguration) -> MobilePlaybackSession) {
             self.startPlaybackSession = startPlaybackSession
             super.init()
         }
@@ -173,14 +173,14 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
         }
 
         func update(
-            playerConfig: MobilePlayerConfig?,
+            playerConfig: PlayerPlaybackConfiguration?,
             openingDestination: CollectionOpeningDestination?,
             collectionPreparation: CollectionPreparationState,
             onDismissOpeningDestination: @escaping (CollectionOpeningDestination) -> Void,
             presentationTransition: PlayerPresentationTransition,
             onWillDismissPlayer: @escaping () -> ((Bool) -> Void)?,
-            onDidPresentPlayer: @escaping (MobilePlayerConfig) -> Void,
-            onDismissPlayer: @escaping (MobilePlayerConfig) -> Void
+            onDidPresentPlayer: @escaping (PlayerPlaybackConfiguration) -> Void,
+            onDismissPlayer: @escaping (PlayerPlaybackConfiguration) -> Void
         ) {
             desiredPlayerConfig = playerConfig
             desiredOpeningDestination = openingDestination
@@ -381,14 +381,14 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
         }
 
         private func makePlayerSession(
-            config: MobilePlayerConfig,
+            config: PlayerPlaybackConfiguration,
             navigationController: PlayerNavigationController
         ) -> PlayerPresentationSession {
             let playbackSession = startPlaybackSession(config)
             let collectionBrowserAvailable = PlayerCollectionBrowserSupport.isAvailable(
                 for: config
             )
-            let initialDisplayMode = MobilePlayerDisplayMode.initialMode(
+            let initialDisplayMode = PlayerDisplayMode.initialMode(
                 for: config,
                 collectionBrowserAvailable: collectionBrowserAvailable
             )
@@ -474,7 +474,7 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
         }
 
         private func replaceActivePlayer(
-            with config: MobilePlayerConfig,
+            with config: PlayerPlaybackConfiguration,
             navigationController: PlayerNavigationController,
             rootViewController: UIHostingController<RootView>
         ) {

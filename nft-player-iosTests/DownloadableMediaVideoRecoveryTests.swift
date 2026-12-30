@@ -74,7 +74,7 @@ extension DownloadableMediaCacheTests {
         await gate.resume()
         await fulfillment(of: [replacement], timeout: 3)
         let current = try XCTUnwrap(renderer.localContents.last)
-        XCTAssertEqual(current.html, DownloadableTokenHTML.createVideoHTML(
+        XCTAssertEqual(current.html, PlayerMediaHTML.createVideoHTML(
             videoURL: location.mediaURL.absoluteString, startTime: 3.5
         ))
         let resumed = await current.succeed()
@@ -170,7 +170,7 @@ extension DownloadableMediaCacheTests {
                 let saved = await fixture.downloader.succeed(requestID: transfer.id, data: Data([1]))
                 XCTAssertTrue(saved)
                 await fulfillment(of: [replacement], timeout: 3)
-                XCTAssertEqual(renderer.localContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+                XCTAssertEqual(renderer.localContents.last?.html, PlayerMediaHTML.createVideoHTML(
                     videoURL: url.absoluteString, startTime: 2
                 ))
                 XCTAssertNil(renderer.retry)
@@ -248,7 +248,7 @@ extension DownloadableMediaCacheTests {
         await gate.resume()
         await fulfillment(of: [replacement], timeout: 3)
         let page = try XCTUnwrap(renderer.localContents.first)
-        XCTAssertEqual(page.html, DownloadableTokenHTML.createVideoHTML(videoURL: url.absoluteString, startTime: 3.5))
+        XCTAssertEqual(page.html, PlayerMediaHTML.createVideoHTML(videoURL: url.absoluteString, startTime: 3.5))
         let resumed = await page.succeed()
         XCTAssertTrue(resumed)
         let transfers = await fixture.downloader.snapshot()
@@ -360,7 +360,7 @@ extension DownloadableMediaCacheTests {
             XCTAssertNil(renderer.retry)
         } else {
             let url = try XCTUnwrap(fixture.cache.knownLocalFileURL(for: item))
-            XCTAssertEqual(renderer.localContents.last?.html, DownloadableTokenHTML.createVideoHTML(
+            XCTAssertEqual(renderer.localContents.last?.html, PlayerMediaHTML.createVideoHTML(
                 videoURL: url.absoluteString, startTime: outcome == .streamError ? 7 : 3.5
             ))
         }

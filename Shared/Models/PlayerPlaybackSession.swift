@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMedia
 import PlayerMediaCache
 import PlayerPlayback
 import PlayerSync
@@ -269,7 +270,7 @@ final class PlayerPlaybackSession {
     func previewNeighbor(
         pagePosition: PlayerPagePosition,
         direction: PlayerMediaPrefetchDirection
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         guard let position = mediaWindowPosition(for: pagePosition) else { return nil }
         return mediaWindowBuilder.previewNeighbor(at: position, direction: direction)
     }

@@ -11,7 +11,7 @@ extension PlayerPagerDirection {
         self == .back ? .reverse : .forward
     }
 
-    var prefetchDirection: DownloadableMediaCache.PrefetchDirection {
+    var prefetchDirection: PlayerMediaPrefetchDirection {
         self == .back ? .backward : .forward
     }
 }

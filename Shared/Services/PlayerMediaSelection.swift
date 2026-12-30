@@ -1,12 +1,6 @@
 import Foundation
-import PlayerMediaCache
 import PlayerMedia
-
-typealias DownloadableTokenHTML = PlayerMediaHTML
-typealias DownloadableTokenHTMLDocument = PlayerMediaHTML.Document
-typealias DownloadableTokenHTMLLayout = PlayerMediaHTML
-typealias DownloadableWebMediaKind = PlayerMediaDescriptor.WebMediaKind
-typealias PlayerMediaRequest = PlayerMediaSelection
+import PlayerMediaCache
 
 nonisolated extension PlayerMediaSelection {
     init(_ descriptor: PlayerMediaDescriptor, direction: PlayerMediaPrefetchDirection) {

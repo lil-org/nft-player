@@ -473,8 +473,6 @@ public nonisolated struct DownloadableMediaCacheDecodedImageAvailability:
     }
 }
 
-public typealias DownloadableMediaFileLease = PlayerMediaFileLease
-
 nonisolated final class DownloadableMediaAsyncRequest<Value: Sendable>:
     @unchecked Sendable {
 

@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMedia
 import XCTest
 import PlayerCatalog
 @_spi(Testing) import PlayerSync
@@ -61,7 +62,7 @@ extension VisionPlayerWidgetTests {
             notificationCenter: NotificationCenter()
         )
         let model = VisionPlayerModel(
-            config: try VisionPlayerConfig(source: source, start: .widget(insertion)),
+            config: try PlayerPlaybackConfiguration(source: source, start: .widget(insertion)),
             progressStore: store,
             bookmarkController: bookmarks
         )
@@ -424,11 +425,11 @@ extension VisionPlayerWidgetTests {
         let savedURL = try XCTUnwrap(saved.descriptor?.url.absoluteString)
 
         XCTAssertEqual(widget.window?.adjacentDescriptor?.tokenId, "4")
-        XCTAssertEqual(widget.request?.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+        XCTAssertEqual(widget.request?.fallbackHTML, PlayerMediaHTML.createImageHTML(
             imageURL: widgetURL, nextImageURL: savedURL
         ))
         XCTAssertEqual(saved.window?.adjacentDescriptor?.tokenId, "0")
-        XCTAssertEqual(saved.request?.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+        XCTAssertEqual(saved.request?.fallbackHTML, PlayerMediaHTML.createImageHTML(
             imageURL: savedURL, nextImageURL: widgetURL
         ))
     }
@@ -442,14 +443,14 @@ extension VisionPlayerWidgetTests {
         XCTAssertNil(inactive.window)
         for page in [end, inactive, beforeHTML, beforeVideo] {
             let url = try XCTUnwrap(page.descriptor?.url.absoluteString)
-            XCTAssertEqual(page.request?.fallbackHTML, DownloadableTokenHTML.createImageHTML(imageURL: url))
+            XCTAssertEqual(page.request?.fallbackHTML, PlayerMediaHTML.createImageHTML(imageURL: url))
         }
         for offset in [-1, -2] {
             let page = try XCTUnwrap(model.pageMedia(for: .initial.advanced(by: offset), direction: .forward, ownsWindow: true))
             let descriptor = try XCTUnwrap(page.descriptor)
             let expected = offset == -1
-                ? DownloadableTokenHTML.createHTMLDocumentPlaceholder()
-                : DownloadableTokenHTML.createVideoHTML(videoURL: descriptor.url.absoluteString)
+                ? PlayerMediaHTML.createHTMLDocumentPlaceholder()
+                : PlayerMediaHTML.createVideoHTML(videoURL: descriptor.url.absoluteString)
             XCTAssertEqual(page.request?.fallbackHTML, expected)
         }
     }

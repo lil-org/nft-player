@@ -92,7 +92,7 @@ extension MacArtworkPresentationTests {
         defer { fixture.close() }
         let web = try fixture.render("empty", html: "")
         let url = try XCTUnwrap(URL(string: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
-        let request = PlayerMediaRequest(.init(
+        let request = PlayerMediaSelection(.init(
             collectionId: "fallback", tokenId: "0", tokenIndex: 0,
             media: .staticImage(url: url, fileExtension: "gif")
         ))
@@ -133,7 +133,7 @@ extension MacArtworkPresentationTests {
         let fixture = ArtworkFixture()
         defer { fixture.close() }
         let url = "data:image/gif;base64,AAAA"
-        let html = DownloadableTokenHTML.createImageHTML(imageURL: url).replacingOccurrences(
+        let html = PlayerMediaHTML.createImageHTML(imageURL: url).replacingOccurrences(
             of: "</body>",
             with: """
             <script>
@@ -322,7 +322,7 @@ extension MacArtworkPresentationTests {
         var confirming = false
         var cancelled = false
         web.loadLocalArtwork(
-            DownloadableTokenHTML.createImageHTML(
+            PlayerMediaHTML.createImageHTML(
                 imageURL: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
             ),
             fileAccess: nil,
@@ -592,7 +592,7 @@ private final class ArtworkFixture {
         </script></body>
         """
         let html = embedded
-            ? DownloadableTokenHTML.createInlineHTMLDocumentHTML(documentHTML: document, baseURL: nil)
+            ? PlayerMediaHTML.createInlineHTMLDocumentHTML(documentHTML: document, baseURL: nil)
             : document
         let web = try render(id, html: html, timeout: timeout)
         try await waitFor { web.title?.hasPrefix("\(id)-") == true && !web.isLoading }

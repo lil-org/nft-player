@@ -62,7 +62,7 @@ extension ArtworkAssetHTMLTests {
     func testIncompleteDocumentWrapperIsANavigationFailure() async throws {
         let view = webView()
         defer { view.stopLoading() }
-        view.loadHTMLString(DownloadableTokenHTML.createHTMLDocumentPlaceholder(), baseURL: nil)
+        view.loadHTMLString(PlayerMediaHTML.createHTMLDocumentPlaceholder(), baseURL: nil)
         try await waitUntil {
             try await view.evaluateJavaScript("!!document.getElementById('tokenDocument')") as? Bool == true
         }
@@ -77,7 +77,7 @@ extension ArtworkAssetHTMLTests {
         let view = webView()
         defer { view.stopLoading() }
         let source = try XCTUnwrap(URL(string: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
-        view.loadHTMLString(DownloadableTokenHTML.createImageHTML(imageURL: source.absoluteString), baseURL: nil)
+        view.loadHTMLString(PlayerMediaHTML.createImageHTML(imageURL: source.absoluteString), baseURL: nil)
         try await waitUntil {
             try await view.evaluateJavaScript("tokenImage.complete && tokenImage.naturalWidth === 1") as? Bool == true
         }
@@ -93,14 +93,14 @@ extension ArtworkAssetHTMLTests {
     func testPollingDistinguishesFrameReadinessVideoFailureAndStaleImages() async throws {
         let view = webView()
         defer { view.stopLoading() }
-        let document = DownloadableTokenHTML.createInlineHTMLDocumentHTML(
+        let document = PlayerMediaHTML.createInlineHTMLDocumentHTML(
             documentHTML: "<body>Artwork</body>", baseURL: nil
         )
         view.loadHTMLString(document, baseURL: nil)
         try await waitUntil {
             try await view.evaluateJavaScript("document.querySelector('iframe')?.contentDocument?.body?.textContent") as? String == "Artwork"
         }
-        func poll(_ kind: DownloadableWebMediaKind, _ url: URL? = nil) async -> PlayerMediaPresentation.Outcome {
+        func poll(_ kind: PlayerMediaDescriptor.WebMediaKind, _ url: URL? = nil) async -> PlayerMediaPresentation.Outcome {
             await PlayerMediaPresentation.poll(kind: kind, expectedURL: url) { script in
                 try? await view.evaluateJavaScript(script) as? String
             }
@@ -109,10 +109,10 @@ extension ArtworkAssetHTMLTests {
         XCTAssertTrue(ready.isPresented)
         _ = try await view.evaluateJavaScript("""
             const video = document.createElement('video');
-            video.id = "\(DownloadableTokenHTML.videoElementId)";
+            video.id = "\(PlayerMediaHTML.videoElementId)";
             Object.defineProperty(video, 'error', { value: { code: 3 } });
             const image = document.createElement('img');
-            image.id = "\(DownloadableTokenHTML.imageElementId)";
+            image.id = "\(PlayerMediaHTML.imageElementId)";
             image.src = "data:image/gif;base64,broken";
             document.body.append(video, image);
             true
@@ -138,7 +138,7 @@ extension ArtworkAssetHTMLTests {
         if activation == .beforeParsing {
             let script = """
             (function(expectedURL) {
-                \(DownloadableTokenHTML.retryFailedImageJavaScript)
+                \(PlayerMediaHTML.retryFailedImageJavaScript)
             })("\(source)");
             """
             configuration.userContentController.addUserScript(WKUserScript(
@@ -147,13 +147,13 @@ extension ArtworkAssetHTMLTests {
         }
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
         defer { view.stopLoading() }
-        let html = DownloadableTokenHTML.createImageHTML(imageURL: source)
+        let html = PlayerMediaHTML.createImageHTML(imageURL: source)
             .replacingOccurrences(of: "default-src ", with: "default-src fixture: ")
         view.loadHTMLString(html, baseURL: nil)
         try await waitUntil { handler.pending != nil }
         func retry(_ url: String) async throws {
             _ = try await view.callAsyncJavaScript(
-                DownloadableTokenHTML.retryFailedImageJavaScript,
+                PlayerMediaHTML.retryFailedImageJavaScript,
                 arguments: ["expectedURL": url], contentWorld: .page
             )
         }

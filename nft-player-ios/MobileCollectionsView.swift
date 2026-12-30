@@ -8,14 +8,14 @@ private let playerCrossfadeAnimation = Animation.easeInOut(duration: 0.18)
 
 struct MobileCollectionsView: View {
     private struct SessionConfigurationID: Equatable {
-        let collectionItems: [MobileCollectionItem]
+        let collectionItems: [CollectionCatalogItem]
         let widgetStateID: ObjectIdentifier
         let dependenciesID: UUID
     }
 
     @Environment(\.displayScale) private var displayScale
 
-    private let collectionItems: [MobileCollectionItem]
+    private let collectionItems: [CollectionCatalogItem]
     private let widgetLaunchPresentationState:
         WidgetLaunchPresentationState
     private let dependencies:
@@ -27,7 +27,7 @@ struct MobileCollectionsView: View {
     @State private var collectionSearchQuery = ""
 
     init(
-        collectionItems: [MobileCollectionItem] = MobileCollectionCatalog.allItems,
+        collectionItems: [CollectionCatalogItem] = CollectionCatalog.allItems,
         widgetLaunchPresentationState: WidgetLaunchPresentationState = .shared,
         dependencies: MobileCollectionsSessionCoordinator.Dependencies = .live
     ) {
@@ -214,7 +214,7 @@ struct MobileCollectionsView: View {
         }
     }
 
-    private func didSelectCollectionItem(_ item: MobileCollectionItem) {
+    private func didSelectCollectionItem(_ item: CollectionCatalogItem) {
         sessionCoordinator.requestCollectionOpen(collectionId: item.id)
     }
 
@@ -239,7 +239,7 @@ struct MobileCollectionsView: View {
         }
     }
 
-    private func didSelectSearchResult(_ item: MobileCollectionItem) {
+    private func didSelectSearchResult(_ item: CollectionCatalogItem) {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         sessionCoordinator.requestCollectionOpen(collectionId: item.id)
     }

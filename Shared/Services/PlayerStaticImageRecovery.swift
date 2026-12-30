@@ -1,10 +1,11 @@
 #if os(iOS) || os(macOS)
 import Foundation
+import PlayerMedia
 import PlayerMediaCache
 
 @MainActor
 final class PlayerStaticImageRecovery: NSObject {
-    typealias Descriptor = CollectionCatalogDownloadableMediaDescriptor
+    typealias Descriptor = PlayerMediaDescriptor
 
     private let cache: DownloadableMediaCache
     private var descriptor: Descriptor?

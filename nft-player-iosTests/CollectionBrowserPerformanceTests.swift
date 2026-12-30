@@ -1,5 +1,6 @@
 #if DEBUG
 import PlayerCatalog
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import QuartzCore
 import UIKit
@@ -50,7 +51,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             UIColor.systemBlue.setFill()
             context.fill(CGRect(origin: .zero, size: size))
         }
-        var thumbnails = [DownloadableMediaDescriptor]()
+        var thumbnails = [PlayerMediaDescriptor]()
         defer { thumbnails.forEach { cache.removeDecodedImageForTesting(for: $0) } }
         for index in 0..<CollectionCatalog.tokenCount(specificCollectionId: id) {
             let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(

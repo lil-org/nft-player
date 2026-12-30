@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import QuartzCore
+import PlayerMedia
 import PlayerMediaCache
 import UIKit
 import os
@@ -53,7 +54,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
         subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player",
         category: "CollectionBrowserImages"
     )
-    var descriptor: DownloadableMediaDescriptor? {
+    var descriptor: PlayerMediaDescriptor? {
         imageLoader.descriptor
     }
     var displayedImageSize: CGSize {
@@ -77,7 +78,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
     private var allowsLocalLargeImageUpgrade: Bool {
         imageLoader.allowsLocalLargeImageUpgrade
     }
-    private var displayedImageDescriptor: DownloadableMediaDescriptor? {
+    private var displayedImageDescriptor: PlayerMediaDescriptor? {
         imageLoader.displayedImageDescriptor
     }
     private var displayedImageQuality: CollectionBrowseImageQuality? {
@@ -87,7 +88,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
         imageLoader.displayedImageHasLocalFile
     }
     private var installedIncomingTransitionContentDescriptor:
-        DownloadableMediaDescriptor?
+        PlayerMediaDescriptor?
     private var installedIncomingTransitionContentDecodeVariant:
         DownloadableMediaImageDecodeVariant?
 
@@ -207,7 +208,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
 
     func installTransitionContent(
         image: UIImage,
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         imageDecodeVariant: DownloadableMediaImageDecodeVariant = .full,
         usesNativeMetalCardCornerMask: Bool,
         targetAlpha: CGFloat,
@@ -871,7 +872,7 @@ final class MobilePlayerCollectionBrowserCell: UICollectionViewCell {
 
     func setImage(
         _ image: UIImage,
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         quality: CollectionBrowseImageQuality,
         tokenIndex: Int,
         imageDecodeVariant: DownloadableMediaImageDecodeVariant = .full,

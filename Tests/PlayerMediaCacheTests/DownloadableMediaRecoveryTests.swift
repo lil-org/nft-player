@@ -80,7 +80,7 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
         let discard = Task { await fixture.cache.discardFailedWebMedia(failed) }
         defer { discard.cancel() }
         try await waitForControlledEvent("web discard before disk removal") { await gate.waitUntilPaused() }
-        var lease: DownloadableMediaFileLease?
+        var lease: PlayerMediaFileLease?
         defer { lease?.release() }
         switch interruption {
         case .replaced:

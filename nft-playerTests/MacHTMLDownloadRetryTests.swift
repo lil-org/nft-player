@@ -1,4 +1,5 @@
 import AppKit
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
@@ -71,7 +72,7 @@ extension MacHTMLDownloadRetryTests {
             release.finish()
             cleanup()
         }
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "pending-remote", tokenId: "1", tokenIndex: 0,
             media: .animatedImage(url: url, fileExtension: "gif")
         )
@@ -113,7 +114,7 @@ extension MacHTMLDownloadRetryTests {
 
     func testLocalFailureValidationRechecksSamePathNotifications() async throws {
         let file = URL(fileURLWithPath: "/tmp/current.gif")
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "local-validation", tokenId: "1", tokenIndex: 0,
             media: .animatedImage(url: file, fileExtension: "gif")
         )
@@ -159,8 +160,8 @@ extension MacHTMLDownloadRetryTests {
         )
         defer { cleanup() }
 
-        func present(_ index: Int, _ kind: GeneratedTokenMedia) async throws {
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        func present(_ index: Int, _ kind: PlayerMediaDescriptor.Media) async throws {
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: "pending-gif", tokenId: String(index), tokenIndex: index, media: kind
             )
             let file = await cache.file(for: descriptor)
@@ -218,7 +219,7 @@ extension MacHTMLDownloadRetryTests {
         let (media, _, cleanup) = makeFixture(downloader: downloader)
         defer { cleanup() }
 
-        func item(_ index: Int, _ color: NSColor) throws -> CollectionCatalogDownloadableMediaDescriptor {
+        func item(_ index: Int, _ color: NSColor) throws -> PlayerMediaDescriptor {
             let bitmap = try XCTUnwrap(NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 3,
                 hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
@@ -231,7 +232,7 @@ extension MacHTMLDownloadRetryTests {
                 media: .staticImage(url: url, fileExtension: "png")
             )
         }
-        let current: CollectionCatalogDownloadableMediaDescriptor
+        let current: PlayerMediaDescriptor
         if animated {
             let encoded = "R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkwBACH5BAAKAAAALAAAAAABAAEAAAICRAEAOw=="
             let url = try XCTUnwrap(URL(string: "data:image/gif;base64,\(encoded)"))
@@ -285,7 +286,7 @@ extension MacHTMLDownloadRetryTests {
             };
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
-        func item(_ index: Int) -> CollectionCatalogDownloadableMediaDescriptor {
+        func item(_ index: Int) -> PlayerMediaDescriptor {
             .init(
                 collectionId: "decode", tokenId: String(index), tokenIndex: index,
                 media: .animatedImage(url: URL(string: "https://example.invalid/\(index).gif")!, fileExtension: "gif")
@@ -329,15 +330,15 @@ extension MacHTMLDownloadRetryTests {
         let (media, cache, cleanup) = makeFixture(downloader: downloader)
         defer { cleanup() }
 
-        func item(_ index: Int) -> CollectionCatalogDownloadableMediaDescriptor {
+        func item(_ index: Int) -> PlayerMediaDescriptor {
             .init(
                 collectionId: "neighbor-test", tokenId: String(index), tokenIndex: index,
                 media: .animatedImage(url: URL(string: "https://example.invalid/\(index).gif")!, fileExtension: "gif")
             )
         }
         func render(
-            _ descriptor: CollectionCatalogDownloadableMediaDescriptor,
-            adjacent: CollectionCatalogDownloadableMediaDescriptor? = nil
+            _ descriptor: PlayerMediaDescriptor,
+            adjacent: PlayerMediaDescriptor? = nil
         ) {
             let token = GeneratedToken(
                 fullCollectionId: "", collectionName: "", address: "", id: descriptor.tokenId,
@@ -427,7 +428,7 @@ extension MacHTMLDownloadRetryTests {
             release.finish()
             cleanup()
         }
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "local-artwork", tokenId: "1", tokenIndex: 0,
             media: .animatedImage(url: url, fileExtension: "gif")
         )
@@ -527,7 +528,7 @@ extension MacHTMLDownloadRetryTests {
     }
 
     private func verifyRetry(
-        kind: GeneratedTokenMedia = .html(url: URL(string: "https://example.invalid/1.html")!, fileExtension: "html"),
+        kind: PlayerMediaDescriptor.Media = .html(url: URL(string: "https://example.invalid/1.html")!, fileExtension: "html"),
         failures: [Data?],
         artwork: Data = Data("<svg width='50' height='50'><rect width='50' height='50'/></svg>".utf8),
         withThumbnail: Bool = true,
@@ -537,7 +538,7 @@ extension MacHTMLDownloadRetryTests {
         let (media, cache, cleanup) = makeFixture(downloader: downloader)
         defer { cleanup() }
 
-        let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+        let descriptor = PlayerMediaDescriptor(
             collectionId: "local-artwork", tokenId: "1", tokenIndex: 0, media: kind
         )
         if cached {

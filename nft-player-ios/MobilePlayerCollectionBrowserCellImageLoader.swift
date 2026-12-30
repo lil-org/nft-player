@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerMedia
 import PlayerMediaCache
 import PlayerCatalog
 
@@ -35,12 +36,12 @@ nonisolated enum CollectionBrowseCachedImageDecodeSelection:
 }
 
 struct CachedImageDescriptorRetention {
-    let descriptor: DownloadableMediaDescriptor?
+    let descriptor: PlayerMediaDescriptor?
     let rejectsDisplayedImage: Bool
 }
 
 func cachedImageDescriptorRetention(
-    displayedDescriptor: DownloadableMediaDescriptor?,
+    displayedDescriptor: PlayerMediaDescriptor?,
     displayedImageIsPresent: Bool,
     representedContentIdentity: MobilePlayerBrowserContentIdentity?,
     targetContentIdentity: MobilePlayerBrowserContentIdentity,
@@ -93,7 +94,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
 
     struct CachedImage {
         let tokenIndex: Int
-        let descriptor: DownloadableMediaDescriptor
+        let descriptor: PlayerMediaDescriptor
         let quality: CollectionBrowseImageQuality
         let image: UIImage
         let imageDecodeVariant: DownloadableMediaImageDecodeVariant
@@ -101,7 +102,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
 
     struct LoadCompletion {
         let image: UIImage?
-        let descriptor: DownloadableMediaDescriptor
+        let descriptor: PlayerMediaDescriptor
         let quality: CollectionBrowseImageQuality
         let tokenIndex: Int
         let animatedWhenLoaded: Bool
@@ -112,7 +113,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
 
     struct DeferredImageInstall {
         let image: UIImage
-        let descriptor: DownloadableMediaDescriptor
+        let descriptor: PlayerMediaDescriptor
         let quality: CollectionBrowseImageQuality
         let contentIdentity: MobilePlayerBrowserContentIdentity
         let imageDecodeVariant: DownloadableMediaImageDecodeVariant
@@ -131,8 +132,8 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     private(set) var imageDecodeVariant = DownloadableMediaImageDecodeVariant.full
     private(set) var imageLoadPolicy = ImageLoadPolicy.disabled
     private(set) var allowsLocalLargeImageUpgrade = true
-    private(set) var descriptor: DownloadableMediaDescriptor?
-    private(set) var displayedImageDescriptor: DownloadableMediaDescriptor?
+    private(set) var descriptor: PlayerMediaDescriptor?
+    private(set) var displayedImageDescriptor: PlayerMediaDescriptor?
     private(set) var displayedImageHasLocalFile = false
     private var displayedImageDecodeVariant: DownloadableMediaImageDecodeVariant?
     private(set) var displayedImageSize = CGSize(width: 1, height: 1)
@@ -251,7 +252,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
         imageDecodeVariant: DownloadableMediaImageDecodeVariant,
         imageLoadPolicy: ImageLoadPolicy,
         allowsLocalLargeImageUpgrade: Bool,
-        retainedDescriptor: DownloadableMediaDescriptor?,
+        retainedDescriptor: PlayerMediaDescriptor?,
         retainedImageHasLocalFile: Bool,
         fallbackImageSize: CGSize
     ) {
@@ -429,7 +430,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     func prepareImageInstall(
         _ image: UIImage,
         displayedImage: UIImage?,
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         quality: CollectionBrowseImageQuality,
         tokenIndex: Int,
         imageDecodeVariant: DownloadableMediaImageDecodeVariant,
@@ -589,7 +590,7 @@ final class MobilePlayerCollectionBrowserCellImageLoader {
     }
 
     func prewarmImageIfNeeded(
-        for descriptor: DownloadableMediaDescriptor,
+        for descriptor: PlayerMediaDescriptor,
         cachedStaticImageURL: URL?
     ) {
         guard let renderKind = descriptor.nativeMetalCardRenderKind,
@@ -639,7 +640,7 @@ extension CollectionBrowseImageSources {
 
     func cachedImageCandidateDescriptors(
         selectionPolicy: CachedImageSelectionPolicy
-    ) -> [DownloadableMediaDescriptor] {
+    ) -> [PlayerMediaDescriptor] {
         switch selectionPolicy {
         case .highestAvailable:
             return descriptorsByDescendingQuality
@@ -660,7 +661,7 @@ extension CollectionBrowseImageSources {
         selectionPolicy: CachedImageSelectionPolicy,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> (
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         quality: CollectionBrowseImageQuality,
         image: UIImage,
         variant: DownloadableMediaImageDecodeVariant
@@ -685,7 +686,7 @@ extension CollectionBrowseImageSources {
         selectionPolicy: CachedImageSelectionPolicy,
         decodeSelection: CollectionBrowseCachedImageDecodeSelection
     ) -> (
-        descriptor: DownloadableMediaDescriptor,
+        descriptor: PlayerMediaDescriptor,
         quality: CollectionBrowseImageQuality,
         image: UIImage,
         variant: DownloadableMediaImageDecodeVariant

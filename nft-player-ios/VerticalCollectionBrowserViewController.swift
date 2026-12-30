@@ -128,7 +128,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     private var pendingDisplayPreparation: PendingDisplayPreparation?
     private var browseSnapshot: PlayerCollectionBrowseSnapshot? { viewport.browseSnapshot }
     var hasPreparedTransition: Bool { preparedTransition != nil }
-    var lastPrefetchDirection: DownloadableMediaCache.PrefetchDirection {
+    var lastPrefetchDirection: PlayerMediaPrefetchDirection {
         scrollCoordinator.lastPrefetchDirection
     }
     private var preparedTransition: PreparedTransition?

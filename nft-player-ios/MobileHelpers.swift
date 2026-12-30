@@ -243,7 +243,7 @@ enum MobilePlayerBackgroundColor {
     static let defaultColor = UIColor.black
     private static var cachedColorsByCollectionId = [String: UIColor]()
 
-    static func color(for config: MobilePlayerConfig) -> UIColor {
+    static func color(for config: PlayerPlaybackConfiguration) -> UIColor {
         color(forCollectionId: config.collectionId)
     }
 
@@ -259,7 +259,7 @@ enum MobilePlayerBackgroundColor {
             return cachedColor
         }
 
-        let color = MobileCollectionCatalog.playerBackgroundColor(specificCollectionId: collectionId)
+        let color = CollectionCatalog.playerBackgroundColor(specificCollectionId: collectionId)
             .flatMap(UIColor.init(playerBackgroundColorString:))
             ?? defaultColor
 

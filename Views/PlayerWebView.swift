@@ -173,7 +173,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
                 if (window !== window.top) {
                     window.__nftPlayerArtworkPresented.then(() => {
                         const frame = window.frameElement;
-                        if (frame?.id !== "\(DownloadableTokenHTML.htmlDocumentElementId)") return;
+                        if (frame?.id !== "\(PlayerMediaHTML.htmlDocumentElementId)") return;
                         frame.dataset.artworkPresented = "true";
                         frame.dispatchEvent(new Event("artworkPresented"));
                     });
@@ -384,7 +384,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         let html: String
         switch fallback {
         case let .image(url, _):
-            html = DownloadableTokenHTML.createImageHTML(imageURL: url.absoluteString)
+            html = PlayerMediaHTML.createImageHTML(imageURL: url.absoluteString)
         case .video:
             html = fallback.html
         case .unavailable:
@@ -401,9 +401,9 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         if case let .image(_, next) = fallback { updateImageFallbackPreload(next) }
     }
 
-    func showImageFallback(_ request: PlayerMediaRequest, retryIfFailed: Bool = false) {
+    func showImageFallback(_ request: PlayerMediaSelection, retryIfFailed: Bool = false) {
         let url = request.descriptor.url.absoluteString
-        dependencyLoader.ensureImageFallback(DownloadableTokenHTML.createImageHTML(imageURL: url))
+        dependencyLoader.ensureImageFallback(PlayerMediaHTML.createImageHTML(imageURL: url))
         if retryIfFailed {
             contentLoadCoordinator.whenCurrentHTMLCommits { [weak self] in
                 self?.retryFailedImageFallback(expectedURL: url)
@@ -439,7 +439,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         beginPresentation()
         guard let presentation else { return }
         callAsyncJavaScript(
-            DownloadableTokenHTML.retryFailedImageJavaScript,
+            PlayerMediaHTML.retryFailedImageJavaScript,
             arguments: ["expectedURL": expectedURL],
             in: nil,
             in: .page
@@ -480,7 +480,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         callAsyncJavaScript(
             """
             if (document.URL !== retiredDocument) return;
-            document.getElementById("\(DownloadableTokenHTML.imageElementId)")?.removeAttribute("src");
+            document.getElementById("\(PlayerMediaHTML.imageElementId)")?.removeAttribute("src");
             for (const entry of window.__downloadableTokenImagePreloads ?? []) {
                 entry.cancel?.();
                 entry.image.removeAttribute("src");

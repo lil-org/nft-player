@@ -9,11 +9,11 @@ private let searchResultCoverThumbnailCornerRadius: CGFloat = 10
 
 private enum MobileCollectionSearchIndex {
     private struct Entry {
-        let item: MobileCollectionItem
+        let item: CollectionCatalogItem
         let haystack: String
     }
 
-    private static let entries: [Entry] = MobileCollectionCatalog.allItems.map { item in
+    private static let entries: [Entry] = CollectionCatalog.allItems.map { item in
         let artists = SuggestedItemsService.artists(forCollectionId: item.id)
         let components = [item.name]
             + artists.map(\.name)
@@ -21,7 +21,7 @@ private enum MobileCollectionSearchIndex {
         return Entry(item: item, haystack: components.joined(separator: " "))
     }
 
-    static func matches(query: String) -> [MobileCollectionItem] {
+    static func matches(query: String) -> [CollectionCatalogItem] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedQuery.isEmpty else { return entries.map(\.item) }
         return entries
@@ -149,7 +149,7 @@ private struct MobileSearchTextField: UIViewRepresentable {
 
 struct MobileCollectionsSearchResultsView: View {
     let query: String
-    let onSelect: (MobileCollectionItem) -> Void
+    let onSelect: (CollectionCatalogItem) -> Void
 
     var body: some View {
         ZStack {
@@ -173,7 +173,7 @@ struct MobileCollectionsSearchResultsView: View {
         }
     }
 
-    private func resultRow(for item: MobileCollectionItem) -> some View {
+    private func resultRow(for item: CollectionCatalogItem) -> some View {
         Button {
             onSelect(item)
         } label: {

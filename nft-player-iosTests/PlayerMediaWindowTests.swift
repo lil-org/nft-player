@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import Network
 import UIKit
@@ -16,10 +17,10 @@ extension PlayerMediaWindowTests {
 
     private func descriptor(
         _ collection: String, _ index: Int, video: Bool = false, source: String = "original"
-    ) -> CollectionCatalogDownloadableMediaDescriptor {
+    ) -> PlayerMediaDescriptor {
         let ext = video ? "mp4" : "webp"
         let url = URL(string: "https://cdn.lil.org/player/\(collection)/\(source)/\(index).\(ext)")!
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: collection, tokenId: String(index), tokenIndex: index,
             media: video ? .video(url: url, fileExtension: ext) : .staticImage(url: url, fileExtension: ext)
         )
@@ -180,7 +181,7 @@ extension PlayerMediaWindowTests {
             context: context(6), direction: .forward, capacity: .limited, now: 0
         ))
         XCTAssertEqual(window.adjacentDescriptor?.tokenIndex, 8)
-        XCTAssertNil(PlayerMediaRequest(window.currentDescriptor, adjacent: window.adjacentDescriptor).adjacentImage)
+        XCTAssertNil(PlayerMediaSelection(window.currentDescriptor, adjacent: window.adjacentDescriptor).adjacentImage)
         XCTAssertEqual(window.descriptors.map(\.tokenIndex), [6, 8])
         XCTAssertNil(builder.makeWindow(context: context(7), direction: .forward, capacity: .limited, now: 1))
     }
@@ -205,7 +206,7 @@ extension PlayerMediaWindowTests {
     func testPlanningInvalidatesReplacedSourceAndSuspendsWithoutDroppingProtection() throws {
         let planner = DownloadableMediaWindowPlanner(layout: .live)
         let owner = UUID()
-        func install(_ source: String) -> CollectionCatalogDownloadableMediaDescriptor {
+        func install(_ source: String) -> PlayerMediaDescriptor {
             let item = descriptor("photos", 1, source: source)
             planner.install(PlayerDownloadableMediaWindow(
                 currentDescriptor: item, descriptors: [item], decodedDescriptors: [item], adjacentDescriptor: nil

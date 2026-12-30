@@ -36,7 +36,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
             prepareCollection: { _, _ in collection },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         ))
-        var config: VisionPlayerConfig?
+        var config: PlayerPlaybackConfiguration?
         await opening.open(
             collectionId: item.id, intent: intent, preparation: CollectionPreparationState(),
             present: { config = $0 }

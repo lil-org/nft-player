@@ -71,9 +71,6 @@ nonisolated struct CollectionCatalogItem: Hashable, Identifiable, Sendable {
 
 typealias PreparedCollection = SuggestedItemsService.PreparedCollection
 
-typealias CollectionCatalogDownloadableMediaPurpose = PlayerMediaDescriptor.Purpose
-typealias CollectionCatalogDownloadableMediaDescriptor = PlayerMediaDescriptor
-
 nonisolated extension PlayerMediaDescriptor {
     var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
         guard purpose == .primary else { return nil }
@@ -209,7 +206,7 @@ nonisolated enum CollectionCatalog {
             return TokenGenerator.generateToken(specificCollectionId: id, tokenIndex: index, preparedCollection: preparedCollection)
         }
 
-        func mediaDescriptor(at index: Int) -> CollectionCatalogDownloadableMediaDescriptor? {
+        func mediaDescriptor(at index: Int) -> PlayerMediaDescriptor? {
             if let downloadable {
                 guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
                 return DownloadableCollectionService.mediaDescriptor(collection: downloadable, token: token, tokenIndex: index)
@@ -359,7 +356,7 @@ nonisolated enum CollectionCatalog {
 
     static func downloadableMediaDescriptor(
         specificCollectionId: String, tokenIndex: Int, preparedCollection: PreparedCollection? = nil
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         Source(id: specificCollectionId, preparedCollection: preparedCollection).mediaDescriptor(at: tokenIndex)
     }
 
@@ -397,7 +394,7 @@ nonisolated enum CollectionCatalog {
         return nil
     }
 
-    static func downloadableMediaDescriptor(for context: PlayerTokenContext?) -> CollectionCatalogDownloadableMediaDescriptor? {
+    static func downloadableMediaDescriptor(for context: PlayerTokenContext?) -> PlayerMediaDescriptor? {
         guard let context else { return nil }
         return downloadableMediaDescriptor(
             specificCollectionId: context.collectionId,
@@ -420,7 +417,7 @@ nonisolated enum CollectionCatalog {
     private static func descriptorBackedNativeMediaDescriptor(
         specificCollectionId: String,
         tokenIndex: Int
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
 #if os(iOS)
         guard let renderKind = NativeMetalCardRenderKind(collectionId: specificCollectionId) else {
             return nil
@@ -435,7 +432,7 @@ nonisolated enum CollectionCatalog {
     static func nativeMetalCardStaticMediaDescriptor(
         renderKind: NativeMetalCardRenderKind,
         tokenIndex: Int
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         guard tokenIndex >= 0,
               tokenIndex < renderKind.tokenCount else {
             return nil
@@ -445,7 +442,7 @@ nonisolated enum CollectionCatalog {
         guard let url = renderKind.staticImageURL(tokenID: tokenID) else {
             return nil
         }
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: renderKind.collectionId,
             tokenId: String(tokenID),
             tokenIndex: tokenIndex,
@@ -558,12 +555,12 @@ nonisolated private enum DownloadableCollectionService {
         collection: DownloadableCollectionIndexItem,
         token: CollectionTokens.Item,
         tokenIndex: Int
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         guard let media = token.resolvedMedia(collection: collection) else {
             return nil
         }
 
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: collection.id,
             tokenId: token.id,
             tokenIndex: tokenIndex,
@@ -652,7 +649,7 @@ nonisolated extension CollectionTokens.Item {
         return ArtworkMediaResolver.resolve(url)?.fileExtension
     }
 
-    func resolvedMedia(collection: DownloadableCollectionIndexItem) -> GeneratedTokenMedia? {
+    func resolvedMedia(collection: DownloadableCollectionIndexItem) -> PlayerMediaDescriptor.Media? {
         guard let urlString = resolvedURLString(collection: collection),
               let resolved = ArtworkMediaResolver.resolveDownloadable(urlString),
               let fileExtension = resolved.fileExtension,

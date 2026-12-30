@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import QuartzCore
+import PlayerMedia
 import PlayerMediaCache
 import UIKit
 import XCTest
@@ -196,7 +197,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         )
         let imageSourcesByToken = (0..<itemCount).map { tokenIndex in
             let thumbnailDescriptor =
-                CollectionCatalogDownloadableMediaDescriptor(
+                PlayerMediaDescriptor(
                     collectionId: "collection",
                     tokenId: String(tokenIndex),
                     tokenIndex: tokenIndex,
@@ -207,7 +208,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                     ),
                     purpose: .collectionBrowserThumbnail
                 )
-            let largeDescriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let largeDescriptor = PlayerMediaDescriptor(
                 collectionId: "collection",
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -232,7 +233,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         ]>([:])
         let configuredWithImageSources = Box<Set<ObjectIdentifier>>([])
         let detailLoadAttempts = Box<[
-            CollectionCatalogDownloadableMediaDescriptor
+            PlayerMediaDescriptor
         ]>([])
         let sourceVariant =
             MobilePlayerCollectionBrowserGridImageDecodeVariant.resolve(

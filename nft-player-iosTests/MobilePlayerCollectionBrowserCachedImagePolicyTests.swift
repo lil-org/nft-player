@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import MetalKit
 import os
@@ -45,11 +46,11 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
 
     private func makeDescriptor(
         name: String,
-        purpose: CollectionCatalogDownloadableMediaPurpose,
+        purpose: PlayerMediaDescriptor.Purpose,
         collectionId: String = "collection",
         tokenIndex: Int = 7
-    ) -> DownloadableMediaDescriptor {
-        CollectionCatalogDownloadableMediaDescriptor(
+    ) -> PlayerMediaDescriptor {
+        PlayerMediaDescriptor(
             collectionId: collectionId,
             tokenId: String(tokenIndex),
             tokenIndex: tokenIndex,
@@ -63,10 +64,10 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
 
     private func makeDistinctSources(collectionId: String = "collection") -> (
         sources: CollectionBrowseImageSources,
-        smallestThumbnail: DownloadableMediaDescriptor,
-        smallThumbnail: DownloadableMediaDescriptor,
-        thumbnail: DownloadableMediaDescriptor,
-        large: DownloadableMediaDescriptor
+        smallestThumbnail: PlayerMediaDescriptor,
+        smallThumbnail: PlayerMediaDescriptor,
+        thumbnail: PlayerMediaDescriptor,
+        large: PlayerMediaDescriptor
     ) {
         let smallestThumbnail = makeDescriptor(
             name: "smallest-thumbnail",
@@ -697,7 +698,7 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
         XCTAssertTrue(imageView.image === image)
     }
 
-    private func installLocalGridImage(width: CGFloat, for descriptor: DownloadableMediaDescriptor) async throws {
+    private func installLocalGridImage(width: CGFloat, for descriptor: PlayerMediaDescriptor) async throws {
         let cache = DownloadableMediaCache.shared
         let url = cache.cachedFileURLForTesting(for: descriptor)
         let directory = url.deletingLastPathComponent()
@@ -712,7 +713,7 @@ extension MobilePlayerCollectionBrowserCachedImagePolicyTests {
     }
 
     private func waitForImage(
-        _ descriptor: DownloadableMediaDescriptor,
+        _ descriptor: PlayerMediaDescriptor,
         width: CGFloat,
         in cell: MobilePlayerCollectionBrowserCell,
         file: StaticString = #filePath,

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import CoreImage
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import Dispatch
 import os
@@ -87,7 +88,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             snapshot, tokenIndex in
             resolutionCount.withLock { $0 += 1 }
             resolvedTokenIndices.withLock { _ = $0.insert(tokenIndex) }
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -99,7 +100,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 ),
                 purpose: .collectionBrowserThumbnail
             )
-            let smallDescriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let smallDescriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -186,7 +187,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     resolutionWaitTimedOut.withLock { $0 = true }
                 }
             }
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -311,7 +312,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     staleResolutionWaitTimedOut.withLock { $0 = true }
                 }
             }
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -386,7 +387,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
         let cache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
-            let thumbnail = CollectionCatalogDownloadableMediaDescriptor(
+            let thumbnail = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -399,7 +400,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 ),
                 purpose: .collectionBrowserThumbnail
             )
-            let smallest = CollectionCatalogDownloadableMediaDescriptor(
+            let smallest = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -547,7 +548,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             let key = "\(snapshot.collectionId):\(tokenIndex)"
             resolutionCounts.withLock { $0[key, default: 0] += 1 }
             guard tokenIndex != 3 else { return nil }
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -645,7 +646,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
             resolutionCounts.withLock { $0[tokenIndex, default: 0] += 1 }
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -724,7 +725,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let replacementCollectionID = "wide-descriptor-preparation"
         let imageSourcesCache = CollectionBrowseImageSourcesCache {
             snapshot, tokenIndex in
-            let descriptor = CollectionCatalogDownloadableMediaDescriptor(
+            let descriptor = PlayerMediaDescriptor(
                 collectionId: snapshot.collectionId,
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -1075,7 +1076,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     }
                 }
                 let descriptor =
-                    CollectionCatalogDownloadableMediaDescriptor(
+                    PlayerMediaDescriptor(
                         collectionId: snapshot.collectionId,
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -1736,8 +1737,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testCompactCoverageRequiresDistinctSmallThumbnails() throws {
         func descriptor(_ name: String) throws
-            -> CollectionCatalogDownloadableMediaDescriptor {
-            CollectionCatalogDownloadableMediaDescriptor(
+            -> PlayerMediaDescriptor {
+            PlayerMediaDescriptor(
                 collectionId: "dense-radii",
                 tokenId: name,
                 tokenIndex: 50,
@@ -1792,9 +1793,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
     func testCompactWindowUsesNearestFirstOrdering() throws {
-        let descriptor: (Int) -> CollectionCatalogDownloadableMediaDescriptor = {
+        let descriptor: (Int) -> PlayerMediaDescriptor = {
             tokenIndex in
-            CollectionCatalogDownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: "dense-window",
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -1860,9 +1861,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
     func testMediaWindowPrioritizesVisibleItemsWithinBoundedCapacities() throws {
-        let descriptor: (Int) -> CollectionCatalogDownloadableMediaDescriptor = {
+        let descriptor: (Int) -> PlayerMediaDescriptor = {
             tokenIndex in
-            CollectionCatalogDownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: "bounded-window",
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -1907,7 +1908,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 columnCount: 1,
                 includesDecodedDescriptors: false,
                 candidateForTokenIndex: { tokenIndex in
-                    .request(CollectionCatalogDownloadableMediaDescriptor(
+                    .request(PlayerMediaDescriptor(
                         collectionId: "file-only-window",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -1934,9 +1935,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
             (columnCount: 18, prefetchStride: 25),
         ]
         let visibleRange = 200...269
-        let descriptor: (Int) -> CollectionCatalogDownloadableMediaDescriptor = {
+        let descriptor: (Int) -> PlayerMediaDescriptor = {
             tokenIndex in
-            CollectionCatalogDownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: "dense-file-window",
                 tokenId: String(tokenIndex),
                 tokenIndex: tokenIndex,
@@ -1956,7 +1957,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     columnCount: layout.columnCount
                 )
             for direction in [
-                DownloadableMediaCache.PrefetchDirection.forward,
+                PlayerMediaPrefetchDirection.forward,
                 .backward,
             ] {
                 let window = try XCTUnwrap(
@@ -2004,7 +2005,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 columnCount: 5,
                 visibleTokenRange: visibleRange,
                 candidateForTokenIndex: { tokenIndex in
-                    .request(CollectionCatalogDownloadableMediaDescriptor(
+                    .request(PlayerMediaDescriptor(
                         collectionId: "visible-floor-window",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -2042,7 +2043,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                     guard !omittedTokenIndices.contains(tokenIndex) else {
                         return nil
                     }
-                    return .request(CollectionCatalogDownloadableMediaDescriptor(
+                    return .request(PlayerMediaDescriptor(
                         collectionId: "backfilled-window",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,
@@ -2082,7 +2083,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 compactCoverage: coverage,
                 visibleTokenRange: 445...499,
                 candidateForTokenIndex: { tokenIndex in
-                    .request(CollectionCatalogDownloadableMediaDescriptor(
+                    .request(PlayerMediaDescriptor(
                         collectionId: "dense-boundary",
                         tokenId: String(tokenIndex),
                         tokenIndex: tokenIndex,

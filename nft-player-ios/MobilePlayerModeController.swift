@@ -25,7 +25,7 @@ protocol MobilePlayerPagerProviding: AnyObject {
 
 final class MobilePlayerSessionModeController {
 
-    private(set) var activeMode: MobilePlayerDisplayMode
+    private(set) var activeMode: PlayerDisplayMode
 
     private let playbackSession: MobilePlaybackSession
     private let chrome: MobilePlayerChromeController
@@ -42,7 +42,7 @@ final class MobilePlayerSessionModeController {
         navigationController: UINavigationController,
         browserViewController: MobilePlayerBrowserPageViewController?,
         pagerViewController: UIViewController,
-        initialMode: MobilePlayerDisplayMode
+        initialMode: PlayerDisplayMode
     ) {
         self.playbackSession = playbackSession
         self.chrome = chrome

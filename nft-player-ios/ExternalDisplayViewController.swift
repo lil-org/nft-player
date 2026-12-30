@@ -6,9 +6,9 @@ import PlayerMedia
 
 struct ExternalDisplayItem: Equatable {
     let token: GeneratedToken
-    let adjacentImage: DownloadableMediaDescriptor?
+    let adjacentImage: PlayerMediaDescriptor?
 
-    init(_ token: GeneratedToken, media: PlayerMediaRequest? = nil) {
+    init(_ token: GeneratedToken, media: PlayerMediaSelection? = nil) {
         self.token = token
         adjacentImage = media?.descriptor == token.downloadableMediaDescriptor ? media?.adjacentImage : nil
     }
@@ -209,7 +209,7 @@ class ExternalDisplayViewController: UIViewController {
         case let .downloadable(descriptor):
             placeholderStack.isHidden = !descriptor.isStaticImage
             if !descriptor.isStaticImage { mediaRenderer.prepareDownloadableWebView() }
-            pageMedia.render(.downloadable(PlayerMediaRequest(descriptor, adjacent: currentAdjacentImage)))
+            pageMedia.render(.downloadable(PlayerMediaSelection(descriptor, adjacent: currentAdjacentImage)))
         case let .web(source):
             renderWebContent(source, token: currentToken)
         }

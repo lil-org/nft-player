@@ -330,7 +330,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     func testSupersededAsynchronousOpenOnlyPresentsLatestRequest() async throws {
         await PlayerPersistenceUpdates.flush()
         let items = try firstCollectionItems(count: 2)
-        let progressResults = CoordinatorValueQueue<MobileViewingProgress?>()
+        let progressResults = CoordinatorValueQueue<PlayerViewingProgress?>()
         let store = CoordinatorProgressStore(progressQueue: progressResults)
         let fixture = try makeFixture(store: store)
 
@@ -592,7 +592,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             let config = try XCTUnwrap(fixture.coordinator.playerConfig)
             XCTAssertEqual(config.collectionId, item.id)
             XCTAssertEqual(config.widgetTokenInsertion, expected)
-            XCTAssertEqual(config.start, expected.map(MobilePlayerConfig.Start.widget) ?? .resume(saved))
+            XCTAssertEqual(config.start, expected.map(PlayerPlaybackConfiguration.Start.widget) ?? .resume(saved))
             XCTAssertEqual(fixture.recorder.widgetRequests.first?.tokenId, tokenId)
             await presentPlayer(config, in: fixture.coordinator)
             XCTAssertFalse(fixture.widgetState.isPreparingWidgetPlayerPresentation)
@@ -606,7 +606,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     func testCancelledWidgetHandoffDoesNotStartReadOnlyPlayback() async throws {
         let item = try firstCollectionItem()
         let insertion = try makeWidgetInsertion(collectionId: item.id)
-        let progress = CoordinatorValueQueue<MobileViewingProgress?>()
+        let progress = CoordinatorValueQueue<PlayerViewingProgress?>()
         let store = CoordinatorProgressStore(progressQueue: progress, allowsContinueViewingUpdate: false)
         let fixture = try makeFixture(store: store, widgetTokenInsertion: insertion)
         let url = try widgetURL(collectionId: item.id, tokenId: insertion.insertedToken.id)
@@ -888,7 +888,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testUnplayableOpeningRetriesWithoutPresentingOrPreparingHistory() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
-        let catalogItem = try XCTUnwrap(MobileCollectionCatalog.allItems.first { $0.id == item.id })
+        let catalogItem = try XCTUnwrap(CollectionCatalog.allItems.first { $0.id == item.id })
         let missing = PreparedCollection(item: item, tokens: try CollectionTokens(data: Data("""
         {"version":2,"count":2,"firstId":"0","excludedMediaIndices":[0,1]}
         """.utf8)))
@@ -1145,7 +1145,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         }
         let didShowBrowser = expectation(description: "Collection browser appeared")
         let preparation = CollectionPreparationState()
-        func present(_ config: MobilePlayerConfig?) {
+        func present(_ config: PlayerPlaybackConfiguration?) {
             coordinator.update(
                 playerConfig: config,
                 openingDestination: destination,
@@ -1171,7 +1171,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertFalse(frames.isEmpty)
 
         try preparePlaybackFixture(item.id)
-        present(try MobilePlayerConfig.fixture(collectionId: item.id))
+        present(try PlayerPlaybackConfiguration.fixture(collectionId: item.id))
         let browser = try XCTUnwrap(
             navigation.topViewController?.children.first as? VerticalCollectionBrowserViewController
         )
@@ -1329,7 +1329,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     func testDestinationOpensBeforePersistenceFlushAndSavedPositionLookup() async throws {
         let item = try firstCollectionItem()
         let flushes = CoordinatorValueQueue<Void>()
-        let progressResults = CoordinatorValueQueue<MobileViewingProgress?>()
+        let progressResults = CoordinatorValueQueue<PlayerViewingProgress?>()
         let store = CoordinatorProgressStore(progressQueue: progressResults)
         let fixture = try makeFixture(store: store, flushQueue: flushes)
         let task = fixture.coordinator.requestCollectionOpen(collectionId: item.id)
@@ -1470,12 +1470,12 @@ extension MobileCollectionsSessionCoordinatorTests {
 #if DEBUG
     func testColdManifestDestinationDoesNotConstructPlayerUntilCanonicalTokensAreInstalled() async throws {
         let fidenza = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
-        let item = try XCTUnwrap(MobileCollectionCatalog.allItems.first { $0.id == fidenza.id })
+        let item = try XCTUnwrap(CollectionCatalog.allItems.first { $0.id == fidenza.id })
         let data = try Data(contentsOf: XCTUnwrap(CollectionTokenFixtures.url(collectionId: item.id)))
         let tokens = try CollectionTokens(data: data)
         let tokenIndex = 4
         let token = tokens.items[tokenIndex]
-        let progress = MobileViewingProgress(
+        let progress = PlayerViewingProgress(
             collectionId: item.id,
             collectionName: item.name,
             tokenId: token.id,
@@ -1530,7 +1530,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     }
 #endif
 
-    private func presentPlayer(_ config: MobilePlayerConfig, in coordinator: MobileCollectionsSessionCoordinator) async {
+    private func presentPlayer(_ config: PlayerPlaybackConfiguration, in coordinator: MobileCollectionsSessionCoordinator) async {
         let finished = expectation(description: "Opening destination cleared")
         withObservationTracking {
             _ = coordinator.openingDestination
@@ -1571,7 +1571,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         widgetTokenInsertion: PlayerWidgetTokenInsertion? = nil,
         prewarmCollectionIds: [String] = ["prewarm"],
         flushQueue: CoordinatorValueQueue<Void>? = nil,
-        collectionItems: [MobileCollectionItem]? = nil,
+        collectionItems: [CollectionCatalogItem]? = nil,
         prepareCollection: @escaping @MainActor (String, CollectionCatalog.Repair?) async throws -> PreparedCollection? = { _, _ in nil }
     ) throws -> CoordinatorFixture {
         let items = try collectionItems ?? firstCollectionItems(count: 2)
@@ -1630,12 +1630,12 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
     }
 
-    private func firstCollectionItem() throws -> MobileCollectionItem {
-        try XCTUnwrap(MobileCollectionCatalog.allItems.first)
+    private func firstCollectionItem() throws -> CollectionCatalogItem {
+        try XCTUnwrap(CollectionCatalog.allItems.first)
     }
 
-    private func firstCollectionItems(count: Int) throws -> [MobileCollectionItem] {
-        let items = Array(MobileCollectionCatalog.allItems.prefix(count))
+    private func firstCollectionItems(count: Int) throws -> [CollectionCatalogItem] {
+        let items = Array(CollectionCatalog.allItems.prefix(count))
         guard items.count == count else {
             throw XCTSkip("The mobile catalog does not contain enough collections")
         }
@@ -1645,8 +1645,8 @@ extension MobileCollectionsSessionCoordinatorTests {
     private func makeProgress(
         collectionId: String,
         tokenIndex: Int
-    ) -> MobileViewingProgress {
-        MobileViewingProgress(
+    ) -> PlayerViewingProgress {
+        PlayerViewingProgress(
             collectionId: collectionId,
             collectionName: "Collection \(collectionId)",
             tokenId: "token-\(tokenIndex)",
@@ -1657,7 +1657,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     }
 
     private func makeSnapshot(
-        _ progresses: [MobileViewingProgress]
+        _ progresses: [PlayerViewingProgress]
     ) -> PlayerViewingProgressSnapshot {
         PlayerViewingProgressSnapshot(
             progressByCollectionId: Dictionary(
@@ -1730,7 +1730,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 private actor NavigationViewingTracker: PlayerViewingSessionTracking {
     func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
     func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async {}
-    func markViewed(_ progress: MobileViewingProgress) async {}
+    func markViewed(_ progress: PlayerViewingProgress) async {}
 }
 
 @MainActor
@@ -1780,40 +1780,40 @@ private final class CoordinatorRecorder {
 }
 
 private struct CoordinatorPrewarmRequest: Equatable {
-    let progress: MobileViewingProgress?
+    let progress: PlayerViewingProgress?
     let collectionIds: [String]
 }
 
 private struct CoordinatorWidgetRequest: Equatable {
     let collectionId: String
     let tokenId: String
-    let progress: MobileViewingProgress?
+    let progress: PlayerViewingProgress?
 }
 
 private actor CoordinatorProgressStore: CollectionProgressStoring {
     struct Metrics: Sendable {
         let requestedProgressCollectionIds: [String]
         let preparedUpdates: [PlayerContinueViewingUpdate]
-        let savedProgresses: [MobileViewingProgress]
+        let savedProgresses: [PlayerViewingProgress]
         let appliedUpdates: [PlayerContinueViewingUpdate]
     }
 
-    private var progressByCollectionId: [String: MobileViewingProgress]
+    private var progressByCollectionId: [String: PlayerViewingProgress]
     private var snapshot: PlayerViewingProgressSnapshot
     private let snapshotQueue:
         CoordinatorValueQueue<PlayerViewingProgressSnapshot>?
-    private let progressQueue: CoordinatorValueQueue<MobileViewingProgress?>?
+    private let progressQueue: CoordinatorValueQueue<PlayerViewingProgress?>?
     private let allowsContinueViewingUpdate: Bool
     private var requestedProgressCollectionIds = [String]()
     private var preparedUpdates = [PlayerContinueViewingUpdate]()
-    private var savedProgresses = [MobileViewingProgress]()
+    private var savedProgresses = [PlayerViewingProgress]()
     private var appliedUpdates = [PlayerContinueViewingUpdate]()
 
     init(
-        progressByCollectionId: [String: MobileViewingProgress] = [:],
+        progressByCollectionId: [String: PlayerViewingProgress] = [:],
         snapshot: PlayerViewingProgressSnapshot = .empty,
         snapshotQueue: CoordinatorValueQueue<PlayerViewingProgressSnapshot>? = nil,
-        progressQueue: CoordinatorValueQueue<MobileViewingProgress?>? = nil,
+        progressQueue: CoordinatorValueQueue<PlayerViewingProgress?>? = nil,
         allowsContinueViewingUpdate: Bool = true
     ) {
         self.progressByCollectionId = progressByCollectionId
@@ -1823,11 +1823,11 @@ private actor CoordinatorProgressStore: CollectionProgressStoring {
         self.allowsContinueViewingUpdate = allowsContinueViewingUpdate
     }
 
-    func setProgress(_ progress: MobileViewingProgress) {
+    func setProgress(_ progress: PlayerViewingProgress) {
         progressByCollectionId[progress.collectionId] = progress
     }
 
-    func progress(collectionId: String) async -> MobileViewingProgress? {
+    func progress(collectionId: String) async -> PlayerViewingProgress? {
         requestedProgressCollectionIds.append(collectionId)
         if let progressQueue {
             return await progressQueue.next()

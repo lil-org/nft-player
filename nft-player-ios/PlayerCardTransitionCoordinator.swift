@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMedia
 import PlayerMediaCache
 import PlayerPlayback
 
@@ -1096,7 +1097,7 @@ final class PlayerCardTransitionCoordinator: NSObject {
 
     private func makeCardTransitionForegroundView(
         sourceFrame: CGRect,
-        descriptor: DownloadableMediaDescriptor?
+        descriptor: PlayerMediaDescriptor?
     ) -> UIView {
         if let descriptor,
            (descriptor.usesNativeMetalCardPresentation || descriptor.isCollectionBrowserImage),
@@ -1215,7 +1216,7 @@ final class PlayerCardTransitionCoordinator: NSObject {
     }
 
     private func cardTransitionFallbackImageSize(
-        selectedDescriptor: DownloadableMediaDescriptor
+        selectedDescriptor: PlayerMediaDescriptor
     ) -> CGSize {
         if let image = DownloadableMediaCache.shared.cachedDecodedImage(for: selectedDescriptor) {
             return image.size.validOrDefault
@@ -1225,7 +1226,7 @@ final class PlayerCardTransitionCoordinator: NSObject {
     }
 
     private func onePerPageCardFrame(
-        for descriptor: DownloadableMediaDescriptor?,
+        for descriptor: PlayerMediaDescriptor?,
         fallbackImageSize: CGSize
     ) -> CGRect {
         let playerBounds = view.bounds

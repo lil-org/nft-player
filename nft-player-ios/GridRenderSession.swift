@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import UIKit
+import PlayerMedia
 import PlayerMediaCache
 import PlayerCatalog
 import PlayerPlayback
@@ -13,7 +14,7 @@ struct GridRenderTransitionImageRequest: Equatable {
     let contentIdentity: MobilePlayerBrowserContentIdentity
     let requiredImageQuality: CollectionBrowseImageQuality
     let requiredImageDecodeVariant: DownloadableMediaImageDecodeVariant
-    let descriptor: DownloadableMediaDescriptor
+    let descriptor: PlayerMediaDescriptor
 }
 
 struct GridRenderTransitionImageLoad {

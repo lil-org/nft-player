@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMedia
 import PlayerMediaCache
 import PlayerCatalog
 
@@ -8,7 +9,7 @@ struct GridTransitionImages {
         typealias DecodeSelection =
             CollectionBrowseCachedImageDecodeSelection
         typealias CachedImage = (
-            descriptor: DownloadableMediaDescriptor,
+            descriptor: PlayerMediaDescriptor,
             quality: CollectionBrowseImageQuality,
             image: UIImage,
             variant: DownloadableMediaImageDecodeVariant
@@ -21,7 +22,7 @@ struct GridTransitionImages {
             DecodeSelection
         ) -> CachedImage?
         private let imageLoader: (
-            DownloadableMediaDescriptor,
+            PlayerMediaDescriptor,
             DownloadableMediaImageDecodeVariant,
             @escaping @MainActor @Sendable (LoadedImage?) -> Void
         ) -> (@MainActor @Sendable () -> Void)?
@@ -33,7 +34,7 @@ struct GridTransitionImages {
                 DecodeSelection
             ) -> CachedImage?,
             loadImage: @escaping (
-                DownloadableMediaDescriptor,
+                PlayerMediaDescriptor,
                 DownloadableMediaImageDecodeVariant,
                 @escaping @MainActor @Sendable (LoadedImage?) -> Void
             ) -> (@MainActor @Sendable () -> Void)?
@@ -69,7 +70,7 @@ struct GridTransitionImages {
         }
 
         func loadImage(
-            _ descriptor: DownloadableMediaDescriptor,
+            _ descriptor: PlayerMediaDescriptor,
             variant: DownloadableMediaImageDecodeVariant,
             completion: @escaping @MainActor @Sendable (LoadedImage?) -> Void
         ) -> (@MainActor @Sendable () -> Void)? {

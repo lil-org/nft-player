@@ -1,4 +1,5 @@
 import Foundation
+import PlayerMedia
 import PlayerMediaCache
 import XCTest
 import PlayerCatalog
@@ -284,8 +285,8 @@ extension ArtBlocksCatalogTests {
                     specificCollectionId: item.id, tokenIndex: adjacent
                 )
                 XCTAssertEqual(next == nil, !(0..<count).contains(adjacent))
-                let request = PlayerMediaRequest(primary, direction: direction)
-                XCTAssertEqual(request.fallbackHTML, DownloadableTokenHTML.createImageHTML(
+                let request = PlayerMediaSelection(primary, direction: direction)
+                XCTAssertEqual(request.fallbackHTML, PlayerMediaHTML.createImageHTML(
                     imageURL: primary.url.absoluteString, nextImageURL: next?.url.absoluteString
                 ))
             }
@@ -294,9 +295,9 @@ extension ArtBlocksCatalogTests {
 
     func testDownloadableMediaWrappersProtectAssetsBeforeScripts() throws {
         let documents = [
-            DownloadableTokenHTML.createImageHTML(imageURL: "https://cdn.lil.org/image.png"),
-            DownloadableTokenHTML.createVideoHTML(videoURL: "https://cdn.lil.org/video.mp4"),
-            DownloadableTokenHTML.createInlineHTMLDocumentHTML(
+            PlayerMediaHTML.createImageHTML(imageURL: "https://cdn.lil.org/image.png"),
+            PlayerMediaHTML.createVideoHTML(videoURL: "https://cdn.lil.org/video.mp4"),
+            PlayerMediaHTML.createInlineHTMLDocumentHTML(
                 documentHTML: "<html><head><script>window.ready = true;</script></head></html>",
                 baseURL: "https://tokens.mathcastles.xyz/terraforms/token-html/42?ext=html"
             ),
@@ -309,7 +310,7 @@ extension ArtBlocksCatalogTests {
         XCTAssertEqual(documents[2].components(separatedBy: "Content-Security-Policy").count - 1, 2)
         XCTAssertTrue(documents[2].contains(".srcdoc = documentHTML;"))
 
-        let placeholder = DownloadableTokenHTML.createHTMLDocumentPlaceholder()
+        let placeholder = PlayerMediaHTML.createHTMLDocumentPlaceholder()
         XCTAssertTrue(placeholder.contains(ArtworkAssetPolicy.contentSecurityPolicyMetaTag))
         XCTAssertFalse(placeholder.contains(".src ="))
         XCTAssertFalse(placeholder.contains("src="))

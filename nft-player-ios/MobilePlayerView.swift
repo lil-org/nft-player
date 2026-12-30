@@ -9,8 +9,6 @@ import PlayerMedia
 import PlayerSync
 import PlayerPlayback
 
-typealias MobilePlayerConfig = PlayerPlaybackConfiguration
-
 private let playerChromeToggleAnimation = Animation.easeInOut(duration: 0.12)
 private let playerManualGlassHideAnimation = Animation.smooth(duration: 0.23)
 private let playerNavigationBarControlSize: CGFloat = 44
@@ -33,7 +31,7 @@ enum MobilePlayerBrowserExpandSelectionResult {
 struct MobilePlayerBrowserItemSnapshot {
     let tokenIndex: Int
     let pagePosition: PlayerPagePosition
-    let descriptor: DownloadableMediaDescriptor?
+    let descriptor: PlayerMediaDescriptor?
     let fallbackImageSize: CGSize
     let hasLoadedImage: Bool
     let frameInWindow: CGRect
@@ -82,10 +80,10 @@ enum MobilePlayerBrowserSwitchMode: Equatable {
 }
 
 struct MobilePlayerLayoutInteractionState: Equatable {
-    let displayMode: MobilePlayerDisplayMode
+    let displayMode: PlayerDisplayMode
     let pagePosition: PlayerPagePosition?
     let collectionBrowserAvailable: Bool
-    let currentDescriptor: DownloadableMediaDescriptor?
+    let currentDescriptor: PlayerMediaDescriptor?
     let browserSwitchMode: MobilePlayerBrowserSwitchMode
 
     static let empty = MobilePlayerLayoutInteractionState(

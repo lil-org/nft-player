@@ -76,7 +76,7 @@ struct MacRootView: View {
     }
 
     @ToolbarContentBuilder
-    private func playerToolbar(mode: MacPlayerDisplayMode) -> some ToolbarContent {
+    private func playerToolbar(mode: PlayerDisplayMode) -> some ToolbarContent {
         backToolbar
         ToolbarItemGroup {
             Spacer()

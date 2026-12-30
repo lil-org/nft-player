@@ -1,4 +1,5 @@
 import UIKit
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import XCTest
 @testable import nft_player_vision
@@ -9,7 +10,7 @@ nonisolated final class DownloadableMediaMemoryCacheTests: XCTestCase {}
 extension DownloadableMediaMemoryCacheTests {
     func testPlaybackOnlyDecodesTheSelectionAtFullSize() throws {
         let builder = PlayerMediaWindowBuilder { id, index in
-            CollectionCatalogDownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: id, tokenId: String(index), tokenIndex: index,
                 media: .staticImage(url: URL(string: "https://cdn.lil.org/player/images/\(index).webp")!, fileExtension: "webp")
             )
@@ -43,7 +44,7 @@ extension DownloadableMediaMemoryCacheTests {
 
     func testVideoPrefetchLimitsDoNotEvictCachedNeighbors() throws {
         let builder = PlayerMediaWindowBuilder { id, index in
-            CollectionCatalogDownloadableMediaDescriptor(
+            PlayerMediaDescriptor(
                 collectionId: id, tokenId: String(index), tokenIndex: index,
                 media: .video(url: URL(string: "https://cdn.lil.org/player/videos/\(index).mp4")!, fileExtension: "mp4")
             )

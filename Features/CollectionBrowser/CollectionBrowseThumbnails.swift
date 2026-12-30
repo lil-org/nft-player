@@ -2,6 +2,7 @@
 
 import Foundation
 import PlayerCatalog
+import PlayerMedia
 import PlayerPlayback
 
 nonisolated extension PlayerCollectionBrowseSnapshot {
@@ -15,16 +16,16 @@ nonisolated extension PlayerCollectionBrowseSnapshot {
 }
 
 nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
-    let smallestThumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-    let smallThumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
-    let thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
-    let largeDescriptor: CollectionCatalogDownloadableMediaDescriptor
+    let smallestThumbnailDescriptor: PlayerMediaDescriptor?
+    let smallThumbnailDescriptor: PlayerMediaDescriptor
+    let thumbnailDescriptor: PlayerMediaDescriptor
+    let largeDescriptor: PlayerMediaDescriptor
 
     init(
-        smallestThumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor? = nil,
-        smallThumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor? = nil,
-        thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor,
-        largeDescriptor: CollectionCatalogDownloadableMediaDescriptor
+        smallestThumbnailDescriptor: PlayerMediaDescriptor? = nil,
+        smallThumbnailDescriptor: PlayerMediaDescriptor? = nil,
+        thumbnailDescriptor: PlayerMediaDescriptor,
+        largeDescriptor: PlayerMediaDescriptor
     ) {
         self.smallThumbnailDescriptor = smallThumbnailDescriptor
             ?? thumbnailDescriptor
@@ -35,7 +36,7 @@ nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
 
     func descriptor(
         for quality: CollectionBrowseImageQuality
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         switch quality {
         case .smallestThumbnail:
             return smallestThumbnailDescriptor
@@ -49,7 +50,7 @@ nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
     }
 
     func quality(
-        of descriptor: CollectionCatalogDownloadableMediaDescriptor
+        of descriptor: PlayerMediaDescriptor
     ) -> CollectionBrowseImageQuality? {
         if descriptor == largeDescriptor {
             return .large
@@ -70,7 +71,7 @@ nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
     func candidateDescriptors(
         satisfying quality: CollectionBrowseImageQuality,
         allowsLocalLargeUpgrade: Bool
-    ) -> [CollectionCatalogDownloadableMediaDescriptor] {
+    ) -> [PlayerMediaDescriptor] {
         switch quality {
         case .large:
             return [largeDescriptor]
@@ -80,7 +81,7 @@ nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
             }
             return [largeDescriptor, thumbnailDescriptor]
         case .smallThumbnail, .smallestThumbnail:
-            var candidates = [CollectionCatalogDownloadableMediaDescriptor]()
+            var candidates = [PlayerMediaDescriptor]()
             if quality == .smallestThumbnail, let smallestThumbnailDescriptor {
                 candidates.append(smallestThumbnailDescriptor)
             }
@@ -94,7 +95,7 @@ nonisolated struct CollectionBrowseImageSources: Hashable, Sendable {
         }
     }
 
-    var descriptorsByDescendingQuality: [CollectionCatalogDownloadableMediaDescriptor] {
+    var descriptorsByDescendingQuality: [PlayerMediaDescriptor] {
         [
             largeDescriptor,
             thumbnailDescriptor,
@@ -130,7 +131,7 @@ nonisolated extension CollectionCatalog {
         specificCollectionId: String,
         tokenIndex: Int,
         preparedCollection: PreparedCollection? = nil
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         browseDescriptors(
             specificCollectionId: specificCollectionId, tokenIndex: tokenIndex, preparedCollection: preparedCollection
         )?.thumbnail
@@ -138,7 +139,7 @@ nonisolated extension CollectionCatalog {
 
     private static func browseDescriptors(
         specificCollectionId: String, tokenIndex: Int, preparedCollection: PreparedCollection?
-    ) -> (thumbnail: CollectionCatalogDownloadableMediaDescriptor, primary: CollectionCatalogDownloadableMediaDescriptor?)? {
+    ) -> (thumbnail: PlayerMediaDescriptor, primary: PlayerMediaDescriptor?)? {
         guard SuggestedItemsService.item(id: specificCollectionId)?.hasThumbnails != false else { return nil }
         if let descriptor = generativeThumbnailDescriptor(
             specificCollectionId: specificCollectionId,
@@ -167,8 +168,8 @@ nonisolated extension CollectionCatalog {
     }
 
     static func collectionBrowseThumbnailDescriptor(
-        for primaryDescriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) -> CollectionCatalogDownloadableMediaDescriptor {
+        for primaryDescriptor: PlayerMediaDescriptor
+    ) -> PlayerMediaDescriptor {
         return standardThumbnailDescriptor(for: primaryDescriptor) ?? primaryDescriptor
     }
 
@@ -188,8 +189,8 @@ nonisolated extension CollectionCatalog {
     }
 
     static func collectionBrowseImageSources(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor,
-        primaryDescriptor: CollectionCatalogDownloadableMediaDescriptor? = nil
+        for thumbnailDescriptor: PlayerMediaDescriptor,
+        primaryDescriptor: PlayerMediaDescriptor? = nil
     ) -> CollectionBrowseImageSources {
         let smallThumbnailDescriptor = sizedThumbnailDescriptor(
             for: thumbnailDescriptor,
@@ -209,9 +210,9 @@ nonisolated extension CollectionCatalog {
     }
 
     private static func largeDescriptor(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor,
-        primaryDescriptor: CollectionCatalogDownloadableMediaDescriptor?
-    ) -> CollectionCatalogDownloadableMediaDescriptor {
+        for thumbnailDescriptor: PlayerMediaDescriptor,
+        primaryDescriptor: PlayerMediaDescriptor?
+    ) -> PlayerMediaDescriptor {
 #if os(iOS) || os(macOS)
         if let renderKind = NativeMetalCardRenderKind(collectionId: thumbnailDescriptor.collectionId) {
             return nativeMetalCardStaticMediaDescriptor(
@@ -231,8 +232,8 @@ nonisolated extension CollectionCatalog {
     }
 
     private static func standardThumbnailDescriptor(
-        for primaryDescriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+        for primaryDescriptor: PlayerMediaDescriptor
+    ) -> PlayerMediaDescriptor? {
         guard primaryDescriptor.purpose == .primary,
               let suggestedItem = SuggestedItemsService.item(id: primaryDescriptor.collectionId),
               suggestedItem.standardThumbsPathsAvailable == true,
@@ -243,7 +244,7 @@ nonisolated extension CollectionCatalog {
             return nil
         }
 
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: primaryDescriptor.collectionId,
             tokenId: primaryDescriptor.tokenId,
             tokenIndex: primaryDescriptor.tokenIndex,
@@ -254,8 +255,8 @@ nonisolated extension CollectionCatalog {
     }
 
     private static func midDescriptor(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+        for thumbnailDescriptor: PlayerMediaDescriptor
+    ) -> PlayerMediaDescriptor? {
         guard thumbnailDescriptor.isCollectionBrowserThumbnail,
               let midURL = CollectionBrowseImageURLMapping.midURL(
                 for: thumbnailDescriptor.url
@@ -263,7 +264,7 @@ nonisolated extension CollectionCatalog {
             return nil
         }
 
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: thumbnailDescriptor.collectionId,
             tokenId: thumbnailDescriptor.tokenId,
             tokenIndex: thumbnailDescriptor.tokenIndex,
@@ -274,9 +275,9 @@ nonisolated extension CollectionCatalog {
     }
 
     private static func sizedThumbnailDescriptor(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor,
+        for thumbnailDescriptor: PlayerMediaDescriptor,
         width: CollectionBrowseThumbnailWidth
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         let offset = SuggestedItemsService.item(
             id: thumbnailDescriptor.collectionId
         )?.sizedThumbsIndexOffset ?? 0
@@ -298,7 +299,7 @@ nonisolated extension CollectionCatalog {
             return nil
         }
 
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: thumbnailDescriptor.collectionId,
             tokenId: thumbnailDescriptor.tokenId,
             tokenIndex: thumbnailDescriptor.tokenIndex,
@@ -309,7 +310,7 @@ nonisolated extension CollectionCatalog {
     }
 
     private static func sizedThumbnailMappingSourceURL(
-        for thumbnailDescriptor: CollectionCatalogDownloadableMediaDescriptor
+        for thumbnailDescriptor: PlayerMediaDescriptor
     ) -> URL? {
         guard thumbnailDescriptor.collectionId
                 == NativeMetalCardRenderKind.ponchoDrifella.collectionId else {
@@ -340,7 +341,7 @@ nonisolated extension CollectionCatalog {
     private static func nativeMetalCardThumbnailDescriptor(
         specificCollectionId: String,
         tokenIndex: Int
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
 #if os(macOS)
         guard let renderKind = NativeMetalCardRenderKind(collectionId: specificCollectionId),
               let primaryDescriptor = nativeMetalCardStaticMediaDescriptor(
@@ -360,7 +361,7 @@ nonisolated extension CollectionCatalog {
         specificCollectionId: String,
         tokenIndex: Int,
         preparedCollection: PreparedCollection?
-    ) -> CollectionCatalogDownloadableMediaDescriptor? {
+    ) -> PlayerMediaDescriptor? {
         guard let token = TokenGenerator.webGenerativeToken(
                 specificCollectionId: specificCollectionId,
                 tokenIndex: tokenIndex,
@@ -375,7 +376,7 @@ nonisolated extension CollectionCatalog {
             .appendingPathComponent(internalSlug, isDirectory: true)
             .appendingPathComponent("thumbs", isDirectory: true)
             .appendingPathComponent("\(tokenIndex).webp", isDirectory: false)
-        return CollectionCatalogDownloadableMediaDescriptor(
+        return PlayerMediaDescriptor(
             collectionId: specificCollectionId,
             tokenId: token.id,
             tokenIndex: tokenIndex,
