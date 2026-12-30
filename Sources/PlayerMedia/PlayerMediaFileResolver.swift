@@ -49,7 +49,7 @@ public final class PlayerMediaFileResolver {
     }
 
     public let versions: PlayerMediaFileVersions
-    private let existingFile: Lookup
+    let existingFile: Lookup
     private let file: Lookup
     private let windowFailure: @MainActor (PlayerMediaDescriptor) -> Failure?
     private let discardFile: @MainActor (PlayerMediaFileVersion) async -> Void

@@ -39,7 +39,9 @@ In the iOS collection browser, [CollectionBrowserViewport](nft-player-ios/Collec
 
 The [image pipeline](nft-player-ios/MobilePlayerCollectionBrowserImagePipeline.swift) sends one thumbnail request through the playback session to the [shared planner](Features/CollectionBrowser/CollectionBrowseThumbnailWindowPlanner.swift), which also serves the Mac browser.
 
-[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) makes recovery decisions for animated images, videos and HTML across all four apps and the iOS external display. Its `recover` method takes a failure and the current media selection. A newer cached file gets first priority. Otherwise the player can try a remote source, wait for a pending file or offer Retry. Mac previews stay cache-only. The renderers handle thumbnails, zoom and error presentation.
+[PlayerMediaRecoverySession](Sources/PlayerMedia/PlayerMediaRecoverySession.swift) coordinates file lookups, fallback playback and retries across all four apps and the iOS external display. Changing artwork cancels pending work and releases the old file lease. Updating the neighboring artwork keeps the current session alive.
+
+[PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) decides how to handle a failure. A newer cached file gets first priority. Otherwise the session can start a remote source, wait for a pending file or offer Retry. The iOS pager normally waits for its playback window. Mac previews stay cache-only. Renderers handle thumbnails, zoom and error presentation.
 
 Each remote load and Retry action has its own identity. A late callback cannot take over a newer presentation. A cached file can replace a pending fallback. Once remote playback starts, it continues until a failure or sustained stall. Each stall check has its own identity, even for two stalls at the same position. A new interruption cancels the previous check and any pending file verification. A playback error takes priority over a stall, and its position survives until the replacement starts playing.
 
@@ -114,6 +116,7 @@ scripts/test.sh swift --filter PlayerCatalogToolTests
 scripts/test.sh swift --filter ArtBlocksCalibrationTests
 scripts/test.sh swift --filter BookmarkPartitionSyncTests
 scripts/test.sh swift --filter PlayerMediaPlaybackTests
+scripts/test.sh swift --filter PlayerMediaRecoverySessionTests
 scripts/test.sh swift --filter PlayerMediaCacheTests
 scripts/test.sh swift --filter DownloadableMediaFileCleanupTests
 scripts/test.sh swift --filter CollectionPlatformAvailabilityTests

@@ -768,18 +768,64 @@ extension PlayerPageMediaCoordinatorTests {
         XCTAssertEqual(fixture.renderer.inlineContents.count, 1)
     }
 
-    func testExternalStreamFailureAfterStallResumesWhenFileArrivesLater() async throws {
-        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
-        var unavailableCount = 0
-        let coordinator = fixture.makeCoordinator(surface: .externalDisplay) { unavailableCount += 1 }
+    private func startExternalVideoFallback(
+        _ fixture: PageMediaFixture, coordinator: PlayerPageMediaCoordinator
+    ) async throws {
         let initial = expectation(description: "Initial local video")
         fixture.renderer.onLocalContent = { initial.fulfill() }
         coordinator.render(fixture.request())
         await fulfillment(of: [initial], timeout: 2)
-        await fixture.renderer.localContents.last?.fail()
-        let fallback = try XCTUnwrap(fixture.renderer.inlineContents.last)
-        let accepted = await fallback.succeed()
-        XCTAssertEqual(accepted, true)
+        fixture.renderer.onLocalContent = nil
+        try await XCTUnwrap(fixture.renderer.localContents.last).fail()
+        let playing = try await XCTUnwrap(fixture.renderer.inlineContents.last).succeed()
+        XCTAssertTrue(playing)
+    }
+
+    func testExternalStreamFailureShowsCachedThumbnailWhenVideoIsGone() async throws {
+        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
+        let coordinator = fixture.makeCoordinator(surface: .externalDisplay) {
+            XCTFail("The cached thumbnail is available")
+        }
+        defer { coordinator.clear() }
+        try await startExternalVideoFallback(fixture, coordinator: coordinator)
+        fixture.cachedThumbnail = fixture.thumbnailImage
+        fixture.files[fixture.descriptor] = nil
+        try XCTUnwrap(fixture.renderer.onVideoFailure)(.init(position: 3.5, isStall: false))
+        XCTAssertTrue(fixture.renderer.displayedImages.last === fixture.thumbnailImage)
+        XCTAssertNil(fixture.renderer.retry)
+    }
+
+    func testExternalStallCheckCannotPlayAnEvictedReplacement() async throws {
+        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
+        let coordinator = fixture.makeCoordinator(surface: .externalDisplay) {
+            XCTFail("A stalled stream can still recover")
+        }
+        defer { coordinator.clear() }
+        try await startExternalVideoFallback(fixture, coordinator: coordinator)
+
+        let checking = expectation(description: "Checking the stall with a replacement ready")
+        var finishCheck: (@MainActor (TimeInterval?) -> Void)?
+        fixture.renderer.onStallCheck = { _, completion in
+            finishCheck = completion
+            checking.fulfill()
+        }
+        fixture.revision += 1
+        try XCTUnwrap(fixture.renderer.onVideoFailure)(.init(position: 2, isStall: true))
+        await fulfillment(of: [checking], timeout: 2)
+        XCTAssertTrue(coordinator.isShowingLocalMedia)
+
+        fixture.files[fixture.descriptor] = nil
+        fixture.publishAvailability()
+        try XCTUnwrap(finishCheck)(2.5)
+        XCTAssertFalse(coordinator.isShowingLocalMedia)
+        XCTAssertEqual(fixture.renderer.localContents.count, 1)
+    }
+
+    func testExternalStreamFailureAfterStallResumesWhenFileArrivesLater() async throws {
+        let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
+        var unavailableCount = 0
+        let coordinator = fixture.makeCoordinator(surface: .externalDisplay) { unavailableCount += 1 }
+        try await startExternalVideoFallback(fixture, coordinator: coordinator)
         let file = try XCTUnwrap(fixture.files.removeValue(forKey: fixture.descriptor))
         let firstObserver = try XCTUnwrap(fixture.renderer.onVideoFailure)
         fixture.renderer.onVideoFailure = nil
@@ -875,14 +921,7 @@ extension PlayerPageMediaCoordinatorTests {
         for stalePosition: TimeInterval? in [nil, 2] {
             let fixture = PageMediaFixture(.video(url: URL(fileURLWithPath: "/movie.mp4"), fileExtension: "mp4"))
             let coordinator = fixture.makeCoordinator(surface: .externalDisplay)
-            let initial = expectation(description: "Initial local video")
-            fixture.renderer.onLocalContent = { initial.fulfill() }
-            coordinator.render(fixture.request())
-            await fulfillment(of: [initial], timeout: 2)
-            fixture.renderer.onLocalContent = nil
-            try await XCTUnwrap(fixture.renderer.localContents.last).fail()
-            let playing = try await XCTUnwrap(fixture.renderer.inlineContents.last).succeed()
-            XCTAssertTrue(playing)
+            try await startExternalVideoFallback(fixture, coordinator: coordinator)
 
             let checking = expectation(description: "Checking the stall with a replacement ready")
             var finishCheck: (@MainActor (TimeInterval?) -> Void)?

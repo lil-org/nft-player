@@ -77,8 +77,9 @@ extension WKWebView {
 
 #if os(iOS) || os(macOS)
 @MainActor
-protocol PlayerLocalMediaPresenter: AnyObject {
-    func presentLocalMedia(_ load: PlayerLocalMedia.Load)
+protocol PlayerLocalMediaPresenter: PlayerMediaRecoveryPresenter {
+    func presentLocalMedia(_ load: PlayerLocalMedia.Load, replacing source: PlayerMediaRecoverySession.Playback.Source)
+    func resumeRemoteMedia()
     func localMediaDidChange()
     func preloadLocalImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void)
     func applyVideoSize(_ size: CGSize)
@@ -135,19 +136,21 @@ final class PlayerLocalMedia {
         case displayed(Load)
     }
 
-    weak var presenter: (any PlayerLocalMediaPresenter)?
-    let files: PlayerMediaFileResolver
+    weak var presenter: (any PlayerLocalMediaPresenter)? {
+        didSet { recovery.presenter = presenter }
+    }
+    let recovery: PlayerMediaRecoverySession
     private let sources: Sources
     private var state: State?
-    var versions: PlayerMediaFileVersions { files.versions }
+    var versions: PlayerMediaFileVersions { recovery.versions }
     private var documentTask: Task<Void, Never>?
     private var videoTask: Task<Void, Never>?
     private var videoSizes = PlayerMediaMetadata.VideoSizeCache()
     private var preloadTarget: (id: UUID, version: Version)?
 
-    init(sources: Sources, leaseFiles: Bool = false) {
+    init(sources: Sources, mode: PlayerMediaRecoverySession.Mode = .desktop) {
         self.sources = sources
-        files = PlayerMediaFileResolver(
+        let files = PlayerMediaFileResolver(
             knownFile: { sources.knownFile($0) },
             generation: sources.cache.fileGeneration(for:),
             existingFile: { await sources.existingFile($0) },
@@ -156,8 +159,9 @@ final class PlayerLocalMedia {
             verifyMissingMetadata: true,
             windowFailure: sources.cache.windowDownloadFailure(for:),
             discardFile: sources.cache.discardFailedWebMedia,
-            retainFile: { leaseFiles ? sources.cache.fileLease(for: $0) : nil }
+            retainFile: { mode == .externalDisplay ? sources.cache.fileLease(for: $0) : nil }
         )
+        recovery = PlayerMediaRecoverySession(files: files, mode: mode)
     }
 
     isolated deinit {
@@ -177,12 +181,12 @@ final class PlayerLocalMedia {
     }
 
     func reset() {
-        files.reset()
+        recovery.reset()
         clearPresentation()
     }
 
     func cancel() {
-        files.cancel()
+        recovery.cancelFile()
         clearPresentation()
     }
 
@@ -211,29 +215,44 @@ final class PlayerLocalMedia {
     }
 
     func recover(
-        _ load: Load, failure: PlayerMediaFailure, using playback: PlayerMediaPlayback<Version>,
-        for selection: PlayerMediaSelection, policy: PlayerMediaPlayback<Version>.LocalFailurePolicy = .allowFallback
-    ) -> PlayerMediaPlayback<Version>.Recovery {
-        guard current == load, selection.descriptor == load.version.descriptor else { return .ignore }
-        let version = load.version
-        let replacement = versions.replacement(for: version.descriptor, since: version.revision)
-        clearPresentation(keepingPreparation: replacement != nil)
-        return playback.recover(
-            .local(version, failure: failure, replacement: replacement, policy: policy), for: selection
-        )
+        _ load: Load, failure: PlayerMediaFailure,
+        policy: PlayerMediaRecoverySession.FailurePolicy = .allowFallback
+    ) {
+        guard current == load, recovery.selection?.descriptor == load.version.descriptor else { return }
+        clearPresentation(keepingPreparation: true)
+        recovery.localFailure(load.version, failure: failure, policy: policy)
     }
 
-    func resolveReplacement(
-        _ load: Load?,
-        using playback: PlayerMediaPlayback<Version>,
-        waitForFileOnStall: Bool = false,
-        completion: @escaping @MainActor (PlayerMediaPlayback<Version>.Replacement) -> Void
-    ) {
-        playback.replace(with: load?.version, waitForFileOnStall: waitForFileOnStall, isCurrent: { [weak self] in
+    func resolveReplacement(_ load: Load?) {
+        let playback = recovery.playback
+        if let load, recovery.mode != .desktop, load.version == playback.failedVersion, playback.isStalled {
+            clearPresentation()
+            return recovery.fileUnavailable()
+        }
+        let previous = playback.source
+        recovery.replace(with: load?.version, isCurrent: { [weak self] in
             guard let self, current == load else { return false }
             guard let preparing = versions.preparingRevision else { return true }
             return preparing == load?.version.revision
-        }, completion: completion)
+        }) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .play:
+                if let load { presenter?.presentLocalMedia(load, replacing: previous) }
+            case .resumed:
+                clearPresentation()
+                presenter?.resumeRemoteMedia()
+            case .ignore, .unavailable:
+                if recovery.mode == .desktop {
+                    clearPresentation()
+                } else if load != nil {
+                    cancel()
+                }
+                if result == .unavailable || (recovery.mode == .desktop && recovery.playback.source == .local) {
+                    recovery.replacementUnavailable()
+                }
+            }
+        }
     }
 
     func prepare(_ descriptor: Descriptor, at revision: PlayerMediaFileRevision, measureImage: Bool = false) {
@@ -253,7 +272,7 @@ final class PlayerLocalMedia {
             }
             let load = Load(version: version, imageSize: size)
             state = .pending(load)
-            presenter?.presentLocalMedia(load)
+            resolveReplacement(load)
         }
     }
 
@@ -304,7 +323,7 @@ final class PlayerLocalMedia {
         if !valid {
             invalidate()
         } else if let outcome {
-            files.finishPresentation(outcome, for: load.version.descriptor)
+            recovery.finishPresentation(outcome)
             if outcome.isPresented { state = .displayed(load) }
         }
         return valid
