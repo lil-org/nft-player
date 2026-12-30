@@ -190,8 +190,12 @@ final class FullscreenTokenMediaRenderer {
 
     func reloadStableArtworkAfterResize() -> Bool {
         guard webView?.usesStableArtworkPresentation == true else { return false }
-        webView.reloadStableArtworkAfterResize()
+        webView.reloadArtworkAfterResize()
         return true
+    }
+
+    func reloadExternalArtworkAfterResize() {
+        webView?.reloadArtworkAfterResize()
     }
 
     private func clearArtBlocksRendering() {

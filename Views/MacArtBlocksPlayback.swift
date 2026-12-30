@@ -129,7 +129,7 @@ final class MacArtBlocksPlayback: NSObject, WKScriptMessageHandler {
         if message.name == "artBlocksPreviewError" {
             fail()
         } else if let webView, scale?.matchesViewport(in: webView) == true,
-                  let zoom = scale?.correctedZoom(for: body, pageZoom: webView.pageZoom) {
+                  case let .reload(zoom) = scale?.update(for: body, pageZoom: webView.pageZoom) {
             scheduleReload(.correction(zoom))
         }
     }

@@ -101,11 +101,19 @@ class ExternalDisplayViewController: UIViewController {
         renderCurrentItem()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if artworkResizeTask == nil, view.window != nil {
+            mediaRenderer.reloadExternalArtworkAfterResize()
+        }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         willOrDidAppear = false
         loadingIndicator.stopAnimating()
         artworkResizeTask?.cancel()
+        artworkResizeTask = nil
         if renderedToken?.downloadableMediaDescriptor != nil {
             pageMedia.clear()
             renderedToken = nil
@@ -126,7 +134,7 @@ class ExternalDisplayViewController: UIViewController {
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             guard let self, self.renderedToken == token, self.viewIfLoaded?.window != nil else { return }
             self.artworkResizeTask = nil
-            _ = self.mediaRenderer.reloadStableArtworkAfterResize()
+            self.mediaRenderer.reloadExternalArtworkAfterResize()
         }
     }
     

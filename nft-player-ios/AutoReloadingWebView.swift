@@ -2,7 +2,6 @@
 
 import UIKit
 import WebKit
-import CryptoKit
 import PlayerMedia
 
 private final class ArtBlocksRenderingMessageHandler: NSObject, WKScriptMessageHandler {
@@ -20,40 +19,14 @@ private final class ArtBlocksRenderingMessageHandler: NSObject, WKScriptMessageH
 
 class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
 
-    private struct ArtworkResolutionKey: Hashable {
-        let collectionId: String
-        let tokenId: String
-        let screenScale: CGFloat
-    }
-
-    private struct ArtworkResolutionState {
-        var key: ArtworkResolutionKey?
-        var attempts = 0
-        var previousFactor: Double?
-        var previousCanvasSize: CGSize?
-        var previousDisplayedSize: CGSize?
-        var previousSurfaceKey: String?
-        var ignoresReports = false
+    private enum ArtworkPresentation {
+        case waiting, ready, presented
     }
 
     private static var prewarmTimer: Timer?
     private static var prewarmedWebView: AutoReloadingWebView?
     private static var didSchedulePrewarm = false
-    private static var artworkResolutionZooms: [ArtworkResolutionKey: CGFloat] = [:]
-    private static var artworkResolutionCacheOrder: [ArtworkResolutionKey] = []
-    private struct StartupCalibration: Codable, Equatable {
-        let zoom: Double
-        let ignoresReports: Bool
-    }
-    private static let startupCalibrationStorageKey = "artBlocksReview.startupCalibrations.v1"
-    private static var startupCalibrations = loadStartupCalibrations()
 
-    private static func loadStartupCalibrations() -> [String: StartupCalibration] {
-        guard let data = UserDefaults.standard.data(forKey: startupCalibrationStorageKey),
-              let values = try? JSONDecoder().decode([String: StartupCalibration].self, from: data),
-              values.count <= 256 else { return [:] }
-        return values.filter { $0.value.zoom.isFinite && $0.value.zoom > 0 && $0.value.zoom <= 1 }
-    }
     private var artworkCollectionId: String?
     private var artworkTokenId: String?
     private var artworkErrorHandler: ((String) -> Void)?
@@ -71,36 +44,35 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         set { dependencyLoadGate.cache = newValue }
     }
     private var artworkBaseURL: URL?
-    private var artworkStartupProfile: ArtBlocksRenderingStartupProfiles.Profile?
     private var hasArtworkPresentationHandler = false
-    private var artworkStartupTask: Task<Void, Never>?
     private var artworkStartupDisplayLink: CADisplayLink?
-    private var artworkStartupFrameSize: CGSize?
-    private var artworkPendingStartup: (id: UUID, html: String, baseURL: URL?)?
+    private var pendingArtworkSize: CGSize?
     private var artworkRevealTask: Task<Void, Never>?
-    private var artworkPresentationReady = false
+    private var artworkPresentation = ArtworkPresentation.waiting
     private var artworkCover: UIImageView?
     private var artworkLastPresentedImage: UIImage?
-    private(set) var artworkRenderedSize: CGSize?
-    var usesStableArtworkPresentation: Bool { artworkStartupProfile != nil }
-    var artworkIsPresented: Bool { artworkStartupProfile != nil && artworkCover?.isHidden == true }
+    var artworkRenderedSize: CGSize? { usesStableArtworkPresentation ? artworkScale?.viewportSize : nil }
+    var usesStableArtworkPresentation: Bool {
+        preparedArtwork?.startupProfile(collectionId: artworkCollectionId, tokenId: artworkTokenId) != nil
+    }
+    var artworkIsPresented: Bool { usesStableArtworkPresentation && artworkCover?.isHidden == true }
 #if DEBUG || targetEnvironment(simulator)
     var startupTimeoutForTesting: Duration?
+
     static func resetStartupCalibrationsForTesting() {
-        startupCalibrations = [:]
-        UserDefaults.standard.removeObject(forKey: startupCalibrationStorageKey)
+        ArtBlocksStartupCalibration.resetForTesting()
     }
 
     static func reloadStartupCalibrationsForTesting() {
-        startupCalibrations = loadStartupCalibrations()
+        ArtBlocksStartupCalibration.reloadForTesting()
     }
 #endif
     private var artworkGeneration: String?
     private var artworkNavigation: WKNavigation?
     private var artworkLoadTimeout: Task<Void, Never>?
     private var artworkResolutionReloadTask: Task<Void, Never>?
-    private var artworkResolutionState = ArtworkResolutionState()
-    private var isReloadingArtworkResolution = false
+    private var artworkScale: ArtBlocksRenderScale?
+    private var artworkCorrection: (scale: ArtBlocksRenderScale, zoom: CGFloat)?
     private var didReportArtworkError = false
     private let artworkMessageHandler = ArtBlocksRenderingMessageHandler()
 
@@ -136,7 +108,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         dependencyLoadGate.cancel()
         artworkLoadTimeout?.cancel()
         artworkResolutionReloadTask?.cancel()
-        artworkStartupTask?.cancel()
         artworkStartupDisplayLink?.invalidate()
         artworkRevealTask?.cancel()
     }
@@ -160,7 +131,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     func clearArtBlocksRendering() {
         let wasArtBlocksRendering = artworkCollectionId != nil
         cancelArtworkLoad()
-        artworkResolutionState = ArtworkResolutionState()
         if wasArtBlocksRendering {
             pageZoom = 1
         }
@@ -175,14 +145,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         didReportDependencyError = false
         removeArtworkDependencyCover()
         artworkBaseURL = nil
-        artworkStartupTask?.cancel()
-        artworkStartupTask = nil
-        cancelArtworkStartupFrame()
-        artworkPendingStartup = nil
-        artworkStartupProfile = nil
-        artworkRenderedSize = nil
-        artworkRevealTask?.cancel()
-        artworkRevealTask = nil
         artworkCover?.removeFromSuperview()
         artworkCover = nil
         artworkLastPresentedImage = nil
@@ -315,8 +277,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
                 self.artworkSource = self.artworkCollectionId == nil ? nil : source
                 self.preparedArtwork = nil
                 self.artworkBaseURL = resolvedBaseURL
-                self.artworkStartupProfile = nil
-                self.artworkRenderedSize = nil
                 self.showArtworkDependencyCover()
                 if self.url != nil { self.performSuperBlankLoad() }
             },
@@ -341,22 +301,20 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         originalSource: ArtworkSource,
         baseURL resolvedBaseURL: URL?
     ) {
-        if artworkStartupProfile != nil, artworkSource == originalSource, artworkBaseURL == resolvedBaseURL,
-           artworkGeneration != nil, !didReportArtworkError, artworkPendingStartup == nil,
-           artworkRenderedSize == bounds.size {
+        if usesStableArtworkPresentation, artworkSource == originalSource, artworkBaseURL == resolvedBaseURL,
+           artworkGeneration != nil, !didReportArtworkError, pendingArtworkSize == nil,
+           artworkScale?.matchesViewport(in: self) == true {
             return
         }
         if artworkCollectionId != nil {
             artworkSource = originalSource
             preparedArtwork = document
             artworkBaseURL = resolvedBaseURL
-            artworkStartupProfile = document.startupProfile(collectionId: artworkCollectionId, tokenId: artworkTokenId)
-            if artworkStartupProfile != nil {
+            if usesStableArtworkPresentation {
                 if !hasArtworkPresentationHandler {
                     configuration.userContentController.add(artworkMessageHandler, name: "artBlocksPreviewPresentation")
                     hasArtworkPresentationHandler = true
                 }
-                artworkPendingStartup = (UUID(), document.html, resolvedBaseURL)
                 showArtworkCover()
                 scheduleArtworkStartup()
                 return
@@ -397,10 +355,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
 
     private func invalidateRequestedContent(preservingDependencyRequest: Bool) {
         if !preservingDependencyRequest { dependencyRequest = nil }
-        artworkStartupTask?.cancel()
-        artworkStartupTask = nil
-        cancelArtworkStartupFrame()
-        artworkPendingStartup = nil
         cancelArtworkLoad(preservingDependencyRequest: preservingDependencyRequest)
         contentLoadCoordinator.invalidateRequestedContent()
     }
@@ -412,10 +366,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
 
     override func stopLoading() {
         dependencyRequest = nil
-        artworkStartupTask?.cancel()
-        artworkStartupTask = nil
-        cancelArtworkStartupFrame()
-        artworkPendingStartup = nil
         cancelArtworkLoad()
         contentLoadCoordinator.prepareForStopLoading()
         super.stopLoading()
@@ -430,7 +380,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         if let navigation, navigation === dependencyNavigation {
             removeArtworkDependencyCover()
         }
-        if let navigation, navigation === artworkNavigation, artworkStartupProfile == nil {
+        if let navigation, navigation === artworkNavigation, !usesStableArtworkPresentation {
             artworkLoadTimeout?.cancel()
             artworkLoadTimeout = nil
         }
@@ -455,49 +405,34 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
-        guard artworkCollectionId != nil, let preparedArtwork else {
+        guard let artworkCollectionId, let artworkTokenId, let preparedArtwork else {
             let navigation = super.loadHTMLString(string, baseURL: baseURL)
             dependencyNavigation = dependencyRequest == nil ? nil : navigation
             return navigation
         }
         cancelArtworkLoad()
-        let resolutionKey = currentArtworkResolutionKey
-        if !isReloadingArtworkResolution || artworkResolutionState.key != resolutionKey {
-            artworkResolutionState = ArtworkResolutionState(key: resolutionKey)
-            let calibration = startupCalibration()
-            let cachedZoom = artworkStartupProfile != nil
-                ? CGFloat(calibration?.zoom ?? Double(initialArtworkPageZoom))
-                : resolutionKey.flatMap { Self.artworkResolutionZooms[$0] } ?? preferredArtworkPageZoom
-            pageZoom = min(preferredArtworkPageZoom, max(minimumArtworkPageZoom, cachedZoom))
-            if artworkStartupProfile != nil {
-                artworkResolutionState.ignoresReports = calibration?.ignoresReports == true || artworkStartupProfile?.fixedResolution == true
-            }
+        let scale: ArtBlocksRenderScale
+        if let correction = artworkCorrection, correction.scale.matchesViewport(in: self) {
+            scale = correction.scale
+            pageZoom = correction.zoom
+        } else {
+            scale = ArtBlocksRenderScale(
+                collectionId: artworkCollectionId, tokenId: artworkTokenId, document: preparedArtwork, webView: self
+            )
+            pageZoom = scale.initialZoom
         }
-        if artworkStartupProfile != nil {
-            artworkRenderedSize = bounds.size
-            artworkPresentationReady = false
-            showArtworkCover()
-        }
+        artworkScale = scale
+        showArtworkCover()
         let generation = UUID().uuidString
         artworkGeneration = generation
-        didReportArtworkError = false
-        let viewportStyle: String
-        if artworkStartupProfile != nil {
-            viewportStyle = "<style>html, body { position: relative; width: \(bounds.width / pageZoom)px !important; min-width: \(bounds.width / pageZoom)px !important; height: \(bounds.height / pageZoom)px !important; min-height: \(bounds.height / pageZoom)px !important; }</style>"
-        } else {
-            viewportStyle = pageZoom < 1
-                ? "<style>html, body { position: relative; height: \(bounds.height / pageZoom)px !important; min-height: \(bounds.height / pageZoom)px !important; }</style>"
-                : ""
-        }
-        let marker = "<script>window.__artBlocksPreviewGeneration='\(generation)';</script>" + viewportStyle
-        let document = preparedArtwork.insertingInHead(marker)
+        let document = scale.html(for: preparedArtwork, generation: generation, in: self)
         let navigation = super.loadHTMLString(document, baseURL: baseURL)
         artworkNavigation = navigation
         dependencyNavigation = dependencyRequest == nil ? nil : navigation
-        if artworkStartupProfile != nil, artworkResolutionState.ignoresReports { saveStartupCalibration() }
+        scale.didLoad(pageZoom: pageZoom)
         var timeout: Duration = .seconds(60)
 #if DEBUG || targetEnvironment(simulator)
-        if artworkStartupProfile != nil, let startupTimeoutForTesting { timeout = startupTimeoutForTesting }
+        if usesStableArtworkPresentation, let startupTimeoutForTesting { timeout = startupTimeoutForTesting }
 #endif
         artworkLoadTimeout = Task { @MainActor [weak self] in
             do {
@@ -529,12 +464,12 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
             return
         }
         if message.name == "artBlocksPreviewReady" {
-            if artworkStartupProfile == nil {
+            if !usesStableArtworkPresentation {
                 artworkLoadTimeout?.cancel()
                 artworkLoadTimeout = nil
             }
         } else if message.name == "artBlocksPreviewPresentation" {
-            artworkPresentationReady = true
+            if artworkPresentation == .waiting { artworkPresentation = .ready }
             revealStableArtworkIfPossible(generation: generation)
         } else if message.name == "artBlocksPreviewResolution" {
             receiveArtworkResolution(body, generation: generation)
@@ -543,66 +478,10 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         }
     }
 
-    private var artworkScreenScale: CGFloat {
-        let scale = window?.screen.scale ?? traitCollection.displayScale
-        return scale.isFinite && scale > 0 ? max(scale, 1) : 1
-    }
-
-    private var minimumArtworkPageZoom: CGFloat {
-        min(1 / artworkScreenScale, preferredArtworkPageZoom)
-    }
-
-    private var preferredArtworkPageZoom: CGFloat {
-        guard let size = preparedArtwork?.logicalRenderSize, hasVisibleSize else { return 1 }
-        return min(1, bounds.width / size.width, bounds.height / size.height)
-    }
-
-    private var initialArtworkPageZoom: CGFloat {
-        guard let profile = artworkStartupProfile, !profile.fixedResolution else { return preferredArtworkPageZoom }
-        let idiomDensity = traitCollection.userInterfaceIdiom == .pad ? profile.iPadPixelDensity : profile.phonePixelDensity
-        guard let density = idiomDensity ?? profile.coarsePointerPixelDensity ?? profile.authoredPixelDensity,
-              density.isFinite, density > 0 else { return preferredArtworkPageZoom }
-        let zoom = min(preferredArtworkPageZoom, max(minimumArtworkPageZoom, CGFloat(density) / artworkScreenScale))
-        if let maximum = profile.maximumLogicalDimension,
-           max(bounds.width, bounds.height) / zoom > maximum { return preferredArtworkPageZoom }
-        return zoom
-    }
-
-    private var startupCalibrationKey: String? {
-        guard let collection = artworkCollectionId else { return nil }
-        return startupCalibrationKey(collectionId: collection)
-    }
-
-    private func startupCalibrationKey(collectionId: String) -> String? {
-        guard let profile = artworkStartupProfile, let token = artworkTokenId, hasVisibleSize else { return nil }
-        let values = [collectionId, token, profile.revision, String(Double(bounds.width)), String(Double(bounds.height)),
-                      String(Double(artworkScreenScale)), String(traitCollection.userInterfaceIdiom.rawValue), ProcessInfo.processInfo.operatingSystemVersionString]
-        return SHA256.hash(data: Data(values.joined(separator: "|").utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private func startupCalibration() -> StartupCalibration? {
-        guard let key = startupCalibrationKey else { return nil }
-        return Self.startupCalibrations[key]
-    }
-
-    private func saveStartupCalibration() {
-        guard let key = startupCalibrationKey else { return }
-        let value = StartupCalibration(zoom: Double(pageZoom), ignoresReports: artworkResolutionState.ignoresReports)
-        guard Self.startupCalibrations[key] != value else { return }
-        if Self.startupCalibrations[key] == nil, Self.startupCalibrations.count >= 256,
-           let oldest = Self.startupCalibrations.keys.sorted().first { Self.startupCalibrations.removeValue(forKey: oldest) }
-        Self.startupCalibrations[key] = value
-        if let data = try? JSONEncoder().encode(Self.startupCalibrations) {
-            UserDefaults.standard.set(data, forKey: Self.startupCalibrationStorageKey)
-        }
-    }
-
     private func scheduleArtworkStartup() {
-        artworkStartupTask?.cancel()
-        artworkStartupTask = nil
         cancelArtworkStartupFrame()
-        guard artworkPendingStartup != nil, hasVisibleSize else { return }
-        artworkStartupFrameSize = bounds.size
+        pendingArtworkSize = bounds.size
+        guard hasVisibleSize else { return }
         let displayLink = CADisplayLink(target: artworkMessageHandler,
                                       selector: #selector(ArtBlocksRenderingMessageHandler.startupDisplayFrame(_:)))
         artworkStartupDisplayLink = displayLink
@@ -612,32 +491,27 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     private func cancelArtworkStartupFrame() {
         artworkStartupDisplayLink?.invalidate()
         artworkStartupDisplayLink = nil
-        artworkStartupFrameSize = nil
+        pendingArtworkSize = nil
     }
 
     fileprivate func loadArtworkOnDisplayFrame(_ displayLink: CADisplayLink) {
-        guard displayLink === artworkStartupDisplayLink, let pending = artworkPendingStartup else {
-            displayLink.invalidate()
-            return
-        }
+        guard displayLink === artworkStartupDisplayLink else { displayLink.invalidate(); return }
         superview?.layoutIfNeeded()
-        guard displayLink === artworkStartupDisplayLink, artworkPendingStartup?.id == pending.id else { return }
-        guard hasVisibleSize else { cancelArtworkStartupFrame(); return }
-        guard artworkStartupFrameSize == bounds.size else {
-            artworkStartupFrameSize = bounds.size
+        guard displayLink === artworkStartupDisplayLink else { return }
+        guard hasVisibleSize, pendingArtworkSize == bounds.size else {
+            scheduleArtworkStartup()
             return
         }
         cancelArtworkStartupFrame()
-        artworkPendingStartup = nil
-        if artworkGeneration == nil { contentLoadCoordinator.invalidateRequestedContent() }
-        let navigation = contentLoadCoordinator.loadHTMLString(pending.html, baseURL: pending.baseURL)
-        if navigation == nil, let generation = artworkGeneration {
+        if let generation = artworkGeneration, artworkScale?.matchesViewport(in: self) == true {
             revealStableArtworkIfPossible(generation: generation)
+        } else {
+            reloadPreparedArtwork()
         }
     }
 
     private func showArtworkCover(image: UIImage? = nil) {
-        guard artworkStartupProfile != nil else { return }
+        guard usesStableArtworkPresentation else { return }
         artworkRevealTask?.cancel()
         artworkRevealTask = nil
         if artworkCover == nil {
@@ -656,13 +530,12 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func revealStableArtworkIfPossible(generation: String) {
-        guard artworkStartupProfile != nil, artworkPresentationReady, !didReportArtworkError,
+        guard usesStableArtworkPresentation, artworkPresentation != .waiting, !didReportArtworkError,
               artworkCover?.isHidden != true,
               artworkResolutionReloadTask == nil, artworkGeneration == generation,
-              artworkPendingStartup == nil, artworkStartupTask == nil,
-              let size = artworkRenderedSize,
-              abs(size.width - bounds.width) <= 1 / artworkScreenScale,
-              abs(size.height - bounds.height) <= 1 / artworkScreenScale else { return }
+              pendingArtworkSize == nil, let artworkScale, artworkScale.matchesSize(in: self) else { return }
+        guard artworkScale.matchesViewport(in: self) else { scheduleArtworkStartup(); return }
+        artworkPresentation = .presented
         artworkCover?.isHidden = true
         artworkCover?.image = nil
         artworkLoadTimeout?.cancel()
@@ -671,10 +544,8 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         artworkRevealTask = Task { @MainActor [weak self] in
             await Task.yield()
             guard let self, self.artworkGeneration == generation, self.artworkResolutionReloadTask == nil,
-                  self.artworkPendingStartup == nil, self.artworkStartupTask == nil,
-                  let size = self.artworkRenderedSize,
-                  abs(size.width - self.bounds.width) <= 1 / self.artworkScreenScale,
-                  abs(size.height - self.bounds.height) <= 1 / self.artworkScreenScale,
+                  self.pendingArtworkSize == nil,
+                  self.artworkScale?.matchesSize(in: self) == true,
                   !self.didReportArtworkError else { return }
             let image = try? await self.takeSnapshot(configuration: nil)
             guard !Task.isCancelled, self.artworkGeneration == generation else { return }
@@ -683,134 +554,42 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         }
     }
 
-    private var currentArtworkResolutionKey: ArtworkResolutionKey? {
-        guard let collectionId = artworkCollectionId,
-              let tokenId = artworkTokenId,
-              bounds.width.isFinite, bounds.height.isFinite,
-              hasVisibleSize else { return nil }
-        return ArtworkResolutionKey(
-            collectionId: collectionId,
-            tokenId: tokenId,
-            screenScale: artworkScreenScale
-        )
-    }
-
     private func receiveArtworkResolution(_ body: [String: Any], generation: String) {
-        guard !didReportArtworkError,
-              !artworkResolutionState.ignoresReports,
-              artworkResolutionReloadTask == nil,
-              let key = artworkResolutionState.key,
-              key == currentArtworkResolutionKey,
-              let factor = body["factor"] as? Double,
-              let canvasWidth = body["canvasWidth"] as? Double,
-              let canvasHeight = body["canvasHeight"] as? Double,
-              let cssWidth = body["cssWidth"] as? Double,
-              let cssHeight = body["cssHeight"] as? Double,
-              factor.isFinite, factor > 0,
-              canvasWidth.isFinite, canvasWidth > 0,
-              canvasHeight.isFinite, canvasHeight > 0,
-              cssWidth.isFinite, cssWidth > 0,
-              cssHeight.isFinite, cssHeight > 0 else { return }
-
-        let viewportScale = (body["viewportScale"] as? Double) ?? 1
-        guard viewportScale.isFinite, viewportScale > 0 else { return }
-        let canvasSize = CGSize(width: canvasWidth, height: canvasHeight)
-        let displayedSize = CGSize(
-            width: cssWidth * Double(pageZoom) * viewportScale,
-            height: cssHeight * Double(pageZoom) * viewportScale
-        )
-        if let previousCanvasSize = artworkResolutionState.previousCanvasSize,
-           let previousDisplayedSize = artworkResolutionState.previousDisplayedSize {
-            var measuredCanvasSize = canvasSize
-            var measuredDisplayedSize = displayedSize
-            if let surfaceKey = artworkResolutionState.previousSurfaceKey {
-                guard let surfaces = body["surfaces"] as? [[String: Any]],
-                      let surface = surfaces.first(where: { $0["key"] as? String == surfaceKey }),
-                      let width = surface["canvasWidth"] as? Double, let height = surface["canvasHeight"] as? Double,
-                      let cssWidth = surface["cssWidth"] as? Double, let cssHeight = surface["cssHeight"] as? Double,
-                      [width, height, cssWidth, cssHeight].allSatisfy({ $0.isFinite && $0 > 0 }) else { return }
-                measuredCanvasSize = CGSize(width: width, height: height)
-                measuredDisplayedSize = CGSize(width: cssWidth * Double(pageZoom) * viewportScale,
-                                                height: cssHeight * Double(pageZoom) * viewportScale)
-            }
-            let bitmapDidNotGrow = measuredCanvasSize.width <= previousCanvasSize.width + 1
-                && measuredCanvasSize.height <= previousCanvasSize.height + 1
-            let displayedSizeChanged = abs(measuredDisplayedSize.width - previousDisplayedSize.width) > max(2, previousDisplayedSize.width * 0.025)
-                || abs(measuredDisplayedSize.height - previousDisplayedSize.height) > max(2, previousDisplayedSize.height * 0.025)
-            if bitmapDidNotGrow || displayedSizeChanged {
-                revertArtworkResolution(generation: generation, key: key)
-                return
-            }
-        }
-
-        if factor <= 1.02 {
-            artworkResolutionState.previousFactor = nil
-            artworkResolutionState.previousCanvasSize = nil
-            artworkResolutionState.previousDisplayedSize = nil
-            artworkResolutionState.previousSurfaceKey = nil
-            Self.artworkResolutionZooms[key] = pageZoom
-            Self.artworkResolutionCacheOrder.removeAll { $0 == key }
-            Self.artworkResolutionCacheOrder.append(key)
-            if Self.artworkResolutionCacheOrder.count > 256 {
-                let evicted = Self.artworkResolutionCacheOrder.removeFirst()
-                Self.artworkResolutionZooms.removeValue(forKey: evicted)
-            }
-            saveStartupCalibration()
-            revealStableArtworkIfPossible(generation: generation)
+        guard !didReportArtworkError, artworkResolutionReloadTask == nil, pendingArtworkSize == nil,
+              var scale = artworkScale, scale.matchesViewport(in: self) else { return }
+        switch scale.update(for: body, pageZoom: pageZoom) {
+        case .ignore:
             return
-        }
-
-        let hasStoppedImproving = artworkResolutionState.previousFactor.map { factor >= $0 * 0.98 } ?? false
-        if hasStoppedImproving || pageZoom <= minimumArtworkPageZoom + 0.000001 || artworkResolutionState.attempts >= 2 {
-            revertArtworkResolution(generation: generation, key: key)
-            return
-        }
-
-        let targetZoom = max(minimumArtworkPageZoom, pageZoom / CGFloat(factor))
-        guard targetZoom < pageZoom else { return }
-        artworkResolutionState.attempts += 1
-        artworkResolutionState.previousFactor = factor
-        artworkResolutionState.previousCanvasSize = canvasSize
-        artworkResolutionState.previousDisplayedSize = displayedSize
-        artworkResolutionState.previousSurfaceKey = body["measuredSurfaceKey"] as? String
-        scheduleArtworkResolutionReload(zoom: targetZoom, generation: generation, key: key)
-    }
-
-    private func revertArtworkResolution(generation: String, key: ArtworkResolutionKey) {
-        artworkResolutionState.ignoresReports = true
-        Self.artworkResolutionZooms.removeValue(forKey: key)
-        Self.artworkResolutionCacheOrder.removeAll { $0 == key }
-        if pageZoom != preferredArtworkPageZoom {
-            scheduleArtworkResolutionReload(zoom: preferredArtworkPageZoom, generation: generation, key: key)
-        } else {
-            saveStartupCalibration()
+        case .settled:
+            artworkScale = scale
             revealStableArtworkIfPossible(generation: generation)
+        case let .reload(zoom):
+            scheduleArtworkResolutionReload(zoom: zoom, generation: generation, scale: scale)
         }
     }
 
-    private func scheduleArtworkResolutionReload(zoom: CGFloat, generation: String, key: ArtworkResolutionKey) {
+    private func scheduleArtworkResolutionReload(zoom: CGFloat, generation: String, scale: ArtBlocksRenderScale) {
         artworkResolutionReloadTask = Task { @MainActor [weak self] in
             await Task.yield()
-            guard !Task.isCancelled,
-                  let self else { return }
-            if self.artworkStartupProfile == nil { self.artworkResolutionReloadTask = nil }
-            guard self.artworkGeneration == generation,
-                  self.currentArtworkResolutionKey == key,
-                  let html = self.preparedArtwork?.html else { return }
-            if self.artworkStartupProfile != nil {
-                let snapshot = self.artworkCover?.isHidden == true ? try? await self.takeSnapshot(configuration: nil) : nil
-                guard !Task.isCancelled, self.artworkGeneration == generation, self.currentArtworkResolutionKey == key else { return }
-                self.showArtworkCover(image: snapshot)
-            }
+            guard !Task.isCancelled, let self, self.artworkGeneration == generation else { return }
+            let needsSnapshot = self.usesStableArtworkPresentation && self.artworkCover?.isHidden == true
+                && scale.matchesViewport(in: self)
+            let snapshot = needsSnapshot ? try? await self.takeSnapshot(configuration: nil) : nil
+            guard !Task.isCancelled, self.artworkGeneration == generation else { return }
             self.artworkResolutionReloadTask = nil
-            let baseURL = self.artworkBaseURL
-            self.cancelArtworkLoad()
-            self.pageZoom = zoom
-            self.isReloadingArtworkResolution = true
-            defer { self.isReloadingArtworkResolution = false }
-            self.contentLoadCoordinator.invalidateRequestedContent()
-            self.contentLoadCoordinator.loadHTMLString(html, baseURL: baseURL)
+            guard self.artworkScale != nil, scale.matchesViewport(in: self) else { return }
+            self.showArtworkCover(image: snapshot)
+            self.reloadPreparedArtwork(correction: (scale, zoom))
         }
+    }
+
+    private func reloadPreparedArtwork(correction: (scale: ArtBlocksRenderScale, zoom: CGFloat)? = nil) {
+        guard let html = preparedArtwork?.html else { return }
+        cancelArtworkLoad()
+        artworkCorrection = correction
+        defer { artworkCorrection = nil }
+        contentLoadCoordinator.invalidateRequestedContent()
+        contentLoadCoordinator.loadHTMLString(html, baseURL: artworkBaseURL)
     }
 
     private func reportArtworkNavigationFailure(_ navigation: WKNavigation?, error: Error) {
@@ -824,10 +603,13 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         guard let collectionId = artworkCollectionId,
               let tokenId = artworkTokenId,
               !didReportArtworkError else { return }
+        guard artworkScale?.matchesSize(in: self) == true else {
+            artworkScale = nil
+            return
+        }
         didReportArtworkError = true
         artworkResolutionReloadTask?.cancel()
         artworkResolutionReloadTask = nil
-        artworkResolutionState.ignoresReports = true
         artworkLoadTimeout?.cancel()
         artworkLoadTimeout = nil
         print("Art Blocks [\(collectionId)] token \(tokenId): \(message)")
@@ -836,8 +618,11 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
 
     private func cancelArtworkLoad(preservingDependencyRequest: Bool = false) {
         if !preservingDependencyRequest { dependencyLoadGate.cancel() }
+        cancelArtworkStartupFrame()
         dependencyNavigation = nil
         artworkGeneration = nil
+        artworkScale = nil
+        artworkPresentation = .waiting
         artworkNavigation = nil
         artworkLoadTimeout?.cancel()
         artworkLoadTimeout = nil
@@ -885,42 +670,37 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         accessibilityElementsHidden = false
     }
 
-    func reloadStableArtworkAfterResize() {
-        guard artworkStartupProfile != nil else { return }
-        if artworkPendingStartup != nil { scheduleArtworkStartup(); return }
-        guard let renderedSize = artworkRenderedSize, let source = artworkSource else { return }
-        guard abs(renderedSize.width - bounds.width) > 1 / artworkScreenScale
-                || abs(renderedSize.height - bounds.height) > 1 / artworkScreenScale else {
-            artworkStartupTask?.cancel()
-            artworkStartupTask = nil
-            if let generation = artworkGeneration { revealStableArtworkIfPossible(generation: generation) }
-            return
-        }
-        let generation = artworkGeneration
-        artworkStartupTask?.cancel()
-        artworkStartupTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let snapshot = self.artworkCover?.isHidden == true ? try? await self.takeSnapshot(configuration: nil) : nil
-            guard !Task.isCancelled, self.artworkGeneration == generation else { return }
-            self.artworkStartupTask = nil
-            self.showArtworkCover(image: snapshot)
-            self.contentLoadCoordinator.invalidateRequestedContent()
-            self.loadArtwork(source, baseURL: self.artworkBaseURL)
+    func reloadArtworkAfterResize() {
+        guard !didReportArtworkError, !didReportDependencyError,
+              artworkGeneration != nil || pendingArtworkSize != nil else { return }
+        if let generation = artworkGeneration, artworkScale?.matchesViewport(in: self) == true {
+            cancelArtworkStartupFrame()
+            revealStableArtworkIfPossible(generation: generation)
+        } else if usesStableArtworkPresentation {
+            showArtworkCover(image: artworkLastPresentedImage)
+            scheduleArtworkStartup()
+        } else if hasVisibleSize {
+            reloadPreparedArtwork()
         }
     }
-    
+
     private var hasVisibleSize: Bool {
         return bounds.size.width > 5 && bounds.size.height > 5
     }
     
     private func loadPendingContentIfNeeded(oldRect: CGRect) {
-        if artworkStartupProfile != nil, let renderedSize = artworkRenderedSize,
-           abs(renderedSize.width - bounds.width) > 1 / artworkScreenScale
-            || abs(renderedSize.height - bounds.height) > 1 / artworkScreenScale {
+        if let scale = artworkScale, !scale.matchesSize(in: self) {
+            artworkResolutionReloadTask?.cancel()
+            artworkResolutionReloadTask = nil
+            if artworkPresentation != .presented { artworkScale = nil }
             showArtworkCover(image: artworkLastPresentedImage)
         }
-        if artworkStartupProfile != nil, artworkPendingStartup != nil {
+        if pendingArtworkSize != nil {
             if oldRect.size != bounds.size { scheduleArtworkStartup() }
+            return
+        }
+        if artworkGeneration != nil, !hasVisibleSize(oldRect), hasVisibleSize {
+            reloadArtworkAfterResize()
             return
         }
         contentLoadCoordinator.loadPendingContentIfNeeded(

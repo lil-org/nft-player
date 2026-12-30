@@ -402,6 +402,65 @@ extension ArtBlocksRenderingStartupTests {
         XCTAssertEqual(try JSONDecoder().decode([String: SavedStartupCalibration].self, from: restoredData), savedCalibrations)
     }
 
+    func testStartupRecoversWhenZeroSizeReturnsToOriginalSize() async throws {
+        let (fixture, script, tokens, _) = try syntheticStartupFixture()
+        defer { fixture.close() }
+        let token = try XCTUnwrap(tokens.first)
+        let webView = fixture.webView
+        let original = webView.bounds.size
+        try loadSyntheticStartup(fixture, script: script, token: token, source: syntheticCanvasSource + "setTimeout(draw, 500);")
+        let deadline = Date().addingTimeInterval(5)
+        while fixture.probe.documents.isEmpty, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fixture.probe.documents.count, 1)
+        XCTAssertFalse(webView.artworkIsPresented)
+        webView.frame.size = .zero
+        webView.frame.size = original
+        _ = try await waitForSyntheticPresentation(fixture)
+        XCTAssertEqual(webView.artworkRenderedSize, original)
+        XCTAssertEqual(fixture.probe.documents.last?["tokenId"] as? String, token.id)
+    }
+
+    func testResizeDuringStartupRecalibratesBeforeFirstPresentation() async throws {
+        let (fixture, script, tokens, _) = try syntheticStartupFixture()
+        defer { fixture.close() }
+        guard fixture.window.screen.scale > 1 else { throw XCTSkip("Requires a Retina display") }
+        let token = try XCTUnwrap(tokens.first)
+        let webView = fixture.webView
+        let original = webView.bounds.size
+        let source = syntheticCanvasSource.replacingOccurrences(of: " * devicePixelRatio", with: "") + "setTimeout(draw, 350);"
+        try loadSyntheticStartup(fixture, script: script, token: token, source: source, needsCalibration: true)
+
+        let deadline = Date().addingTimeInterval(5)
+        while fixture.probe.documents.isEmpty, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fixture.probe.documents.count, 1)
+        webView.frame.size = CGSize(width: 300, height: 480)
+        let measured = "String(window.__artBlocksPreviewResolution?.factor > 1.02)"
+        while try await fixture.evaluate(measured) != "true", Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let interrupted = try await fixture.evaluate(measured)
+        XCTAssertEqual(interrupted, "true")
+        XCTAssertFalse(webView.artworkIsPresented)
+
+        webView.frame.size = original
+        webView.reloadArtworkAfterResize()
+        webView.frame.size = CGSize(width: 400, height: 300)
+        webView.frame.size = original
+        webView.reloadArtworkAfterResize()
+        XCTAssertFalse(webView.artworkIsPresented)
+        _ = try await waitForSyntheticPresentation(fixture)
+        let snapshot = try await fixture.snapshot()
+        let quality = try XCTUnwrap(snapshot["quality"] as? [String: Any])
+        XCTAssertEqual(snapshot["tokenId"] as? String, token.id)
+        XCTAssertLessThanOrEqual(number(quality, "factor"), 1.02)
+        XCTAssertEqual(webView.pageZoom, 1 / fixture.window.screen.scale, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(fixture.probe.documents.count, 3)
+    }
+
     func testStartupChecksGeometryAgainAfterTheFirstDrawingFrame() async throws {
         let (fixture, script, tokens, _) = try syntheticStartupFixture()
         defer { fixture.close() }
@@ -860,7 +919,7 @@ extension ArtBlocksRenderingStartupTests {
                 for (phase, size) in [("landscape", CGSize(width: 844, height: 390)), ("square-fit", CGSize(width: 390, height: 390))] {
                     let previousDocuments = fixture.probe.documents.count
                     fixture.webView.frame.size = size
-                    fixture.webView.reloadStableArtworkAfterResize()
+                    fixture.webView.reloadArtworkAfterResize()
                     try await verifyPresentation(fixture, script: script, token: token, profile: profile,
                         phase: "all-saved-\(index)-\(phase)", previousDocuments: previousDocuments)
                     XCTAssertEqual(fixture.probe.documents.count - previousDocuments, 1,
@@ -909,13 +968,13 @@ extension ArtBlocksRenderingStartupTests {
         case .tinyResize:
             let delta = 0.25 / fixture.window.screen.scale
             fixture.webView.frame.size = CGSize(width: size.width + delta, height: size.height + delta)
-            fixture.webView.reloadStableArtworkAfterResize()
+            fixture.webView.reloadArtworkAfterResize()
         case .resizeReturn:
             fixture.webView.frame.size = CGSize(width: 340, height: 400)
             XCTAssertFalse(fixture.webView.artworkIsPresented)
-            fixture.webView.reloadStableArtworkAfterResize()
+            fixture.webView.reloadArtworkAfterResize()
             fixture.webView.frame.size = size
-            fixture.webView.reloadStableArtworkAfterResize()
+            fixture.webView.reloadArtworkAfterResize()
         case .duplicateHTML:
             fixture.webView.loadHTMLString(fixture.loadedHTML, baseURL: nil)
         }
@@ -964,11 +1023,11 @@ extension ArtBlocksRenderingStartupTests {
         for (phase, size) in [("landscape", CGSize(width: 844, height: 390)), ("square-fit", CGSize(width: 390, height: 390))] {
             let previousDocuments = fixture.probe.documents.count
             fixture.webView.frame.size = size
-            fixture.webView.reloadStableArtworkAfterResize()
+            fixture.webView.reloadArtworkAfterResize()
             try await verifyPresentation(fixture, script: script, token: first, profile: profile,
                 phase: phase, previousDocuments: previousDocuments)
             let generation = try await fixture.snapshot()["generation"] as? String
-            fixture.webView.reloadStableArtworkAfterResize()
+            fixture.webView.reloadArtworkAfterResize()
             try await Task.sleep(for: .milliseconds(300))
             let repeatedSnapshot = try await fixture.snapshot()
             XCTAssertEqual(repeatedSnapshot["generation"] as? String, generation, "Same-size \(phase) request restarted \(name)")

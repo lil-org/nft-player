@@ -12,9 +12,10 @@ private final class ResolutionDocumentProbe: NSObject, WKScriptMessageHandler {
     var documents: [[String: Any]] = []
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let document = message.body as? [String: Any],
+        guard message.frameInfo.isMainFrame, var document = message.body as? [String: Any],
               let generation = document["generation"] as? String,
               !documents.contains(where: { $0["generation"] as? String == generation }) else { return }
+        document["pageZoom"] = message.webView?.pageZoom
         documents.append(document)
     }
 }
@@ -283,6 +284,36 @@ extension ArtBlocksRenderingResolutionTests {
         XCTAssertTrue(fixture.probe.documents.allSatisfy { $0["tokenId"] as? String == token.id && $0["hash"] as? String == token.hash })
         try await assertStable(fixture, expectedDocuments: expectedDocuments)
         XCTAssertTrue(fixture.errors.isEmpty, fixture.errors.joined(separator: "; "))
+    }
+
+    func testUnprofiledZoomIsReusedOnlyForTheSameViewport() async throws {
+        let (script, token) = try syntheticScript(source: canvasSource(densityAware: false))
+        func render(_ size: CGSize) async throws -> (scale: CGFloat, zooms: [CGFloat]) {
+            let fixture = try ResolutionFixture(size: size)
+            defer { fixture.close() }
+            guard fixture.nativeScale > 1.02 else { throw XCTSkip("Requires a Retina display") }
+            fixture.load(script, token: token)
+            try await waitForQuality(fixture, tokenId: token.id)
+            XCTAssertFalse(fixture.webView.usesStableArtworkPresentation)
+            XCTAssertTrue(fixture.errors.isEmpty, fixture.errors.joined(separator: "; "))
+            let zooms = try fixture.probe.documents.map { try XCTUnwrap($0["pageZoom"] as? CGFloat) }
+            return (fixture.nativeScale, zooms)
+        }
+
+        let portrait = CGSize(width: 300, height: 400)
+        let first = try await render(portrait)
+        let learned = try XCTUnwrap(first.zooms.last)
+        XCTAssertEqual(learned, 1 / first.scale, accuracy: 0.02)
+        XCTAssertEqual(first.zooms, [1, learned])
+
+        let landscape = try await render(CGSize(width: 400, height: 300))
+        XCTAssertEqual(landscape.scale, first.scale)
+        XCTAssertEqual(landscape.zooms.first, 1)
+        XCTAssertEqual(landscape.zooms.count, 2)
+
+        let revisit = try await render(portrait)
+        XCTAssertEqual(revisit.scale, first.scale)
+        XCTAssertEqual(revisit.zooms, [learned])
     }
 
     func testLetterboxedFullscreenSquareGetsNativePixelsWithoutChangingItsSize() async throws {

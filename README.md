@@ -20,7 +20,7 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | Module | Owns | Project dependencies |
 | --- | --- | --- |
 | [PlayerCatalog](Sources/PlayerCatalog) | Compact manifests, token indexes, media URLs, platform availability and widget data | None |
-| [PlayerMedia](Sources/PlayerMedia) | Media selection, artwork HTML, presentation, recovery, adjacent preloads, persistent dependencies and covers | PlayerCatalog |
+| [PlayerMedia](Sources/PlayerMedia) | Media selection, artwork HTML, Art Blocks calibration, presentation, recovery, adjacent preloads, persistent dependencies and covers | PlayerCatalog |
 | [PlayerMediaCache](Sources/PlayerMediaCache) | Download scheduling, playback windows, image decoding, file leases, disk storage and eviction | PlayerMedia, PlayerCatalog |
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
@@ -101,6 +101,7 @@ scripts/test.sh
 scripts/test.sh tools
 scripts/test.sh swift
 scripts/test.sh swift --filter PlayerCatalogToolTests
+scripts/test.sh swift --filter ArtBlocksCalibrationTests
 scripts/test.sh swift --filter BookmarkPartitionSyncTests
 scripts/test.sh swift --filter PlayerMediaPlaybackTests
 scripts/test.sh swift --filter PlayerMediaCacheTests

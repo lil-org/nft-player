@@ -1666,6 +1666,132 @@ extension ArtBlocksExternalDisplayTests {
         XCTAssertEqual(state["runs"] as? Int, 1, file: file, line: line)
     }
 
+    private func directCanvasArtwork(_ source: String) -> GeneratedToken {
+        let collection = "0xbb5471c292065d3b01b2e81e299267221ae9a2500"
+        let script = Script(
+            id: collection, address: "0xresolution", name: "External resize", abId: "0", value: source,
+            metadata: .init(kind: .js, renderingProfile: .artBlocks, requiresInitialCanvas: false)
+        )
+        let token = CollectionTokens.Item(id: UUID().uuidString, name: nil, hash: "0x" + String(repeating: "a", count: 64))
+        return GeneratedToken(
+            fullCollectionId: collection, collectionName: script.name, address: script.address, id: token.id,
+            content: .web(.html(RawHtmlGenerator.createHtml(script: script, token: token))),
+            displayName: script.name, displayTokenId: token.id, url: nil
+        )
+    }
+
+    func testDirectCanvasRecalibratesWhenExternalDisplayResizes() async throws {
+        let artwork = directCanvasArtwork("""
+            const canvas = document.body.appendChild(document.createElement('canvas'));
+            canvas.style.cssText = 'width:100vw;height:100vh';
+            function redraw() {
+              const scale = innerWidth < 370 ? devicePixelRatio : 1;
+              canvas.width = Math.round(innerWidth * scale);
+              canvas.height = Math.round(innerHeight * scale);
+              canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height);
+            }
+            window.addEventListener('resize', redraw);
+            redraw();
+            """)
+        let portrait = CGSize(width: 300, height: 400)
+        let landscape = CGSize(width: 480, height: 320)
+        let fixture = try ExternalDisplayIntegrationFixture(token: artwork, size: portrait)
+        defer { fixture.close() }
+        let scale = fixture.window.screen.scale
+        guard scale > 1.02 else { throw XCTSkip("Requires a Retina display") }
+
+        func checkCanvas(size: CGSize, zoom: CGFloat, documents: Int) async throws {
+            try await waitUntil {
+                let snapshot = try await fixture.snapshot()
+                guard fixture.probe.documents.count >= documents,
+                      snapshot["generation"] as? String == fixture.probe.documents.last?["generation"] as? String,
+                      let report = snapshot["quality"] as? [String: Any],
+                      let factor = report["factor"] as? Double, factor <= 1.02,
+                      let width = report["cssWidth"] as? Double, let height = report["cssHeight"] as? Double,
+                      let viewport = report["viewportScale"] as? Double else { return false }
+                let displayedScale = Double(fixture.webView.pageZoom) * viewport
+                return abs(width * displayedScale - size.width) <= 1 && abs(height * displayedScale - size.height) <= 1
+            }
+            XCTAssertEqual(fixture.webView.pageZoom, zoom, accuracy: 0.02)
+            XCTAssertFalse(fixture.webView.usesStableArtworkPresentation)
+            XCTAssertEqual(fixture.probe.documents.count, documents)
+            XCTAssertEqual(fixture.probe.documents.last?["tokenId"] as? String, artwork.id)
+            fixture.assertNoFallback()
+        }
+
+        try await checkCanvas(size: portrait, zoom: 1, documents: 1)
+        fixture.resize(to: CGSize(width: 410, height: 360))
+        fixture.resize(to: landscape)
+        try await checkCanvas(size: landscape, zoom: 1 / scale, documents: 3)
+
+        fixture.controller.beginAppearanceTransition(false, animated: false)
+        fixture.controller.endAppearanceTransition()
+        fixture.resize(to: portrait)
+        fixture.controller.beginAppearanceTransition(true, animated: false)
+        fixture.controller.endAppearanceTransition()
+        try await checkCanvas(size: portrait, zoom: 1, documents: 4)
+    }
+
+    func testDirectCanvasRecoversAfterReturningToOriginalViewport() async throws {
+        let artwork = directCanvasArtwork("""
+            const canvas = document.body.appendChild(document.createElement('canvas'));
+            canvas.style.cssText = 'margin:0;width:100vw;height:100vw';
+            setTimeout(() => {
+              canvas.width = canvas.height = innerWidth;
+              canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height);
+            }, 350);
+            """)
+        let original = CGSize(width: 300, height: 400)
+        let fixture = try ExternalDisplayIntegrationFixture(token: artwork, size: original)
+        defer { fixture.close() }
+        let scale = fixture.window.screen.scale
+        guard scale > 1.02 else { throw XCTSkip("Requires a Retina display") }
+        try await waitUntil { try await fixture.snapshot()["tokenId"] as? String == artwork.id }
+
+        fixture.controller.beginAppearanceTransition(false, animated: false)
+        fixture.controller.endAppearanceTransition()
+        fixture.resize(to: CGSize(width: 300, height: 480))
+        try await waitUntil {
+            let snapshot = try await fixture.snapshot()
+            guard let quality = snapshot["quality"] as? [String: Any],
+                  let factor = quality["factor"] as? Double else { return false }
+            return snapshot["height"] as? Double == 480 && factor > 1.02
+        }
+        XCTAssertEqual(fixture.probe.documents.count, 1)
+        XCTAssertEqual(fixture.webView.pageZoom, 1)
+
+        fixture.resize(to: original)
+        fixture.controller.beginAppearanceTransition(true, animated: false)
+        fixture.controller.endAppearanceTransition()
+        try await waitUntil {
+            let snapshot = try await fixture.snapshot()
+            guard let quality = snapshot["quality"] as? [String: Any],
+                  let factor = quality["factor"] as? Double else { return false }
+            return factor <= 1.02 && snapshot["tokenId"] as? String == artwork.id
+        }
+        XCTAssertLessThanOrEqual(fixture.probe.documents.count, 3)
+        XCTAssertEqual(fixture.webView.pageZoom, 1 / scale, accuracy: 0.02)
+        fixture.assertNoFallback()
+    }
+
+    func testOutgoingArtworkErrorDoesNotBlockExternalDisplayResize() async throws {
+        let artwork = try token(collectionId: "0x47a91457a3a1f700097199fd63c039c4784384ab80", index: 0)
+        let fixture = try ExternalDisplayIntegrationFixture(token: artwork.generated, size: CGSize(width: 300, height: 300))
+        defer { fixture.close() }
+        _ = try await ready(fixture, token: artwork.bundled, calibrated: true, expectedDocuments: 1)
+        _ = try await fixture.webView.evaluateJavaScript("""
+        window.addEventListener('resize', () => { throw new Error('Outgoing resize failed'); }, { once: true });
+        true;
+        """)
+        let resized = CGSize(width: 420, height: 340)
+        fixture.resize(to: resized)
+        try await waitUntil { fixture.probe.documents.count == 2 && fixture.webView.artworkIsPresented }
+        XCTAssertTrue(fixture.probe.errors.contains { $0.contains("Outgoing resize failed") })
+        XCTAssertEqual(fixture.probe.documents.last?["tokenId"] as? String, artwork.bundled.id)
+        XCTAssertEqual(fixture.webView.artworkRenderedSize, resized)
+        XCTAssertNil(retryButton(in: fixture.controller.view))
+    }
+
     func testControllerPreservesDirectAndCalibratedRenderingAcrossTokensAndResize() async throws {
         updateExternalDisplayToken(.empty)
         defer { updateExternalDisplayToken(.empty) }

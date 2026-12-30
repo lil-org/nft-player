@@ -1060,7 +1060,7 @@ nonisolated enum RawHtmlGenerator {
             if (!surfaces.length) return;
             const density = Math.max(0.01, (Number(window.devicePixelRatio) || 1) * viewportScale);
             const signature = surfaces.map(function (entry) {
-              return [entry.key, entry.bitmapWidth, entry.bitmapHeight, entry.rect.width, entry.rect.height, entry.rect.x, entry.rect.y].join(":");
+              return [entry.key, entry.bitmapWidth, entry.bitmapHeight, entry.rect.width, entry.rect.height].join(":");
             }).join("|") + ":" + density;
             if (signature !== previousResolution) {
               previousResolution = signature;
