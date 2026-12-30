@@ -918,6 +918,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         pagingVC.getCurrentPagePosition()
     }
 
+    var pagerScrollViews: PlayerPagerScrollViews { chrome.pagerScrollViews }
+
     @discardableResult
     func reanchorPager(
         to pagePosition: PlayerPagePosition,
@@ -1331,6 +1333,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 private protocol HorizontalPlayerDataSource: AnyObject {
 
     var artworkDependencyCache: PersistentArtworkDependencyCache { get }
+    var pagerScrollViews: PlayerPagerScrollViews { get }
     func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken?
     func prepareDownloadableMediaWindow(
         for pagePosition: PlayerPagePosition,
@@ -1658,6 +1661,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         zoomScrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(zoomScrollView)
         zoomScrollView.addSubview(mediaContentView)
+        playerDataSource?.pagerScrollViews.register(zoomScrollView)
 
         NSLayoutConstraint.activate([
             zoomScrollView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -2003,7 +2007,6 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     private var navigation = PlayerPagerNavigation(repeatedInput: .ignore)
     private var inPlaceReloadGeneration = 0
     private var activeInPlaceReloadGeneration: Int?
-    private var configuredPagingPanGestures = Set<ObjectIdentifier>()
     private var didNotifyPagingAttempt = false
     private var isPlaybackActive = true
     private var isCurrentPageZoomed = false
@@ -2050,19 +2053,12 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         configurePagingScrollViews()
     }
 
-    private var pagingScrollViews: [UIScrollView] {
-        view.subviews.compactMap { $0 as? UIScrollView }
-    }
-
     private var currentPage: SpecificPageViewController? {
         viewControllers?.first as? SpecificPageViewController
     }
 
     func makePlayerBackgroundTransparent() {
         view.makeBackgroundTransparent()
-        pagingScrollViews.forEach {
-            $0.makeBackgroundTransparent()
-        }
         pages.forEach { $0.makePlayerBackgroundTransparent() }
     }
 
@@ -2143,18 +2139,16 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
     }
 
     private func configurePagingScrollViews() {
-        pagingScrollViews.forEach { scrollView in
+        for case let scrollView as UIScrollView in view.subviews {
+            guard playerDataSource?.pagerScrollViews.register(scrollView) == true else { continue }
             scrollView.makeBackgroundTransparent()
             scrollView.hideAutomaticScrollEdgeEffects()
             let panGesture = scrollView.panGestureRecognizer
-            let panGestureId = ObjectIdentifier(panGesture)
-            if configuredPagingPanGestures.insert(panGestureId).inserted {
-                pages.forEach { page in
-                    page.registerPagingPanGesture(panGesture)
-                }
-                panGesture.addTarget(self, action: #selector(handlePagingPan(_:)))
-                if !scrollView.isScrollEnabled { scrollView.isScrollEnabled = true }
+            pages.forEach { page in
+                page.registerPagingPanGesture(panGesture)
             }
+            panGesture.addTarget(self, action: #selector(handlePagingPan(_:)))
+            if !scrollView.isScrollEnabled { scrollView.isScrollEnabled = true }
         }
         updateCurrentZoomState()
     }

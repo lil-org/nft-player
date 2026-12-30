@@ -712,6 +712,41 @@ extension MobilePlayerInteractionCoordinatorTests {
         XCTAssertEqual(outputs, [session.config.initialToken])
     }
 
+    func testBrowserPanDefersToBothBackGesturesAcrossPagerRoundTrip() async throws {
+        let fixture = try defaultFixture(displayMode: .collectionBrowser, externalDisplayTokenUpdater: { _ in })
+        defer { fixture.tearDown() }
+        let controller = try XCTUnwrap(fixture.interactionController)
+        let navigation = fixture.navigationController
+        let browser = fixture.browserViewController
+        let grid = try XCTUnwrap(browser.children.first?.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        let unrelated = UIScrollView()
+        browser.view.addSubview(unrelated)
+        browser.setBrowserActive(true)
+        controller.install()
+
+        func checkPriority(on top: UIViewController) async throws {
+            let settled = await waitUntil(timeout: 5) {
+                navigation.topViewController === top && navigation.transitionCoordinator == nil
+            }
+            guard settled else { return XCTFail("Navigation did not settle on \(top)") }
+            controller.didShowPlayerAfterNavigationTransition()
+            XCTAssertEqual(navigation.isNavigationBackBlockedForTesting, top === fixture.playerViewController)
+            guard top === browser else { return }
+            let edge = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
+            let content = try XCTUnwrap(navigation.interactiveContentPopGestureRecognizer)
+            for back in [edge, content] {
+                XCTAssertTrue(navigation.requiresFailureForTesting(grid.panGestureRecognizer, of: back))
+                XCTAssertFalse(navigation.requiresFailureForTesting(unrelated.panGestureRecognizer, of: back))
+            }
+        }
+
+        try await checkPriority(on: browser)
+        navigation.pushViewController(fixture.playerViewController, animated: false)
+        try await checkPriority(on: fixture.playerViewController)
+        XCTAssertTrue(navigation.popViewController(animated: false) === fixture.playerViewController)
+        try await checkPriority(on: browser)
+    }
+
     func testBrowserResizeAfterPagerRoundTripCannotTakeExternalDisplay() async throws {
         let item = try cachedLandscape().item
         var outputs = [GeneratedToken]()
@@ -1437,6 +1472,145 @@ extension MobilePlayerInteractionCoordinatorTests {
         }
 
         XCTAssertNil(weakController)
+    }
+
+    private final class TestPan: UIPanGestureRecognizer {
+        private var reportedState: UIGestureRecognizer.State = .possible
+        var movement = CGPoint.zero
+
+        override var state: UIGestureRecognizer.State {
+            get { reportedState }
+            set { reportedState = newValue }
+        }
+
+        override func translation(in view: UIView?) -> CGPoint { movement }
+    }
+
+    private final class TestScrollView: UIScrollView {
+        var testPan: UIPanGestureRecognizer?
+        override var panGestureRecognizer: UIPanGestureRecognizer { testPan ?? super.panGestureRecognizer }
+    }
+
+    func testOnlyAttachedPagerPansSuppressControlRevealUntilTheNextGesture() throws {
+        let fixture = try defaultFixture(displayMode: .onePerPage, externalDisplayTokenUpdater: { _ in })
+        defer { fixture.tearDown() }
+        let chrome = fixture.chrome
+        let coordinator = PlayerNavigationChromeCoordinator(
+            navigationController: fixture.navigationController,
+            playerViewController: fixture.playerViewController,
+            browserViewController: fixture.browserViewController,
+            modeController: fixture.modeController,
+            chrome: chrome,
+            onDismiss: {}
+        )
+        let scroll = TestScrollView()
+        fixture.playerViewController.view.addSubview(scroll)
+        let horizontal = TestPan()
+        scroll.testPan = horizontal
+        let tolerance = MobilePlayerGestureTuning.controlsRevealHorizontalScrollTolerance
+        let controls = TestPan()
+        let reveal = -MobilePlayerGestureTuning.controlsRevealMinimumTranslation - 1
+        func send(_ state: UIGestureRecognizer.State, y: CGFloat) {
+            if state == .began { chrome.setControlsVisible(false) }
+            controls.state = state
+            controls.movement.y = y
+            coordinator.handleControlsPan(controls)
+        }
+
+        horizontal.state = .began
+        horizontal.movement.x = -tolerance - 1
+        send(.began, y: reveal)
+        XCTAssertTrue(chrome.showControls)
+        send(.ended, y: reveal)
+
+        chrome.pagerScrollViews.register(scroll)
+        send(.began, y: reveal)
+        XCTAssertFalse(chrome.showControls)
+        send(.ended, y: reveal)
+
+        horizontal.state = .ended
+        send(.began, y: reveal)
+        XCTAssertTrue(chrome.showControls)
+        send(.ended, y: reveal)
+
+        horizontal.state = .changed
+        horizontal.movement.x = tolerance
+        send(.began, y: reveal)
+        XCTAssertTrue(chrome.showControls)
+        send(.ended, y: reveal)
+
+        send(.began, y: 0)
+        horizontal.movement.x = tolerance + 1
+        send(.changed, y: reveal)
+        XCTAssertFalse(chrome.showControls)
+        scroll.removeFromSuperview()
+        withExtendedLifetime(scroll) {
+            send(.changed, y: reveal)
+            XCTAssertFalse(chrome.showControls)
+            send(.cancelled, y: reveal)
+            send(.began, y: reveal)
+            XCTAssertTrue(chrome.showControls)
+        }
+    }
+
+    func testPagerRegistersItsScrollViewOnceAcrossLayoutsAndKeepsBrowserSeparate() async throws {
+        let fixture = try defaultFixture(displayMode: .onePerPage)
+        defer { fixture.tearDown() }
+        let ready = await waitUntil { fixture.chrome.pagerProvider != nil }
+        XCTAssertTrue(ready)
+        let player = try XCTUnwrap(fixture.chrome.pagerProvider as? HorizontalPlayerContainer)
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let paging = try XCTUnwrap(pager.view.subviews.compactMap { $0 as? UIScrollView }.first)
+        let browser = try XCTUnwrap(fixture.browserViewController.browserPanGesture.view as? UICollectionView)
+        XCTAssertTrue(browser.topEdgeEffect.isHidden)
+
+        var registered = [ObjectIdentifier]()
+        fixture.chrome.pagerScrollViews.onRegister = { registered.append(ObjectIdentifier($0)) }
+        defer { fixture.chrome.pagerScrollViews.onRegister = nil }
+        XCTAssertTrue(registered.contains(ObjectIdentifier(paging)))
+        for _ in 0..<2 {
+            pager.view.setNeedsLayout()
+            pager.view.layoutIfNeeded()
+        }
+        XCTAssertEqual(Set(registered).count, registered.count)
+        XCTAssertFalse(registered.contains(ObjectIdentifier(browser)))
+    }
+
+    func testRotationRecognizesOnlyPlayerZoomPinchesAcrossPageChanges() async throws {
+        let fixture = try defaultFixture(displayMode: .onePerPage)
+        defer { fixture.tearDown() }
+        let ready = await waitUntil(timeout: 5) {
+            fixture.chrome.pagerProvider != nil && fixture.navigationController.transitionCoordinator == nil
+        }
+        XCTAssertTrue(ready)
+        let player = try XCTUnwrap(fixture.chrome.pagerProvider as? HorizontalPlayerContainer)
+        let pager = try XCTUnwrap(player.children.first as? UIPageViewController)
+        let current = try XCTUnwrap(pager.viewControllers?.first)
+        let controller = try XCTUnwrap(fixture.interactionController)
+        controller.install()
+        let rotation = try XCTUnwrap(fixture.playerViewController.view.gestureRecognizers?.first {
+            $0 is UIRotationGestureRecognizer && $0.delegate === controller
+        })
+
+        func zoomPinch(in page: UIViewController) throws -> UIPinchGestureRecognizer {
+            let zoom = page.view.subviews.compactMap { $0 as? PlayerZoomScrollView }.first
+            return try XCTUnwrap(zoom?.pinchGestureRecognizer)
+        }
+
+        let currentPinch = try zoomPinch(in: current)
+        XCTAssertTrue(controller.gestureRecognizer(rotation, shouldRecognizeSimultaneouslyWith: currentPinch))
+
+        let unrelated = UIScrollView()
+        unrelated.maximumZoomScale = 2
+        current.view.addSubview(unrelated)
+        fixture.playerViewController.onPlayerLayout?()
+        let unrelatedPinch = try XCTUnwrap(unrelated.pinchGestureRecognizer)
+        XCTAssertFalse(controller.gestureRecognizer(rotation, shouldRecognizeSimultaneouslyWith: unrelatedPinch))
+
+        let next = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: current))
+        pager.setViewControllers([next], direction: .forward, animated: false)
+        let nextPinch = try zoomPinch(in: next)
+        XCTAssertTrue(controller.gestureRecognizer(nextPinch, shouldRecognizeSimultaneouslyWith: rotation))
     }
 
     func testInstallAndInvalidateAreIdempotentAndCleanUp() throws {

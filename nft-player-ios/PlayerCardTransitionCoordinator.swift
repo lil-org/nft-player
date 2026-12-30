@@ -4,7 +4,6 @@ import PlayerMediaCache
 import PlayerPlayback
 
 protocol PlayerCardTransitionCoordinatorDelegate: AnyObject {
-    func configurePagerScrollViews()
     func finishNavigationBarChromeHideAnimation()
     func setTopEdgeTintAlphaDirectly(_ alpha: CGFloat)
     func animateTopEdgeTint(to alpha: CGFloat, delay: TimeInterval)
@@ -88,9 +87,6 @@ final class PlayerCardTransitionCoordinator: NSObject {
         gesture.oppositeDirectionFailureScale = MobilePlayerGestureTuning.cardMinimizePinchZoomInFailureScale
         gesture.canTrackPinch = { [weak self] gesture in
             guard let self else { return false }
-            if gesture.isFirstPinchTrackingEvaluation {
-                self.configurePagerScrollViews()
-            }
             return self.canBeginCardMinimizeInteraction(
                 location: gesture.pinchLocation(in: self.view)
             )
@@ -1503,10 +1499,6 @@ final class PlayerCardTransitionCoordinator: NSObject {
         view.layer.removeAllAnimations()
         view.alpha = 1
         view.transform = .identity
-    }
-
-    private func configurePagerScrollViews() {
-        delegate?.configurePagerScrollViews()
     }
 
     private func setTopEdgeTintAlphaDirectly(_ alpha: CGFloat) {

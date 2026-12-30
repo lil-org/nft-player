@@ -850,6 +850,7 @@ final class PlayerNavigationController: UINavigationController {
     private var isNavigationBarChromeVisibilityEnforcementSuspended = false
     private var forcesStatusBarVisibleForCollectionBrowserTransition = false
     private weak var navigationBackGestureBlockingProviderOwner: AnyObject?
+    private weak var browserPan: UIPanGestureRecognizer?
     private var navigationBackGestureBlockingProvider: (() -> Bool)?
     private let navigationBackGestureFailureRequirements =
         GestureFailureRequirementRegistry()
@@ -880,6 +881,16 @@ final class PlayerNavigationController: UINavigationController {
             .compactMap { $0 }
     }
 
+#if DEBUG
+    var isNavigationBackBlockedForTesting: Bool {
+        navigationBackGestureGate.gestureRecognizerShouldBegin(navigationBackGestureGate)
+    }
+
+    func requiresFailureForTesting(_ pan: UIPanGestureRecognizer, of backGesture: UIGestureRecognizer) -> Bool {
+        navigationBackGestureFailureRequirements.contains(pan, requiringFailureOf: backGesture)
+    }
+#endif
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -891,9 +902,11 @@ final class PlayerNavigationController: UINavigationController {
 
     func setNavigationBackGestureBlockingProvider(
         owner: AnyObject,
+        browserPan: UIPanGestureRecognizer?,
         provider: @escaping () -> Bool
     ) {
         navigationBackGestureBlockingProviderOwner = owner
+        self.browserPan = browserPan
         navigationBackGestureBlockingProvider = provider
         configureNavigationBackGestureBlocking()
     }
@@ -904,6 +917,7 @@ final class PlayerNavigationController: UINavigationController {
         }
 
         navigationBackGestureBlockingProviderOwner = nil
+        browserPan = nil
         navigationBackGestureBlockingProvider = nil
     }
 
@@ -919,6 +933,9 @@ final class PlayerNavigationController: UINavigationController {
                 gestureRecognizer,
                 toFail: navigationBackGestureGate
             )
+            if let browserPan {
+                navigationBackGestureFailureRequirements.require(browserPan, toFail: gestureRecognizer)
+            }
         }
     }
 

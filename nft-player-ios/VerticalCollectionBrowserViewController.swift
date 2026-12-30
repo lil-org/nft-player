@@ -60,6 +60,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
     private let gridModeCoordinator: MobilePlayerCollectionBrowserGridModeCoordinator
     private var scrollCoordinator: MobilePlayerCollectionBrowserScrollCoordinator { viewport.scroll }
     private var collectionView: MobilePlayerCollectionBrowserCollectionView { viewport.collectionView }
+    var browserPanGesture: UIPanGestureRecognizer { collectionView.panGestureRecognizer }
 
     private func configureCollectionView() {
         let collectionView = viewport.collectionView
@@ -71,6 +72,7 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.keyboardDismissMode = .none
         collectionView.contentInsetAdjustmentBehavior = .never
+        collectionView.hideAutomaticScrollEdgeEffects()
         collectionView.scrollsToTop = false
         collectionView.accessibilityIdentifier = "MobilePlayerCollectionBrowser"
         collectionView.register(

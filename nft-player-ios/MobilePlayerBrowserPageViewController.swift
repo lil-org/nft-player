@@ -6,6 +6,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     weak var modeController: MobilePlayerSessionModeController?
     var onAccessibilityEscape: (() -> Bool)?
     var onPlayerLayout: (() -> Void)?
+    var browserPanGesture: UIPanGestureRecognizer { contentViewController.browserPanGesture }
 
     private let playbackSession: MobilePlaybackSession
     private let chrome: MobilePlayerChromeController

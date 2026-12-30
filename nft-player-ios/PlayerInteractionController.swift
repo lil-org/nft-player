@@ -1,5 +1,38 @@
 import UIKit
 
+final class PlayerPagerScrollViews {
+    private struct Entry {
+        weak var view: UIScrollView?
+    }
+
+    private var entries = [Entry]()
+
+    var onRegister: ((UIScrollView) -> Void)? {
+        didSet {
+            if let onRegister { entries.compactMap(\.view).forEach(onRegister) }
+        }
+    }
+
+    @discardableResult
+    func register(_ scrollView: UIScrollView) -> Bool {
+        guard !entries.contains(where: { $0.view === scrollView }) else { return false }
+        entries.removeAll { $0.view == nil }
+        entries.append(Entry(view: scrollView))
+        onRegister?(scrollView)
+        return true
+    }
+
+    func hasHorizontalPan(in view: UIView) -> Bool {
+        entries.contains { entry in
+            guard let scrollView = entry.view else { return false }
+            let pan = scrollView.panGestureRecognizer
+            guard pan.state == .began || pan.state == .changed,
+                  scrollView.isDescendant(of: view) else { return false }
+            return abs(pan.translation(in: view).x) > MobilePlayerGestureTuning.controlsRevealHorizontalScrollTolerance
+        }
+    }
+}
+
 final class GestureFailureRequirementRegistry {
 
     private final class RequirementSet {
@@ -81,6 +114,7 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
 
     private let navigationChromeCoordinator: PlayerNavigationChromeCoordinator
     private let cardTransitionCoordinator: PlayerCardTransitionCoordinator
+    private let pagerScrollViews: PlayerPagerScrollViews
     private let gestureFailureRequirements = GestureFailureRequirementRegistry()
     private var isInstalled = false
 
@@ -99,6 +133,7 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         self.playerNavigationController = navigationController
         self.playerViewController = playerViewController
         self.browserViewController = browserViewController
+        pagerScrollViews = chrome.pagerScrollViews
         navigationChromeCoordinator = PlayerNavigationChromeCoordinator(
             navigationController: navigationController,
             playerViewController: playerViewController,
@@ -136,7 +171,6 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
             self.playerViewController.restoreNavigationTitleIfNeeded()
             self.playerNavigationController
                 .configureNavigationBackGestureBlocking()
-            self.configurePagerScrollViews()
         }
         browserViewController?.onAccessibilityEscape = { [weak self] in
             self?.navigationChromeCoordinator.handleNavigationBackAction() ?? false
@@ -147,7 +181,6 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
             self.navigationChromeCoordinator.installNavigationBackAction()
             self.playerNavigationController
                 .configureNavigationBackGestureBlocking()
-            self.configureBrowserScrollViews()
         }
         playerViewController.loadViewIfNeeded()
         browserViewController?.loadViewIfNeeded()
@@ -155,7 +188,8 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         cardTransitionCoordinator.installCanvas()
 
         playerNavigationController.setNavigationBackGestureBlockingProvider(
-            owner: self
+            owner: self,
+            browserPan: browserViewController?.browserPanGesture
         ) { [weak self] in
             self?.navigationChromeCoordinator.shouldBlockNavigationBackGesture ?? false
         }
@@ -191,12 +225,15 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         pinchRotation.cancelsTouchesInView = false
         view.addGestureRecognizer(pinchRotation)
 
-        configurePagingScrollViews()
+        pagerScrollViews.onRegister = { [weak self] scrollView in
+            self?.configurePagerScrollView(scrollView)
+        }
     }
 
     func invalidate() {
         guard isInstalled else { return }
         isInstalled = false
+        pagerScrollViews.onRegister = nil
         navigationChromeCoordinator.clearPendingNavigationBackDisplayModeRequest()
         cardTransitionCoordinator.invalidatePendingCardMinimizePinchUpdate()
         navigationChromeCoordinator.invalidatePendingChromeUpdatesAndObservations()
@@ -246,56 +283,18 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         )
     }
 
-    private func requireNavigationBackGesturesToTakePriority(
-        over gestureRecognizer: UIGestureRecognizer
-    ) {
-        playerNavigationController.interactiveBackGestureRecognizers.forEach {
-            navigationBackGestureRecognizer in
+    private func configurePagerScrollView(_ scrollView: UIScrollView) {
+        gestureFailureRequirements.removeInvalidRequirements()
+        gestureFailureRequirements.require(
+            scrollView.panGestureRecognizer,
+            toFail: cardTransitionCoordinator.dismissPan
+        )
+        if let pinchGesture = scrollView.pinchGestureRecognizer {
             gestureFailureRequirements.require(
-                gestureRecognizer,
-                toFail: navigationBackGestureRecognizer
+                pinchGesture,
+                toFail: cardTransitionCoordinator.cardMinimizePinch
             )
         }
-    }
-
-    func configurePagingScrollViews() {
-        configurePagerScrollViews()
-        configureBrowserScrollViews()
-    }
-
-    func configurePagerScrollViews() {
-        gestureFailureRequirements.removeInvalidRequirements()
-        playerViewController.view
-            .allSubviews(ofType: UIScrollView.self)
-            .forEach { scrollView in
-                gestureFailureRequirements.require(
-                    scrollView.panGestureRecognizer,
-                    toFail: cardTransitionCoordinator.dismissPan
-                )
-                if let pinchGesture = scrollView.pinchGestureRecognizer {
-                    gestureFailureRequirements.require(
-                        pinchGesture,
-                        toFail: cardTransitionCoordinator.cardMinimizePinch
-                    )
-                }
-                scrollView.hideAutomaticScrollEdgeEffects()
-            }
-    }
-
-    private func configureBrowserScrollViews() {
-        guard let browserViewController else { return }
-
-        gestureFailureRequirements.removeInvalidRequirements()
-        browserViewController.view
-            .allSubviews(ofType: UIScrollView.self)
-            .forEach { scrollView in
-                if scrollView is MobilePlayerCollectionBrowserCollectionView {
-                    requireNavigationBackGesturesToTakePriority(
-                        over: scrollView.panGestureRecognizer
-                    )
-                }
-                scrollView.hideAutomaticScrollEdgeEffects()
-            }
     }
 
     func gestureRecognizerShouldBegin(
@@ -418,18 +417,5 @@ extension PlayerInteractionController:
             to: alpha,
             delay: delay
         )
-    }
-}
-
-extension UIView {
-
-    func allSubviews<T: UIView>(ofType type: T.Type) -> [T] {
-        subviews.flatMap { subview -> [T] in
-            var matchingSubviews = subview.allSubviews(ofType: type)
-            if let subview = subview as? T {
-                matchingSubviews.append(subview)
-            }
-            return matchingSubviews
-        }
     }
 }

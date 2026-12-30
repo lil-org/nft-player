@@ -156,11 +156,6 @@ final class CardLayoutPinchGestureRecognizer: UIGestureRecognizer {
     private var initialLocationInView = CGPoint.zero
     private var previousScale: CGFloat = 1
     private var previousTimestamp: TimeInterval = 0
-    private var hasEvaluatedCanTrackPinch = false
-
-    var isFirstPinchTrackingEvaluation: Bool {
-        !hasEvaluatedCanTrackPinch
-    }
 
     var isTrackingPinch: Bool {
         switch state {
@@ -194,9 +189,8 @@ final class CardLayoutPinchGestureRecognizer: UIGestureRecognizer {
         scale = 1
         previousScale = 1
         velocity = 0
-        hasEvaluatedCanTrackPinch = false
 
-        guard canTrackCurrentPinch() else {
+        guard canTrackPinch?(self) == true else {
             state = .failed
             return
         }
@@ -212,7 +206,7 @@ final class CardLayoutPinchGestureRecognizer: UIGestureRecognizer {
 
         switch state {
         case .possible:
-            guard canTrackCurrentPinch() else {
+            guard canTrackPinch?(self) == true else {
                 state = .failed
                 return
             }
@@ -257,7 +251,6 @@ final class CardLayoutPinchGestureRecognizer: UIGestureRecognizer {
         previousTimestamp = 0
         scale = 1
         velocity = 0
-        hasEvaluatedCanTrackPinch = false
     }
 
     func pinchLocation(in targetView: UIView?) -> CGPoint {
@@ -282,14 +275,6 @@ final class CardLayoutPinchGestureRecognizer: UIGestureRecognizer {
         scale = nextScale
         previousScale = nextScale
         previousTimestamp = timestamp
-    }
-
-    private func canTrackCurrentPinch() -> Bool {
-        defer {
-            hasEvaluatedCanTrackPinch = true
-        }
-
-        return canTrackPinch?(self) == true
     }
 
     private func currentPinchLocation(in targetView: UIView?) -> CGPoint {

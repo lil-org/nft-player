@@ -6,7 +6,6 @@ protocol PlayerNavigationChromeCoordinatorDelegate: AnyObject {
     var isCardTransitionActive: Bool { get }
 
     func beginProgrammaticCardMinimize() -> Bool
-    func configurePagingScrollViews()
     func setCardTransitionCanvasBackgroundColor(_ color: UIColor)
 }
 
@@ -140,7 +139,6 @@ final class PlayerNavigationChromeCoordinator: NSObject {
             using: nil
         )
         playerNavigationController.configureNavigationBackGestureBlocking()
-        configurePagingScrollViews()
         playerNavigationController.setNeedsStatusBarAppearanceUpdate()
         playerNavigationController.topViewController?.setNeedsStatusBarAppearanceUpdate()
     }
@@ -313,7 +311,6 @@ final class PlayerNavigationChromeCoordinator: NSObject {
         installNavigationBackAction()
         playerViewController.restoreNavigationTitleIfNeeded()
         playerNavigationController.configureNavigationBackGestureBlocking()
-        configurePagingScrollViews()
         playerNavigationController.synchronizeNavigationBarChromeVisibility()
     }
 
@@ -489,14 +486,14 @@ final class PlayerNavigationChromeCoordinator: NSObject {
             || isCardTransitionActive
     }
 
-    @objc private func handleControlsPan(_ gesture: UIPanGestureRecognizer) {
+    @objc func handleControlsPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
-            didControlsPanConflictWithHorizontalScroll = isHorizontalPlayerScrollActive()
+            didControlsPanConflictWithHorizontalScroll = chrome.pagerScrollViews.hasHorizontalPan(in: view)
             revealControlsIfAllowed(for: gesture)
 
         case .changed:
-            if isHorizontalPlayerScrollActive() {
+            if !didControlsPanConflictWithHorizontalScroll, chrome.pagerScrollViews.hasHorizontalPan(in: view) {
                 didControlsPanConflictWithHorizontalScroll = true
             }
             revealControlsIfAllowed(for: gesture)
@@ -581,19 +578,6 @@ final class PlayerNavigationChromeCoordinator: NSObject {
             && abs(translation.y) > abs(translation.x) * MobilePlayerGestureTuning.controlsRevealVerticalIntentRatio
     }
 
-    private func isHorizontalPlayerScrollActive() -> Bool {
-        playerViewController.view
-            .allSubviews(ofType: UIScrollView.self)
-            .contains { scrollView in
-                let panGesture = scrollView.panGestureRecognizer
-                guard panGesture.state == .began || panGesture.state == .changed else { return false }
-
-                let translation = panGesture.translation(in: view)
-                return abs(translation.x) > MobilePlayerGestureTuning.controlsRevealHorizontalScrollTolerance
-            }
-    }
-
-
     func shouldBeginNavigationBarTap() -> Bool {
         guard !isCardTransitionActive,
               !chrome.isCollectionBrowserActive else {
@@ -647,10 +631,6 @@ final class PlayerNavigationChromeCoordinator: NSObject {
 
     func finishNavigationBarChromeHideAnimation() {
         playerNavigationController.finishNavigationBarChromeHideAnimation()
-    }
-
-    private func configurePagingScrollViews() {
-        delegate?.configurePagingScrollViews()
     }
 
     private func beginProgrammaticCardMinimize() -> Bool {

@@ -151,6 +151,7 @@ final class MobilePlayerChromeController {
     private(set) var allowsNavigationBackSwipe: Bool
     private(set) var playerBackgroundColor: UIColor
     let playerNavigationTitleController = MobilePlayerNavigationTitleController()
+    let pagerScrollViews = PlayerPagerScrollViews()
     private(set) var isPlayerContentZoomed = false
     private(set) var layoutInteractionState = MobilePlayerLayoutInteractionState.empty
     var onCollectionBrowserExpandRequest: ((MobilePlayerBrowserTransitionSelection) -> MobilePlayerBrowserExpandSelectionResult)?
