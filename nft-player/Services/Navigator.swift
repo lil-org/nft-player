@@ -136,7 +136,7 @@ final class Navigator: NSObject, NSWindowDelegate {
     ) async {
         if case .resume = intent {
             Task {
-                guard let progress = await openingDependencies.progressStore.progress(collectionId: collectionId),
+                guard let progress = try? await openingDependencies.progressStore.readProgress(collectionId: collectionId),
                       navigation.playerPresentationGate.isPending(opening.request) else { return }
                 navigation.updateOpeningInitialTokenIndex(
                     progress.tokenIndex,
@@ -148,9 +148,9 @@ final class Navigator: NSObject, NSWindowDelegate {
             collectionId: collectionId,
             intent: intent,
             preparation: navigation.collectionPreparation,
-            present: { [weak self] model in
+            present: { [weak self] playback in
                 self?.showPlayer(
-                    model: model,
+                    model: PlayerModel(playback: playback),
                     ensureFrontAfterOpening: ensureFrontAfterOpening,
                     transition: transition
                 )

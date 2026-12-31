@@ -9,7 +9,6 @@ import UIKit
 import XCTest
 import PlayerCatalog
 import PlayerPlayback
-import PlayerSync
 @testable import nft_player_ios
 
 @MainActor
@@ -665,9 +664,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
             )
         }
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: {
-                PlayerViewingSessionTracker(continueViewingCollectionId: $0)
-            },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             makeThumbnailPlanner: {
@@ -675,7 +671,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -750,9 +746,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
             )
         }
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: {
-                PlayerViewingSessionTracker(continueViewingCollectionId: $0)
-            },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             makeThumbnailPlanner: {
@@ -760,7 +753,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -885,9 +878,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
             _, _ in nil
         }
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: {
-                PlayerViewingSessionTracker(continueViewingCollectionId: $0)
-            },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             makeThumbnailPlanner: {
@@ -895,7 +885,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -1095,11 +1085,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 )
             }
             let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-                makeViewingSessionTracker: {
-                    PlayerViewingSessionTracker(
-                        continueViewingCollectionId: $0
-                    )
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 makeThumbnailPlanner: {
@@ -1107,7 +1092,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 },
                 installDownloadableMediaWindow: { _, _ in }
             ))
-            let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+            let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
             let display = PlaybackDisplay()
             session.attach(display: display)
             let controller = VerticalCollectionBrowserViewController(
@@ -1614,13 +1599,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
         var installed = [PlayerDownloadableMediaWindow]()
         var cleared = 0
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { PlayerViewingSessionTracker(continueViewingCollectionId: $0) },
             clearActiveMediaWindow: { _ in cleared += 1 },
             cancelAllMediaDownloads: {},
             makeThumbnailPlanner: { CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: sources) },
             installDownloadableMediaWindow: { window, _ in installed.append(window) }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: collectionId))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: collectionId)))
         let cache = DownloadableMediaCache.shared
         cache.resetDecodedImagesForTesting()
         defer {
@@ -1667,12 +1651,11 @@ extension MobileCollectionBrowserGridModePresentationTests {
         }
         var installed: PlayerDownloadableMediaWindow?
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { PlayerViewingSessionTracker(continueViewingCollectionId: $0) },
             clearActiveMediaWindow: { _ in installed = nil },
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { window, _ in installed = window }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
         let cache = DownloadableMediaCache.shared
         cache.resetDecodedImagesForTesting()
         defer {

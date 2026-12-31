@@ -140,7 +140,7 @@ final class MobilePlaybackSession {
     private static let collectionBrowseThumbnailWindowPreparationOrder =
         MobileCollectionBrowseThumbnailWindowPreparationOrder()
 
-    let config: PlayerPlaybackConfiguration
+    var config: PlayerPlaybackConfiguration { playback.config }
 
     var id: UUID {
         config.id
@@ -170,15 +170,13 @@ final class MobilePlaybackSession {
         ) -> Void)?
 
     fileprivate init(
-        config: PlayerPlaybackConfiguration,
-        viewingSessionTracker: any PlayerViewingSessionTracking,
+        playback: PlayerPlaybackSession,
         thumbnailPlanner: any CollectionBrowseThumbnailWindowPlanning,
         installDownloadableMediaWindow: @escaping @MainActor (PlayerDownloadableMediaWindow, UUID) -> Void,
         clearActiveMediaWindow: @escaping @MainActor (UUID) -> Void,
         registry: MobilePlaybackSessionRegistry
     ) {
-        self.config = config
-        self.playback = PlayerPlaybackSession(config: config, tracker: viewingSessionTracker)
+        self.playback = playback
         self.thumbnailPlanner = thumbnailPlanner
         self.installDownloadableMediaWindow = installDownloadableMediaWindow
         self.clearActiveMediaWindow = clearActiveMediaWindow
@@ -588,8 +586,6 @@ final class MobilePlaybackSession {
 final class MobilePlaybackSessionRegistry {
 
     struct Dependencies {
-        let makeViewingSessionTracker:
-            @MainActor (String) -> any PlayerViewingSessionTracking
         let clearActiveMediaWindow: @MainActor (UUID) -> Void
         let cancelAllMediaDownloads: @MainActor () -> Void
         var makeThumbnailPlanner: @MainActor () -> any CollectionBrowseThumbnailWindowPlanning = {
@@ -603,9 +599,6 @@ final class MobilePlaybackSessionRegistry {
         var renderExternalDisplay: @MainActor (ExternalDisplayItem?, _ replay: Bool) -> Void = { _, _ in }
 
         fileprivate static let live = Dependencies(
-            makeViewingSessionTracker: {
-                PlayerViewingSessionTracker(continueViewingCollectionId: $0)
-            },
             clearActiveMediaWindow: {
                 DownloadableMediaCache.shared.clearActiveWindow(ownerId: $0)
             },
@@ -648,10 +641,9 @@ final class MobilePlaybackSessionRegistry {
         self.dependencies = dependencies
     }
 
-    func startSession(config: PlayerPlaybackConfiguration) -> MobilePlaybackSession {
+    func startSession(playback: PlayerPlaybackSession) -> MobilePlaybackSession {
         let session = MobilePlaybackSession(
-            config: config,
-            viewingSessionTracker: dependencies.makeViewingSessionTracker(config.collectionId),
+            playback: playback,
             thumbnailPlanner: dependencies.makeThumbnailPlanner(),
             installDownloadableMediaWindow: dependencies.installDownloadableMediaWindow,
             clearActiveMediaWindow: dependencies.clearActiveMediaWindow,
@@ -659,8 +651,8 @@ final class MobilePlaybackSessionRegistry {
         )
         activeSessions.append(Entry(session: session))
         if activeSessions.count == 1 { dependencies.setPlaybackActive(true) }
-        if TokenGenerator.needsArtworkPreparation(collectionId: config.collectionId) {
-            dependencies.preloadArtworkDependency(config.collectionId)
+        if TokenGenerator.needsArtworkPreparation(collectionId: playback.source.id) {
+            dependencies.preloadArtworkDependency(playback.source.id)
         }
         return session
     }
@@ -715,8 +707,8 @@ final class MobilePlaybackController {
 
     private init() {}
 
-    func startSession(config: PlayerPlaybackConfiguration) -> MobilePlaybackSession {
-        registry.startSession(config: config)
+    func startSession(playback: PlayerPlaybackSession) -> MobilePlaybackSession {
+        registry.startSession(playback: playback)
     }
 }
 

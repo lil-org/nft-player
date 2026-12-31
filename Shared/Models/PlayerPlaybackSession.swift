@@ -83,8 +83,9 @@ nonisolated enum PlaybackNavigationDirection: Sendable {
 @MainActor
 final class PlayerPlaybackSession {
 
-    let source: CollectionCatalog.Source
-    let initialToken: GeneratedToken
+    let config: PlayerPlaybackConfiguration
+    var source: CollectionCatalog.Source { config.source }
+    var initialToken: GeneratedToken { config.initialToken }
     var preparedCollection: PreparedCollection? { source.preparedCollection }
     private var collectionBaseTokenIndex: Int
     private(set) lazy var playableTokenBounds: ClosedRange<Int> = {
@@ -96,15 +97,13 @@ final class PlayerPlaybackSession {
     private var latest: (page: PlayerPagePosition, token: GeneratedToken)?
     let mediaWindowBuilder: PlayerMediaWindowBuilder
     private let tracker: any PlayerViewingSessionTracking
-    private let presentation: PlayerPresentationRequestGate.Request?
+    private var openingPosition: PlayerViewingPosition?
     private var restartGeneration: UInt = 0
     private(set) var activeWidgetTokenInsertion: PlayerWidgetTokenInsertion?
     private(set) var suppressesUnresolvedInitialProgress: Bool
 
     init(config: PlayerPlaybackConfiguration, tracker: (any PlayerViewingSessionTracking)? = nil) {
-        source = config.source
-        initialToken = config.initialToken
-        presentation = config.presentation
+        self.config = config
         collectionBaseTokenIndex = config.baseTokenIndex
         activeWidgetTokenInsertion = config.widgetTokenInsertion
         suppressesUnresolvedInitialProgress = config.suppressesUnresolvedInitialProgress
@@ -288,11 +287,11 @@ final class PlayerPlaybackSession {
         resolvedToken: GeneratedToken? = nil,
         hasViewedToEnd: Bool = false
     ) -> PlayerViewingPosition? {
+        guard pagePosition != .initial || !suppressesUnresolvedInitialProgress else { return nil }
         if isInsertedWidgetToken(pagePosition: pagePosition) {
             return activeWidgetTokenInsertion?.automaticAnchorProgress
         }
-        guard pagePosition != .initial || !suppressesUnresolvedInitialProgress,
-              let context = collectionTokenContext(pagePosition: pagePosition),
+        guard let context = collectionTokenContext(pagePosition: pagePosition),
               let token = resolvedToken ?? token(for: pagePosition) else {
             return nil
         }
@@ -302,23 +301,29 @@ final class PlayerPlaybackSession {
     func acknowledgeIntentionalViewingPosition() {
         cancelPendingRestart()
         suppressesUnresolvedInitialProgress = false
+        openingPosition = nil
     }
 
     func didPresent() {
-        presentation?.didPresent()
+        config.presentation?.didPresent()
     }
 
     private func enqueue(_ update: @escaping PlayerPersistenceUpdates.Operation) {
-        if let presentation {
+        if let presentation = config.presentation {
             presentation.enqueueWhenPresented(update)
         } else {
             PlayerPersistenceUpdates.viewing.enqueue(update)
         }
     }
 
-    func prepareOpeningUpdate() -> PlayerPersistenceUpdates.Operation {
+    func prepareOpeningUpdate(historyAvailable: Bool) -> PlayerPersistenceUpdates.Operation {
+        guard historyAvailable else {
+            suppressesUnresolvedInitialProgress = true
+            return {}
+        }
         guard !isInsertedWidgetToken(pagePosition: .initial),
               let position = progress(pagePosition: .initial) else { return {} }
+        openingPosition = position
         return tracker.prepareViewingUpdate(position)
     }
 
@@ -340,7 +345,8 @@ final class PlayerPlaybackSession {
     }
 
     func markViewed(_ position: PlayerViewingPosition?) {
-        guard let position else { return }
+        guard let position, position != openingPosition else { return }
+        openingPosition = nil
         enqueue(tracker.prepareViewingUpdate(position))
     }
 

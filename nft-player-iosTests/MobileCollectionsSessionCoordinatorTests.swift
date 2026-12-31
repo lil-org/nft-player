@@ -6,6 +6,7 @@ import SwiftUI
 import UIKit
 import XCTest
 import PlayerCatalog
+import PlayerPlayback
 @_spi(Testing) import PlayerSync
 @testable import nft_player_ios
 
@@ -237,6 +238,32 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(metrics.appliedUpdates.map(\.collectionId), [item.id])
     }
 
+    func testOpeningAndSettlingShareOneWriteButKeepCompletionAndLaterNavigation() async throws {
+        let item = try firstCollectionItem()
+        let store = CoordinatorProgressStore()
+        let fixture = try makeFixture(store: store)
+        let opened = await fixture.coordinator.requestCollectionOpen(collectionId: item.id).value
+        XCTAssertTrue(opened)
+        let playback = try XCTUnwrap(fixture.coordinator.playback)
+        let first = try XCTUnwrap(playback.markViewed(pagePosition: .initial))
+        await assertNoOpeningWrites(to: store)
+        fixture.coordinator.didPresentPlayer(playback.config)
+        fixture.coordinator.didPresentPlayer(playback.config)
+        playback.markViewed(pagePosition: .initial)
+        await PlayerPersistenceUpdates.flush()
+        let opening = await store.metrics()
+        XCTAssertEqual(opening.savedProgresses.map(\.position), [first])
+        XCTAssertEqual(opening.appliedUpdates.map(\.updatedAt), opening.savedProgresses.map(\.updatedAt))
+
+        playback.markViewed(pagePosition: .initial, hasViewedToEnd: true)
+        playback.markViewed(pagePosition: .initial.advanced(by: 1))
+        playback.markViewed(pagePosition: .initial)
+        await PlayerPersistenceUpdates.flush()
+        let final = await store.metrics()
+        XCTAssertEqual(final.savedProgresses.map(\.tokenIndex), [0, 0, 1, 0])
+        XCTAssertEqual(final.savedProgresses.map(\.hasViewedToEnd), [false, true, false, false])
+    }
+
     func testShufflePrefersUnfinishedCollectionsAndRechecksCompletionBeforePlayback() async throws {
         let items = try firstCollectionItems(count: 2)
         let finished = makeProgress(collectionId: items[0].id, tokenIndex: 9)
@@ -255,8 +282,8 @@ extension MobileCollectionsSessionCoordinatorTests {
         let opened = await opening.open(
             collectionId: chosen.id, intent: .shuffle, preparation: CollectionPreparationState(),
             present: { destination in
-                XCTAssertEqual(destination.collectionId, chosen.id)
-                XCTAssertEqual(destination.start, .start)
+                XCTAssertEqual(destination.config.collectionId, chosen.id)
+                XCTAssertEqual(destination.config.start, .start)
             }
         )
         XCTAssertTrue(opened)
@@ -281,6 +308,55 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(fixture.coordinator.playerConfig?.collectionId, item.id)
         XCTAssertEqual(fixture.coordinator.playerConfig?.start, .start)
         XCTAssertEqual(fixture.coordinator.playerConfig?.initialToken.tokenIndex, 0)
+    }
+
+    func testHistoryRecoveredBeforePresentationSurvivesUntilIntentionalNavigation() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":5,"firstId":"0","urlTemplate":{"value":"id","suffix":".png"}}
+        """.utf8))
+        let collection = PreparedCollection(item: item, tokens: tokens)
+        let suite = UUID().uuidString
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        guard let storage = UserDefaults(suiteName: suite) else { throw CocoaError(.fileWriteUnknown) }
+        let store = PlayerViewingProgressStore(userDefaults: storage)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let key = "playerViewingActivity.v1"
+        await store.save(PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "3",
+            tokenIndex: 3, tokenCount: 5, updatedAt: .distantPast
+        ))
+        let original = try XCTUnwrap(defaults.data(forKey: key))
+        let cases: [(CollectionOpeningCoordinator.Intent, Int)] = [
+            (.resume(), 0), (.resume(fallback: makeProgress(collectionId: item.id, tokenIndex: 1)), 1),
+            (.shuffle, 0), (.widget(tokenId: "2"), 2), (.widget(tokenId: "missing"), 0)
+        ]
+        for (intent, index) in cases {
+            defaults.set(Data("truncated".utf8), forKey: key)
+            let opening = CollectionOpeningCoordinator(gate: .init(), dependencies: .init(
+                progressStore: store,
+                flushPersistenceUpdates: CollectionOpeningCoordinator.Dependencies.live.flushPersistenceUpdates,
+                prepareCollection: { _, _ in collection },
+                makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
+            ))
+            var presented: PlayerPlaybackSession?
+            await opening.open(
+                collectionId: item.id, intent: intent, preparation: CollectionPreparationState(),
+                present: { presented = $0 }
+            )
+            let playback = try XCTUnwrap(presented)
+            XCTAssertEqual(playback.initialToken.tokenIndex, index)
+            defaults.set(original, forKey: key)
+            playback.didPresent()
+            XCTAssertNil(playback.markViewed(pagePosition: .initial, hasViewedToEnd: true))
+            await PlayerPersistenceUpdates.viewing.flush()
+            XCTAssertEqual(defaults.data(forKey: key), original)
+
+            let next = try XCTUnwrap(playback.markViewed(pagePosition: .initial.advanced(by: 1)))
+            await PlayerPersistenceUpdates.viewing.flush()
+            let saved = try await store.readProgress(collectionId: item.id)
+            XCTAssertEqual(saved?.position, next)
+        }
     }
 
     func testResumeOpensSelectedPositionWithoutPersistenceWhenHistoryIsUnavailable() async throws {
@@ -311,15 +387,15 @@ extension MobileCollectionsSessionCoordinatorTests {
         let opening = CollectionOpeningCoordinator(
             gate: PlayerPresentationRequestGate(), dependencies: fixture.dependencies.opening
         )
-        var presented: CollectionOpeningCoordinator.Destination?
+        var presented: PlayerPlaybackSession?
         let accepted = await opening.open(
             collectionId: item.id, intent: .shuffle, preparation: CollectionPreparationState(),
             present: { presented = $0 }
         )
         XCTAssertTrue(accepted)
         let destination = try XCTUnwrap(presented)
-        XCTAssertEqual(destination.collectionId, item.id)
-        XCTAssertEqual(destination.start, .start)
+        XCTAssertEqual(destination.config.collectionId, item.id)
+        XCTAssertEqual(destination.config.start, .start)
         opening.request.didPresent()
         await PlayerPersistenceUpdates.flush()
         let metrics = await store.metrics()
@@ -565,7 +641,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         fallbackFixture.coordinator.didPresentPlayer(fallbackConfig)
         await PlayerPersistenceUpdates.flush()
         let fallbackMetrics = await fallbackStore.metrics()
-        XCTAssertTrue(fallbackMetrics.savedProgresses.isEmpty)
+        XCTAssertEqual(fallbackMetrics.savedProgresses.map(\.tokenIndex), [fallbackConfig.initialToken.tokenIndex])
         XCTAssertEqual(fallbackMetrics.appliedUpdates.map(\.collectionId), [item.id])
         XCTAssertEqual(
             fallbackMetrics.requestedProgressCollectionIds,
@@ -1113,12 +1189,11 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     private func makeNavigationCoordinator() -> MobileCollectionsNavigationView<Color>.Coordinator {
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in NavigationViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in }
         ))
-        return .init(startPlaybackSession: registry.startSession(config:))
+        return .init(startPlaybackSession: registry.startSession(playback:))
     }
 
     func testOpeningGridMatchesFirstBrowserPlaceholders() async throws {
@@ -1145,13 +1220,13 @@ extension MobileCollectionsSessionCoordinatorTests {
         }
         let didShowBrowser = expectation(description: "Collection browser appeared")
         let preparation = CollectionPreparationState()
-        func present(_ config: PlayerPlaybackConfiguration?) {
+        func present(_ playback: PlayerPlaybackSession?) {
             coordinator.update(
-                playerConfig: config,
+                playback: playback,
                 openingDestination: destination,
                 collectionPreparation: preparation,
                 onDismissOpeningDestination: { _ in },
-                presentationTransition: config == nil ? .animated : .instant,
+                presentationTransition: playback == nil ? .animated : .instant,
                 onWillDismissPlayer: { nil },
                 onDidPresentPlayer: { _ in didShowBrowser.fulfill() },
                 onDismissPlayer: { _ in }
@@ -1171,7 +1246,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertFalse(frames.isEmpty)
 
         try preparePlaybackFixture(item.id)
-        present(try PlayerPlaybackConfiguration.fixture(collectionId: item.id))
+        present(PlayerPlaybackSession(config: try .fixture(collectionId: item.id), tracker: CoordinatorProgressStore()))
         let browser = try XCTUnwrap(
             navigation.topViewController?.children.first as? VerticalCollectionBrowserViewController
         )
@@ -1229,7 +1304,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             }
         }
         navigationCoordinator.update(
-            playerConfig: fixture.coordinator.playerConfig,
+            playback: fixture.coordinator.playback,
             openingDestination: destination,
             collectionPreparation: fixture.coordinator.collectionPreparation,
             onDismissOpeningDestination: fixture.coordinator.dismissOpeningDestination,
@@ -1291,7 +1366,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         }
         func synchronize(_ transition: PlayerPresentationTransition) {
             navigationCoordinator.update(
-                playerConfig: fixture.coordinator.playerConfig,
+                playback: fixture.coordinator.playback,
                 openingDestination: fixture.coordinator.openingDestination,
                 collectionPreparation: fixture.coordinator.collectionPreparation,
                 onDismissOpeningDestination: fixture.coordinator.dismissOpeningDestination,
@@ -1430,7 +1505,7 @@ extension MobileCollectionsSessionCoordinatorTests {
             }
             func synchronize() {
                 navigationCoordinator.update(
-                    playerConfig: fixture.coordinator.playerConfig,
+                    playback: fixture.coordinator.playback,
                     openingDestination: fixture.coordinator.openingDestination,
                     collectionPreparation: fixture.coordinator.collectionPreparation,
                     onDismissOpeningDestination: fixture.coordinator.dismissOpeningDestination,
@@ -1727,12 +1802,6 @@ extension MobileCollectionsSessionCoordinatorTests {
     }
 }
 
-private actor NavigationViewingTracker: PlayerViewingSessionTracking {
-    func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
-    func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async {}
-    func markViewed(_ progress: PlayerViewingProgress) async {}
-}
-
 @MainActor
 private final class CoordinatorNavigationObserver: NSObject, UINavigationControllerDelegate {
     private let delegate: any UINavigationControllerDelegate
@@ -1790,7 +1859,7 @@ private struct CoordinatorWidgetRequest: Equatable {
     let progress: PlayerViewingProgress?
 }
 
-private actor CoordinatorProgressStore: CollectionProgressStoring {
+private actor CoordinatorProgressStore: CollectionProgressStoring, PlayerViewingSessionTracking {
     struct Metrics: Sendable {
         let requestedProgressCollectionIds: [String]
         let preparedUpdates: [PlayerContinueViewingUpdate]
@@ -1827,7 +1896,7 @@ private actor CoordinatorProgressStore: CollectionProgressStoring {
         progressByCollectionId[progress.collectionId] = progress
     }
 
-    func progress(collectionId: String) async -> PlayerViewingProgress? {
+    func readProgress(collectionId: String) async -> PlayerViewingProgress? {
         requestedProgressCollectionIds.append(collectionId)
         if let progressQueue {
             return await progressQueue.next()
@@ -1842,36 +1911,35 @@ private actor CoordinatorProgressStore: CollectionProgressStoring {
         return snapshot
     }
 
-    func prepareContinueViewingUpdate(
-        collectionId: String,
-        isRemoved: Bool
-    ) async -> PlayerContinueViewingUpdate? {
+    nonisolated func makeViewingSessionTracker(for collectionId: String) -> any PlayerViewingSessionTracking { self }
+
+    func prepareRestartUpdate(collectionId: String?) async -> PlayerContinueViewingUpdate? { nil }
+    func beginRestart(update: PlayerContinueViewingUpdate?, firstTokenIndex: Int) async {}
+
+    func markViewed(_ progress: PlayerViewingProgress) {
+        guard allowsContinueViewingUpdate else { return }
+        savedProgresses.append(progress)
+        appliedUpdates.append(PlayerContinueViewingUpdate(
+            collectionId: progress.collectionId, updatedAt: progress.updatedAt, isRemoved: progress.hasBeenViewedToEnd
+        ))
+    }
+
+    func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening? {
+        let progress = await readProgress(collectionId: collectionId)
         guard allowsContinueViewingUpdate else { return nil }
         let update = PlayerContinueViewingUpdate(
             collectionId: collectionId,
             updatedAt: Date(timeIntervalSince1970: 1),
-            isRemoved: isRemoved
+            isRemoved: false
         )
         preparedUpdates.append(update)
-        return update
-    }
-
-    func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening? {
-        let progress = await progress(collectionId: collectionId)
-        guard let update = await prepareContinueViewingUpdate(collectionId: collectionId, isRemoved: false) else {
-            return nil
-        }
         return PlayerWidgetOpening(progress: progress, update: update)
     }
 
     func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async {
         guard let anchor else { return }
         savedProgresses.append(anchor.recorded(at: opening.update.updatedAt))
-        await applyContinueViewingUpdate(opening.update)
-    }
-
-    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async {
-        appliedUpdates.append(update)
+        appliedUpdates.append(opening.update)
     }
 
     func metrics() -> Metrics {

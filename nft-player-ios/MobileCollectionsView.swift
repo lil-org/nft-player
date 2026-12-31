@@ -59,7 +59,7 @@ struct MobileCollectionsView: View {
 
             MobileCollectionsNavigationView(
                 rootView: collectionsRootView,
-                playerConfig: sessionCoordinator.playerConfig,
+                playback: sessionCoordinator.playback,
                 openingDestination: sessionCoordinator.openingDestination,
                 collectionPreparation: sessionCoordinator.collectionPreparation,
                 onDismissOpeningDestination:
@@ -138,7 +138,7 @@ struct MobileCollectionsView: View {
                         MobileCollectionsSearchBar(
                             query: $collectionSearchQuery,
                             isFocusSuspended:
-                                sessionCoordinator.playerConfig != nil
+                                sessionCoordinator.playback != nil
                                     || sessionCoordinator.openingDestination != nil
                         )
                     }

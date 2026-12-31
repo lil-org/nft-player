@@ -5,7 +5,6 @@ import PlayerMediaCache
 import UIKit
 import XCTest
 import PlayerCatalog
-import PlayerSync
 import PlayerPlayback
 @testable import nft_player_ios
 
@@ -151,7 +150,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         gridTransitionFrameDriver: ManualGridTransitionFrameDriver? = nil
     ) throws -> Fixture {
         let registry = makePlaybackRegistry()
-        let session = registry.startSession(config: try .fixture(collectionId: collectionId))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: collectionId)))
         let display = PlaybackDisplay()
         session.attach(display: display)
 
@@ -201,9 +200,6 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func makePlaybackRegistry() -> MobilePlaybackSessionRegistry {
         MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: {
-                PlayerViewingSessionTracker(continueViewingCollectionId: $0)
-            },
             clearActiveMediaWindow: {
                 DownloadableMediaCache.shared.clearActiveWindow(ownerId: $0)
             },

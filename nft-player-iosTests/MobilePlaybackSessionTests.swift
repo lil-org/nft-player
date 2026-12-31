@@ -65,6 +65,15 @@ private actor MobilePlaybackSessionTestViewingTracker:
     }
 }
 
+private extension MobilePlaybackSessionRegistry {
+    func startTestSession(
+        config: PlayerPlaybackConfiguration,
+        tracker: MobilePlaybackSessionTestViewingTracker = .init()
+    ) -> MobilePlaybackSession {
+        startSession(playback: .init(config: config, tracker: tracker))
+    }
+}
+
 private actor MobilePlaybackSessionTestThumbnailWindowPlanner:
     CollectionBrowseThumbnailWindowPlanning {
 
@@ -184,7 +193,6 @@ extension MobilePlaybackSessionTests {
         preload: @escaping @MainActor (String) -> Void
     ) -> MobilePlaybackSessionRegistry {
         MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in MobilePlaybackSessionTestViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             preloadArtworkDependency: preload
@@ -218,7 +226,7 @@ extension MobilePlaybackSessionTests {
             try PlayerPlaybackConfiguration(source: .init(id: item.id), start: .widget(dependencyAnchorInsertion(item: item)))
         ]
         for (index, config) in configurations.enumerated() {
-            let session = registry.startSession(config: config)
+            let session = registry.startTestSession(config: config)
             XCTAssertTrue(session.isActive)
             XCTAssertEqual(requests, Array(repeating: item.id, count: index + 1))
             session.stopAndDisconnect()
@@ -362,7 +370,7 @@ extension MobilePlaybackSessionTests {
         XCTAssertNotEqual(otherID, item.id)
         var requests = [String]()
         let registry = dependencyRegistry { requests.append($0) }
-        let session = registry.startSession(config: try .fixture(collectionId: otherID))
+        let session = registry.startTestSession(config: try .fixture(collectionId: otherID))
         defer { session.stopAndDisconnect() }
         XCTAssertNotNil(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: 0))
         XCTAssertNotNil(session.collectionBrowseSnapshot())
@@ -502,16 +510,15 @@ extension MobilePlaybackSessionTests {
         for didAppear in [false, true] {
             let tracker = MobilePlaybackSessionTestViewingTracker()
             let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-                makeViewingSessionTracker: { _ in tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {}
             ))
             let gate = PlayerPresentationRequestGate()
             let request = gate.begin()
             gate.stage(request, present: {}, persist: {})
-            let session = registry.startSession(config: try .init(
-                source: .init(id: collectionID), presentation: request
-            ))
+            let session = registry.startTestSession(
+                config: try .init(source: .init(id: collectionID), presentation: request), tracker: tracker
+            )
             let initial = try XCTUnwrap(session.markViewed(pagePosition: .initial, hasViewedToEnd: true))
             await PlayerPersistenceUpdates.flush()
             let before = await tracker.viewed
@@ -529,11 +536,11 @@ extension MobilePlaybackSessionTests {
     func testOnlySettledPagesAcknowledgeRestorationAndRecordFreshProgress() async throws {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in tracker },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {}
         ))
-        let session = registry.startSession(config: try unresolvedConfiguration())
+        let playback = PlayerPlaybackSession(config: try unresolvedConfiguration(), tracker: tracker)
+        let session = registry.startSession(playback: playback)
         defer { session.stopAndDisconnect() }
         let next = PlayerPagePosition.initial.advanced(by: 1)
         let token = try XCTUnwrap(session.getToken(pagePosition: next))
@@ -544,8 +551,10 @@ extension MobilePlaybackSessionTests {
         await PlayerPersistenceUpdates.flush()
         let beforeSettlement = await tracker.viewed
         XCTAssertTrue(beforeSettlement.isEmpty)
+        XCTAssertTrue(playback.suppressesUnresolvedInitialProgress)
 
         XCTAssertEqual(session.markViewed(pagePosition: next), preview)
+        XCTAssertFalse(playback.suppressesUnresolvedInitialProgress)
         let completion = try XCTUnwrap(session.markViewed(pagePosition: next, hasViewedToEnd: true))
         XCTAssertTrue(completion.hasBeenViewedToEnd)
         XCTAssertFalse(completion.isComplete)
@@ -633,11 +642,12 @@ extension MobilePlaybackSessionTests {
         ))
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in tracker },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {}
         ))
-        let session = registry.startSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
+        let session = registry.startTestSession(
+            config: try .init(source: .init(id: item.id), start: .widget(insertion)), tracker: tracker
+        )
         defer { session.stopAndDisconnect() }
         XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
         XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
@@ -661,11 +671,12 @@ extension MobilePlaybackSessionTests {
         for outcome in Outcome.allCases {
             let tracker = MobilePlaybackSessionTestViewingTracker()
             let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-                makeViewingSessionTracker: { _ in tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {}
             ))
-            let session = registry.startSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
+            let session = registry.startTestSession(
+                config: try .init(source: .init(id: item.id), start: .widget(insertion)), tracker: tracker
+            )
             defer { session.stopAndDisconnect() }
             let display = MobilePlaybackSessionTestDisplay()
             display.pagePosition = insertion.pagePosition(forTokenIndex: tokens.count - 1)
@@ -718,7 +729,7 @@ extension MobilePlaybackSessionTests {
         let insertion = try dependencyAnchorInsertion(item: item)
         var requests = [String]()
         let registry = dependencyRegistry { requests.append($0) }
-        let session = registry.startSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
+        let session = registry.startTestSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
         defer { session.stopAndDisconnect() }
         XCTAssertEqual(requests, [item.id])
         XCTAssertEqual(session.getToken(pagePosition: .initial), insertion.insertedToken)
@@ -751,7 +762,7 @@ extension MobilePlaybackSessionTests {
         let insertion = try dependencyAnchorInsertion(item: item)
         var requests = [String]()
         let registry = dependencyRegistry { requests.append($0) }
-        let session = registry.startSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
+        let session = registry.startTestSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
         let anchorPosition = PlayerPagePosition(position: 1)
         XCTAssertEqual(session.getToken(pagePosition: anchorPosition)?.id, insertion.anchorProgress.tokenId)
         XCTAssertEqual(requests, [item.id])
@@ -769,9 +780,6 @@ extension MobilePlaybackSessionTests {
     func testSessionsWithSharedConfigIDKeepIndependentStateAndDisplays() throws {
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    MobilePlaybackSessionTestViewingTracker()
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {}
             )
@@ -779,10 +787,10 @@ extension MobilePlaybackSessionTests {
         let firstCollectionID = try browserCollectionID("hyperhash")
         let secondCollectionID = try browserCollectionID("spectron")
         let sharedConfigID = UUID()
-        let firstSession = registry.startSession(
+        let firstSession = registry.startTestSession(
             config: try .fixture(collectionId: firstCollectionID, id: sharedConfigID)
         )
-        let secondSession = registry.startSession(
+        let secondSession = registry.startTestSession(
             config: try .fixture(collectionId: secondCollectionID, id: sharedConfigID)
         )
         let firstDisplay = MobilePlaybackSessionTestDisplay()
@@ -817,15 +825,12 @@ extension MobilePlaybackSessionTests {
     func testDisconnectedSessionReturnsNoTokenAndRejectsActions() async throws {
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    MobilePlaybackSessionTestViewingTracker()
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {}
             )
         )
         let collectionID = try browserCollectionID("hyperhash")
-        let session = registry.startSession(
+        let session = registry.startTestSession(
             config: try .fixture(collectionId: collectionID)
         )
         let display = MobilePlaybackSessionTestDisplay()
@@ -908,9 +913,9 @@ extension MobilePlaybackSessionTests {
         defer { application.isIdleTimerDisabled = original }
         application.isIdleTimerDisabled = false
         let config = try PlayerPlaybackConfiguration.fixture(collectionId: dependencyFreeCollectionID())
-        let first = MobilePlaybackController.shared.startSession(config: config)
+        let first = MobilePlaybackController.shared.startSession(playback: .init(config: config))
         XCTAssertTrue(application.isIdleTimerDisabled)
-        let second = MobilePlaybackController.shared.startSession(config: config)
+        let second = MobilePlaybackController.shared.startSession(playback: .init(config: config))
         first.stopAndDisconnect()
         XCTAssertTrue(application.isIdleTimerDisabled)
         second.stopAndDisconnect()
@@ -924,16 +929,15 @@ extension MobilePlaybackSessionTests {
         var activityChanges = [Bool]()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in tracker },
                 clearActiveMediaWindow: { clearedOwnerIDs.append($0) },
                 cancelAllMediaDownloads: { cancelAllCount += 1 },
                 setPlaybackActive: { activityChanges.append($0) }
             )
         )
         let config = try PlayerPlaybackConfiguration.fixture(collectionId: dependencyFreeCollectionID())
-        let firstSession = registry.startSession(config: config)
-        let secondSession = registry.startSession(config: config)
-        let thirdSession = registry.startSession(config: config)
+        let firstSession = registry.startTestSession(config: config, tracker: tracker)
+        let secondSession = registry.startTestSession(config: config, tracker: tracker)
+        let thirdSession = registry.startTestSession(config: config, tracker: tracker)
         let firstDisplay = MobilePlaybackSessionTestDisplay()
         let secondDisplay = MobilePlaybackSessionTestDisplay()
         let thirdDisplay = MobilePlaybackSessionTestDisplay()
@@ -966,14 +970,13 @@ extension MobilePlaybackSessionTests {
         XCTAssertEqual(cancelAllCount, 1)
         XCTAssertEqual(activityChanges, [true, false])
 
-        registry.startSession(config: config).stopAndDisconnect()
+        registry.startTestSession(config: config, tracker: tracker).stopAndDisconnect()
         XCTAssertEqual(activityChanges, [true, false, true, false])
     }
 
     func testExternalDisplayRestoresOnlyActivePublishersInFocusOrder() throws {
         var shown = [GeneratedToken?]()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in MobilePlaybackSessionTestViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             renderExternalDisplay: { item, replay in
@@ -982,9 +985,9 @@ extension MobilePlaybackSessionTests {
             }
         ))
         let config = try PlayerPlaybackConfiguration.fixture(collectionId: dependencyFreeCollectionID())
-        let first = registry.startSession(config: config)
-        let second = registry.startSession(config: config)
-        let third = registry.startSession(config: config)
+        let first = registry.startTestSession(config: config)
+        let second = registry.startTestSession(config: config)
+        let third = registry.startTestSession(config: config)
         let a = config.initialToken
         let b = try XCTUnwrap(config.source.generateToken(at: 1))
         let c = try XCTUnwrap(config.source.generateToken(at: 2))
@@ -993,7 +996,7 @@ extension MobilePlaybackSessionTests {
         second.showOnExternalDisplay(b)
         first.showOnExternalDisplay(c)
         third.showOnExternalDisplay(d)
-        let unpublished = registry.startSession(config: config)
+        let unpublished = registry.startTestSession(config: config)
         let display = MobilePlaybackSessionTestDisplay()
         display.onFlush = { second.showOnExternalDisplay(a) }
         second.attach(display: display)
@@ -1012,14 +1015,13 @@ extension MobilePlaybackSessionTests {
     func testPreloadRefreshCannotTakeOwnershipOfIdenticalArtwork() throws {
         var shown = [ExternalDisplayItem?]()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in MobilePlaybackSessionTestViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             renderExternalDisplay: { item, _ in shown.append(item) }
         ))
         let config = try PlayerPlaybackConfiguration.fixture(collectionId: browserCollectionID("landscape_sublime"))
-        let first = registry.startSession(config: config)
-        let second = registry.startSession(config: config)
+        let first = registry.startTestSession(config: config)
+        let second = registry.startTestSession(config: config)
         let token = config.initialToken
         let current = try XCTUnwrap(token.downloadableMediaDescriptor)
         let next = try XCTUnwrap(config.source.mediaDescriptor(at: 1))
@@ -1040,11 +1042,10 @@ extension MobilePlaybackSessionTests {
     func testCancellingRestartDuringPreparationPreservesUnresolvedRestoration() async throws {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in tracker },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {}
         ))
-        let session = registry.startSession(config: try unresolvedConfiguration())
+        let session = registry.startTestSession(config: try unresolvedConfiguration(), tracker: tracker)
         defer { session.stopAndDisconnect() }
         let display = MobilePlaybackSessionTestDisplay()
         session.attach(display: display)
@@ -1070,12 +1071,11 @@ extension MobilePlaybackSessionTests {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {}
             )
         )
-        let session = registry.startSession(config: try unresolvedConfiguration())
+        let session = registry.startTestSession(config: try unresolvedConfiguration(), tracker: tracker)
         var originalDisplay: MobilePlaybackSessionTestDisplay? =
             MobilePlaybackSessionTestDisplay()
         let originalDisplayReference =
@@ -1106,12 +1106,13 @@ extension MobilePlaybackSessionTests {
         let tracker = MobilePlaybackSessionTestViewingTracker()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {}
             )
         )
-        let session = registry.startSession(config: try .fixture(collectionId: dependencyFreeCollectionID()))
+        let session = registry.startTestSession(
+            config: try .fixture(collectionId: dependencyFreeCollectionID()), tracker: tracker
+        )
         let display = MobilePlaybackSessionTestDisplay()
         session.attach(display: display)
         let restartTask = try XCTUnwrap(session.restartCollection())
@@ -1144,9 +1145,6 @@ extension MobilePlaybackSessionTests {
         var applicationChecks = 0
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    MobilePlaybackSessionTestViewingTracker()
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 makeThumbnailPlanner: { planner },
@@ -1155,7 +1153,7 @@ extension MobilePlaybackSessionTests {
                 }
             )
         )
-        let session = registry.startSession(
+        let session = registry.startTestSession(
             config: try .fixture(collectionId: collectionID)
         )
         var completions = [
@@ -1201,9 +1199,6 @@ extension MobilePlaybackSessionTests {
             )
         }
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in
-                MobilePlaybackSessionTestViewingTracker()
-            },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             makeThumbnailPlanner: {
@@ -1213,7 +1208,7 @@ extension MobilePlaybackSessionTests {
                 XCTFail("A planned window must not be installed")
             }
         ))
-        let session = registry.startSession(
+        let session = registry.startTestSession(
             config: try .fixture(collectionId: collectionID)
         )
         var plannedCompletions = [
@@ -1239,9 +1234,6 @@ extension MobilePlaybackSessionTests {
         }
         let unavailableRegistry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    MobilePlaybackSessionTestViewingTracker()
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 makeThumbnailPlanner: {
@@ -1252,7 +1244,7 @@ extension MobilePlaybackSessionTests {
                 }
             )
         )
-        let unavailableSession = unavailableRegistry.startSession(
+        let unavailableSession = unavailableRegistry.startTestSession(
             config: try .fixture(collectionId: collectionID)
         )
         var unavailableCompletions = [
@@ -1327,9 +1319,6 @@ extension MobilePlaybackSessionTests {
         var installedTokenIndices = [Int]()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    MobilePlaybackSessionTestViewingTracker()
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 makeThumbnailPlanner: { planner },
@@ -1340,7 +1329,7 @@ extension MobilePlaybackSessionTests {
                 }
             )
         )
-        let session = registry.startSession(
+        let session = registry.startTestSession(
             config: try .fixture(collectionId: collectionID)
         )
         var firstCompletions = [
@@ -1423,9 +1412,6 @@ extension MobilePlaybackSessionTests {
         var installedCollectionIDs = [String]()
         let registry = MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { _ in
-                    MobilePlaybackSessionTestViewingTracker()
-                },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 makeThumbnailPlanner: { planners.removeFirst() },
@@ -1436,10 +1422,10 @@ extension MobilePlaybackSessionTests {
                 }
             )
         )
-        let olderSession = registry.startSession(
+        let olderSession = registry.startTestSession(
             config: try .fixture(collectionId: olderCollectionID)
         )
-        let newerSession = registry.startSession(
+        let newerSession = registry.startTestSession(
             config: try .fixture(collectionId: newerCollectionID)
         )
         var olderCompletions = [

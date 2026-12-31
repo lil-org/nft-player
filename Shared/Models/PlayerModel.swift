@@ -120,10 +120,6 @@ final class PlayerModel {
         return PlayerViewingPosition(context: context, token: currentToken)
     }
 
-    func prepareOpeningUpdate() -> PlayerPersistenceUpdates.Operation {
-        playback.prepareOpeningUpdate()
-    }
-
     func markViewed(_ position: PlayerViewingPosition?) {
         playback.markViewed(position)
     }

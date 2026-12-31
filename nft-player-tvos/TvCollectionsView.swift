@@ -316,7 +316,7 @@ struct TvCollectionsView: View {
                 collectionId: selection.id,
                 intent: .shuffle,
                 preparation: collectionPreparation,
-                present: { playerModel = $0 }
+                present: { playerModel = PlayerModel(playback: $0) }
             )
         }
     }
@@ -343,7 +343,7 @@ struct TvCollectionsView: View {
                 collectionId: collectionId,
                 intent: .resume(fallback: progress),
                 preparation: collectionPreparation,
-                present: { playerModel = $0 }
+                present: { playerModel = PlayerModel(playback: $0) }
             )
         }
     }

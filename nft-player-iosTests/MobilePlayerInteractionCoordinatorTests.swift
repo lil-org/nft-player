@@ -119,7 +119,6 @@ private final class PlayerInteractionTestFixture {
         )
         let registry = sharedRegistry ?? MobilePlaybackSessionRegistry(
             dependencies: .init(
-                makeViewingSessionTracker: { [tracker] _ in viewingTracker ?? tracker },
                 clearActiveMediaWindow: { _ in },
                 cancelAllMediaDownloads: {},
                 makeThumbnailPlanner: {
@@ -140,7 +139,9 @@ private final class PlayerInteractionTestFixture {
                 }
             )
         )
-        let playbackSession = registry.startSession(config: config)
+        let tracker = self.tracker
+        let playback = PlayerPlaybackSession(config: config, tracker: viewingTracker ?? tracker)
+        let playbackSession = registry.startSession(playback: playback)
         let chrome = MobilePlayerChromeController(
             playerBackgroundColor: .red,
             allowsNavigationBackSwipe: displayMode == .collectionBrowser
@@ -307,12 +308,13 @@ extension MobilePlayerInteractionCoordinatorTests {
     func testDeactivatingPagerKeepsUnseenPageLazyAndTransparent() throws {
         let (item, _, images) = try cachedLandscape()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in PlayerInteractionTestViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: item.id))
+        let session = registry.startSession(
+            playback: .init(config: try .fixture(collectionId: item.id), tracker: PlayerInteractionTestViewingTracker())
+        )
         defer { session.stopAndDisconnect() }
         let player = HorizontalPlayerContainer(
             playbackSession: session,
@@ -640,7 +642,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         let cancelled = try XCTUnwrap(session.restartCollection())
         cancelled.cancel()
         await cancelled.value
-        let other = fixture.registry.startSession(config: config)
+        let other = fixture.registry.startSession(playback: .init(config: config, tracker: fixture.tracker))
         defer { other.stopAndDisconnect() }
         let otherDisplay = PlayerInteractionDisconnectFlushDisplay(onFlush: {})
         other.attach(display: otherDisplay)
@@ -671,7 +673,6 @@ extension MobilePlayerInteractionCoordinatorTests {
         let tracker = PlayerInteractionTestViewingTracker()
         var outputs = [GeneratedToken]()
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in tracker },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in },
@@ -679,7 +680,9 @@ extension MobilePlayerInteractionCoordinatorTests {
                 if let item { outputs.append(item.token) }
             }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: item.id, index: 1))
+        let session = registry.startSession(
+            playback: .init(config: try .fixture(collectionId: item.id, index: 1), tracker: tracker)
+        )
         let chrome = MobilePlayerChromeController(playerBackgroundColor: .black, allowsNavigationBackSwipe: true)
         let browser = MobilePlayerBrowserPageViewController(playbackSession: session, chrome: chrome)
         let navigation = PlayerNavigationController(rootViewController: UIViewController())
@@ -784,7 +787,9 @@ extension MobilePlayerInteractionCoordinatorTests {
         await PlayerPersistenceUpdates.flush()
         let beforeResize = await fixture.tracker.viewed.last
         XCTAssertEqual(beforeResize?.hasBeenViewedToEnd, false)
-        let other = fixture.registry.startSession(config: try .fixture(collectionId: item.id, index: 4))
+        let other = fixture.registry.startSession(
+            playback: .init(config: try .fixture(collectionId: item.id, index: 4), tracker: fixture.tracker)
+        )
         other.showOnExternalDisplay(other.config.initialToken)
         XCTAssertEqual(outputs.last, other.config.initialToken)
         outputs.removeAll()

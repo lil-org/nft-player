@@ -58,7 +58,8 @@ final class MobileCollectionsSessionCoordinator {
     let collectionPreparation = CollectionPreparationState()
 
     private(set) var openingDestination: CollectionOpeningDestination?
-    private(set) var playerConfig: PlayerPlaybackConfiguration?
+    private(set) var playback: PlayerPlaybackSession?
+    var playerConfig: PlayerPlaybackConfiguration? { playback?.config }
     private(set) var playerPresentationTransition:
         PlayerPresentationTransition = .animated
     private(set) var continueViewingScrollResetID = 0
@@ -267,8 +268,8 @@ final class MobileCollectionsSessionCoordinator {
     }
 
     func didPresentPlayer(_ config: PlayerPlaybackConfiguration) {
-        guard playerConfig?.id == config.id, openingDestination != nil else { return }
-        config.presentation?.didPresent()
+        guard let playback, playback.config.id == config.id, openingDestination != nil else { return }
+        playback.didPresent()
         Task { @MainActor [weak self, id = config.id] in
             guard let self, playerConfig?.id == id else { return }
             openingDestination = nil
@@ -283,7 +284,7 @@ final class MobileCollectionsSessionCoordinator {
         if openingDestination != nil { cancelPendingOpening() }
         playerPresentationTransition = .animated
         withAnimation(playerCrossfadeAnimation) {
-            playerConfig = nil
+            playback = nil
         }
         requestViewingProgressRefresh(resetScroll: true)
     }
@@ -294,7 +295,7 @@ final class MobileCollectionsSessionCoordinator {
     }
 
     private func cancelPendingOpening() {
-        if playerConfig?.presentation?.isPresented == false { playerConfig = nil }
+        if playerConfig?.presentation?.isPresented == false { playback = nil }
         openingDestination = nil
         collectionPreparation.cancel()
         playerPresentationGate.cancel()
@@ -315,7 +316,7 @@ final class MobileCollectionsSessionCoordinator {
         initialTokenIndex: Int? = nil
     ) {
         playerPresentationTransition = transition
-        playerConfig = nil
+        playback = nil
         openingDestination = CollectionOpeningDestination(
             collectionId: collectionId,
             opensToken: opensToken,
@@ -345,7 +346,7 @@ final class MobileCollectionsSessionCoordinator {
             collectionId: collectionId,
             intent: intent,
             preparation: collectionPreparation,
-            present: { [weak self] config in
+            present: { [weak self] session in
                 guard let self else { return }
                 if let widgetHandoffRequest {
                     if pendingWidgetHandoffRequest
@@ -353,7 +354,7 @@ final class MobileCollectionsSessionCoordinator {
                         pendingWidgetHandoffRequest = nil
                     }
                     widgetPlayerHandoff = WidgetPlayerHandoff(
-                        playerConfigID: config.id,
+                        playerConfigID: session.config.id,
                         request: widgetHandoffRequest
                     )
                 }
@@ -361,14 +362,14 @@ final class MobileCollectionsSessionCoordinator {
                 case .animated:
                     withAnimation(playerCrossfadeAnimation) {
                         playerPresentationTransition = transition
-                        playerConfig = config
+                        playback = session
                     }
                 case .instant:
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
                         playerPresentationTransition = transition
-                        playerConfig = config
+                        playback = session
                     }
                 }
                 dependencies.emitSelectionHaptic()

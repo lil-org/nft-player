@@ -31,12 +31,13 @@ extension ArtBlocksRenderingResizeTests {
         let item = try XCTUnwrap(SuggestedItemsService.allItems.filter { $0.generativeOnly == true }.first { $0.name == "Afterimage" })
         let tokens = try prepareCollectionFixture(item.id).tokens
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in PreviewResizeViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in XCTFail("Preview requested downloadable media") }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: item.id))
+        let session = registry.startSession(
+            playback: .init(config: try .fixture(collectionId: item.id), tracker: PreviewResizeViewingTracker())
+        )
         let player = makePlayer(session: session, presentationMode: .fullscreen)
         let host = UIViewController()
         host.addChild(player)
@@ -142,12 +143,13 @@ extension ArtBlocksRenderingResizeTests {
         let tokens = try prepareCollectionFixture(item.id).tokens.items
             .resolvingAspectRatios(default: item.aspectRatio)
         let registry = MobilePlaybackSessionRegistry(dependencies: .init(
-            makeViewingSessionTracker: { _ in PreviewResizeViewingTracker() },
             clearActiveMediaWindow: { _ in },
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { _, _ in XCTFail("Generative playback requested downloadable media") }
         ))
-        let session = registry.startSession(config: try .fixture(collectionId: item.id, index: 2))
+        let session = registry.startSession(
+            playback: .init(config: try .fixture(collectionId: item.id, index: 2), tracker: PreviewResizeViewingTracker())
+        )
         var settledPosition: PlayerPagePosition?
         let player = makePlayer(session: session, presentationMode: .aspectFit) { position, _ in
             settledPosition = position

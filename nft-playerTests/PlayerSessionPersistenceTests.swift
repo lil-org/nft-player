@@ -122,7 +122,7 @@ extension PlayerSessionPersistenceTests {
         var model: PlayerModel?
         let accepted = await opening.open(
             collectionId: item.id, intent: intent, preparation: CollectionPreparationState(),
-            present: { model = $0 }
+            present: { model = PlayerModel(playback: $0) }
         )
         XCTAssertTrue(accepted)
         let player = try XCTUnwrap(model)
@@ -255,7 +255,7 @@ extension PlayerSessionPersistenceTests {
             var player: PlayerModel?
             let accepted = await opening.open(
                 collectionId: item.id, intent: fromWidget ? .widget(tokenId: "702") : .resume(),
-                preparation: preparation, present: { player = $0 }
+                preparation: preparation, present: { player = PlayerModel(playback: $0) }
             )
             XCTAssertFalse(accepted)
             XCTAssertNotNil(preparation.errorMessage)
@@ -320,7 +320,7 @@ extension PlayerSessionPersistenceTests {
         let accepted = await opening.open(
             collectionId: item.id, intent: .resume(), preparation: preparation,
             present: {
-                model = $0
+                model = PlayerModel(playback: $0)
                 ready.fulfill()
             }
         )
@@ -606,7 +606,7 @@ extension PlayerSessionPersistenceTests {
         ))
         let accepted = await opening.open(
             collectionId: item.id, intent: intent, preparation: fixture.navigation.collectionPreparation,
-            present: fixture.startSlide
+            present: { fixture.startSlide(to: PlayerModel(playback: $0)) }
         )
         XCTAssertTrue(accepted)
         try await fixture.waitForSlide()
@@ -743,7 +743,7 @@ extension PlayerSessionPersistenceTests {
             var model: PlayerModel?
             await opening.open(
                 collectionId: item.id, intent: .widget(tokenId: "704"), preparation: .init(),
-                present: { model = $0 }
+                present: { model = PlayerModel(playback: $0) }
             )
             let player = try XCTUnwrap(model)
             let insertion = try XCTUnwrap(player.widgetTokenInsertion)

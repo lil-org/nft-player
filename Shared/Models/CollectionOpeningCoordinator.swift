@@ -1,26 +1,17 @@
 import PlayerSync
 
 nonisolated protocol CollectionProgressStoring: Sendable {
-    func progress(collectionId: String) async -> PlayerViewingProgress?
+    func readProgress(collectionId: String) async throws -> PlayerViewingProgress?
     func progressSnapshot() async -> PlayerViewingProgressSnapshot
-    func prepareContinueViewingUpdate(
-        collectionId: String,
-        isRemoved: Bool
-    ) async -> PlayerContinueViewingUpdate?
-    func applyContinueViewingUpdate(_ update: PlayerContinueViewingUpdate) async
     func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening?
     func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async
-#if os(macOS) || os(tvOS)
     func makeViewingSessionTracker(for collectionId: String) -> any PlayerViewingSessionTracking
-#endif
 }
 
 extension PlayerViewingProgressStore: CollectionProgressStoring {
-#if os(macOS) || os(tvOS)
     nonisolated func makeViewingSessionTracker(for collectionId: String) -> any PlayerViewingSessionTracking {
         PlayerViewingSessionTracker(continueViewingCollectionId: collectionId, progressStore: self)
     }
-#endif
 }
 
 @MainActor
@@ -48,17 +39,11 @@ struct CollectionOpeningCoordinator {
             if case let .widget(tokenId) = self, source.widgetTokenIndex(for: tokenId) != nil { return true }
             await flushPersistenceUpdates()
             guard !Task.isCancelled else { return false }
-            let latest = await store.progress(collectionId: source.id)
+            let latest = try? await store.readProgress(collectionId: source.id)
             guard let saved = progressToRestore(latest), saved.collectionId == source.id else { return false }
             return source.restorationResolution(tokenId: saved.tokenId, tokenIndex: saved.tokenIndex).tokenIndex != nil
         }
     }
-
-#if os(macOS) || os(tvOS)
-    typealias Destination = PlayerModel
-#else
-    typealias Destination = PlayerPlaybackConfiguration
-#endif
 
     struct Dependencies {
         let progressStore: any CollectionProgressStoring
@@ -109,7 +94,7 @@ struct CollectionOpeningCoordinator {
         intent: Intent,
         preparation: CollectionPreparationState,
         replacing failed: PreparedCollection? = nil,
-        present: @escaping @MainActor (Destination) -> Void,
+        present: @escaping @MainActor (PlayerPlaybackSession) -> Void,
         discard: @escaping PlayerPresentationRequestGate.PresentationOperation = {}
     ) async -> Bool {
         let retry: @MainActor (PreparedCollection?) -> Void = { [weak preparation] replacement in
@@ -140,7 +125,7 @@ struct CollectionOpeningCoordinator {
                   isCurrent else { return false }
             return gate.stage(
                 request,
-                present: { present(opening.destination) },
+                present: { present(opening.playback) },
                 persist: opening.persist,
                 discard: discard
             )
@@ -158,70 +143,61 @@ struct CollectionOpeningCoordinator {
         }
     }
 
-    private func destination(
+    private func makeSession(
         source: CollectionCatalog.Source, start: PlayerPlaybackConfiguration.Start
-    ) throws -> Destination {
+    ) throws -> PlayerPlaybackSession {
         let config = try PlayerPlaybackConfiguration(source: source, start: start, presentation: request)
-#if os(macOS) || os(tvOS)
-        let playback = PlayerPlaybackSession(
+        return PlayerPlaybackSession(
             config: config,
             tracker: dependencies.progressStore.makeViewingSessionTracker(for: source.id)
         )
-        return PlayerModel(playback: playback)
-#else
-        return config
-#endif
     }
 
     private func resolve(
         source: CollectionCatalog.Source,
         intent: Intent
-    ) async throws -> (destination: Destination, persist: PlayerPersistenceUpdates.Operation)? {
+    ) async throws -> (playback: PlayerPlaybackSession, persist: PlayerPersistenceUpdates.Operation)? {
         let collectionId = source.id
         let progressStore = dependencies.progressStore
         await dependencies.flushPersistenceUpdates()
         guard isCurrent else { return nil }
-        let progress: PlayerViewingProgress?
-        switch intent {
-        case let .widget(tokenId):
+        var widgetFallback: PlayerViewingProgress?
+        if case let .widget(tokenId) = intent {
             let opening = await progressStore.prepareWidgetOpening(collectionId: collectionId)
             guard isCurrent else { return nil }
             guard let opening else {
-                let saved = await progressStore.progress(collectionId: collectionId)
+                let saved = try? await progressStore.readProgress(collectionId: collectionId)
                 guard isCurrent else { return nil }
                 let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, saved)
                 let start = insertion.map(PlayerPlaybackConfiguration.Start.widget)
                     ?? saved.map(PlayerPlaybackConfiguration.Start.resume) ?? .start
-                return (try destination(source: source, start: start), {})
+                let playback = try makeSession(source: source, start: start)
+                return (playback, playback.prepareOpeningUpdate(historyAvailable: false))
             }
             if let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, opening.progress) {
-                let destination = try destination(source: source, start: .widget(insertion))
-                return (destination, {
+                let playback = try makeSession(source: source, start: .widget(insertion))
+                return (playback, {
                     await progressStore.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
                 })
             }
             await dependencies.flushPersistenceUpdates()
             guard isCurrent else { return nil }
-            progress = await progressStore.progress(collectionId: collectionId) ?? opening.progress
-        case .resume, .shuffle:
-            progress = intent.progressToRestore(await progressStore.progress(collectionId: collectionId))
+            widgetFallback = opening.progress
+        }
+
+        let saved: PlayerViewingProgress?
+        let historyAvailable: Bool
+        do {
+            saved = try await progressStore.readProgress(collectionId: collectionId)
+            historyAvailable = true
+        } catch {
+            saved = nil
+            historyAvailable = false
         }
         guard isCurrent else { return nil }
 
-        let destination = try destination(source: source, start: progress.map(PlayerPlaybackConfiguration.Start.resume) ?? .start)
-#if os(macOS) || os(tvOS)
-        let persist = destination.prepareOpeningUpdate()
-#else
-        let update = await progressStore.prepareContinueViewingUpdate(
-            collectionId: collectionId,
-            isRemoved: false
-        )
-        guard isCurrent else { return nil }
-        guard let update else { return (destination, {}) }
-        let persist: PlayerPersistenceUpdates.Operation = {
-            await progressStore.applyContinueViewingUpdate(update)
-        }
-#endif
-        return (destination, persist)
+        let progress = intent.progressToRestore(saved ?? widgetFallback)
+        let playback = try makeSession(source: source, start: progress.map(PlayerPlaybackConfiguration.Start.resume) ?? .start)
+        return (playback, playback.prepareOpeningUpdate(historyAvailable: historyAvailable))
     }
 }

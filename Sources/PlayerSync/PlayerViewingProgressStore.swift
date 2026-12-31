@@ -370,7 +370,11 @@ public actor PlayerViewingProgressStore {
     }
 
     public func progress(collectionId: String) -> PlayerViewingProgress? {
-        access(or: nil) { storage.progress[collectionId] }
+        try? readProgress(collectionId: collectionId)
+    }
+
+    public func readProgress(collectionId: String) throws -> PlayerViewingProgress? {
+        try access(.read) { storage.progress[collectionId] }
     }
 
     func setContinueViewingCollectionId(_ collectionId: String) async {

@@ -53,20 +53,11 @@ extension VisionPlayerWidgetTests {
             _ = await store.mergeSyncedProgressData(try JSONEncoder().encode([item.id: synced]))
         }
         await store.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
-        let bookmarks = PlayerBookmarkController(
-            dependencies: .init(
-                storedState: { _ in .init(isBookmarked: false, isTogglePending: false, isReady: true) },
-                isBookmarked: { _ in false },
-                enqueueUpdate: { _, _, _ in false }
-            ),
-            notificationCenter: NotificationCenter()
-        )
-        let model = VisionPlayerModel(
+        let playback = PlayerPlaybackSession(
             config: try PlayerPlaybackConfiguration(source: source, start: .widget(insertion)),
-            progressStore: store,
-            bookmarkController: bookmarks
+            tracker: store.makeViewingSessionTracker(for: item.id)
         )
-        return (model, store)
+        return (VisionPlayerModel.fixture(playback), store)
     }
 
     func testUnavailablePageKeepsTheDisplayedTokenAndProgress() async throws {

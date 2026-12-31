@@ -216,43 +216,21 @@ struct VisionPlayerView: View {
 
 }
 
-@MainActor
-final class VisionPlayerModelOwner {
-
-    private let config: PlayerPlaybackConfiguration
-
-    init(config: PlayerPlaybackConfiguration) {
-        self.config = config
-    }
-
-    lazy var model = VisionPlayerModel(config: config)
-
-}
-
 @MainActor @Observable
 final class VisionPlayerModel {
 
-    let id: UUID
+    var id: UUID { playback.config.id }
     private let playback: PlayerPlaybackSession
     private var displayState: VisionPlayerDisplayState
     private let bookmarkController: PlayerBookmarkController
 
     init(
-        config: PlayerPlaybackConfiguration,
-        progressStore: PlayerViewingProgressStore = .shared,
+        playback: PlayerPlaybackSession,
         bookmarkController: PlayerBookmarkController = PlayerBookmarkController()
     ) {
         self.bookmarkController = bookmarkController
-        id = config.id
-        let playback = PlayerPlaybackSession(
-            config: config,
-            tracker: PlayerViewingSessionTracker(
-                continueViewingCollectionId: config.collectionId,
-                progressStore: progressStore
-            )
-        )
         self.playback = playback
-        displayState = Self.displayPage(.initial, token: playback.initialToken, in: playback, direction: .forward)
+        displayState = Self.makeDisplayState(.initial, token: playback.initialToken, in: playback, direction: .forward)
         updateBookmarkTarget()
         bookmarkController.start()
     }
@@ -334,7 +312,8 @@ final class VisionPlayerModel {
         guard let token = playback.getToken(pagePosition: pagePosition) else { return }
 
         playback.acknowledgeIntentionalViewingPosition()
-        displayState = Self.displayPage(pagePosition, token: token, in: playback, direction: direction)
+        playback.markViewed(pagePosition: pagePosition, resolvedToken: token)
+        displayState = Self.makeDisplayState(pagePosition, token: token, in: playback, direction: direction)
         updateBookmarkTarget()
     }
 
@@ -370,14 +349,13 @@ final class VisionPlayerModel {
         ))
     }
 
-    private static func displayPage(
+    private static func makeDisplayState(
         _ pagePosition: PlayerPagePosition,
         token: GeneratedToken,
         in playback: PlayerPlaybackSession,
         direction: PlayerMediaPrefetchDirection
     ) -> VisionPlayerDisplayState {
-        playback.markViewed(pagePosition: pagePosition, resolvedToken: token)
-        return VisionPlayerDisplayState(
+        VisionPlayerDisplayState(
             pagePosition: pagePosition,
             token: token,
             pageLabel: playback.pageLabel(pagePosition: pagePosition) ?? "",

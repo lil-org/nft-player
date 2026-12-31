@@ -37,7 +37,7 @@ struct VisionCollectionsView: View {
     @State private var gridPassCount: Int
     @State private var gridScrollMemoryTracker: CollectionsGridScrollMemoryTracker
     @State private var hasRestoredInitialGridScrollPosition: Bool
-    @State private var playerModelOwner: VisionPlayerModelOwner?
+    @State private var playerModel: VisionPlayerModel?
     @State private var playerRequest: PlayerPresentationRequestGate.Request?
     @State private var immersiveSpaceState = VisionImmersiveSpaceState.closed
     @State private var immersiveModeRequestID = 0
@@ -109,7 +109,7 @@ struct VisionCollectionsView: View {
             if let playerRequest {
                 VisionCollectionDestinationView(
                     preparation: collectionPreparation,
-                    playerModel: playerModelOwner?.model,
+                    playerModel: playerModel,
                     onDismiss: { dismissPlayerDestination(playerRequest) }
                 )
                 .ignoresSafeArea()
@@ -171,7 +171,7 @@ struct VisionCollectionsView: View {
         }
         .collectionsGridScrollMemoryLifecycleFlush(tracker: gridScrollMemoryTracker)
         .onDisappear {
-            if playerModelOwner == nil { cancelPendingPlayerPresentation() }
+            if playerModel == nil { cancelPendingPlayerPresentation() }
             dismissImmersiveSpaceIfNeeded()
         }
         .onOpenURL(perform: requestWidgetURL)
@@ -294,7 +294,7 @@ struct VisionCollectionsView: View {
     private func dismissPlayerDestination(_ request: PlayerPresentationRequestGate.Request) {
         guard playerRequest == request else { return }
         cancelPendingPlayerPresentation()
-        playerModelOwner = nil
+        playerModel = nil
         playerRequest = nil
         progressRefresh.request()
     }
@@ -452,16 +452,14 @@ struct VisionCollectionsView: View {
             collectionId: collectionId,
             intent: intent,
             preparation: collectionPreparation,
-            present: { config in
-                playerModelOwner = VisionPlayerModelOwner(config: config)
-            }
+            present: { playerModel = VisionPlayerModel(playback: $0) }
         )
     }
 
     private func cancelPendingPlayerPresentation() {
         collectionPreparation.cancel()
         playerPresentationGate.cancel()
-        if playerModelOwner == nil {
+        if playerModel == nil {
             playerRequest = nil
         }
     }
@@ -469,7 +467,7 @@ struct VisionCollectionsView: View {
     private func beginPlayerPresentation() -> CollectionOpeningCoordinator {
         collectionPreparation.cancel()
         let opening = CollectionOpeningCoordinator(gate: playerPresentationGate)
-        playerModelOwner = nil
+        playerModel = nil
         playerRequest = opening.request
         return opening
     }

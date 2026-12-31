@@ -6,12 +6,26 @@ import UIKit
 import XCTest
 @testable import nft_player_vision
 
+extension VisionPlayerModel {
+    static func fixture(_ playback: PlayerPlaybackSession) -> VisionPlayerModel {
+        let bookmarks = PlayerBookmarkController(
+            dependencies: .init(
+                storedState: { _ in .init(isBookmarked: false, isTogglePending: false, isReady: true) },
+                isBookmarked: { _ in false },
+                enqueueUpdate: { _, _, _ in false }
+            ),
+            notificationCenter: NotificationCenter()
+        )
+        return VisionPlayerModel(playback: playback, bookmarkController: bookmarks)
+    }
+}
+
 nonisolated final class CollectionOpeningTests: XCTestCase {
     @MainActor
-    private func preparePlayer(
+    private func prepareSession(
         gate: PlayerPresentationRequestGate, intent: CollectionOpeningCoordinator.Intent,
         suffixes: [String?] = ["0.png", "1.png", "2.png"], savedIndex: Int? = nil
-    ) async throws -> (VisionPlayerModel, PlayerViewingProgressStore) {
+    ) async throws -> (PlayerPlaybackSession, PlayerViewingProgressStore) {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
         let tokens = try CollectionTokens(data: JSONSerialization.data(withJSONObject: [
             "version": 2, "count": suffixes.count, "firstId": "0", "urlSuffix": suffixes
@@ -36,29 +50,37 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
             prepareCollection: { _, _ in collection },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         ))
-        var config: PlayerPlaybackConfiguration?
+        var playback: PlayerPlaybackSession?
         await opening.open(
             collectionId: item.id, intent: intent, preparation: CollectionPreparationState(),
-            present: { config = $0 }
+            present: { playback = $0 }
         )
-        let bookmarks = PlayerBookmarkController(
-            dependencies: .init(
-                storedState: { _ in .init(isBookmarked: false, isTogglePending: false, isReady: true) },
-                isBookmarked: { _ in false },
-                enqueueUpdate: { _, _, _ in false }
-            ),
-            notificationCenter: NotificationCenter()
-        )
-        let model = VisionPlayerModel(
-            config: try XCTUnwrap(config), progressStore: store, bookmarkController: bookmarks
-        )
-        return (model, store)
+        return (try XCTUnwrap(playback), store)
+    }
+
+    @MainActor
+    func testRecreatingPlayerModelDoesNotRecordAnotherViewingEvent() async throws {
+        let (playback, store) = try await prepareSession(gate: .init(), intent: .resume(), savedIndex: 1)
+        let model = VisionPlayerModel.fixture(playback)
+        model.didPresent()
+        await PlayerPersistenceUpdates.flush()
+        let saved = await store.progress(collectionId: playback.source.id)
+        XCTAssertEqual(saved?.tokenIndex, 1)
+        XCTAssertNotEqual(saved?.updatedAt, .distantPast)
+
+        let replacement = VisionPlayerModel.fixture(playback)
+        XCTAssertEqual(replacement.id, model.id)
+        replacement.didPresent()
+        await PlayerPersistenceUpdates.flush()
+        let unchanged = await store.progress(collectionId: playback.source.id)
+        XCTAssertEqual(unchanged, saved)
     }
 
     @MainActor
     func testProgressAndContinueViewingWaitForPlayerAppearance() async throws {
         let gate = PlayerPresentationRequestGate()
-        let (model, store) = try await preparePlayer(gate: gate, intent: .resume())
+        let (playback, store) = try await prepareSession(gate: gate, intent: .resume())
+        let model = VisionPlayerModel.fixture(playback)
         await PlayerPersistenceUpdates.flush()
         let before = await store.progressSnapshot()
         XCTAssertEqual(before, .empty)
@@ -79,9 +101,10 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
 
     @MainActor
     func testOnlyPlayableFallbackShowsCompletionWithoutOverwritingSavedPosition() async throws {
-        let (model, store) = try await preparePlayer(
+        let (playback, store) = try await prepareSession(
             gate: .init(), intent: .resume(), suffixes: ["0.png", nil], savedIndex: 1
         )
+        let model = VisionPlayerModel.fixture(playback)
         model.didPresent()
         await PlayerPersistenceUpdates.flush()
         XCTAssertEqual(model.currentToken.tokenIndex, 0)
@@ -95,9 +118,10 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
 
     @MainActor
     func testViewAgainRefreshesTheOnlyPlayableArtworkOnlyOnCommit() async throws {
-        let (model, _) = try await preparePlayer(
+        let (playback, _) = try await prepareSession(
             gate: .init(), intent: .resume(), suffixes: ["0.gif", nil]
         )
+        let model = VisionPlayerModel.fixture(playback)
         model.didPresent()
         let pager = VisionPlayerPageController(playerModel: model)
         defer { pager.cleanup() }
@@ -131,7 +155,8 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
     @MainActor
     func testWidgetAppearanceSavesOnlyTheAnchor() async throws {
         let gate = PlayerPresentationRequestGate()
-        let (model, store) = try await preparePlayer(gate: gate, intent: .widget(tokenId: "1"))
+        let (playback, store) = try await prepareSession(gate: gate, intent: .widget(tokenId: "1"))
+        let model = VisionPlayerModel.fixture(playback)
         XCTAssertEqual(model.currentToken.id, "1")
         await PlayerPersistenceUpdates.flush()
         let before = await store.progressSnapshot()
@@ -147,7 +172,8 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
     func testLateAppearanceCannotSaveACancelledPlayerOrWidgetAnchor() async throws {
         for intent in [CollectionOpeningCoordinator.Intent.resume(), .widget(tokenId: "1")] {
             let gate = PlayerPresentationRequestGate()
-            let (model, store) = try await preparePlayer(gate: gate, intent: intent)
+            let (playback, store) = try await prepareSession(gate: gate, intent: intent)
+            let model = VisionPlayerModel.fixture(playback)
             if case .widget = intent { XCTAssertEqual(model.currentToken.id, "1") }
             gate.cancel()
             model.didPresent()

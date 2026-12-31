@@ -207,7 +207,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testPreViewActivationLoadsGridCoordinator() async throws {
         let metadata = try collectionMetadata()
         let registry = makePlaybackRegistry()
-        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -245,7 +245,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
         let registry = makePlaybackRegistry()
-        let session = registry.startSession(config: try .fixture(collectionId: metadata.id))
+        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         var candidate: VerticalCollectionBrowserViewController? =
