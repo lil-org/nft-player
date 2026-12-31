@@ -136,9 +136,7 @@ public nonisolated enum CollectionBrowseThumbnailWidth: Int, CaseIterable, Hasha
 
 public nonisolated enum CollectionBrowseImageURLMapping: Sendable {
     public static func generativeMidURL(slug: String?, sourceIndex: Int?) -> URL? {
-        guard let slug,
-              slug.count <= 120,
-              slug.range(of: "\\A[a-z0-9]+(?:_[a-z0-9]+)*\\z", options: .regularExpression) != nil,
+        guard let slug, CatalogSlug.isValid(slug),
               let sourceIndex, sourceIndex >= 0 else {
             return nil
         }
@@ -251,28 +249,28 @@ public nonisolated enum CollectionBrowseImageURLMapping: Sendable {
             .appendingPathComponent(mapping.fileName, isDirectory: false)
     }
 
+    private static func isThumbnailDirectory(_ directory: URL, components: URLComponents) -> Bool {
+        guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return components.host?.isEmpty == false && components.query == nil && components.fragment == nil
+            && directory.lastPathComponent == "thumbs"
+    }
+
+    static func supportsMidImages(at base: String) -> Bool {
+        guard let components = URLComponents(string: base), let directory = components.url else { return false }
+        return isThumbnailDirectory(directory, components: components) && ArtworkAssetPolicy.allowsRemoteURL(directory)
+    }
+
     private static func validatedThumbnailURL(
         _ thumbnailURL: URL
     ) -> (directoryURL: URL, fileName: String)? {
-        guard let thumbnailURLComponents = URLComponents(
-            url: thumbnailURL,
-            resolvingAgainstBaseURL: false
-        ),
-              let scheme = thumbnailURLComponents.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              thumbnailURLComponents.host?.isEmpty == false,
-              thumbnailURLComponents.query == nil,
-              thumbnailURLComponents.fragment == nil else {
-            return nil
-        }
-
         let thumbnailDirectoryURL = thumbnailURL.deletingLastPathComponent()
+        guard let thumbnailURLComponents = URLComponents(url: thumbnailURL, resolvingAgainstBaseURL: false),
+              isThumbnailDirectory(thumbnailDirectoryURL, components: thumbnailURLComponents) else { return nil }
         let percentEncodedFileName = thumbnailURLComponents.percentEncodedPath
             .split(separator: "/", omittingEmptySubsequences: false)
             .last
             .map { $0.lowercased() }
-        guard thumbnailDirectoryURL.lastPathComponent == "thumbs",
-              thumbnailURL.pathExtension.lowercased() == "webp",
+        guard thumbnailURL.pathExtension.lowercased() == "webp",
               let percentEncodedFileName,
               !percentEncodedFileName.contains("%2f"),
               !percentEncodedFileName.contains("%5c"),

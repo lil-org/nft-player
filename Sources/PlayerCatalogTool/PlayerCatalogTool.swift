@@ -4,6 +4,7 @@ import Foundation
 enum PlayerCatalogTool {
     private static let usage = """
     Usage:
+      player-catalog validate [--directory <directory>] [--shipping] [--manifest-directory <directory>]
       player-catalog update --manifest-directory <directory> [--items-path <items.json>] [--check]
       player-catalog import --input-directory <directory> --output-directory <directory>
       player-catalog widgets [--directory <directory>] [--check]
@@ -13,7 +14,10 @@ enum PlayerCatalogTool {
         do {
             try run(Array(CommandLine.arguments.dropFirst()))
         } catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
+            let prefix = CommandLine.arguments.dropFirst().first == "validate" ? "error: " : ""
+            for line in String(describing: error).split(separator: "\n") {
+                FileHandle.standardError.write(Data("\(prefix)\(line)\n".utf8))
+            }
             exit(1)
         }
     }
@@ -25,6 +29,12 @@ enum PlayerCatalogTool {
         let paths: Set<String>
         let switches: Set<String>
         switch command {
+        case "validate":
+            paths = ["--directory", "--manifest-directory"]
+            switches = ["--shipping"]
+        case "artwork-sources":
+            paths = []
+            switches = []
         case "update":
             paths = ["--manifest-directory", "--items-path"]
             switches = ["--check", "--json"]
@@ -62,6 +72,16 @@ enum PlayerCatalogTool {
         }
 
         switch command {
+        case "validate":
+            let snapshot = try validateCatalog(
+                directory: urls["--directory"] ?? suggested,
+                shipping: urls["--directory"] == nil || flags.contains("--shipping"),
+                manifestDirectory: urls["--manifest-directory"]
+            )
+            print("Validated \(snapshot.collections.count) collections, \(snapshot.artistsBySlug.count) artists and widget resources.")
+        case "artwork-sources":
+            let sources = try artworkSources(catalog: FileHandle.standardInput.readDataToEndOfFile())
+            FileHandle.standardOutput.write(try JSONEncoder().encode(sources))
         case "update":
             guard let directory = urls["--manifest-directory"] else { throw invalid }
             let result = try updateMetadata(

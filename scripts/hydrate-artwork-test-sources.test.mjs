@@ -20,6 +20,60 @@ test("accepts default CDN sources and pinned CDN overrides", () => {
   assert.equal(artworkSourceDescriptors([{ ...item, script: { ...script, sourceURL } }])[0].url, sourceURL);
 });
 
+test("projects only web renderers with the catalog's source filenames in input order", () => {
+  const scripts = [
+    { internal_slug: "html_art", script: { ...script, kind: "html" } },
+    { internal_slug: "native_card", script: { kind: "native.card-nft-2" } },
+    { internal_slug: "image" },
+    { internal_slug: "processing_art", script: { ...script, kind: "processingjs146" } },
+    item,
+  ];
+  const expected = [["html_art", "html"], ["processing_art", "pde"], ["sample", "js"]];
+  assert.deepEqual(artworkSourceDescriptors(Buffer.from(JSON.stringify(scripts))),
+    expected.map(([slug, extension]) => ({
+      slug, extension, url: `https://cdn.lil.org/player/scripts/${slug}.${extension}`,
+      filename: `${script.sha256}.${extension}`, expectedByteCount: script.expectedByteCount, sha256: script.sha256,
+    })));
+});
+
+test("rejects malformed scripts and ambiguous catalog input before hydration", () => {
+  for (const change of [
+    { kind: "unknown" }, { kind: "native.card-nft-2" }, { kind: "p5svg" },
+    { expectedByteCount: 0 }, { sha256: "invalid" },
+  ]) {
+    assert.throws(() => artworkSourceDescriptors([{ ...item, script: { ...script, ...change } }]), /sample:.*script/u);
+  }
+  const duplicate = Buffer.from('[{"internal_slug":"sample","script":null,"script":null}]');
+  assert.throws(() => artworkSourceDescriptors(duplicate), /Duplicate.*script/u);
+});
+
+test("validates shared source pins before seeding or downloading artwork", () => {
+  const sourceURL = "https://cdn.lil.org/player/scripts/sample.js";
+  const alias = { internal_slug: "alias", script: { ...script, sourceURL } };
+  const sources = artworkSourceDescriptors([item, alias]);
+  assert.deepEqual(sources.map(entry => entry.url), [sourceURL, sourceURL]);
+  alias.script.sha256 = "a".repeat(64);
+  assert.throws(() => artworkSourceDescriptors([item, alias]), /alias: script\.sourceURL:.*sample/u);
+  alias.script = { ...script, expectedByteCount: source.length + 1 };
+  assert.throws(() => artworkSourceDescriptors([item, alias]), /alias: script\.expectedByteCount:.*sample/u);
+});
+
+test("artwork source overrides must respect the player's library pins", () => {
+  for (const sourceURL of [
+    "https://cdn.lil.org/player/lib/p5js100.js",
+    "https://cdn.lil.org/player/scripts/%2e%2E/lib/p5js100.js",
+  ]) {
+    const conflict = { ...item, script: { ...script, kind: "p5js100", sourceURL } };
+    assert.throws(() => artworkSourceDescriptors([conflict]), /sample: script\.sourceURL:.*library:p5js100/u);
+  }
+});
+
+test("Swift and Node resolve the same artwork URL before hydration", () => {
+  const sourceURL = "https://cdn.lil.org/player/scripts/.%2E/%2e/custom%2Ejs?v=%2e%2e";
+  const [descriptor] = artworkSourceDescriptors([{ ...item, script: { ...script, sourceURL } }]);
+  assert.equal(descriptor.url, new URL(sourceURL).href);
+});
+
 test("rejects external artwork sources including Terraforms and malformed CDN URLs", () => {
   for (const sourceURL of [
     "https://example.com/sample.js", "https://cdn.lil.org.example.com/sample.js",

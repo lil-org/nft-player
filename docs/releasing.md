@@ -19,7 +19,11 @@ Use `ASC_APP_ID`, `VERSION`, or `BUILD_NUMBER` only when an override is intentio
 
 ## Validation and previews
 
-Validate local metadata, screenshots, release settings, and review details:
+The validation and release workflows run [catalog validation](catalog.md#updating-metadata) once before any store updates. The checks use the dedicated NFT Player VM. If you set `PROJECT` to an Xcode project in another checkout, validation uses that project's `scripts/test.sh` and `Suggested Items` directory. Inside the VM, the runner supplies the prebuilt `player-catalog` executable through `NFT_PLAYER_CATALOG`.
+
+Shipping validation requires both built-in widget collections on all three widget platforms. It checks the preview settings and pinned library versions offline. The full VM test suite also checks preview selection against the local token manifests.
+
+Run the following command to check the catalog, local metadata, screenshots, release settings and review details.
 
 ```sh
 asc workflow run validate

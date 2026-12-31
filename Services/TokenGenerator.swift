@@ -37,7 +37,6 @@ nonisolated enum TokenGenerator {
     private static let rangedNativeCollectionsById: [String: RangedNativeCollection] = [
         cardNft2NativeCollection.collectionId: cardNft2NativeCollection
     ]
-    private static let nativeRendererCollectionIds = Set(NativeMetalCardRenderKind.allCases.map(\.collectionId))
 
     private struct RangedNativeCollection: Sendable {
         let collectionId: String
@@ -62,16 +61,9 @@ nonisolated enum TokenGenerator {
         }
     }
 
-    private static let generativeCollectionIds: Set<String> = {
-        Set(SuggestedItemsService.allItems.compactMap { item in
-            guard let metadata = item.script,
-                  !isCollectionDisabledOnCurrentPlatform(id: item.id),
-                  metadata.kind.isNativeRenderer || item.scriptDependency != nil else {
-                return nil
-            }
-            return item.id
-        })
-    }()
+    private static let generativeCollectionIds = Set(
+        SuggestedItemsService.visibleItems.lazy.filter { !$0.isDownloadableCollection }.map(\.id)
+    )
 
     static func canGenerate(id: String) -> Bool {
         return generativeCollectionIds.contains(id)
@@ -82,11 +74,7 @@ nonisolated enum TokenGenerator {
     }
 
     static func isWebGenerativeCollection(id: String) -> Bool {
-        guard canGenerate(id: id),
-              let metadata = SuggestedItemsService.item(id: id)?.script else {
-            return false
-        }
-        return !metadata.kind.isNativeRenderer
+        canGenerate(id: id) && SuggestedItemsService.item(id: id)?.playback == .webGenerative
     }
 
     static func webGenerativeToken(
@@ -131,21 +119,9 @@ nonisolated enum TokenGenerator {
 
     static func usesArtBlocksRenderer(collectionId: String) -> Bool {
         guard canGenerate(id: collectionId) else { return false }
-        return SuggestedItemsService.item(id: collectionId)?.script?.renderingProfile == .artBlocks
+        return SuggestedItemsService.item(id: collectionId)?.script?.usesArtBlocksRenderer == true
     }
 
-    static func isCollectionDisabledOnCurrentPlatform(id: String) -> Bool {
-        !SuggestedItemsService.isCollectionAvailableOnCurrentPlatform(id: id)
-            || !CollectionPlatformAvailability.isRendererAvailable(
-                collectionId: id,
-                isNative: nativeRendererCollectionIds.contains(id)
-            )
-    }
-
-    static let allGenerativeSuggestedItems = SuggestedItemsService.visibleItems.filter {
-        canGenerate(id: $0.id)
-    }
-    
     static func tokenCount(specificCollectionId: String) -> Int {
         if isRangedNativeCollection(specificCollectionId) {
             return activeRangedNativeCollection(specificCollectionId: specificCollectionId)?.count ?? 0
@@ -205,7 +181,7 @@ nonisolated enum TokenGenerator {
         if item.chain == .solana {
             return URL(string: "https://explorer.solana.com/address/\(item.address)")
         }
-        return NftGallery.blockExplorer.url(network: item.network, chain: .ethereum, collectionAddress: item.address, tokenId: nil)
+        return NftGallery.blockExplorer.url(network: item.network, chain: item.chain, collectionAddress: item.address, tokenId: nil)
     }
 
     static func isRangedNativeCollection(_ specificCollectionId: String) -> Bool {
@@ -307,6 +283,6 @@ nonisolated enum TokenGenerator {
             return URL(string: "https://explorer.solana.com/address/\(item.address)")
         }
 
-        return NftGallery.blockExplorer.url(network: item.network, chain: .ethereum, collectionAddress: item.address, tokenId: token.id)
+        return NftGallery.blockExplorer.url(network: item.network, chain: item.chain, collectionAddress: item.address, tokenId: token.id)
     }
 }

@@ -2,73 +2,67 @@ import Foundation
 import PlayerCatalog
 
 struct ManifestMetadata {
-    static let fields = ["manifestTokenCount", "hasUniformAspectRatio"]
     let count: Int
     let uniform: Bool
-
-    func apply(to record: inout [String: Any]) {
-        record["manifestTokenCount"] = count
-        record["hasUniformAspectRatio"] = uniform
-    }
-
-    func matches(_ record: [String: Any]) -> Bool {
-        boolean(record["hasUniformAspectRatio"]) == uniform && safeCount(record["manifestTokenCount"]) == count
-    }
 }
 
-private func boolean(_ value: Any?) -> Bool? {
-    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
-    return number.boolValue
-}
-
-private func safeCount(_ value: Any?) -> Int? {
-    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-          let count = number as? Int, (0...9_007_199_254_740_991).contains(count) else { return nil }
-    return count
-}
-
-struct CatalogEntry {
+struct CatalogEntry: Decodable {
     let slug: String
-    let record: [String: Any]
+    let requiresManifest: Bool
+    let hasMetadata: Bool
+    let manifestCount: Int?
+    private let uniform: Bool?
     private let urlPrefix: String
+    private let ratio: AspectRatio?
+    private let expectedDownloads: Int?
+    private let scriptPlayback: CatalogCollection.Playback?
 
-    init(slug: String, record: [String: Any]) throws {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CatalogField.self)
+        guard let slug = try? fields.decode(String.self, forKey: .internalSlug), CatalogSlug.isValid(slug) else {
+            throw CatalogError("Invalid internal_slug at catalog index \(decoder.codingPath.last?.intValue ?? 0).")
+        }
         self.slug = slug
-        self.record = record
-        if let value = record["urlPrefix"], !(value is NSNull) {
-            guard let prefix = value as? String else { throw CatalogError("\(slug): urlPrefix must be a string.") }
-            urlPrefix = prefix
-        } else {
-            urlPrefix = ""
+
+        func optional<T: Decodable>(_ type: T.Type, _ key: CatalogField, _ requirement: String? = nil) throws -> T? {
+            do {
+                return try fields.decodeIfPresent(type, forKey: key)
+            } catch {
+                if let requirement { throw CatalogError("\(slug): \(key.stringValue) must be \(requirement).") }
+                throw CatalogError("\(slug): \(CatalogIssue(decoding: error))")
+            }
         }
+
+        let script = try optional(CatalogScript.self, .script)
+        requiresManifest = CatalogCollection.requiresManifest(slug: slug, kind: script?.kind)
+        urlPrefix = try optional(String.self, .urlPrefix, "a string") ?? ""
+        ratio = try optional(AspectRatio.self, .aspectRatio, "a positive integer pair")
+        let generativeOnly = try? fields.decode(Bool.self, forKey: .generativeOnly)
+        let tokenCount = try optional(Int.self, .tokenCount)
+        let playback = CatalogCollection.Playback(
+            renderer: script?.kind, tokenCount: tokenCount, generativeOnly: generativeOnly
+        )
+        expectedDownloads = playback == .downloadable ? tokenCount : nil
+        scriptPlayback = script == nil ? nil : playback
+
+        // The updater must be able to repair missing, null and incorrectly typed generated fields.
+        hasMetadata = fields.contains(.manifestTokenCount) || fields.contains(.hasUniformAspectRatio)
+        manifestCount = try? fields.manifestCount()
+        uniform = try? fields.decode(Bool.self, forKey: .hasUniformAspectRatio)
     }
 
-    var requiresManifest: Bool {
-        let kind = (record["script"] as? [String: Any])?["kind"] as? String
-        return slug != "card_nft_2" || kind != "native.card-nft-2"
-    }
-
-    var hasMetadata: Bool { ManifestMetadata.fields.contains { record[$0] != nil } }
-    var manifestCount: Int? { safeCount(record["manifestTokenCount"]) }
-
-    private func defaultRatio() throws -> AspectRatio? {
-        guard let value = record["aspectRatio"], !(value is NSNull) else { return nil }
-        guard let parts = value as? [Any], parts.count == 2,
-              let width = safeCount(parts[0]), let height = safeCount(parts[1]), width > 0, height > 0 else {
-            throw CatalogError("\(slug): collection aspectRatio must be a positive integer pair.")
-        }
-        return AspectRatio(width: width, height: height)
+    func matches(_ metadata: ManifestMetadata) -> Bool {
+        manifestCount == metadata.count && uniform == metadata.uniform
     }
 
     private func exclusions(in items: CollectionTokens.Items) throws -> [Int] {
-        guard let expected = record["tokenCount"], !(expected is NSNull),
-              boolean(record["generativeOnly"]) != true else { return [] }
+        guard let expected = expectedDownloads else { return [] }
         let excluded = items.indices.filter { index in
             guard let suffix = items[index].urlSuffix else { return true }
             return ArtworkMediaResolver.resolveDownloadable(urlPrefix + suffix) == nil
         }
         let accepted = items.count - excluded.count
-        guard safeCount(expected) == accepted else {
+        guard expected == accepted else {
             throw CatalogError("\(slug): tokenCount is \(expected), but \(accepted) tokens have supported downloadable media. Update tokenCount before regenerating metadata.")
         }
         return excluded
@@ -78,8 +72,13 @@ struct CatalogEntry {
         let manifest: TokenManifest
         do {
             manifest = try TokenManifest(data: data)
+            if let scriptPlayback {
+                try manifest.tokens.media.validateGenerativePlayback(scriptPlayback)
+            }
         } catch DecodingError.dataCorrupted(let context) where context.codingPath.isEmpty {
             throw CatalogError("\(slug): cannot read token manifest. \(context.debugDescription)")
+        } catch let error as DecodingError {
+            throw CatalogError("\(slug): \(CatalogIssue(decoding: error))")
         } catch {
             throw CatalogError("\(slug): \(error)")
         }
@@ -87,10 +86,9 @@ struct CatalogEntry {
         if checkingFixture, manifestCount != items.count {
             throw CatalogError("\(slug): manifest metadata does not match the catalog.")
         }
-        let ratio = try defaultRatio()
         let uniform = !items.isEmpty && ratio != nil && items.allSatisfy { ($0.aspectRatio ?? ratio) == ratio }
         let metadata = ManifestMetadata(count: items.count, uniform: uniform)
-        if checkingFixture, !metadata.matches(record) {
+        if checkingFixture, !matches(metadata) {
             throw CatalogError("\(slug): manifest metadata does not match the catalog.")
         }
         let excluded = try exclusions(in: items)

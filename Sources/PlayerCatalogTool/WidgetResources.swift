@@ -1,69 +1,95 @@
 import Foundation
 import PlayerCatalog
 
-private let widgetFields = [
-    "address", "internal_slug", "collectionId", "abId", "name", "manifestTokenCount", "urlPrefix",
-    "hasMid", "standardThumbsPathsAvailable", "standardThumbsBaseURL", "iosOnly", "generativeOnly", "script"
-]
+private struct WidgetProjection: Encodable {
+    let collection: WidgetCollection
+    let explicitNulls: [CatalogField]
 
-private func widgetMetadata(_ item: [String: Any], slug: String) throws -> [String: Any] {
-    var metadata = item.filter { widgetFields.contains($0.key) }
-    for field in ["address", "internal_slug", "name"] {
-        guard let value = metadata[field] as? String,
-              value.unicodeScalars.contains(where: { !$0.properties.isWhitespace && $0.value != 0x200B }) else {
-            throw CatalogError("\(slug): \(field) must be a non-empty string.")
-        }
+    func encode(to encoder: Encoder) throws {
+        try collection.encode(to: encoder)
+        guard !explicitNulls.isEmpty else { return }
+        var fields = encoder.container(keyedBy: CatalogField.self)
+        for key in explicitNulls { try fields.encodeNil(forKey: key) }
     }
-    if let script = metadata["script"], !(script is NSNull) {
-        guard let object = script as? [String: Any], let kind = object["kind"] as? String, !kind.isEmpty else {
-            throw CatalogError("\(slug): script must contain a non-empty kind string.")
-        }
-        metadata["script"] = ["kind": kind]
-    }
-
-    let data = try JSONSerialization.data(withJSONObject: metadata)
-    let widget: WidgetCollection
-    do {
-        widget = try JSONDecoder().decode(WidgetCollection.self, from: data)
-    } catch DecodingError.typeMismatch(let type, let context) where type == String.self || type == Bool.self {
-        let field = context.codingPath.last?.stringValue ?? "field"
-        throw CatalogError("\(slug): \(field) must be a \(type == String.self ? "string" : "boolean").")
-    } catch {
-        throw CatalogError("\(slug): invalid manifestTokenCount.")
-    }
-    guard TokenManifest.supportedCounts.contains(widget.manifestTokenCount) else {
-        throw CatalogError("\(slug): invalid manifestTokenCount.")
-    }
-    metadata["manifestTokenCount"] = widget.manifestTokenCount
-    return metadata
 }
 
-func generateWidgetResources(directory: URL, check: Bool) throws {
-    let eligibilityURL = directory.appendingPathComponent("widget-eligible-collections.json")
-    let catalogURL = directory.appendingPathComponent("items.json")
-    let eligibility = try Data(contentsOf: eligibilityURL)
-    try checkJSONStructure(eligibility)
-    guard let slugs = try? JSONDecoder().decode([String].self, from: eligibility), slugs.allSatisfy(isValidSlug) else {
+private struct WidgetSelection: DecodableWithConfiguration {
+    var bySlug = [String: WidgetProjection]()
+
+    init(from decoder: Decoder, configuration eligible: Set<String>) throws {
+        var items = try decoder.unkeyedContainer()
+        var seen = Set<String>()
+        while !items.isAtEnd {
+            let index = items.currentIndex
+            let item = try items.superDecoder()
+            let fields = try item.container(keyedBy: CatalogField.self)
+            guard let slug = try? fields.decode(String.self, forKey: .internalSlug), CatalogSlug.isValid(slug) else {
+                throw CatalogError("Invalid internal_slug at catalog index \(index).")
+            }
+            guard seen.insert(slug).inserted else { throw CatalogError("Duplicate internal_slug \(slug).") }
+            guard eligible.contains(slug) else { continue }
+
+            do {
+                let widget = try WidgetCollection(from: item)
+                try widget.validateForPublication()
+                let nulls = try WidgetCollection.projectionFields.filter { field in
+                    guard field != .tokenCount, fields.contains(field) else { return false }
+                    return try fields.decodeNil(forKey: field)
+                }
+                bySlug[slug] = WidgetProjection(collection: widget, explicitNulls: nulls)
+            } catch {
+                throw CatalogError("\(slug): \(CatalogIssue(decoding: error))")
+            }
+        }
+    }
+}
+
+func widgetResources(catalog: CatalogJSON, eligibility: CatalogJSON) throws -> Data {
+    let decoder = JSONDecoder()
+    guard let slugs = try? decoder.decode([String].self, from: eligibility.data), slugs.allSatisfy(CatalogSlug.isValid) else {
         throw CatalogError("widget-eligible-collections.json must contain an array of valid internal_slug strings.")
     }
-    guard Set(slugs).count == slugs.count else {
+    let eligible = Set(slugs)
+    guard eligible.count == slugs.count else {
         throw CatalogError("Duplicate collection slugs in widget-eligible-collections.json.")
     }
-    let items = try catalogRecords(from: Data(contentsOf: catalogURL))
-    let bySlug = Dictionary(uniqueKeysWithValues: items.map { ($0.slug, $0.record) })
+    let selection: WidgetSelection
+    do {
+        selection = try decoder.decode(WidgetSelection.self, from: catalog.data, configuration: eligible)
+    } catch DecodingError.typeMismatch {
+        throw CatalogError("items.json must contain an array of collections.")
+    } catch let error as DecodingError {
+        throw CatalogIssue(decoding: error)
+    }
+    var seenIDs = Set<String>()
     let selected = try slugs.map { slug in
-        guard let item = bySlug[slug] else {
+        guard let item = selection.bySlug[slug] else {
             throw CatalogError("Missing collection slug in items.json: \(slug)")
         }
-        return try widgetMetadata(item, slug: slug)
+        guard seenIDs.insert(item.collection.id).inserted else {
+            throw CatalogError("\(slug): duplicate widget collection ID '\(item.collection.id)'.")
+        }
+        return item
     }
+    let projected = try JSONSerialization.jsonObject(with: JSONEncoder().encode(selected))
+    return try prettyJSON(projected, keys: WidgetCollection.projectionFields.map(\.rawValue) + ["kind"])
+}
+
+@discardableResult
+func generateWidgetResources(directory: URL, check: Bool, catalog: CatalogJSON? = nil) throws -> Data {
+    let eligibilityURL = directory.appendingPathComponent("widget-eligible-collections.json")
+    let catalogURL = directory.appendingPathComponent("items.json")
+    let expected = try widgetResources(
+        catalog: catalog ?? CatalogJSON(contentsOf: catalogURL),
+        eligibility: CatalogJSON(contentsOf: eligibilityURL)
+    )
     let output = try CatalogOutput(directory.appendingPathComponent("widget-items.json"), protecting: [catalogURL, eligibilityURL])
-    let expected = try prettyJSON(selected, keys: widgetFields + ["kind"])
     if check {
         do {
-            if try Data(contentsOf: output.url) == expected { return }
+            if try Data(contentsOf: output.url) == expected { return expected }
         } catch CocoaError.fileReadNoSuchFile {}
         throw CatalogError("Generated widget resources are out of date. Run player-catalog widgets.")
     }
     try output.write(expected)
+    return expected
 }

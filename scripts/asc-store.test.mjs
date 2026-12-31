@@ -107,6 +107,42 @@ test("release validation accepts the supported asc baseline and newer versions",
   ]).flat());
 });
 
+test("catalog checks follow the selected project and fail before any store operation", async (t) => {
+  const { run, log } = await fixture(t);
+  const directory = path.dirname(log);
+  const checkout = path.join(directory, "other checkout");
+  const project = path.join(checkout, "Player.xcodeproj");
+  const alias = path.join(directory, "Linked Project.xcodeproj");
+  await fs.mkdir(project, { recursive: true });
+  await fs.writeFile(path.join(project, "project.xcproj"), projectSource);
+  await fs.symlink(project, alias);
+  await fs.mkdir(path.join(checkout, "scripts"));
+  const validator = path.join(directory, "player-catalog");
+  await fs.writeFile(validator, `#!/bin/bash
+printf 'catalog <%s> <%s> <%s> <%s>\\n' "$@" >> "$ASC_TEST_LOG"
+exit 42
+`, { mode: 0o755 });
+  await fs.writeFile(path.join(checkout, "scripts/test.sh"), `#!/bin/bash
+printf 'runner %s\\n' "$*" >> "$ASC_TEST_LOG"
+exit 43
+`, { mode: 0o755 });
+
+  const overrides = { PROJECT: alias, NFT_PLAYER_CATALOG: validator };
+  for (const command of ["validate", "release"]) {
+    const guest = run("1.9.1", command, overrides);
+    assert.equal(guest.status, 42, guest.stderr);
+    const host = run("1.9.1", command, { ...overrides, NFT_PLAYER_VM_ID: "" });
+    assert.equal(host.status, 43, host.stderr);
+  }
+  const catalog = path.join(await fs.realpath(checkout), "Suggested Items");
+  assert.equal(await fs.readFile(log, "utf8"),
+    `version\ncatalog <validate> <--shipping> <--directory> <${catalog}>\nversion\nrunner exec player-catalog validate\n`.repeat(2));
+
+  const missingTool = run("1.9.1", "release", { ...overrides, NFT_PLAYER_CATALOG: "" });
+  assert.equal(missingTool.status, 1);
+  assert.match(missingTool.stderr, /Catalog validation requires/u);
+});
+
 test("release commands reject old or unrecognized asc versions before other operations", async (t) => {
   const { run, log } = await fixture(t);
   const versions = ["1.9.0", "1.8.99", "0.99.99", "1.9.1-rc.1", "unknown"];

@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import Foundation
+import PlayerCatalog
 import PlayerMedia
 
 nonisolated enum ArtworkSource: Hashable, Sendable {
@@ -19,28 +20,7 @@ nonisolated enum ArtworkSource: Hashable, Sendable {
     }
 }
 
-nonisolated enum NativeMetalCardRenderKind: String, Hashable, CaseIterable, Sendable {
-    case ponchoDrifella
-    case cardNft2
-}
-
-nonisolated extension NativeMetalCardRenderKind {
-    var collectionId: String {
-        switch self {
-        case .cardNft2:
-            return "EAzEpagtyeRAx9npnpVMpygoA8ouX7DRpLTghhPvYTiu"
-        case .ponchoDrifella:
-            return "JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH"
-        }
-    }
-
-    init?(collectionId: String) {
-        guard let renderKind = Self.allCases.first(where: { $0.collectionId == collectionId }) else {
-            return nil
-        }
-        self = renderKind
-    }
-}
+typealias NativeMetalCardRenderKind = CatalogScript.NativeRenderer
 
 nonisolated struct GeneratedToken: Hashable, Identifiable, Sendable {
     enum Content: Hashable, Sendable {

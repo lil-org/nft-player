@@ -1,4 +1,5 @@
 import Foundation
+import PlayerCatalog
 
 struct CatalogError: Error, CustomStringConvertible {
     let description: String
@@ -8,30 +9,38 @@ struct CatalogError: Error, CustomStringConvertible {
     }
 }
 
-func isValidSlug(_ value: String) -> Bool {
-    value.utf8.count <= 120 && value.wholeMatch(of: /[a-z0-9]+(?:_[a-z0-9]+)*/) != nil
-}
-
 func catalogRecords(from data: Data) throws -> [CatalogEntry] {
-    try checkJSONStructure(data)
-    guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+    let catalog = try CatalogJSON(data)
+    let entries: [CatalogEntry]
+    do {
+        entries = try JSONDecoder().decode([CatalogEntry].self, from: catalog.data)
+    } catch DecodingError.typeMismatch {
         throw CatalogError("items.json must contain an array of collections.")
     }
     var seen = Set<String>()
-    return try items.enumerated().map { index, item in
-        guard let slug = item["internal_slug"] as? String, isValidSlug(slug) else {
-            throw CatalogError("Invalid internal_slug at catalog index \(index).")
-        }
-        guard seen.insert(slug).inserted else { throw CatalogError("Duplicate internal_slug \(slug).") }
-        return try CatalogEntry(slug: slug, record: item)
+    for entry in entries where !seen.insert(entry.slug).inserted {
+        throw CatalogError("Duplicate internal_slug \(entry.slug).")
     }
+    return entries
 }
 
 func prettyJSON(_ value: Any, keys: [String]) throws -> Data {
     try prettyJSON(value) { object, _ in keys.filter { object[$0] != nil } }
 }
 
-func updatedCatalog(_ records: [[String: Any]], original: Data) throws -> Data {
+func updatedCatalog(_ metadata: [ManifestMetadata?], original: Data) throws -> Data {
+    guard var records = try JSONSerialization.jsonObject(with: original) as? [[String: Any]],
+          records.count == metadata.count else {
+        throw CatalogError("Cannot recover catalog records.")
+    }
+    let countKey = CatalogField.manifestTokenCount.rawValue
+    let uniformKey = CatalogField.hasUniformAspectRatio.rawValue
+    let generatedFields = [countKey, uniformKey]
+    for index in records.indices {
+        records[index][countKey] = metadata[index]?.count
+        records[index][uniformKey] = metadata[index]?.uniform
+    }
+
     var order = [[String]]()
     var stack = [Int]()
     var skipGeneratedValue = false
@@ -45,14 +54,14 @@ func updatedCatalog(_ records: [[String: Any]], original: Data) throws -> Data {
             stack.removeLast()
         case .key(let key):
             guard let index = stack.last else { return }
-            if stack.count == 1 { skipGeneratedValue = ManifestMetadata.fields.contains(key) }
+            if stack.count == 1 { skipGeneratedValue = generatedFields.contains(key) }
             if !skipGeneratedValue { order[index].append(key) }
         }
     }
     var objects = order.makeIterator()
     return try prettyJSON(records) { object, depth in
         guard var keys = objects.next() else { throw CatalogError("Cannot recover catalog field order.") }
-        if depth == 1 { keys += ManifestMetadata.fields.filter { object[$0] != nil } }
+        if depth == 1 { keys += generatedFields.filter { object[$0] != nil } }
         return keys
     }
 }

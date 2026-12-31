@@ -391,6 +391,32 @@ final class PersistentCollectionTokenCacheTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+    func testAppAndWidgetRejectInvalidNativeIDsAndReuseTheRepairedManifest() async throws {
+        let data = Data("""
+        {"address":"\(CatalogScript.NativeRenderer.ponchoDrifella.collectionId)","internal_slug":"poncho_drifella",
+         "name":"Poncho","chain":"solana","chainId":0,"artists":[],"manifestTokenCount":2,"hasUniformAspectRatio":false,
+         "script":{"kind":"native.poncho-drifella"},"urlPrefix":"https://cdn.lil.org/cards/","hasMid":false}
+        """.utf8)
+        let item = try JSONDecoder().decode(CatalogCollection.self, from: data)
+        let resource = try XCTUnwrap(PersistentCollectionTokenCache.Resource(collection: item))
+        let widget = try JSONDecoder().decode(WidgetCollection.self, from: data)
+        let root = try directory()
+        let file = root.appendingPathComponent("poncho_drifella.json")
+        try Data(#"{"version":2,"count":2,"ids":["card-1","2"],"urlSuffix":["1.png","2.png"]}"#.utf8).write(to: file)
+        let repaired = Data(#"{"version":2,"count":2,"firstId":"1","urlTemplate":{"value":"id","suffix":".png"}}"#.utf8)
+        let probe = TokenManifestTransportProbe(bytes: repaired)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let invalid = try await cache.cachedManifest(for: resource)
+        XCTAssertNil(invalid)
+        let preview = try await widget.randomStaticImageReference(cache: cache)
+        XCTAssertNotNil(preview)
+        XCTAssertEqual(try Data(contentsOf: file), repaired)
+        let valid = try await cache.cachedManifest(for: resource)
+        XCTAssertEqual(valid?.media.id(at: 1), "2")
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+    }
+
     func testWidgetRepairsMissingWebHashesAndReusesTheManifestOffline() async throws {
         let widget = try webWidget()
         let root = try directory()

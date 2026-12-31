@@ -704,6 +704,34 @@ extension ArtBlocksCatalogTests {
         }
     }
 
+    func testGridIncludesEveryVisibleCollectionOnceIncludingGenerativeSolanaAndTezos() throws {
+        let script: [String: Any] = ["kind": "js", "expectedByteCount": 4, "sha256": String(repeating: "a", count: 64)]
+        let rows: [[String: Any]] = ["solana", "ethereum", "tezos"].map { chain in
+            [
+                "internal_slug": chain, "name": chain, "address": chain, "chain": chain,
+                "chainId": chain == "ethereum" ? 1 : 0, "artists": [], "generativeOnly": true,
+                "manifestTokenCount": 1, "hasUniformAspectRatio": false, "script": script
+            ]
+        }
+        let data = try JSONSerialization.data(withJSONObject: rows)
+        let app = CatalogSnapshot(items: data, artists: Data("{}".utf8))
+        let widgets = WidgetCollection.catalog(from: data)
+        XCTAssertTrue(app.issues.isEmpty)
+        XCTAssertTrue(widgets.issues.isEmpty)
+        let visible = app.collections.filter { $0.isAvailable() }
+        let grid = CollectionCatalog.itemsForGrid(visible)
+        XCTAssertEqual(grid.map(\.id), ["ethereum", "solana", "tezos"])
+        for entry in widgets.collections {
+            XCTAssertTrue(grid.contains { $0.id == entry.id })
+            XCTAssertEqual(entry.playback, .webGenerative)
+            XCTAssertEqual(app.collection(id: entry.id)?.playback, entry.playback)
+        }
+
+        let bundled = CollectionCatalog.allItems.map(\.id)
+        XCTAssertEqual(Set(bundled), Set(SuggestedItemsService.visibleItems.map(\.id)))
+        XCTAssertEqual(bundled.count, Set(bundled).count)
+    }
+
     func testManifestMetadataPreservesGenerativeAndNativeRouting() throws {
         let downloadable = try XCTUnwrap(SuggestedItemsService.item(resourceName: "terraforms"))
         XCTAssertGreaterThan(try XCTUnwrap(downloadable.manifestTokenCount), 0)

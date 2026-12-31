@@ -131,7 +131,7 @@ test("repair preserves key order, escaped strings and nested metadata outside ge
   const options = await fixture(t, [
     { manifestTokenCount: [{ bad: {} }], ...sample, hasUniformAspectRatio: 0 },
     { internal_slug: "second", artists: [] },
-  ], { sample: singleToken, second: empty });
+  ], { sample: { ...singleToken, hash: ["abc"] }, second: empty });
   await updateTokenMetadata(options);
   const expected = [
     { ...sample, manifestTokenCount: 1, hasUniformAspectRatio: false },

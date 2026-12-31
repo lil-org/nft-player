@@ -22,8 +22,8 @@ class FixtureSeedTests(unittest.TestCase):
         digest = hashlib.sha256(self.artwork).hexdigest()
         self.script = Path("build/test-artwork-sources/ArtworkScripts") / f"{digest}.js"
         self.manifest = Path("build/test-collection-manifests/CollectionManifests/sample.json")
-        self.valid = b'{"version":2,"count":2,"firstId":"1"}\n'
-        self.stale = b'{"version":2,"count":1,"firstId":"1"}\n'
+        self.valid = b'{"version":2,"count":2,"firstId":"1","hash":["abc",null]}\n'
+        self.stale = b'{"version":2,"count":1,"firstId":"1","hash":["abc"]}\n'
         for root in (self.host, self.guest):
             for path in (self.script, self.manifest):
                 (root / path).parent.mkdir(parents=True)
@@ -83,14 +83,18 @@ class FixtureSeedTests(unittest.TestCase):
         self.assertEqual((self.guest / self.script).read_bytes(), self.artwork)
         self.assertEqual((self.guest / self.manifest).read_bytes(), self.valid)
         (self.guest / self.script).write_bytes(b"junk();")
-        (self.host / self.manifest).write_bytes(b'{"version":2,"count":2,"firstId":"3"}\n')
+        (self.host / self.manifest).write_bytes(self.valid.replace(b'"firstId":"1"', b'"firstId":"3"'))
         self.stage("all", hydrate=True)
         self.assertEqual((self.guest / self.script).read_bytes(), self.artwork)
         self.assertEqual((self.guest / self.manifest).read_bytes(), self.valid)
 
-    def test_same_count_seeds_repair_format_and_aspect_ratio_drift(self):
+    def test_same_count_seeds_repair_format_missing_hashes_and_aspect_ratio_drift(self):
         (self.host / self.script).write_bytes(self.artwork)
-        for stale in (self.valid.rstrip(), b'{"version":2,"count":2,"firstId":"1","aspectRatio":[null,[1,2]]}\n'):
+        for stale in (
+            self.valid.rstrip(),
+            b'{"version":2,"count":2,"firstId":"1"}\n',
+            b'{"version":2,"count":2,"firstId":"1","hash":["abc",null],"aspectRatio":[null,[1,2]]}\n',
+        ):
             with self.subTest(stale=stale):
                 (self.host / self.manifest).write_bytes(self.valid)
                 (self.guest / self.manifest).write_bytes(stale)

@@ -363,11 +363,10 @@ final class WidgetArtworkTests: XCTestCase {
             "version": 2, "data": png, "tokenId": "old-token"
         ], format: .binary, options: 0)
         XCTAssertNil(WidgetImageCacheCodec.decode(legacy, for: web))
-        for collection in [native, downloadable] {
-            let image = try XCTUnwrap(WidgetImageCacheCodec.decode(legacy, for: collection))
-            XCTAssertEqual(image.tokenId, "old-token")
-            XCTAssertEqual(image.data, png)
-        }
+        XCTAssertNil(WidgetImageCacheCodec.decode(legacy, for: native))
+        let download = try XCTUnwrap(WidgetImageCacheCodec.decode(legacy, for: downloadable))
+        XCTAssertEqual(download.tokenId, "old-token")
+        XCTAssertEqual(download.data, png)
 
         let image = WidgetCachedImage(data: png, tokenId: "valid-token")
         let encoded = try XCTUnwrap(WidgetImageCacheCodec.encode(image, for: web))
@@ -375,6 +374,17 @@ final class WidgetArtworkTests: XCTestCase {
         XCTAssertEqual(decoded.tokenId, image.tokenId)
         XCTAssertEqual(decoded.data, png)
         XCTAssertNil(WidgetImageCacheCodec.decode(encoded, for: downloadable))
+    }
+
+    func testNativePreviewCacheKeepsOnlyCanonicalCardIDsInRange() throws {
+        let native = try collection(["script": ["kind": "native.poncho-drifella"]])
+        let png = try pngData()
+        for id in ["0", "1", "03", "3", "4", "invalid"] {
+            let record = try PropertyListSerialization.data(
+                fromPropertyList: ["version": 2, "data": png, "tokenId": id], format: .binary, options: 0
+            )
+            XCTAssertEqual(WidgetImageCacheCodec.decode(record, for: native)?.tokenId, ["1", "3"].contains(id) ? id : nil)
+        }
     }
 
     func testCacheCodecRejectsLegacyRawImageAndRecords() throws {

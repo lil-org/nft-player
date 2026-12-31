@@ -21,7 +21,7 @@ async function seed(directory, descriptors, valid) {
 
 const itemsPath = "Suggested Items/items.json";
 const catalogData = await fs.readFile(itemsPath);
-const artworkDescriptors = artworkSourceDescriptors(JSON.parse(catalogData));
+const artworkDescriptors = artworkSourceDescriptors(catalogData);
 const hydrate = process.argv.includes("--hydrate");
 const artwork = "build/test-artwork-sources/ArtworkScripts";
 const outputDirectory = "build/test-collection-manifests/CollectionManifests";

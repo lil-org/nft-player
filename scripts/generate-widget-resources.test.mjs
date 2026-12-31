@@ -41,6 +41,19 @@ test("widget generation projects the exact runtime fields in eligibility order w
   assert.deepEqual((await fs.readdir(directory)).sort(), ["items.json", "widget-eligible-collections.json", "widget-items.json"]);
 });
 
+test("only scripts with active downloads need tokenCount in the widget catalog", async (t) => {
+  const { directory, items, outputPath } = await fixture(t);
+  const project = async (changes) => {
+    Object.assign(items[0], changes);
+    await fs.writeFile(path.join(directory, "items.json"), JSON.stringify(items));
+    await generateWidgetResources(directory);
+    return JSON.parse(await fs.readFile(outputPath, "utf8"))[1];
+  };
+  assert.equal((await project({ tokenCount: 1 })).tokenCount, undefined);
+  assert.equal((await project({ generativeOnly: false })).tokenCount, 1);
+  assert.equal((await project({ tokenCount: null })).tokenCount, undefined);
+});
+
 test("unused app metadata does not stale widget output, while runtime metadata does", async (t) => {
   const { directory, items } = await fixture(t);
   await generateWidgetResources(directory);

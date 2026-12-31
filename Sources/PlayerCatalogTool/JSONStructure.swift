@@ -4,6 +4,30 @@ enum ObjectToken {
     case start, key(String), end
 }
 
+struct CatalogJSON {
+    let data: Data
+
+    init(_ data: Data) throws {
+        try checkJSONStructure(data)
+        // Decodable projections can skip malformed scalars in fields they don't read.
+        do {
+            _ = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+        } catch {
+            let reason = (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String ?? error.localizedDescription
+            throw CatalogError("Invalid JSON. \(reason)")
+        }
+        self.data = data
+    }
+
+    init(contentsOf url: URL) throws {
+        do {
+            try self.init(Data(contentsOf: url))
+        } catch {
+            throw CatalogError("\(url.lastPathComponent): \(error)")
+        }
+    }
+}
+
 // Foundation tolerates trailing commas and collapses equal keys before Decodable sees them.
 func checkJSONStructure(_ data: Data, visit: (ObjectToken) -> Void = { _ in }) throws {
     try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in

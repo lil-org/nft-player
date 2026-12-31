@@ -83,15 +83,21 @@ nonisolated extension PlayerMediaDescriptor {
 }
 
 nonisolated enum CollectionCatalog {
-    static let allItems: [CollectionCatalogItem] = {
-        dedupedItems(
-            generativeItemsForGrid
-                + downloadableItemsForGrid
-        )
-        .filter { SuggestedItemsService.isCollectionAvailableOnCurrentPlatform(id: $0.id) }
-        .filter { !TokenGenerator.isCollectionDisabledOnCurrentPlatform(id: $0.id) }
-        .map { CollectionCatalogItem(item: $0) }
-    }()
+    static let allItems = itemsForGrid(SuggestedItemsService.visibleItems)
+
+    static func itemsForGrid(_ visible: [SuggestedItem]) -> [CollectionCatalogItem] {
+        var featured = [CollectionCatalogItem]()
+        var remaining = [CollectionCatalogItem]()
+        for item in visible {
+            let entry = CollectionCatalogItem(item: item)
+            if item.script != nil && !item.isSolanaCollection && !item.isTezosCollection {
+                featured.append(entry)
+            } else {
+                remaining.append(entry)
+            }
+        }
+        return featured + remaining
+    }
 
     enum PreparationFailure: Error {
         case unknownCollection
@@ -115,13 +121,12 @@ nonisolated enum CollectionCatalog {
         guard let item = SuggestedItemsService.scriptItem(collectionId: collectionId) else {
             throw PreparationFailure.unknownCollection
         }
-        guard let expectedCount = item.manifestTokenCount else { return nil }
+        guard let resource = PersistentCollectionTokenCache.Resource(collection: item) else { return nil }
         if let prepared = SuggestedItemsService.preparedCollection(id: item.id) {
             guard allowsDownloads, let repair, prepared === repair.failed else { return prepared }
             if await repair.canOpen(Source(id: item.id, preparedCollection: prepared)) { return prepared }
             try Task.checkCancellation()
         }
-        let resource = PersistentCollectionTokenCache.Resource(name: item.resourceName, expectedCount: expectedCount)
         let manifest: CompactTokenManifest
         if !allowsDownloads {
             guard let cached = try await cache.cachedManifest(for: resource) else {
@@ -454,23 +459,6 @@ nonisolated enum CollectionCatalog {
         )
     }
 #endif
-
-    private static func dedupedItems(_ items: [SuggestedItem]) -> [SuggestedItem] {
-        var seenIds = Set<String>()
-        return items.filter { item in
-            guard !seenIds.contains(item.id) else { return false }
-            seenIds.insert(item.id)
-            return true
-        }
-    }
-
-    private static let generativeItemsForGrid = TokenGenerator.allGenerativeSuggestedItems.filter {
-        !$0.isSolanaCollection && !$0.isTezosCollection
-    }
-
-    private static let downloadableItemsForGrid = SuggestedItemsService.allDownloadableCollectionItems.filter {
-        $0.tokenCount != nil || TokenGenerator.canGenerate(id: $0.id)
-    }
 }
 
 nonisolated struct DownloadableCollectionIndexItem: Codable, Hashable, Identifiable, Sendable {

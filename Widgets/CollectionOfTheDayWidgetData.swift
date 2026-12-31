@@ -14,9 +14,6 @@ typealias WidgetPlatformImage = NSImage
 #endif
 
 nonisolated enum CollectionOfTheDayWidgetData {
-    static let tojibaCPUCorpCollectionId = "AU9F91RsrqQEeN8sshErtQnT8CgYxrg9YD9n4AHHvus7"
-    static let defaultSelectedCollectionId = "0x30f9efa712dde239a13a5fef1a8c7a6ac530a26d"
-
     private static let retryInterval: TimeInterval = 30 * 60
     private static let imageScale: CGFloat = 3
     private static let minimumImagePixelSize = 512
@@ -32,7 +29,7 @@ nonisolated enum CollectionOfTheDayWidgetData {
     }
 
     static func defaultSelectedCollection() -> WidgetCollection? {
-        collection(id: defaultSelectedCollectionId)
+        collection(id: WidgetCollection.BuiltIn.defaultSelection.rawValue)
     }
 
     private static func stableCollection(for date: Date, calendar: Calendar?, salt: String?) -> WidgetCollection? {
@@ -196,13 +193,13 @@ nonisolated enum CollectionOfTheDayWidgetData {
     }
 
     private static func catalogCollections() -> [WidgetCollection] {
-        guard let url = Bundle.main.url(forResource: "widget-items", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let items = try? JSONDecoder().decode([WidgetCollection].self, from: data) else {
-            return []
+        let data = Bundle.main.url(forResource: "widget-items", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }
+        let catalog = WidgetCollection.catalog(from: data)
+        for issue in catalog.issues {
+            Logger().error("Widget catalog: \(issue.description, privacy: .public)")
         }
-
-        return items.filter { $0.isAvailable() }
+        return catalog.collections.filter { $0.isAvailable() }
     }
 
     private static func cacheURL(collectionId: String) -> URL {

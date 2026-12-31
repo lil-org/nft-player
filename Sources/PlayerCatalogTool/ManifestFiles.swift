@@ -102,7 +102,7 @@ struct MetadataResult: Encodable {
 func updateMetadata(itemsPath: URL, directory: URL, check: Bool) throws -> MetadataResult {
     let original = try Data(contentsOf: itemsPath)
     let entries = try catalogRecords(from: original)
-    var records = entries.map(\.record)
+    var generated = [ManifestMetadata?](repeating: nil, count: entries.count)
     let staged = StagedFiles()
     var result = MetadataResult()
     var changed = IndexSet()
@@ -112,7 +112,6 @@ func updateMetadata(itemsPath: URL, directory: URL, check: Bool) throws -> Metad
     for (index, item) in entries.enumerated() {
         guard item.requiresManifest else {
             if item.hasMetadata {
-                for key in ManifestMetadata.fields { records[index][key] = nil }
                 changed.insert(index)
                 catalogChanged = true
             }
@@ -149,8 +148,8 @@ func updateMetadata(itemsPath: URL, directory: URL, check: Bool) throws -> Metad
                 expected = canonical
                 result.collections += 1
                 result.tokens += metadata.count
-                if !metadata.matches(item.record) {
-                    metadata.apply(to: &records[index])
+                generated[index] = metadata
+                if !item.matches(metadata) {
                     changed.insert(index)
                     catalogChanged = true
                 }
@@ -165,7 +164,7 @@ func updateMetadata(itemsPath: URL, directory: URL, check: Bool) throws -> Metad
         let slugs = changed.map { entries[$0].slug }
         throw CatalogError("Generated token manifests or metadata are out of date. Run player-catalog update --manifest-directory <directory>.\n" + slugs.joined(separator: "\n"))
     }
-    if catalogChanged { try staged.stage(updatedCatalog(records, original: original), to: itemsPath) }
+    if catalogChanged { try staged.stage(updatedCatalog(generated, original: original), to: itemsPath) }
     try staged.publish(overwrite: true)
     result.updated = changed.count
     return result

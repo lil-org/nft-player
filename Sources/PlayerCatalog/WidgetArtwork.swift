@@ -1,87 +1,98 @@
 import Foundation
 
-public nonisolated struct WidgetCollection: Decodable, Hashable, Sendable {
-    let address: String
-    let internalSlug: String
-    public let manifestTokenCount: Int
-    let collectionId: String?
-    let abId: String?
-    public let name: String
-    let urlPrefix: String?
-    let hasMid: Bool
-    let standardThumbsPathsAvailable: Bool
-    let standardThumbsBaseURL: String?
-    private let script: WidgetCollectionScript?
-    private let iosOnly: Bool?
-    private let generativeOnly: Bool?
+public nonisolated struct WidgetCollection: Codable, Hashable, Sendable {
+    public enum BuiltIn: String, CaseIterable, Sendable {
+        case tojibaCPUCorp = "AU9F91RsrqQEeN8sshErtQnT8CgYxrg9YD9n4AHHvus7"
+        case defaultSelection = "0x30f9efa712dde239a13a5fef1a8c7a6ac530a26d"
+    }
 
-    enum CodingKeys: String, CodingKey {
-        case address
-        case internalSlug = "internal_slug"
-        case manifestTokenCount
-        case collectionId
-        case abId
-        case name
-        case urlPrefix
-        case hasMid
-        case standardThumbsPathsAvailable
-        case standardThumbsBaseURL
-        case script
-        case iosOnly
-        case generativeOnly
+    package static let projectionFields: [CatalogField] = [
+        .address, .internalSlug, .collectionId, .abId, .name, .manifestTokenCount, .urlPrefix,
+        .hasMid, .standardThumbsPathsAvailable, .standardThumbsBaseURL, .iosOnly, .generativeOnly, .script, .tokenCount
+    ]
+
+    private let summary: CatalogSummary
+    private let script: Script?
+    private let mixedDownloadCount: Int?
+    public let playback: CatalogCollection.Playback
+    public let manifestTokenCount: Int
+    public var name: String { summary.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var id: String {
+        CatalogCollection.identifier(address: summary.address, abId: summary.abId, collectionId: summary.collectionId)
+    }
+    public var resourceName: String { summary.internalSlug }
+    var urlPrefix: String? { summary.urlPrefix }
+    var hasMid: Bool { summary.hasMid ?? true }
+    var standardThumbsPathsAvailable: Bool { summary.standardThumbsPathsAvailable ?? false }
+    var standardThumbsBaseURL: String? { summary.standardThumbsBaseURL }
+
+    private struct Script: Codable, Hashable, Sendable {
+        let kind: String
+        var renderer: CatalogScript.Kind? { .init(rawValue: kind) }
     }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        address = try container.decode(String.self, forKey: .address)
-        internalSlug = try container.decode(String.self, forKey: .internalSlug)
-        manifestTokenCount = try container.decode(Int.self, forKey: .manifestTokenCount)
-        guard !internalSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .internalSlug,
-                in: container,
-                debugDescription: "Collection resource slug must not be empty"
-            )
-        }
-        collectionId = try container.decodeIfPresent(String.self, forKey: .collectionId)
-        abId = try container.decodeIfPresent(String.self, forKey: .abId)
-        urlPrefix = try container.decodeIfPresent(String.self, forKey: .urlPrefix)
-        hasMid = try container.decodeIfPresent(Bool.self, forKey: .hasMid) ?? true
-        standardThumbsPathsAvailable = try container.decodeIfPresent(
-            Bool.self,
-            forKey: .standardThumbsPathsAvailable
-        ) ?? false
-        standardThumbsBaseURL = try container.decodeIfPresent(String.self, forKey: .standardThumbsBaseURL)
-        script = try container.decodeIfPresent(WidgetCollectionScript.self, forKey: .script)
-        iosOnly = try container.decodeIfPresent(Bool.self, forKey: .iosOnly)
-        generativeOnly = try container.decodeIfPresent(Bool.self, forKey: .generativeOnly)
-
-        name = try container.decode(String.self, forKey: .name)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .name,
-                in: container,
-                debugDescription: "Collection name must not be empty"
-            )
-        }
+        let fields = try decoder.container(keyedBy: CatalogField.self)
+        summary = try CatalogSummary(fields)
+        manifestTokenCount = try fields.manifestCount()
+        script = try fields.decodeIfPresent(Script.self, forKey: .script)
+        let count = try fields.decodeIfPresent(Int.self, forKey: .tokenCount)
+        playback = .init(renderer: script?.renderer, tokenCount: count, generativeOnly: summary.generativeOnly)
+        // Only a download with a script needs the count to disambiguate the compact record.
+        mixedDownloadCount = script != nil && playback == .downloadable ? count : nil
     }
 
-    public var id: String {
-        address + (abId ?? collectionId ?? "")
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CatalogField.self)
+        try fields.encode(summary.address, forKey: .address)
+        try fields.encode(summary.internalSlug, forKey: .internalSlug)
+        try fields.encodeIfPresent(summary.collectionId, forKey: .collectionId)
+        try fields.encodeIfPresent(summary.abId, forKey: .abId)
+        try fields.encode(summary.name, forKey: .name)
+        try fields.encode(manifestTokenCount, forKey: .manifestTokenCount)
+        try fields.encodeIfPresent(summary.urlPrefix, forKey: .urlPrefix)
+        try fields.encodeIfPresent(summary.hasMid, forKey: .hasMid)
+        try fields.encodeIfPresent(summary.standardThumbsPathsAvailable, forKey: .standardThumbsPathsAvailable)
+        try fields.encodeIfPresent(summary.standardThumbsBaseURL, forKey: .standardThumbsBaseURL)
+        try fields.encodeIfPresent(summary.iosOnly, forKey: .iosOnly)
+        try fields.encodeIfPresent(summary.generativeOnly, forKey: .generativeOnly)
+        try fields.encodeIfPresent(script, forKey: .script)
+        try fields.encodeIfPresent(mixedDownloadCount, forKey: .tokenCount)
     }
 
-    public var resourceName: String {
-        internalSlug
+    public func validateForPublication() throws {
+        let kind = script?.renderer
+        if let script, kind == nil { throw CatalogIssue("script.kind", "Unknown renderer '\(script.kind)'.") }
+        try validateIdentity(renderer: kind, generativeOnly: summary.generativeOnly)
+        guard CatalogCollection.requiresManifest(slug: resourceName, kind: kind) else {
+            throw CatalogIssue("manifestTokenCount", "Widgets require a manifest-backed collection.")
+        }
+        if let mixedDownloadCount, !(0...manifestTokenCount).contains(mixedDownloadCount) {
+            throw CatalogIssue("tokenCount", "Expected a count between zero and the manifest size.")
+        }
+        try kind?.validateRenderer()
+    }
+
+    func validatePreviewMetadata() throws {
+        guard manifestTokenCount > 0, mixedDownloadCount != 0 else {
+            throw CatalogIssue("manifestTokenCount", "An empty manifest cannot provide a widget preview.")
+        }
+        guard hasMid else { return }
+        guard standardThumbsPathsAvailable else {
+            if playback == .webGenerative { return }
+            throw CatalogIssue("standardThumbsPathsAvailable", "Mid previews require standard thumbnail paths.")
+        }
+        if let base = standardThumbsBaseURL, !CollectionBrowseImageURLMapping.supportsMidImages(at: base) {
+            throw CatalogIssue("standardThumbsBaseURL", "Expected an HTTPS thumbs directory on cdn.lil.org.")
+        }
     }
 
     public func isAvailable(on platform: CollectionPlatformAvailability.Platform = .current) -> Bool {
-        CollectionPlatformAvailability.isAvailable(iosOnly: iosOnly, generativeOnly: generativeOnly, on: platform)
-            && CollectionPlatformAvailability.isRendererAvailable(
-                collectionId: id,
-                isNative: hasNativeScript,
-                on: platform
-            )
+        CollectionPlatformAvailability.isAvailable(
+            iosOnly: summary.iosOnly, generativeOnly: summary.generativeOnly, on: platform
+        ) && CollectionPlatformAvailability.isRendererAvailable(
+            collectionId: id, isNative: script?.renderer?.isNativeRenderer == true, on: platform
+        )
     }
 
     @concurrent
@@ -96,27 +107,17 @@ public nonisolated struct WidgetCollection: Decodable, Hashable, Sendable {
     }
 
     private var mediaRequirement: PersistentCollectionTokenCache.Resource.MediaRequirement {
-        if hasWebGenerativeScript { return .webGenerative }
-        if hasNativeScript { return .none }
-        return .downloadable(urlPrefix: urlPrefix ?? "")
-    }
-
-    fileprivate var hasWebGenerativeScript: Bool {
-        script?.kind.isEmpty == false && !hasNativeScript
-    }
-
-    fileprivate var hasNativeScript: Bool {
-        script?.kind.hasPrefix("native.") == true
+        switch playback {
+        case .webGenerative: .webGenerative
+        case .native: .native
+        case .downloadable: .downloadable(urlPrefix: urlPrefix ?? "")
+        }
     }
 }
 
 public nonisolated struct WidgetStaticImageReference: Hashable, Sendable {
     public let tokenId: String
     public let url: URL
-}
-
-nonisolated private struct WidgetCollectionScript: Decodable, Hashable, Sendable {
-    let kind: String
 }
 
 nonisolated extension CompactTokenManifest.Media {
@@ -139,13 +140,14 @@ nonisolated extension CompactTokenManifest.Media {
         using generator: inout G,
         isDownloadable: (String) -> Bool = { ArtworkMediaResolver.resolveDownloadable($0) != nil }
     ) -> WidgetStaticImageReference? {
-        let requiresHash = collection.hasWebGenerativeScript
+        let requiresHash = collection.playback == .webGenerative
         guard !requiresHash || hashes != nil else { return nil }
+        if collection.playback == .native, !hasNativeCardIDs { return nil }
         let excluded = Set(excludedMediaIndices)
 
         func playable(_ index: Int) -> Bool {
             if requiresHash { return CollectionTokens.Item.hasWebGenerativeHash(hashes?[index]) }
-            if collection.hasNativeScript { return true }
+            if collection.playback == .native { return true }
             guard !excluded.contains(index),
                   let url = item(at: index).resolvedURLString(collection: collection) else { return false }
             return isDownloadable(url)
@@ -195,9 +197,9 @@ nonisolated struct WidgetTokenItem: Decodable, Hashable, Sendable {
     }
 
     func staticImageReference(collection: WidgetCollection) -> WidgetStaticImageReference? {
-        if urlSuffix == nil, collection.hasMid, collection.hasWebGenerativeScript {
+        if urlSuffix == nil, collection.hasMid, collection.playback == .webGenerative {
             guard let url = CollectionBrowseImageURLMapping.generativeMidURL(
-                slug: collection.internalSlug,
+                slug: collection.resourceName,
                 sourceIndex: sourceIndex
             ) else {
                 return nil
@@ -258,13 +260,17 @@ public nonisolated enum WidgetImageCacheCodec {
     }
 
     private static func version(for collection: WidgetCollection) -> Int {
-        collection.hasWebGenerativeScript ? 3 : 2
+        collection.playback == .webGenerative ? 3 : 2
     }
 
     public static func decode(_ data: Data, for collection: WidgetCollection) -> WidgetCachedImage? {
         guard let record = try? PropertyListDecoder().decode(Record.self, from: data),
               record.version == version(for: collection) else {
             return nil
+        }
+        if collection.playback == .native, let id = record.tokenId {
+            guard let number = Int(id), number > 0, number <= collection.manifestTokenCount,
+                  id == String(number) else { return nil }
         }
         return WidgetCachedImage(data: record.data, tokenId: record.tokenId)
     }

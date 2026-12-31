@@ -259,6 +259,7 @@ public nonisolated struct CollectionTokens: Codable, Sendable {
     }
 
     public let items: Items
+    package var media: CompactTokenManifest.Media { items.manifest.media }
     public var excludedMediaIndices: [Int] { items.manifest.excludedMediaIndices }
 
     public var downloadableItems: Items {

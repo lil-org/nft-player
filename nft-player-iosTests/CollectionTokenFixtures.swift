@@ -344,6 +344,28 @@ extension CollectionTokenColdPreparationTests {
         }
     }
 
+    func testNativePreparationRepairsInvalidIDsBeforeDisplayingCards() async throws {
+        let fixture = try fixture("poncho_drifella")
+        let id = fixture.item.id
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
+        let root = try directory()
+        let file = root.appendingPathComponent("poncho_drifella.json")
+        let count = fixture.tokens.items.count
+        XCTAssertEqual(count, NativeMetalCardRenderKind.ponchoDrifella.tokenCount)
+        let invalid = fixture.tokens.items.indices.map { "card-\($0 + 1)" }
+        try JSONSerialization.data(withJSONObject: ["version": 2, "count": count, "ids": invalid]).write(to: file)
+        let probe = CollectionPreparationTransportProbe(data: fixture.data)
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await probe.fetch($0) })
+        let prepared = try await CollectionCatalog.prepareCollection(collectionId: id, cache: cache)
+        XCTAssertEqual(try Data(contentsOf: file), fixture.data)
+        let source = CollectionCatalog.Source(id: id, preparedCollection: try XCTUnwrap(prepared))
+        for index in [0, count - 1] {
+            XCTAssertEqual(source.generateToken(at: index)?.id, String(index + 1))
+            XCTAssertEqual(source.mediaDescriptor(at: index)?.tokenId, String(index + 1))
+        }
+    }
+
     func testColdDownloadablePreparationPreservesIDsMediaAndExclusions() async throws {
         let fixture = try fixture("terraforms")
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }

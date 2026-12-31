@@ -163,11 +163,12 @@ final class WidgetSelectionTests: XCTestCase {
     }
 
     func testLargeCompactRangeSelectsNativeAndDownloadableArtworkWithoutHashes() throws {
-        let payload = try payload("""
-            {"version":2,"count":38965,"firstId":"123000000","urlTemplate":{"value":"index0","suffix":".png"}}
-            """)
-        XCTAssertEqual(payload.count, 38_965)
         for script: Any in [NSNull(), ["kind": "native.poncho-drifella"]] {
+            let first = script is NSNull ? 123_000_000 : 1
+            let payload = try payload("""
+                {"version":2,"count":38965,"firstId":"\(first)","urlTemplate":{"value":"index0","suffix":".png"}}
+                """)
+            XCTAssertEqual(payload.count, 38_965)
             var generator = LastIndexGenerator()
             let reference = try XCTUnwrap(payload.randomStaticImageReference(
                 collection: try collection([
@@ -176,9 +177,22 @@ final class WidgetSelectionTests: XCTestCase {
                 ]), using: &generator
             ))
             XCTAssertEqual(generator.calls, 1)
-            XCTAssertEqual(reference.tokenId, "123038964")
+            XCTAssertEqual(reference.tokenId, String(first + 38_964))
             XCTAssertEqual(reference.url.absoluteString, "https://cdn.lil.org/player/artwork/mid/38964.webp")
         }
+    }
+
+    func testNativePreviewCannotLinkToAnInvalidCard() throws {
+        let widget = try collection([
+            "script": ["kind": "native.poncho-drifella"], "urlPrefix": "https://cdn.lil.org/cards/",
+            "standardThumbsPathsAvailable": true, "manifestTokenCount": 2,
+        ])
+        let media = try payload("""
+            {"version":2,"count":2,"ids":["1","card-2"],"urlTemplate":{"value":"index1","suffix":".png"}}
+            """)
+        var generator = LastIndexGenerator()
+        XCTAssertNil(media.randomStaticImageReference(collection: widget, using: &generator))
+        XCTAssertEqual(generator.calls, 0)
     }
 
     private func payload(_ json: String) throws -> CompactTokenManifest.Media {

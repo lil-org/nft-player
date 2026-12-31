@@ -1,9 +1,14 @@
 // ∅ 2026 lil org
 
 import os
+import PlayerCatalog
 import PlayerMedia
 
 nonisolated struct Script: Sendable {
+    typealias Metadata = CatalogScript
+    typealias Kind = CatalogScript.Kind
+    typealias RenderingProfile = CatalogScript.RenderingProfile
+    typealias ExternalAssetDependency = CatalogScript.ExternalAssetDependency
 
     let id: String
     let address: String
@@ -72,7 +77,7 @@ nonisolated struct Script: Sendable {
     var additionalLibraries: [Kind]? { metadata.additionalLibraries }
     var isModule: Bool? { metadata.isModule }
     var externalAssetDependencies: [ExternalAssetDependency]? { metadata.externalAssetDependencies }
-    var usesArtBlocksRenderer: Bool { renderingProfile == .artBlocks }
+    var usesArtBlocksRenderer: Bool { metadata.usesArtBlocksRenderer }
 
     init(
         id: String,
@@ -116,67 +121,5 @@ nonisolated struct Script: Sendable {
         metadata = source.metadata
         verifiedDigest = source.dependency?.sha256
         plan = source.plan
-    }
-
-    struct Metadata: Codable, Hashable, Sendable {
-        var kind: Kind
-        var projectId: String? = nil
-        var renderingProfile: RenderingProfile? = nil
-        var nftPlayerDisplayTuning: String? = nil
-        var requiresInitialCanvas: Bool? = nil
-        var additionalLibraries: [Kind]? = nil
-        var isModule: Bool? = nil
-        var externalAssetDependencies: [ExternalAssetDependency]? = nil
-        var expectedByteCount: Int? = nil
-        var sha256: String? = nil
-        var sourceURL: String? = nil
-    }
-
-    enum RenderingProfile: String, Codable, Hashable, Sendable {
-        case artBlocks
-    }
-
-    struct ExternalAssetDependency: Codable, Hashable, Sendable {
-        let index: Int
-        let cid: String
-        let dependency_type: String
-        let data: String?
-        let bytecode_address: String?
-    }
-    
-    enum Kind: String, Codable, Hashable, Sendable {
-        case svg, js, p5js100, regl, twemoji, three, tone, paper, p5js190, processingjs146
-        case html, p5js140, p5js11111, three160, three167, babylon500, tone1504
-        case ort1140, p5js160, seedrandom305, p5svg, three155
-        case ponchoDrifellaNative = "native.poncho-drifella"
-        case cardNft2Native = "native.card-nft-2"
-
-        var nativeMetalCardRenderKind: NativeMetalCardRenderKind? {
-            switch self {
-            case .ponchoDrifellaNative:
-                return .ponchoDrifella
-            case .cardNft2Native:
-                return .cardNft2
-            default:
-                return nil
-            }
-        }
-
-        var isNativeRenderer: Bool {
-            nativeMetalCardRenderKind != nil
-        }
-
-        var sourceFileExtension: String? {
-            switch self {
-            case .ponchoDrifellaNative, .cardNft2Native:
-                return nil
-            case .html:
-                return "html"
-            case .processingjs146:
-                return "pde"
-            default:
-                return "js"
-            }
-        }
     }
 }

@@ -12,17 +12,34 @@ public nonisolated struct AspectRatio: Codable, Hashable, Sendable {
         self.height = height / divisor
     }
 
-    public init(from decoder: Decoder) throws {
-        var container = try decoder.unkeyedContainer()
-        let width = try container.decode(Int.self)
-        let height = try container.decode(Int.self)
-        guard width > 0, height > 0, container.isAtEnd else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Aspect ratio must be a [positiveWidth, positiveHeight] pair"
-            )
+    // Metadata updates need the original pair even though playback compares reduced ratios.
+    package struct Dimensions: Codable {
+        let width: Int
+        let height: Int
+
+        package init(from decoder: Decoder) throws {
+            let valid = 1...9_007_199_254_740_991
+            guard var container = try? decoder.unkeyedContainer(),
+                  let width = try? container.decode(Int.self), valid.contains(width),
+                  let height = try? container.decode(Int.self), valid.contains(height), container.isAtEnd else {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: decoder.codingPath, debugDescription: "aspectRatio must be a positive integer pair"
+                ))
+            }
+            self.width = width
+            self.height = height
         }
-        self.init(width: width, height: height)
+
+        package func encode(to encoder: Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(width)
+            try container.encode(height)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let dimensions = try Dimensions(from: decoder)
+        self.init(width: dimensions.width, height: dimensions.height)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -89,6 +106,29 @@ public nonisolated struct CompactTokenManifest: Decodable, Sendable {
         var explicitIDs: [String]? {
             guard case let .explicit(values) = ids else { return nil }
             return values
+        }
+
+        var hasWebGenerativeHash: Bool {
+            hashes?.contains(where: CollectionTokens.Item.hasWebGenerativeHash) == true
+        }
+
+        var hasNativeCardIDs: Bool {
+            guard count > 0 else { return false }
+            switch ids {
+            case let .range(first): return first == 1
+            case let .explicit(values): return values.indices.allSatisfy { values[$0] == String($0 + 1) }
+            }
+        }
+
+        package func validateGenerativePlayback(_ playback: CatalogCollection.Playback) throws {
+            switch playback {
+            case .webGenerative where !hasWebGenerativeHash:
+                throw CatalogIssue("hash", "Web playback requires at least one nonblank token hash.")
+            case .native where !hasNativeCardIDs:
+                throw CatalogIssue("ids", "Native card IDs must be consecutive decimal strings starting at 1.")
+            default:
+                break
+            }
         }
 
         public func id(at index: Int) -> String {

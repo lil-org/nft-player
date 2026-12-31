@@ -343,7 +343,7 @@ struct TojibaCPUCorpWidget: Widget {
         StaticConfiguration(
             kind: kind,
             provider: CollectionOfTheDayProvider(
-                source: .fixedCollection(id: CollectionOfTheDayWidgetData.tojibaCPUCorpCollectionId)
+                source: .fixedCollection(id: WidgetCollection.BuiltIn.tojibaCPUCorp.rawValue)
             )
         ) { entry in
             CollectionOfTheDayWidgetView(entry: entry)

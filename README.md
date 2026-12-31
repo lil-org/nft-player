@@ -19,13 +19,13 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 
 | Module | Owns | Project dependencies |
 | --- | --- | --- |
-| [PlayerCatalog](Sources/PlayerCatalog) | Compact manifests, token indexes, media URLs, platform availability and widget data | None |
+| [PlayerCatalog](Sources/PlayerCatalog) | Collection, artist and script metadata, catalog validation, compact manifests, token indexes, media URLs, platform availability and widget data | None |
 | [PlayerMedia](Sources/PlayerMedia) | Media selection, artwork HTML, Art Blocks calibration, presentation, recovery, adjacent preloads, persistent dependencies and covers | PlayerCatalog |
 | [PlayerMediaCache](Sources/PlayerMediaCache) | Download scheduling, playback windows, image decoding, file leases, disk storage and eviction | PlayerMedia, PlayerCatalog |
 | [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
-The [player-catalog](Sources/PlayerCatalogTool) SwiftPM executable uses `PlayerCatalog` to [import and update manifests, check fixtures and generate widget resources](docs/catalog.md#updating-metadata). The VM builds the tool once for jobs that need it. Run `scripts/test.sh exec player-catalog --help` for the commands.
+The apps and widgets use [PlayerCatalog](Sources/PlayerCatalog/CatalogSnapshot.swift) to load valid records in catalog order and report problems with individual entries. The [player-catalog](Sources/PlayerCatalogTool) executable uses the same schema to [validate the catalog, update manifests and generate widget resources](docs/catalog.md#updating-metadata). Run `scripts/test.sh exec player-catalog validate` to check the bundled catalog without downloading artwork. The VM runs this check during tooling tests and Release builds.
 
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid, [pager](Features/Pager) and native cards use folder-level target membership under `Features`.
 

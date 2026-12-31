@@ -2,12 +2,14 @@ import Foundation
 import PlayerCatalog
 
 struct TokenManifest: Decodable {
+    private typealias Dimensions = AspectRatio.Dimensions
+
     let tokens: CollectionTokens
     private let ratios: [Dimensions?]?
     private let importedData: Data?
 
     private static let allowLegacy = CodingUserInfoKey(rawValue: "allowLegacy")!
-    static let supportedCounts = 0...1_000_000
+    static let supportedCounts = CatalogCollection.supportedManifestCounts
     private static let columns: Set<String> = ["name", "hash", "urlSuffix", "aspectRatio", "contractParameters"]
 
     init(data: Data, allowLegacy: Bool = false) throws {
@@ -34,6 +36,27 @@ struct TokenManifest: Decodable {
             return
         }
 
+        try Self.validateCompactFields(fields)
+        ratios = try fields.decodeIfPresent([Dimensions?].self, forKey: "aspectRatio")
+        tokens = try CollectionTokens(from: decoder)
+        importedData = nil
+    }
+
+    static func media(from data: Data) throws -> CompactTokenManifest.Media {
+        try checkJSONStructure(data)
+        return try JSONDecoder().decode(ValidatedMedia.self, from: data).media
+    }
+
+    private struct ValidatedMedia: Decodable {
+        let media: CompactTokenManifest.Media
+
+        init(from decoder: Decoder) throws {
+            try TokenManifest.validateCompactFields(decoder.container(keyedBy: Field.self))
+            media = try CompactTokenManifest(from: decoder).media
+        }
+    }
+
+    private static func validateCompactFields(_ fields: KeyedDecodingContainer<Field>) throws {
         guard try fields.decodeIfPresent(Int.self, forKey: "version") == 2 else {
             throw CatalogError("Unsupported token manifest version")
         }
@@ -44,9 +67,6 @@ struct TokenManifest: Decodable {
         if fields.contains("urlTemplate") {
             try fields.nestedContainer(keyedBy: Field.self, forKey: "urlTemplate").requireOnly(["value", "suffix"])
         }
-        ratios = try fields.decodeIfPresent([Dimensions?].self, forKey: "aspectRatio")
-        tokens = try CollectionTokens(from: decoder)
-        importedData = nil
     }
 
     private static func validateCount(_ count: Int) throws {
@@ -66,22 +86,6 @@ struct TokenManifest: Decodable {
             dimensions = try fields.decodeIfPresent(Dimensions.self, forKey: "aspectRatio")
             item = try CollectionTokens.Item(from: decoder)
             guard !item.id.isEmpty else { throw CatalogError("Token ID must not be empty") }
-        }
-    }
-
-    private struct Dimensions: Codable {
-        let pair: [Int]
-
-        init(from decoder: Decoder) throws {
-            guard let pair = try? [Int](from: decoder), pair.count == 2,
-                  pair.allSatisfy({ (1...9_007_199_254_740_991).contains($0) }) else {
-                throw CatalogError("aspectRatio must be a positive integer pair")
-            }
-            self.pair = pair
-        }
-
-        func encode(to encoder: Encoder) throws {
-            try pair.encode(to: encoder)
         }
     }
 

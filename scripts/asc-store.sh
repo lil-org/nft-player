@@ -19,6 +19,22 @@ project_setting() {
   node "$(dirname "${BASH_SOURCE[0]}")/asc-project.mjs" "$PROJECT_FILE" "$@"
 }
 
+validate_catalog() {
+  local project_root
+  project_root="$(CDPATH= cd -P -- "$PROJECT/.." && pwd -P)"
+  if [[ -z "${NFT_PLAYER_VM_ID:-}" ]]; then
+    "$project_root/scripts/test.sh" exec player-catalog validate
+    return
+  fi
+
+  if [[ -z "${NFT_PLAYER_CATALOG:-}" || $(/usr/sbin/sysctl -n hw.model) != VirtualMac* ||
+        $(cat "$HOME/.nft-player/identity") != "$NFT_PLAYER_VM_ID" ]]; then
+    echo "Catalog validation requires the NFT Player VM and its catalog tool." >&2
+    return 1
+  fi
+  "$NFT_PLAYER_CATALOG" validate --shipping --directory "$project_root/Suggested Items"
+}
+
 is_dry_run() {
   [[ "$DRY_RUN" == "1" || "$DRY_RUN" == "true" ]]
 }
@@ -1595,6 +1611,9 @@ run_for_platforms() {
   fi
 
   [[ -n "$platforms" ]] || return 0
+  if [[ "$action" == validate_platform || "$action" == release_platform ]]; then
+    validate_catalog
+  fi
   while IFS= read -r platform; do
     "$action" "$platform"
   done <<< "$platforms"

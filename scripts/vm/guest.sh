@@ -110,13 +110,13 @@ prepare_catalog() {
 tooling() {
     /usr/bin/python3 -B scripts/vm/test_runner.py
     node --test scripts/*.test.mjs
-    player-catalog widgets --check
+    player-catalog validate
 }
 
 suite=$1
 shift
 case "$suite" in
-    all|tools|macos|ios|visionos|artblocks|build-for-testing) prepare_catalog ;;
+    all|tools|macos|ios|visionos|artblocks|build|build-for-testing) prepare_catalog ;;
 esac
 case "$suite" in
     setup)
@@ -130,6 +130,7 @@ case "$suite" in
         tooling
         package_tests
         fixtures
+        player-catalog validate --manifest-directory build/test-collection-manifests/CollectionManifests
         native macos test
         native visionos test
         native ios test
@@ -147,7 +148,10 @@ case "$suite" in
         ;;
     tools) tooling ;;
     swift) package_tests "$@" ;;
-    build) native "${1:-macos}" build ;;
+    build)
+        player-catalog validate
+        native "${1:-macos}" build
+        ;;
     build-for-testing)
         fixtures
         native ios build-for-testing

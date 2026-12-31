@@ -4,7 +4,15 @@
 
 Collection metadata lives in `Suggested Items/items.json`, keyed by required, unique `internal_slug` values. Artist metadata lives in `Suggested Items/artists.json`. Both files are included directly in app resources. `Suggested Items/widget-eligible-collections.json` selects records for the generated `Suggested Items/widget-items.json` widget resource.
 
-Collections marked with both `iosOnly` and `generativeOnly` are available on iOS and iPadOS. The macOS app also accepts these collections when `script.renderingProfile` is `artBlocks`. The Mac widget, tvOS, and visionOS retain the restriction.
+[CatalogCollection](../Sources/PlayerCatalog/CatalogCollection.swift) defines collection identity and metadata. A collection ID is its address followed by `abId` when present, otherwise `collectionId` when present. Both the ID and slug must be unique. Each collection's `artists` list and each artist's `collections` list must agree. The app displays artists in the collection's declared order. [CatalogScript](../Sources/PlayerCatalog/CatalogScript.swift) supplies the renderer, source file extension, URL, byte count and digest used by both playback and test fixture downloads.
+
+Every published collection needs a playback source. A collection without a script must declare `tokenCount`. A generative-only collection must declare a renderer in `script.kind`. When a collection declares both a web script and `tokenCount`, the app, widget and metadata updater use downloadable media unless `generativeOnly` is true. A hash alone cannot make a row playable in download mode.
+
+Renderers that need a JavaScript library and any `script.additionalLibraries` must use [library versions available to the player](../Sources/PlayerCatalog/CatalogJavaScriptLibrary.swift). Artist scripts, shared libraries and the Hypertype dependency share the same checks. The player and fixture tools resolve literal and percent-encoded `.` and `..` path segments before comparing pins or downloading files. Each resolved source URL must have a single SHA-256 digest, and identical digests must have the same byte count.
+
+At runtime, [CatalogSnapshot](../Sources/PlayerCatalog/CatalogSnapshot.swift) keeps valid records in order and logs the file and field for rejected records. An invalid artist link is omitted without hiding the artist. The widget applies the same record-level recovery to its compact catalog. An unreadable file or malformed JSON document can still make that resource unavailable.
+
+Collections marked with both `iosOnly` and `generativeOnly` are available on iOS and iPadOS. The macOS app also accepts these collections when `script.renderingProfile` is `artBlocks`. The Mac widget, tvOS, and visionOS retain the restriction. The app grid includes every collection available on the platform, including generative-only Solana and Tezos collections.
 
 Downloadable media URLs concatenate the collection's `urlPrefix` and each token's `urlSuffix`; an empty or absent prefix allows full URLs in suffixes. Missing suffixes and URLs outside the asset policy are unsupported downloadable media. Media resolution uses the URL path extension first, then the first `ext` query parameter when the path has no extension, such as `1?ext=html`. Extension values are trimmed and lowercased; empty or unsupported values remain unclassified. Generative artwork and CDN previews use their separate rendering conventions.
 
@@ -42,7 +50,9 @@ Launch prewarming and browser thumbnails use the identity of each prepared copy 
 
 The player creates token values on demand. Consecutive IDs use arithmetic lookup. For explicit IDs and per-token aspect ratios, a separate cache keeps up to eight recent lookups without retaining their source manifests. Restoration uses a valid saved position first. If it needs to look up a duplicate ID, it uses the first matching row in the selected view. Downloads skip excluded rows while URL templates still use their original positions.
 
-Each generated token carries a downloadable media descriptor, a native card type, or a web source. Web generative artwork requires a nonblank token hash. Rows with missing or blank hashes are unavailable for playback. Native cards and downloadable artwork can omit hashes.
+Each generated token carries a downloadable media descriptor, a native card type, or a web source. Every web generative manifest needs at least one nonblank token hash. Rows with missing or blank hashes are unavailable for playback. Native cards and downloadable artwork can omit hashes.
+
+Native card manifests use decimal IDs starting at `"1"` in consecutive order. The browser uses each row's one-based position to load the card image. The app and widget reject manifests whose IDs disagree with those positions.
 
 For generative artwork, the player captures the selected manifest row alongside the collection ID, token index and pinned script digest. Rendering uses that row’s hash and contract parameters even if the collection is later evicted or reopened. The resolver verifies the script pin before loading any code. A reference without a captured row also requires a matching token ID at the requested index in the catalog. Downloadable tokens build their fallback HTML only when a renderer requests it.
 
@@ -78,11 +88,11 @@ On macOS, collections with more than 1,000 logical pages keep up to 300 renderab
 
 ## Updating metadata
 
-The [player-catalog](../Sources/PlayerCatalogTool) SwiftPM executable shares the app's manifest decoder, aspect ratios, media resolver and widget model. Keep manifests in a separate directory, named `<internal_slug>.json`. The VM puts the executable on the guest path. Check the cached manifests and committed widget resources offline with
+The [player-catalog](../Sources/PlayerCatalogTool) SwiftPM executable shares the app's manifest decoder, aspect ratios, media resolver and widget model. Keep manifests in a separate directory, named `<internal_slug>.json`. The VM puts the executable on the guest path. Check the bundled catalog, committed widget resources and cached manifests offline with
 
 ```sh
+scripts/test.sh exec player-catalog validate --manifest-directory build/test-collection-manifests/CollectionManifests
 scripts/test.sh exec player-catalog update --manifest-directory build/test-collection-manifests/CollectionManifests --check
-scripts/test.sh exec player-catalog widgets --check
 ```
 
 For publication, use a checkout with `player-catalog` on the path and run the following commands from its root. Paths must be available in the environment running the tool. A VM job uses its own copy of the checkout and leaves the working Mac's files unchanged.
@@ -90,9 +100,18 @@ For publication, use a checkout with `player-catalog` on the path and run the fo
 ```sh
 player-catalog update --manifest-directory /path/to/collections
 player-catalog widgets
+player-catalog validate --manifest-directory /path/to/collections
 ```
 
-The updater defaults to `Suggested Items/items.json`. Use `--items-path` for another catalog and `widgets --directory` for another widget resource directory. The existing Node commands for update, import and widget generation launch the executable through SwiftPM when a prebuilt binary is unavailable.
+The updater defaults to `Suggested Items/items.json`. Use `--items-path` for another catalog and `--directory` with `widgets` or `validate` for another resource directory. The Node commands launch the executable through SwiftPM when a prebuilt binary is unavailable.
+
+`update` can repair missing or stale generated fields in partial catalogs. The tools check JSON syntax even in unused custom fields. `validate` reads the complete collection and artist files, checks script descriptors and cross-references, and verifies the exact widget output against the eligibility list. Each widget selection needs a nonempty manifest and a supported preview configuration. Downloadable collections need a positive playable token count. Mid previews for downloads require standard thumbnail paths. A custom thumbnail base must point to a `thumbs` directory on the supported HTTPS CDN.
+
+The shipping catalog must include both Tojiba CPU Corp and the default selected collection on iOS, macOS and visionOS. Running `validate` in the project root checks both. When validating a different directory, use `--shipping` to enforce both IDs even if they are absent from the source catalog. Custom catalogs can omit built-in collections, but those they include must remain eligible.
+
+With `--manifest-directory`, validation checks local manifests for all web generative collections, manifest-backed native cards and widget selections. It checks JSON syntax, compact schema, row limits and the recorded count. The validator, updater and fixture tools all check web hashes and native card IDs. For widget selections, validation also verifies that the widget can construct a preview URL without fetching images. The full VM suite runs this check after preparing its fixtures.
+
+Validation fails on diagnostics and never rewrites resources. It runs offline during `scripts/test.sh tools` and `scripts/test.sh build`. The separate manifest check compares metadata to the actual token files.
 
 The catalog tool accepts up to 1,000,000 rows per manifest. It checks that limit before expanding ranges, preparing fixtures or generating widget resources. Use UTF-8 JSON without a byte order mark. The tool rejects trailing commas and duplicate keys, including distinct spellings that Swift treats as the same Unicode string. Rename colliding keys before importing so both parameter values survive. A collection's `urlPrefix` must be a string, null or absent.
 
@@ -182,7 +201,9 @@ Widgets check cached and downloaded manifests against the catalog row count. Web
 
 Within the same widget process, overlapping refreshes for the same manifest and validation rules share one request, including its failure. Cancelling one refresh leaves the request running for the remaining readers.
 
-The generated widget catalog includes identity, name, `manifestTokenCount`, media settings, availability flags, and the script kind. Widgets display mid WebP images, including static previews of video and animated artwork, or original static images when `hasMid` is `false`. Mid filenames preserve the original source stem, including zero padding. For web generative collections without token URL suffixes, widgets use `https://cdn.lil.org/player/<internal_slug>/mid/<zero-based-manifest-index>.webp`.
+The generated widget catalog includes identity, name, `manifestTokenCount`, media settings, availability flags, and the script kind. Only scripted collections that play downloads retain `tokenCount` in the widget catalog.
+
+Widgets display mid WebP images, including static previews of video and animated artwork, or original static images when `hasMid` is `false`. Mid filenames preserve the original source stem, including zero padding. For web generative collections without token URL suffixes, widgets use `https://cdn.lil.org/player/<internal_slug>/mid/<zero-based-manifest-index>.webp`.
 
 If an image cannot load, widgets retain an image cached under the current policy or show a black placeholder and retry after 30 minutes. Web generative collections use version 3 preview records so images cached before hash validation are ignored. Native and downloadable collections keep their existing version 2 records. Downloaded artwork is resized and cached locally as PNG. Widget choices and daily rotation follow platform availability rules. Each refresh resolves randomly sampled entries until it finds a supported image, without retaining arrays of token objects or image URLs. The shared manifest remains cached on disk.
 

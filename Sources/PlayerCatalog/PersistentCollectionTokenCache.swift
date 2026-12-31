@@ -63,6 +63,7 @@ public actor PersistentCollectionTokenCache {
         enum MediaRequirement: Hashable, Sendable {
             case none
             case webGenerative
+            case native
             case downloadable(urlPrefix: String)
         }
 
@@ -72,6 +73,14 @@ public actor PersistentCollectionTokenCache {
 
         public init(name: String, expectedCount: Int) {
             self.init(name: name, expectedCount: expectedCount, requiredMedia: .none)
+        }
+
+        public init?(collection: CatalogCollection) {
+            guard let count = collection.manifestTokenCount else { return nil }
+            self.init(
+                name: collection.resourceName, expectedCount: count,
+                requiredMedia: collection.playback == .native ? .native : .none
+            )
         }
 
         init(name: String, expectedCount: Int, requiredMedia: MediaRequirement) {
@@ -86,7 +95,9 @@ public actor PersistentCollectionTokenCache {
             case .none:
                 return true
             case .webGenerative:
-                return manifest.media.hashes?.contains(where: CollectionTokens.Item.hasWebGenerativeHash) == true
+                return manifest.media.hasWebGenerativeHash
+            case .native:
+                return manifest.media.hasNativeCardIDs
             case let .downloadable(urlPrefix):
                 return CollectionTokens(manifest: manifest).downloadableItems.contains { item in
                     guard let suffix = item.urlSuffix else { return false }

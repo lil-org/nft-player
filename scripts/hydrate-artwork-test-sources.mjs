@@ -4,45 +4,16 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cdnAssetURL, downloadCDNAsset } from "../tools/cdn-assets.mjs";
+import { catalog } from "../tools/catalog.mjs";
+import { downloadCDNAsset } from "../tools/cdn-assets.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const defaultItemsPath = path.join(repositoryRoot, "Suggested Items/items.json");
 const defaultOutputDirectory = path.join(repositoryRoot, "build/test-artwork-sources/ArtworkScripts");
 
 export function artworkSourceDescriptors(items) {
-  if (!Array.isArray(items)) throw new Error("items.json must contain an array.");
-  return items.flatMap((item) => {
-    const script = item.script;
-    if (script == null) return [];
-    const slug = item.internal_slug;
-    if (typeof script.kind !== "string" || script.kind.length === 0) {
-      throw new Error(`${slug}: missing script kind.`);
-    }
-    if (script.kind.startsWith("native.")) {
-      if (script.expectedByteCount != null || script.sha256 != null || script.sourceURL != null) {
-        throw new Error(`${slug}: native renderers must not declare source descriptors.`);
-      }
-      return [];
-    }
-    if (typeof slug !== "string" || !/^[a-z0-9]+(?:_[a-z0-9]+)*$/u.test(slug)
-        || !Number.isSafeInteger(script.expectedByteCount) || script.expectedByteCount <= 0
-        || typeof script.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(script.sha256)) {
-      throw new Error(`${slug}: invalid pinned artwork source descriptor.`);
-    }
-    const extension = script.kind === "html" ? "html" : script.kind === "processingjs146" ? "pde" : "js";
-    const sourceURL = script.sourceURL ?? `https://cdn.lil.org/player/scripts/${slug}.${extension}`;
-    let url;
-    try { url = cdnAssetURL(sourceURL); } catch (error) { throw new Error(`${slug}: ${error.message}`, { cause: error }); }
-    return [{
-      slug,
-      url: url.href,
-      expectedByteCount: script.expectedByteCount,
-      sha256: script.sha256,
-      extension,
-      filename: `${script.sha256}.${extension}`,
-    }];
-  });
+  const input = Buffer.isBuffer(items) ? items : JSON.stringify(items);
+  return JSON.parse(catalog("artwork-sources", [], input));
 }
 
 function validateSource(data, descriptor) {
@@ -72,15 +43,8 @@ export async function hydrateArtworkTestSources({
   check = false,
   transport = downloadCDNAsset,
 } = {}) {
-  const descriptors = artworkSourceDescriptors(JSON.parse(await fs.readFile(itemsPath, "utf8")));
-  const uniqueDescriptors = new Map();
-  for (const descriptor of descriptors) {
-    const existing = uniqueDescriptors.get(descriptor.filename);
-    if (existing && existing.expectedByteCount !== descriptor.expectedByteCount) {
-      throw new Error(`${descriptor.slug}: conflicting byte count for shared source ${descriptor.sha256}.`);
-    }
-    uniqueDescriptors.set(descriptor.filename, descriptor);
-  }
+  const descriptors = artworkSourceDescriptors(await fs.readFile(itemsPath));
+  const uniqueDescriptors = new Map(descriptors.map(source => [source.filename, source]));
   const sources = [...uniqueDescriptors.values()];
   if (!check) await fs.mkdir(outputDirectory, { recursive: true });
   let next = 0;

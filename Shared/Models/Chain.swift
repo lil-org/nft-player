@@ -1,7 +1,5 @@
 // ∅ 2026 lil org
 
-import Foundation
+import PlayerCatalog
 
-nonisolated enum Chain: String, Codable, Sendable {
-    case ethereum, base, zora, optimism, solana, tezos
-}
+typealias Chain = CatalogCollection.Chain

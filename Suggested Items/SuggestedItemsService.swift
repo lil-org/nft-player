@@ -100,58 +100,6 @@ nonisolated enum SuggestedItemsService {
 #endif
     }
 
-    private struct Snapshot: Sendable {
-        let allItems: [SuggestedItem]
-        let itemsById: [String: SuggestedItem]
-        let itemsByResourceName: [String: SuggestedItem]
-        let artistsBySlug: [String: SuggestedArtist]
-    }
-
-    private struct SuggestedArtistMetadata: Decodable {
-
-        let name: String
-        private let website: String?
-        private let x: String?
-        private let bluesky: String?
-
-        func artist(slug: String) -> SuggestedArtist {
-            SuggestedArtist(
-                id: slug,
-                name: name,
-                website: Self.webURL(website),
-                x: Self.webURL(x),
-                bluesky: Self.webURL(bluesky)
-            )
-        }
-
-        private static func webURL(_ value: String?) -> URL? {
-            guard let value,
-                  let url = URL(string: value),
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https",
-                  url.host?.isEmpty == false else {
-                return nil
-            }
-            return url
-        }
-
-        private enum CodingKeys: CodingKey {
-            case name
-            case website
-            case x
-            case bluesky
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            name = try container.decode(String.self, forKey: .name)
-            website = try? container.decode(String.self, forKey: .website)
-            x = try? container.decode(String.self, forKey: .x)
-            bluesky = try? container.decode(String.self, forKey: .bluesky)
-        }
-
-    }
-
     static let bundle = Bundle.main
     private static let preparedCollections = PreparedCollectionCache(capacity: 8)
 
@@ -159,75 +107,37 @@ nonisolated enum SuggestedItemsService {
         bundle.url(forResource: name, withExtension: "json")
     }
 
-    private static let snapshot: Snapshot = {
-        let allItems = loadItems(resource: "items")
-
-        let itemsById = allItems.reduce(into: [String: SuggestedItem]()) { result, item in
-            result[item.id] = result[item.id] ?? item
+    private static let snapshot: CatalogSnapshot = {
+        func read(_ name: String) -> Data? {
+            resourceURL(name).flatMap { try? Data(contentsOf: $0) }
         }
-        let itemsByResourceName = allItems.reduce(into: [String: SuggestedItem]()) { result, item in
-            result[item.resourceName] = result[item.resourceName] ?? item
+        let snapshot = CatalogSnapshot(items: read("items"), artists: read("artists"))
+        for issue in snapshot.issues {
+            Logger().error("Catalog: \(issue.description, privacy: .public)")
         }
-
-        let artistsBySlug: [String: SuggestedArtist]
-        if let url = resourceURL("artists"),
-           let data = try? Data(contentsOf: url),
-           let metadataBySlug = try? JSONDecoder().decode(
-            [String: SuggestedArtistMetadata].self,
-            from: data
-           ) {
-            artistsBySlug = metadataBySlug.reduce(into: [:]) { result, entry in
-                result[entry.key] = entry.value.artist(slug: entry.key)
-            }
-        } else {
-            artistsBySlug = [:]
-        }
-
-        return Snapshot(
-            allItems: allItems,
-            itemsById: itemsById,
-            itemsByResourceName: itemsByResourceName,
-            artistsBySlug: artistsBySlug
-        )
+        return snapshot
     }()
 
-    private static func loadItems(resource: String) -> [SuggestedItem] {
-        guard let url = resourceURL(resource),
-              let data = try? Data(contentsOf: url),
-              let items = try? JSONDecoder().decode([SuggestedItem].self, from: data) else {
-            return []
-        }
-        return items
-    }
-
-    static let allItems = snapshot.allItems
-    static let visibleItems = snapshot.allItems.filter {
-        isCollectionAvailableOnCurrentPlatform(id: $0.id)
-    }
+    static let allItems = snapshot.collections
+    static let visibleItems = allItems.filter { $0.isAvailable() }
     static let allDownloadableCollectionItems = visibleItems.filter(\.isDownloadableCollection)
 
     static func item(id: String) -> SuggestedItem? {
-        snapshot.itemsById[id]
+        snapshot.collection(id: id)
     }
 
     static func item(resourceName: String) -> SuggestedItem? {
-        snapshot.itemsByResourceName[resourceName]
+        snapshot.collection(resourceName: resourceName)
     }
 
     static func isCollectionAvailableOnCurrentPlatform(id: String) -> Bool {
-        guard let item = item(id: id) else { return true }
-        return CollectionPlatformAvailability.isAvailable(
-            iosOnly: item.iosOnly,
-            generativeOnly: item.generativeOnly,
-            usesArtBlocksRenderer: item.script?.renderingProfile == .artBlocks
-        )
+        item(id: id)?.isAvailable() ?? true
     }
 
     static func artists(forCollectionId collectionId: String) -> [SuggestedArtist] {
-        guard let artistSlugs = item(id: collectionId)?.artists else { return [] }
-        return artistSlugs.compactMap { snapshot.artistsBySlug[$0] }
+        snapshot.artists(forCollectionID: collectionId)
     }
-    
+
     static func preparedCollection(id: String, preferring prepared: PreparedCollection? = nil) -> PreparedCollection? {
         if let prepared, prepared.item.id == id { return prepared }
         return preparedCollections.collection(id: id)

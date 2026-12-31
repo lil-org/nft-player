@@ -45,7 +45,7 @@ func fixtures(
             if item.hasMetadata { throw CatalogError("\(item.slug): unexpected manifest metadata.") }
             return nil
         }
-        guard let count = item.manifestCount, TokenManifest.supportedCounts.contains(count) else {
+        guard let count = item.manifestCount else {
             throw CatalogError("\(item.slug): invalid manifestTokenCount.")
         }
         let filename = item.slug + ".json"

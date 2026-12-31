@@ -21,12 +21,11 @@ public nonisolated struct PersistentArtworkDependency: Hashable, Sendable {
         self.init(id: collectionId, remoteURL: remoteURL, expectedByteCount: expectedByteCount, sha256: sha256)
     }
 
-    public static let hypertype = PersistentArtworkDependency(
-        collectionId: "0xbb5471c292065d3b01b2e81e299267221ae9a2500",
-        remoteURL: URL(string: "https://cdn.lil.org/player/hypertype/dependency.js")!,
-        expectedByteCount: 712_587,
-        sha256: "48d2613055cacdf43217ed43710990150ef2afaa15540c69d2b840d80fd4b6c8"
-    )
+    init(_ pin: CatalogJavaScriptLibrary.Pin) {
+        self.init(id: pin.id, remoteURL: pin.remoteURL, expectedByteCount: pin.expectedByteCount, sha256: pin.sha256)
+    }
+
+    public static let hypertype = PersistentArtworkDependency(CatalogJavaScriptLibrary.hypertype)
 
     static func forCollection(_ id: String) -> Self? {
         id.lowercased() == hypertype.collectionId ? hypertype : nil
