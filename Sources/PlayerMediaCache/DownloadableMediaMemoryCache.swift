@@ -9,17 +9,17 @@ import AppKit
 import UIKit
 #endif
 
-private nonisolated struct DownloadableMediaMemoryKey: Hashable, Sendable {
-    let mediaKey: String
+nonisolated struct DownloadableMediaMemoryKey: Hashable, Sendable {
+    let mediaKey: DownloadableMediaKey
     let variant: DownloadableMediaImageDecodeVariant
 
-    init(_ mediaKey: String, variant: DownloadableMediaImageDecodeVariant) {
+    init(_ mediaKey: DownloadableMediaKey, variant: DownloadableMediaImageDecodeVariant) {
         self.mediaKey = mediaKey
         self.variant = variant.normalized
     }
 
     var storageKey: NSString {
-        variant.cacheKey(forMediaKey: mediaKey) as NSString
+        "\(mediaKey.directoryName)/\(mediaKey.fileName)|decode|\(variant.cacheKeyComponent)" as NSString
     }
 }
 
@@ -94,14 +94,13 @@ private actor DownloadableMediaMemoryRetirementLane {
 }
 
 public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
-    fileprivate let layout: DownloadableMediaCacheLayout
-    fileprivate let mediaByKey: [String: DownloadableMediaMemoryCache.CachedMedia]
+    fileprivate let mediaByKey: [DownloadableMediaKey: DownloadableMediaMemoryCache.CachedMedia]
 
     public func contains(
         _ descriptor: PlayerMediaDescriptor,
         satisfying variant: DownloadableMediaImageDecodeVariant
     ) -> Bool {
-        mediaByKey[layout.cacheKey(for: descriptor)]?.variants.contains {
+        mediaByKey[DownloadableMediaKey(descriptor)]?.variants.contains {
             $0.satisfies(variant)
         } == true
     }
@@ -115,7 +114,6 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
     }
 
     nonisolated fileprivate struct CachedMedia: Sendable {
-        let collectionId: String
         var variants = [DownloadableMediaImageDecodeVariant]()
 
         mutating func insert(_ variant: DownloadableMediaImageDecodeVariant) {
@@ -146,7 +144,7 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
     private var evictionRecorder = DownloadableMediaMemoryEvictionRecorder()
     private let retirementLane = DownloadableMediaMemoryRetirementLane()
     private var retirementTask: Task<Bool, Never>?
-    private var mediaByKey = [String: CachedMedia]()
+    private var mediaByKey = [DownloadableMediaKey: CachedMedia]()
 #if DEBUG && os(iOS)
     private var injectedImages = [DownloadableMediaMemoryKey: DownloadableMediaImage]()
 #endif
@@ -166,13 +164,13 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
         configureLimits(decodedDescriptorCount: decodedDescriptorCount)
     }
 
-    public func snapshot(layout: DownloadableMediaCacheLayout) -> DownloadableMediaImageSnapshot? {
+    public func snapshot() -> DownloadableMediaImageSnapshot? {
         reconcileEvictions()
-        return mediaByKey.isEmpty ? nil : DownloadableMediaImageSnapshot(layout: layout, mediaByKey: mediaByKey)
+        return mediaByKey.isEmpty ? nil : DownloadableMediaImageSnapshot(mediaByKey: mediaByKey)
     }
 
     public func lookup(
-        forKey mediaKey: String,
+        forKey mediaKey: DownloadableMediaKey,
         variant requested: DownloadableMediaImageDecodeVariant?
     ) -> Lookup? {
         if let requested {
@@ -189,7 +187,7 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
         return nil
     }
 
-    public func sharpestLookup(forKey mediaKey: String) -> Lookup? {
+    public func sharpestLookup(forKey mediaKey: DownloadableMediaKey) -> Lookup? {
         guard let variants = mediaByKey[mediaKey]?.variants else { return nil }
         var best: Lookup?
         var bestWidth: CGFloat = 0
@@ -242,7 +240,7 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
     }
 
     public func image(
-        forKey mediaKey: String,
+        forKey mediaKey: DownloadableMediaKey,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> DownloadableMediaImage? {
         lookup(forKey: mediaKey, variant: variant)?.entry.image
@@ -251,8 +249,7 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
     @discardableResult
     public func insert(
         _ image: DownloadableMediaImage,
-        forKey mediaKey: String,
-        collectionId: String,
+        forKey mediaKey: DownloadableMediaKey,
         variant: DownloadableMediaImageDecodeVariant = .full
     ) -> Bool {
 #if DEBUG && (os(iOS) || os(macOS))
@@ -286,7 +283,7 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
             return destinationCache.object(forKey: storageKey) != nil
         }
         if wasAdmitted {
-            record(key, collectionId: collectionId)
+            record(key)
             if key.variant == .full, mediaByKey[mediaKey]?.variants.contains(.playbackPreview) == true {
                 let previewKey = DownloadableMediaMemoryKey(mediaKey, variant: .playbackPreview).storageKey
 #if os(iOS)
@@ -299,9 +296,8 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
         return wasAdmitted
     }
 
-    private func record(_ key: DownloadableMediaMemoryKey, collectionId: String) {
-        mediaByKey[key.mediaKey, default: CachedMedia(collectionId: collectionId)]
-            .insert(key.variant)
+    private func record(_ key: DownloadableMediaMemoryKey) {
+        mediaByKey[key.mediaKey, default: CachedMedia()].insert(key.variant)
     }
 
     private func reconcileEvictions() {
@@ -353,18 +349,18 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
     }
 
 #if !os(iOS)
-    public func evictOutsideWindow(collectionId: String, allowedMediaKeys: Set<String>) {
-        evictMedia { key, media in
-            media.collectionId == collectionId && !allowedMediaKeys.contains(key)
-        }
+    public func evictOutsideWindow(collectionId: String, allowedMediaKeys: Set<DownloadableMediaKey>) {
+        let directory = DownloadableMediaKey.component(collectionId)
+        evictMedia { $0.directoryName == directory && !allowedMediaKeys.contains($0) }
     }
 
     public func evictOutsideActiveCollection(_ collectionId: String) {
-        evictMedia { _, media in media.collectionId != collectionId }
+        let directory = DownloadableMediaKey.component(collectionId)
+        evictMedia { $0.directoryName != directory }
     }
 
-    private func evictMedia(where shouldEvict: (String, CachedMedia) -> Bool) {
-        for (mediaKey, media) in mediaByKey where shouldEvict(mediaKey, media) {
+    private func evictMedia(where shouldEvict: (DownloadableMediaKey) -> Bool) {
+        for (mediaKey, media) in mediaByKey where shouldEvict(mediaKey) {
             mediaByKey.removeValue(forKey: mediaKey)
             for variant in media.variants {
                 cache.removeObject(forKey: DownloadableMediaMemoryKey(mediaKey, variant: variant).storageKey)
@@ -411,17 +407,16 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
 
     public func installInjectedImage(
         _ image: DownloadableMediaImage,
-        forKey mediaKey: String,
-        collectionId: String,
+        forKey mediaKey: DownloadableMediaKey,
         variant: DownloadableMediaImageDecodeVariant
     ) {
         let key = DownloadableMediaMemoryKey(mediaKey, variant: variant)
         injectedImages[key] = image
-        record(key, collectionId: collectionId)
+        record(key)
         reconcileEvictions()
     }
 
-    func removeInjectedImage(forKey mediaKey: String, variant: DownloadableMediaImageDecodeVariant) {
+    func removeInjectedImage(forKey mediaKey: DownloadableMediaKey, variant: DownloadableMediaImageDecodeVariant) {
         let key = DownloadableMediaMemoryKey(mediaKey, variant: variant)
         injectedImages.removeValue(forKey: key)
         evictionRecorder.recordEviction(forKey: key)
@@ -431,19 +426,19 @@ public nonisolated struct DownloadableMediaImageSnapshot: Sendable {
         await retirementTask?.value
     }
 
-    func thumbnailImageForTesting(forKey key: String) -> DownloadableMediaImage? {
+    func thumbnailImageForTesting(forKey key: DownloadableMediaKey) -> DownloadableMediaImage? {
         autoreleasepool {
             thumbnailCache.object(forKey: DownloadableMediaMemoryKey(key, variant: .full).storageKey)?.image
         }
     }
 
-    func mediaImageForTesting(forKey key: String) -> DownloadableMediaImage? {
+    func mediaImageForTesting(forKey key: DownloadableMediaKey) -> DownloadableMediaImage? {
         autoreleasepool {
             cache.object(forKey: DownloadableMediaMemoryKey(key, variant: .full).storageKey)?.image
         }
     }
 
-    func removeImageForTesting(forKey mediaKey: String, variant: DownloadableMediaImageDecodeVariant) {
+    func removeImageForTesting(forKey mediaKey: DownloadableMediaKey, variant: DownloadableMediaImageDecodeVariant) {
         let key = DownloadableMediaMemoryKey(mediaKey, variant: variant).storageKey
         thumbnailCache.removeObject(forKey: key)
         cache.removeObject(forKey: key)

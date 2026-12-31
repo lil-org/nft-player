@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import UIKit
+import PlayerCatalog
 import PlayerMedia
 @_spi(Testing) @testable import PlayerMediaCache
 import XCTest
@@ -8,12 +9,12 @@ import XCTest
 
 @MainActor
 extension DownloadableMediaCacheTests {
-    func testQueuedWindowNotifiesImageRecoveryWhenAnotherKeyDownloadsTheFile() async throws {
+    func testQueuedWindowAndFileRequestRecoverOnlyTheMatchingImage() async throws {
         let fixture = try makeControlledCacheFixture()
         let cache = fixture.cache
         let blocker = try await occupyDownloadSlots(in: fixture)
         let item = makeDescriptor(name: "original", collectionId: "sample/alias", tokenIndex: 0)
-        let alias = makeDescriptor(name: "original", collectionId: "sample:alias", tokenIndex: 0)
+        let other = makeDescriptor(name: "original", collectionId: "sample:alias", tokenIndex: 0)
         let original = makeImage(.purple)
         let recovered = expectation(description: "Recovered original replaces the fallback")
         let recovery = PlayerStaticImageRecovery(cache: cache)
@@ -36,14 +37,23 @@ extension DownloadableMediaCacheTests {
         discovery.handler = { notification in
             notification.object as? DownloadableMediaCacheFileAvailabilityChange == .becameAvailable
                 && cache.fileAvailabilityChange(notification, affects: item)
-                && !cache.fileAvailabilityChange(notification, affects: alias)
+                && !cache.fileAvailabilityChange(notification, affects: other)
         }
-        let download = Task { await cache.file(for: alias) }
+        let download = Task { await cache.file(for: item) }
         defer { download.cancel() }
-        try await waitForQueuedMiss(alias, in: cache)
+        try await waitForControlledEvent("file request joined the queued window download") {
+            while await cache.fileDemandCountForTesting(for: item) != 1 {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
         try await freeDownloadSlot(blocker, in: fixture)
-        try await completeQueuedDownload(for: alias, in: fixture, data: XCTUnwrap(original.pngData()))
+        try await completeQueuedDownload(for: item, in: fixture, data: XCTUnwrap(original.pngData()))
         await fulfillment(of: [discovery], timeout: 2)
+        let file = try await waitForControlledTaskValue(download, event: "queued file request completed")
+        XCTAssertEqual(file, fixture.layout.location(for: item).mediaURL)
+        let unrelated = await cache.existingFileURL(for: other)
+        XCTAssertNil(unrelated)
         try await waitForControlledEvent("recovery decode") { await fixture.decoder.waitForStartedDecodeCount(1) }
         let decoded = await fixture.decoder.completeNext(with: .init(image: original))
         XCTAssertTrue(decoded)
@@ -60,12 +70,12 @@ extension DownloadableMediaCacheTests {
         try await verifyQueuedCacheHit(corrupt: true)
     }
 
-    func testQueuedDecodeWaitsForLastLeaseAcrossCacheKeys() async throws {
-        try await verifyQueuedCacheHit(corrupt: true, leaseAlias: true)
+    func testQueuedDecodeWaitsForLastLeaseAcrossAspectRatios() async throws {
+        try await verifyQueuedCacheHit(corrupt: true, withLease: true)
     }
 
-    private func verifyQueuedCacheHit(corrupt: Bool, leaseAlias: Bool = false) async throws {
-        let retained = XCTestExpectation(description: "Queued decode deferred cleanup for a leased alias")
+    private func verifyQueuedCacheHit(corrupt: Bool, withLease: Bool = false) async throws {
+        let retained = XCTestExpectation(description: "Queued decode deferred cleanup for a leased file")
         let fixture = try makeControlledCacheFixture(afterRetainedDecodeFailure: { retained.fulfill() })
         let capacity = DownloadableMediaDownloadScheduler.maximumConcurrentDownloads
         let blocker = try await occupyDownloadSlots(in: fixture)
@@ -90,8 +100,11 @@ extension DownloadableMediaCacheTests {
         try (corrupt ? Data([0]) : data).write(to: location.mediaURL)
         let discovered = await fixture.cache.existingFileURL(for: item)
         XCTAssertEqual(discovered, location.mediaURL)
-        let alias = makeDescriptor(name: "discovered", collectionId: "queued/discovery", tokenIndex: 0)
-        let lease = leaseAlias ? fixture.cache.fileLease(for: alias) : nil
+        let sized = PlayerMediaDescriptor(
+            collectionId: item.collectionId, tokenId: item.tokenId, tokenIndex: item.tokenIndex,
+            media: item.media, purpose: item.purpose, aspectRatio: AspectRatio(width: 4, height: 3)
+        )
+        let lease = withLease ? fixture.cache.fileLease(for: sized) : nil
         defer { lease?.release() }
         try await freeDownloadSlot(blocker, in: fixture)
 
@@ -114,7 +127,7 @@ extension DownloadableMediaCacheTests {
                 XCTAssertEqual(fixture.cache.fileGeneration(for: location.mediaURL), generation)
                 let other = fixture.cache.fileLease(for: item)
                 other.release()
-                await fixture.cache.waitForFileLeaseCountForTesting(for: item, expectedCount: 0)
+                await fixture.cache.waitForFileLeaseCountForTesting(for: item, expectedCount: 1)
                 XCTAssertEqual(try Data(contentsOf: location.mediaURL), Data([0]))
                 XCTAssertFalse(fixture.cache.hasScheduledFileWorkForTesting(for: item))
                 lease.release()

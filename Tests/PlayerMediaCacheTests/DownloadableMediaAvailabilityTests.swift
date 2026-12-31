@@ -195,61 +195,60 @@ final class DownloadableMediaAvailabilityTests: MediaCacheTestCase {
         }
     }
 
-    func testFileIndexUpdatesReverseLookupWhenKeysMoveOrDisappear() {
-        let layout = DownloadableMediaCacheLayout.live
-        var index = DownloadableMediaFileIndex(layout: layout)
-        let original = layout.cacheRoot.appendingPathComponent("original.webp")
-        let alias = layout.cacheRoot.appendingPathComponent("./original.webp")
-        let replacement = layout.cacheRoot.appendingPathComponent("replacement.webp")
-        let path = layout.diskPath(for: original)
-        index["first"] = original
-        index["second"] = alias
-        index["first"] = replacement
-        XCTAssertEqual(index.url(forPath: path), alias)
+    func testSeparatorsInCollectionAndTokenIDsCannotShareAvailability() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let item = makeDescriptor(name: "shared", collectionId: "collection|0", tokenIndex: 0)
+        let other = PlayerMediaDescriptor(
+            collectionId: "collection", tokenId: "0|shared", tokenIndex: 0,
+            media: item.media, purpose: item.purpose
+        )
+        let location = fixture.layout.location(for: item)
+        XCTAssertNotEqual(location.key, fixture.layout.cacheKey(for: other))
+        try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
+        try Data([1]).write(to: location.mediaURL)
 
-        index.removeAll(forPath: path)
-        XCTAssertNil(index["second"])
-        XCTAssertNil(index.url(forPath: path))
-        XCTAssertEqual(index["first"], replacement)
-        index["first"] = nil
-        XCTAssertNil(index.url(forPath: layout.diskPath(for: replacement)))
+        let original = await fixture.cache.existingFileURL(for: item)
+        XCTAssertEqual(original, location.mediaURL)
+        XCTAssertNil(fixture.cache.knownLocalFileURL(for: other))
+        let missing = await fixture.cache.existingFileURL(for: other)
+        XCTAssertNil(missing)
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), location.mediaURL)
     }
 
-    func testMissingFileLookupInvalidatesEveryAliasBeforeRediscovery() async throws {
+    func testMissingFileLookupInvalidatesSharedAvailabilityAcrossAspectRatios() async throws {
         let fixture = try makeControlledCacheFixture()
-        let item = makeDescriptor(name: "shared", collectionId: "lookup/alias", tokenIndex: 0)
-        let alias = makeDescriptor(name: "shared", collectionId: "lookup:alias", tokenIndex: 0)
+        let item = makeDescriptor(name: "shared", collectionId: "lookup", tokenIndex: 0)
+        let resized = PlayerMediaDescriptor(
+            collectionId: item.collectionId, tokenId: item.tokenId, tokenIndex: item.tokenIndex,
+            media: item.media, purpose: item.purpose, aspectRatio: .init(width: 4, height: 3)
+        )
         let location = fixture.layout.location(for: item)
-        XCTAssertNotEqual(location.key, fixture.layout.cacheKey(for: alias))
-        XCTAssertEqual(location.mediaURL, fixture.layout.location(for: alias).mediaURL)
+        XCTAssertEqual(location.key, fixture.layout.cacheKey(for: resized))
+        XCTAssertEqual(location.mediaURL, fixture.layout.location(for: resized).mediaURL)
         try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
         try Data([1]).write(to: location.mediaURL)
         let original = await fixture.cache.existingFileURL(for: item)
         XCTAssertEqual(original, location.mediaURL)
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: resized), location.mediaURL)
         let generation = try XCTUnwrap(fixture.cache.fileGeneration(for: location.mediaURL))
 
         try FileManager.default.removeItem(at: location.mediaURL)
-        let missing = await fixture.cache.existingFileURL(for: alias)
+        let missing = await fixture.cache.existingFileURL(for: resized)
         XCTAssertNil(missing)
         XCTAssertNil(fixture.cache.knownLocalFileURL(for: item))
         XCTAssertNil(fixture.cache.fileGeneration(for: location.mediaURL))
 
         try Data([2]).write(to: location.mediaURL)
-        let replacement = await fixture.cache.existingFileURL(for: alias)
+        let replacement = await fixture.cache.existingFileURL(for: resized)
         XCTAssertEqual(replacement, location.mediaURL)
         XCTAssertNotEqual(fixture.cache.fileGeneration(for: location.mediaURL), generation)
-        XCTAssertNil(fixture.cache.knownLocalFileURL(for: item))
-        let refreshed = await fixture.cache.existingFileURL(for: item)
-        XCTAssertEqual(refreshed, replacement)
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), replacement)
     }
 
-    func testDelayedWindowSnapshotCannotStrandDownloadAfterAliasMiss() async throws {
+    func testDelayedWindowSnapshotCannotStrandDownloadAfterFileDisappears() async throws {
         let fixture = try makeControlledCacheFixture()
-        let current = makeAnimatedDescriptor(name: "shared", collectionId: "window/alias", tokenIndex: 0)
-        let alias = makeAnimatedDescriptor(name: "shared", collectionId: "window:alias", tokenIndex: 0)
+        let current = makeAnimatedDescriptor(name: "shared", collectionId: "window", tokenIndex: 0)
         let location = fixture.layout.location(for: current)
-        XCTAssertNotEqual(location.key, fixture.layout.cacheKey(for: alias))
-        XCTAssertEqual(location.mediaURL, fixture.layout.location(for: alias).mediaURL)
         try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
         try Data([1]).write(to: location.mediaURL)
         let original = await fixture.cache.existingFileURL(for: current)
@@ -265,7 +264,7 @@ final class DownloadableMediaAvailabilityTests: MediaCacheTestCase {
         try await waitForControlledEvent("window found the original file") { await gate.waitUntilPaused() }
 
         try FileManager.default.removeItem(at: location.mediaURL)
-        let missing = await fixture.cache.existingFileURL(for: alias)
+        let missing = await fixture.cache.existingFileURL(for: current)
         XCTAssertNil(missing)
         XCTAssertNil(fixture.cache.knownLocalFileURL(for: current))
         let request = Task { await fixture.cache.file(for: current) }
@@ -297,21 +296,18 @@ final class DownloadableMediaAvailabilityTests: MediaCacheTestCase {
         XCTAssertEqual(fixture.cache.fileDemandCountForTesting(for: current), 0)
     }
 
-    func testDiscardedWindowInvalidatesEveryKnownKeyForTheMissingPath() async throws {
+    func testDiscardedWindowInvalidatesOnlyTheMissingCollectionFile() async throws {
         let fixture = try makeControlledCacheFixture()
-        let current = makeDescriptor(name: "shared", collectionId: "discard-window", tokenIndex: 0)
-        let aliases = ["discard/window", "discard:window"].map {
-            makeDescriptor(name: "shared", collectionId: $0, tokenIndex: 0)
-        }
+        let current = makeDescriptor(name: "shared", collectionId: "discard/window", tokenIndex: 0)
+        let other = makeDescriptor(name: "shared", collectionId: "discard:window", tokenIndex: 0)
         let location = fixture.layout.location(for: current)
-        try FileManager.default.createDirectory(
-            at: location.collectionDirectoryURL,
-            withIntermediateDirectories: true
-        )
-        try Data("cached".utf8).write(to: location.mediaURL)
-        for alias in aliases {
-            let url = await fixture.cache.existingFileURL(for: alias)
-            XCTAssertEqual(url, location.mediaURL)
+        let retained = fixture.layout.location(for: other)
+        XCTAssertNotEqual(location.collectionDirectoryURL, retained.collectionDirectoryURL)
+        for item in [location, retained] {
+            try FileManager.default.createDirectory(at: item.collectionDirectoryURL, withIntermediateDirectories: true)
+            try Data("cached".utf8).write(to: item.mediaURL)
+            let url = await fixture.cache.existingFileURL(for: item.descriptor)
+            XCTAssertEqual(url, item.mediaURL)
         }
         try FileManager.default.removeItem(at: location.mediaURL)
 
@@ -348,9 +344,8 @@ final class DownloadableMediaAvailabilityTests: MediaCacheTestCase {
         fixture.cache.clearActiveWindow(ownerId: owner)
         await gate.resume()
         await fulfillment(of: [removed], timeout: 2)
-        for alias in aliases {
-            XCTAssertNil(fixture.cache.knownLocalFileURL(for: alias))
-        }
+        XCTAssertNil(fixture.cache.knownLocalFileURL(for: current))
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: other), retained.mediaURL)
     }
 
     func testExactEvictionInvalidatesOnlyRemovedAvailability() async throws {
@@ -458,11 +453,11 @@ final class DownloadableMediaAvailabilityTests: MediaCacheTestCase {
         }
         defer { fixture.notificationCenter.removeObserver(observer) }
 
-        let alias = removed[0].collectionDirectoryURL
+        let unstandardized = removed[0].collectionDirectoryURL
             .appendingPathComponent(".")
             .appendingPathComponent(removed[0].mediaURL.lastPathComponent)
         await fixture.cache.applyRemovedMediaURLsForTesting([
-            alias, removed[1].mediaURL, retained.mediaURL, unknown.mediaURL,
+            unstandardized, removed[1].mediaURL, retained.mediaURL, unknown.mediaURL,
         ])
 
         for item in removed {

@@ -17,7 +17,7 @@ public nonisolated enum DownloadableMediaImagePolicy: Sendable {
 
 nonisolated struct DownloadableMediaPendingQueue {
     struct Entry {
-        let key: String
+        let key: DownloadableMediaKey
         let descriptor: PlayerMediaDescriptor
     }
 
@@ -27,13 +27,13 @@ nonisolated struct DownloadableMediaPendingQueue {
     }
 
     private(set) var entries = [Entry]()
-    private var keys = Set<String>()
+    private var keys = Set<DownloadableMediaKey>()
 
-    func contains(_ key: String) -> Bool {
+    func contains(_ key: DownloadableMediaKey) -> Bool {
         keys.contains(key)
     }
 
-    mutating func promote(_ key: String) {
+    mutating func promote(_ key: DownloadableMediaKey) {
         guard keys.contains(key), entries.first?.key != key,
               let index = entries.firstIndex(where: { $0.key == key }) else { return }
         let entry = entries.remove(at: index)
@@ -43,7 +43,7 @@ nonisolated struct DownloadableMediaPendingQueue {
     @discardableResult
     mutating func enqueue(
         _ descriptor: PlayerMediaDescriptor,
-        forKey key: String,
+        forKey key: DownloadableMediaKey,
         at position: Position
     ) -> Bool {
         let inserted = keys.insert(key).inserted
@@ -62,7 +62,7 @@ nonisolated struct DownloadableMediaPendingQueue {
     }
 
     @discardableResult
-    mutating func remove(forKey key: String) -> Entry? {
+    mutating func remove(forKey key: DownloadableMediaKey) -> Entry? {
         guard keys.contains(key),
               let index = entries.firstIndex(where: { $0.key == key }) else {
             return nil
@@ -88,8 +88,8 @@ nonisolated struct DownloadableMediaPendingQueue {
     }
 
     mutating func reorder(
-        priorityKeys: Set<String>,
-        preferredKeys: [String]
+        priorityKeys: Set<DownloadableMediaKey>,
+        preferredKeys: [DownloadableMediaKey]
     ) {
         guard !entries.isEmpty else { return }
         var remaining = Dictionary(uniqueKeysWithValues: entries.map {
@@ -97,7 +97,7 @@ nonisolated struct DownloadableMediaPendingQueue {
         })
         var reordered = [Entry]()
 
-        func append(forKey key: String) {
+        func append(forKey key: DownloadableMediaKey) {
             guard let entry = remaining.removeValue(forKey: key) else { return }
             reordered.append(entry)
         }
@@ -136,10 +136,6 @@ public nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable 
         }
     }
 
-    func cacheKey(forMediaKey mediaKey: String) -> String {
-        "\(mediaKey)|decode|\(cacheKeyComponent)"
-    }
-
     public func satisfies(_ requestedVariant: Self) -> Bool {
         switch (normalized, requestedVariant.normalized) {
         case (.full, _):
@@ -175,9 +171,12 @@ public nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable 
     public let cacheRoot: URL
     public let stagingRoot: URL
 
-    public init(cacheRoot: URL, stagingRoot: URL) {
+    let legacyRoot: URL?
+
+    public init(cacheRoot: URL, stagingRoot: URL, legacyRoot: URL? = nil) {
         self.cacheRoot = cacheRoot
         self.stagingRoot = stagingRoot
+        self.legacyRoot = legacyRoot
     }
 
     public static var live: Self {
@@ -186,15 +185,11 @@ public nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable 
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first ?? fileManager.temporaryDirectory
+        let version = "DownloadableTokenMedia-v2"
         return Self(
-            cacheRoot: applicationSupportDirectory.appendingPathComponent(
-                "DownloadableTokenMedia",
-                isDirectory: true
-            ),
-            stagingRoot: fileManager.temporaryDirectory.appendingPathComponent(
-                "DownloadableTokenMedia",
-                isDirectory: true
-            )
+            cacheRoot: applicationSupportDirectory.appendingPathComponent(version, isDirectory: true),
+            stagingRoot: fileManager.temporaryDirectory.appendingPathComponent(version, isDirectory: true),
+            legacyRoot: applicationSupportDirectory.appendingPathComponent("DownloadableTokenMedia", isDirectory: true)
         )
     }
 
@@ -216,49 +211,29 @@ public nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable 
         )
     }
 
-    public func location(
-        for descriptor: PlayerMediaDescriptor
-    ) -> DownloadableMediaDiskLocation {
-        let directoryURL = collectionDirectory(
-            collectionId: descriptor.collectionId
-        )
-        let mediaFileName = fileName(for: descriptor)
+    public func location(for descriptor: PlayerMediaDescriptor) -> DownloadableMediaDiskLocation {
+        let key = DownloadableMediaKey(descriptor)
+        let directory = cacheRoot.appendingPathComponent(key.directoryName, isDirectory: true)
         return DownloadableMediaDiskLocation(
-            key: cacheKey(for: descriptor),
+            key: key,
             descriptor: descriptor,
-            collectionDirectoryURL: directoryURL,
-            mediaURL: directoryURL.appendingPathComponent(mediaFileName),
-            metadataURL: directoryURL.appendingPathComponent(
-                Self.metadataFileName(forFileName: mediaFileName)
-            )
+            collectionDirectoryURL: directory,
+            mediaURL: directory.appendingPathComponent(key.fileName),
+            metadataURL: directory.appendingPathComponent(key.metadataFileName)
         )
     }
 
-    public func cacheKey(
-        for descriptor: PlayerMediaDescriptor
-    ) -> String {
-        "\(descriptor.collectionId)|\(descriptor.tokenIndex)|\(descriptor.tokenId)|\(sourceURLHash(for: descriptor))|\(descriptor.fileExtension)"
-    }
-
-    func sharesDirectory(_ first: String, _ second: String) -> Bool {
-        first == second || safePathComponent(first) == safePathComponent(second)
+    public func cacheKey(for descriptor: PlayerMediaDescriptor) -> DownloadableMediaKey {
+        DownloadableMediaKey(descriptor)
     }
 
     public func collectionDirectory(collectionId: String) -> URL {
-        cacheRoot.appendingPathComponent(
-            safePathComponent(collectionId),
-            isDirectory: true
-        )
+        cacheRoot.appendingPathComponent(DownloadableMediaKey.component(collectionId), isDirectory: true)
     }
 
-    func fileNames(
-        for descriptor: PlayerMediaDescriptor
-    ) -> [String] {
-        let mediaFileName = fileName(for: descriptor)
-        return [
-            mediaFileName,
-            Self.metadataFileName(forFileName: mediaFileName),
-        ]
+    func fileNames(for descriptor: PlayerMediaDescriptor) -> [String] {
+        let key = DownloadableMediaKey(descriptor)
+        return [key.fileName, key.metadataFileName]
     }
 
     public func diskPaths(
@@ -285,37 +260,6 @@ public nonisolated enum DownloadableMediaImageDecodeVariant: Hashable, Sendable 
         }
         return Int(tokenIndex)
     }
-
-    private func fileName(
-        for descriptor: PlayerMediaDescriptor
-    ) -> String {
-        let paddedIndex = String(format: "%06d", descriptor.tokenIndex)
-        return "\(paddedIndex)-\(safePathComponent(descriptor.tokenId))-\(sourceURLHash(for: descriptor)).\(descriptor.fileExtension)"
-    }
-
-    private static func metadataFileName(forFileName fileName: String) -> String {
-        "\(fileName)\(downloadedMediaMetadataFileSuffix)"
-    }
-
-    private func safePathComponent(_ value: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(
-            CharacterSet(charactersIn: "-_")
-        )
-        return String(value.unicodeScalars.map {
-            allowed.contains($0) ? Character($0) : "-"
-        })
-    }
-
-    private func sourceURLHash(
-        for descriptor: PlayerMediaDescriptor
-    ) -> String {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in descriptor.url.absoluteString.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 1_099_511_628_211
-        }
-        return String(hash, radix: 16)
-    }
 }
 
 nonisolated enum DownloadableMediaFileState {
@@ -327,7 +271,7 @@ nonisolated enum DownloadableMediaFileOrigin: Sendable {
 }
 
 @_spi(Testing) public nonisolated struct DownloadableMediaDiskLocation: Hashable, Sendable {
-    public let key: String
+    public let key: DownloadableMediaKey
     public let descriptor: PlayerMediaDescriptor
     public let collectionDirectoryURL: URL
     public let mediaURL: URL
@@ -337,48 +281,11 @@ nonisolated enum DownloadableMediaFileOrigin: Sendable {
 }
 
 nonisolated struct DownloadableMediaFileAvailability: Sendable {
-    let checkedKeys: Set<String>
-    let availableKeys: Set<String>
+    let checkedKeys: Set<DownloadableMediaKey>
+    let availableKeys: Set<DownloadableMediaKey>
 
-    func hasFile(forKey key: String) -> Bool? {
+    func hasFile(forKey key: DownloadableMediaKey) -> Bool? {
         checkedKeys.contains(key) ? availableKeys.contains(key) : nil
-    }
-}
-
-nonisolated struct DownloadableMediaFileIndex {
-    private let layout: DownloadableMediaCacheLayout
-    private var urlsByKey = [String: URL]()
-    private var keysByPath = [String: Set<String>]()
-
-    init(layout: DownloadableMediaCacheLayout) {
-        self.layout = layout
-    }
-
-    subscript(key: String) -> URL? {
-        get { urlsByKey[key] }
-        set {
-            let previous = urlsByKey[key]
-            guard previous != newValue else { return }
-            if let previous {
-                let path = layout.diskPath(for: previous)
-                keysByPath[path]?.remove(key)
-                if keysByPath[path]?.isEmpty == true { keysByPath[path] = nil }
-            }
-            urlsByKey[key] = newValue
-            if let newValue {
-                keysByPath[layout.diskPath(for: newValue), default: []].insert(key)
-            }
-        }
-    }
-
-    func url(forPath path: String) -> URL? {
-        guard let key = keysByPath[path]?.first else { return nil }
-        return urlsByKey[key]
-    }
-
-    mutating func removeAll(forPath path: String) {
-        guard let keys = keysByPath.removeValue(forKey: path) else { return }
-        for key in keys { urlsByKey[key] = nil }
     }
 }
 
@@ -735,7 +642,7 @@ nonisolated final class DownloadableMediaFileRemovalToken:
 @MainActor
 @_spi(Testing) public final class DownloadableMediaAvailabilityPublisher {
     public struct FileBatch: Sendable {
-        private(set) var keys = Set<String>()
+        private(set) var keys = Set<DownloadableMediaKey>()
         private(set) var tokenIndicesByCollection = [String: Set<Int>]()
 
         public init() {}

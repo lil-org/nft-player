@@ -11,7 +11,6 @@ nonisolated struct DownloadableMediaDiskPreparation: Sendable {
 
 nonisolated struct DownloadableMediaDiskAvailabilitySnapshot: Sendable {
     let availability: DownloadableMediaFileAvailability
-    let missingPaths: Set<String>
     let mutationGeneration: UInt64
 }
 
@@ -295,6 +294,7 @@ actor DownloadableMediaDiskStore {
     private var tombstoneRecovery: Task<Void, Never>?
     private var pendingTombstones = Set<URL>()
     private var preparation: DownloadableMediaDiskPreparation?
+    private var legacyCache: DownloadableMediaLegacyCache?
     private var windowProbes = [String: WindowProbe]()
 #if DEBUG
     private(set) var windowProbesForTesting = 0
@@ -376,27 +376,19 @@ actor DownloadableMediaDiskStore {
 
     func availabilitySnapshot(
         for locations: [DownloadableMediaDiskLocation],
-        windowForegroundKey: String? = nil,
+        windowForegroundKey: DownloadableMediaKey? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> DownloadableMediaDiskAvailabilitySnapshot {
         _ = prepareIfNeeded()
-        var checkedKeys = Set<String>()
-        var availableKeys = Set<String>()
-        var missingPaths = Set<String>()
-        let foregroundPath = windowForegroundKey.flatMap { key in
-            locations.first { $0.key == key }.map { layout.diskPath(for: $0.mediaURL) }
-        }
+        var checkedKeys = Set<DownloadableMediaKey>()
+        var availableKeys = Set<DownloadableMediaKey>()
         var nextWindow = [String: WindowProbe]()
         if windowForegroundKey != nil { nextWindow.reserveCapacity(locations.count) }
         for location in locations {
             guard !Task.isCancelled else { break }
-            checkedKeys.insert(location.key)
+            guard checkedKeys.insert(location.key).inserted else { continue }
             let path = location.mediaPath
-            if let probe = nextWindow[path] {
-                if probe.available { availableKeys.insert(location.key) }
-                continue
-            }
-            if windowForegroundKey != nil, path != foregroundPath,
+            if let windowForegroundKey, location.key != windowForegroundKey,
                let probe = windowProbes[path], now < probe.expiresAt {
                 if probe.available { availableKeys.insert(location.key) }
                 nextWindow[path] = probe
@@ -405,18 +397,18 @@ actor DownloadableMediaDiskStore {
 #if DEBUG
             if windowForegroundKey != nil { windowProbesForTesting += 1 }
 #endif
-            let available = probeFile(at: path)
+            var available = probeFile(at: path)
+            if !available, let legacyCache {
+                legacyCache.importIfPresent(location)
+                available = probeFile(at: path)
+            }
             if windowForegroundKey != nil {
                 nextWindow[path] = WindowProbe(
                     available: available,
                     expiresAt: now + (available ? 10 : 1)
                 )
             }
-            if available {
-                availableKeys.insert(location.key)
-            } else {
-                missingPaths.insert(path)
-            }
+            if available { availableKeys.insert(location.key) }
         }
         if windowForegroundKey != nil, !Task.isCancelled { windowProbes = nextWindow }
         return DownloadableMediaDiskAvailabilitySnapshot(
@@ -424,7 +416,6 @@ actor DownloadableMediaDiskStore {
                 checkedKeys: checkedKeys,
                 availableKeys: availableKeys
             ),
-            missingPaths: missingPaths,
             mutationGeneration: fileStateRevision.snapshot()
         )
     }
@@ -458,7 +449,8 @@ actor DownloadableMediaDiskStore {
 
     func sourceURL(at location: DownloadableMediaDiskLocation) -> URL? {
         _ = prepareIfNeeded()
-        guard let data = try? Data(contentsOf: location.metadataURL),
+        guard FileManager.default.fileExists(atPath: location.mediaPath),
+              let data = try? Data(contentsOf: location.metadataURL),
               let metadata = try? JSONDecoder().decode(
                   DownloadableMediaDiskMetadata.self,
                   from: data
@@ -670,10 +662,10 @@ actor DownloadableMediaDiskStore {
         var removedMediaURLs = Set<URL>()
         for pair in candidates.values {
             if cancelled { break }
-            if let mediaURL = pair.media {
+            if let mediaURL = pair.media?.standardizedFileURL {
                 let removal = removeMediaPair(mediaURL: mediaURL, metadataURL: pair.metadata, token: token)
                 if removal.mediaURLIsUnavailable {
-                    removedMediaURLs.insert(mediaURL.standardizedFileURL)
+                    removedMediaURLs.insert(mediaURL)
                 }
                 if removal.result.primary.removedFromCache { didRemoveItem = true }
             } else if let metadataURL = pair.metadata {
@@ -728,6 +720,7 @@ actor DownloadableMediaDiskStore {
             at: trashDirectoryURL,
             keeping: tombstoneDirectoryURL
         )
+        legacyCache = DownloadableMediaLegacyCache(layout: layout)
         startTombstoneRecovery()
 
 #if os(macOS)
@@ -953,7 +946,7 @@ actor DownloadableMediaDiskStore {
 
             let canRemoveSidecar = removedFileCount + 1 < maximumFileCount
             let removal: DownloadableMediaFileRemovalToken.PairRemovalResult
-            if let mediaURL = candidate.unavailableMediaURL {
+            if let mediaURL = candidate.unavailableMediaURL?.standardizedFileURL {
                 let mediaRemoval = removeMediaPair(
                     mediaURL: mediaURL,
                     metadataURL: canRemoveSidecar
@@ -963,7 +956,7 @@ actor DownloadableMediaDiskStore {
                 )
                 removal = mediaRemoval.result
                 if mediaRemoval.mediaURLIsUnavailable {
-                    removedMediaURLs.insert(mediaURL.standardizedFileURL)
+                    removedMediaURLs.insert(mediaURL)
                 }
             } else {
                 removal = context.token.removePairIfActive(

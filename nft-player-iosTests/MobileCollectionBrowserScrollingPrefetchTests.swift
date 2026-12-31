@@ -1562,10 +1562,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             )).smallThumbnailDescriptor
         }
         for descriptor in cached {
-            cache.installInjectedImage(
-                image, forKey: DownloadableMediaCacheLayout.live.cacheKey(for: descriptor),
-                collectionId: id, variant: .full
-            )
+            cache.installInjectedImage(image, forKey: DownloadableMediaKey(descriptor), variant: .full)
         }
         let planner = CollectionBrowseThumbnailWindowPlanner()
         let planned = await planner.makeWindow(for: .init(
@@ -1575,7 +1572,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 quality: .smallThumbnail, requiredTokenRange: 0...59, visibleTokenRange: 5...59,
                 decodeVariant: .downsampled(maxPixelWidth: 256)
             ),
-            cachedImages: cache.snapshot(layout: .live)
+            cachedImages: cache.snapshot()
         ))
         let window = try XCTUnwrap(planned)
         XCTAssertEqual(window.currentDescriptor.tokenIndex, 20)

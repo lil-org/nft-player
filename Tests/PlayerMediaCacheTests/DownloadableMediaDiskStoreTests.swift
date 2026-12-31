@@ -56,7 +56,6 @@ nonisolated final class DownloadableMediaDiskStoreTests: XCTestCase {
         )
         XCTAssertEqual(store.protectedPathsForTesting(), [])
     }
-
 #endif
 
     func testFileGenerationOnlyChangesOnReplacementOrRediscovery() async throws {
@@ -99,26 +98,35 @@ nonisolated final class DownloadableMediaDiskStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data([2]))
     }
 
-    func testWindowForegroundRecheckUpdatesAliasesInEitherOrder() async throws {
+    func testWindowForegroundRecheckKeepsDistinctTokenIDsIndependentInEitherOrder() async throws {
         let fixture = try makeDiskFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let current = fixture.layout.location(for: makeDiskDescriptor(name: "shared", collectionId: "probe/alias"))
-        let alias = fixture.layout.location(for: makeDiskDescriptor(name: "shared", collectionId: "probe:alias"))
-        XCTAssertEqual(current.mediaURL, alias.mediaURL)
-        XCTAssertNotEqual(current.key, alias.key)
+        let descriptor = makeDiskDescriptor(name: "probe/token")
+        let current = fixture.layout.location(for: descriptor)
+        let other = fixture.layout.location(for: PlayerMediaDescriptor(
+            collectionId: descriptor.collectionId, tokenId: "probe:token", tokenIndex: descriptor.tokenIndex,
+            media: descriptor.media, purpose: descriptor.purpose
+        ))
+        XCTAssertNotEqual(current.key, other.key)
+        XCTAssertNotEqual(current.mediaURL, other.mediaURL)
+        XCTAssertNotEqual(current.metadataURL, other.metadataURL)
         try FileManager.default.createDirectory(at: current.collectionDirectoryURL, withIntermediateDirectories: true)
         try Data([1]).write(to: current.mediaURL)
-        _ = await fixture.store.availabilitySnapshot(for: [current], windowForegroundKey: current.key, now: 1)
+        try Data([3]).write(to: other.mediaURL)
+        _ = await fixture.store.availabilitySnapshot(for: [current, other], windowForegroundKey: current.key, now: 1)
+        let retainedGeneration = try XCTUnwrap(fixture.store.fileGeneration(for: other.mediaURL))
 
-        for locations in [[alias, current], [current, alias]] {
+        for locations in [[other, current], [current, other]] {
             try FileManager.default.removeItem(at: current.mediaURL)
             let missing = await fixture.store.availabilitySnapshot(for: locations, windowForegroundKey: current.key, now: 1)
-            XCTAssertEqual(missing.availability.checkedKeys, [current.key, alias.key])
-            XCTAssertTrue(missing.availability.availableKeys.isEmpty)
+            XCTAssertEqual(missing.availability.checkedKeys, [current.key, other.key])
+            XCTAssertEqual(missing.availability.availableKeys, [other.key])
 
             try Data([2]).write(to: current.mediaURL)
             let restored = await fixture.store.availabilitySnapshot(for: locations, windowForegroundKey: current.key, now: 1)
-            XCTAssertEqual(restored.availability.availableKeys, [current.key, alias.key])
+            XCTAssertEqual(restored.availability.availableKeys, [current.key, other.key])
+            XCTAssertEqual(fixture.store.fileGeneration(for: other.mediaURL), retainedGeneration)
+            XCTAssertEqual(try Data(contentsOf: other.mediaURL), Data([3]))
         }
     }
 
@@ -152,7 +160,7 @@ nonisolated final class DownloadableMediaDiskStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLateAliasCommitPreservesFileGenerationUntilNextReplacement() async throws {
+    func testLateCommitPreservesFileGenerationUntilNextReplacement() async throws {
         let fixture = try makeDiskFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let planner = DownloadableMediaWindowPlanner(layout: fixture.layout)
@@ -160,10 +168,7 @@ nonisolated final class DownloadableMediaDiskStoreTests: XCTestCase {
         let files = DownloadableMediaAvailabilityCoordinator(
             store: fixture.store, eviction: eviction, notificationCenter: NotificationCenter()
         )
-        let first = planner.location(for: makeDiskDescriptor(name: "shared", collectionId: "late/commit"))
-        let second = planner.location(for: makeDiskDescriptor(name: "shared", collectionId: "late:commit"))
-        XCTAssertNotEqual(first.key, second.key)
-        XCTAssertEqual(first.mediaURL, second.mediaURL)
+        let location = planner.location(for: makeDiskDescriptor(name: "late-commit"))
 
         func finalize(
             _ contents: String, at location: DownloadableMediaDiskLocation
@@ -176,42 +181,41 @@ nonisolated final class DownloadableMediaDiskStoreTests: XCTestCase {
             return result
         }
 
-        let older = try await finalize("older", at: first)
-        let firstGeneration = try XCTUnwrap(fixture.store.fileGeneration(for: first.mediaURL))
-        let newer = try await finalize("newer", at: second)
-        let generation = try XCTUnwrap(fixture.store.fileGeneration(for: second.mediaURL))
+        let older = try await finalize("older", at: location)
+        let firstGeneration = try XCTUnwrap(fixture.store.fileGeneration(for: location.mediaURL))
+        let newer = try await finalize("newer", at: location)
+        let generation = try XCTUnwrap(fixture.store.fileGeneration(for: location.mediaURL))
         XCTAssertNotEqual(generation, firstGeneration)
-        let committedNewer = await files.commit(newer, at: second)
+        let committedNewer = await files.commit(newer, at: location)
         XCTAssertTrue(committedNewer)
-        XCTAssertEqual(fixture.store.fileGeneration(for: second.mediaURL), generation)
+        XCTAssertEqual(fixture.store.fileGeneration(for: location.mediaURL), generation)
 
-        let committedOlder = await files.commit(older, at: first)
+        let committedOlder = await files.commit(older, at: location)
         XCTAssertTrue(committedOlder)
-        XCTAssertEqual(fixture.store.fileGeneration(for: second.mediaURL), generation)
+        XCTAssertEqual(fixture.store.fileGeneration(for: location.mediaURL), generation)
         let staleRemoval = await fixture.store.removePair(
-            at: first, ifGeneration: firstGeneration, token: DownloadableMediaFileRemovalToken()
+            at: location, ifGeneration: firstGeneration, token: DownloadableMediaFileRemovalToken()
         )
         XCTAssertNil(staleRemoval)
-        for location in [first, second] {
-            let url = try XCTUnwrap(files.knownFile(forKey: location.key)?.url)
-            XCTAssertEqual(url, second.mediaURL)
-            XCTAssertEqual(try Data(contentsOf: url), Data("newer".utf8))
-        }
+        let known = try XCTUnwrap(files.knownFile(forKey: location.key))
+        XCTAssertEqual(known.url, location.mediaURL)
+        XCTAssertEqual(known.generation, generation)
+        XCTAssertEqual(try Data(contentsOf: known.url), Data("newer".utf8))
 
-        let replacement = try await finalize("replacement", at: first)
+        let replacement = try await finalize("replacement", at: location)
         let unrelated = planner.location(for: makeDiskDescriptor(name: "unrelated"))
         _ = try await finalize("unrelated", at: unrelated)
         XCTAssertFalse(fixture.store.isMutationGenerationCurrent(replacement.mutationGeneration))
-        let committedReplacement = await files.commit(replacement, at: first)
+        let committedReplacement = await files.commit(replacement, at: location)
         XCTAssertTrue(committedReplacement)
-        let latest = try XCTUnwrap(fixture.store.fileGeneration(for: second.mediaURL))
+        let latest = try XCTUnwrap(fixture.store.fileGeneration(for: location.mediaURL))
         XCTAssertNotEqual(latest, generation)
-        XCTAssertEqual(try Data(contentsOf: second.mediaURL), Data("replacement".utf8))
+        XCTAssertEqual(try Data(contentsOf: location.mediaURL), Data("replacement".utf8))
         let removal = await fixture.store.removePair(
-            at: first, ifGeneration: latest, token: DownloadableMediaFileRemovalToken()
+            at: location, ifGeneration: latest, token: DownloadableMediaFileRemovalToken()
         )
         XCTAssertTrue(try XCTUnwrap(removal).mediaURLIsUnavailable)
-        XCTAssertNil(fixture.store.fileGeneration(for: first.mediaURL))
+        XCTAssertNil(fixture.store.fileGeneration(for: location.mediaURL))
     }
 
     func testDiskEvictionPreservesProtectedMediaAndMetadataPair() async throws {

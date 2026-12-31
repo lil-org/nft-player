@@ -8,6 +8,10 @@ import XCTest
 
 @MainActor
 extension DownloadableMediaCacheTests {
+    func memoryKey(_ name: String, collectionId: String = "collection") -> DownloadableMediaKey {
+        DownloadableMediaKey(makeDescriptor(name: name, collectionId: collectionId, tokenIndex: 0))
+    }
+
     func testMemoryCacheReservesGenerousThumbnailCapacityWithinExistingBudget() {
         let cache = DownloadableMediaMemoryCache()
         let limits = cache.limitsForTesting
@@ -27,53 +31,38 @@ extension DownloadableMediaCacheTests {
         let cache = DownloadableMediaMemoryCache()
         let thumbnail = makeImage(.cyan, size: CGSize(width: 64, height: 64))
         let media = makeImage(.purple, size: CGSize(width: 1024, height: 768))
-        let thumbnailCount = 512
+        let thumbnailKeys = (0..<512).map { memoryKey("thumbnail-\($0)") }
+        let mediaKey = memoryKey("media")
 
-        for index in 0..<thumbnailCount {
-            XCTAssertTrue(cache.insert(
-                thumbnail,
-                forKey: "thumbnail-\(index)",
-                collectionId: "collection"
-            ))
+        for key in thumbnailKeys {
+            XCTAssertTrue(cache.insert(thumbnail, forKey: key))
         }
-        XCTAssertTrue(cache.insert(
-            media,
-            forKey: "media",
-            collectionId: "collection"
-        ))
+        XCTAssertTrue(cache.insert(media, forKey: mediaKey))
 
-        for index in 0..<thumbnailCount {
-            let key = "thumbnail-\(index)"
+        for key in thumbnailKeys {
             XCTAssertTrue(cache.image(forKey: key) === thumbnail)
             XCTAssertTrue(cache.thumbnailImageForTesting(forKey: key) === thumbnail)
             XCTAssertNil(cache.mediaImageForTesting(forKey: key))
         }
-        XCTAssertTrue(cache.mediaImageForTesting(forKey: "media") === media)
-        XCTAssertNil(cache.thumbnailImageForTesting(forKey: "media"))
+        XCTAssertTrue(cache.mediaImageForTesting(forKey: mediaKey) === media)
+        XCTAssertNil(cache.thumbnailImageForTesting(forKey: mediaKey))
     }
 
     func testMemoryCacheReplacementMovesSameKeyBetweenPools() {
         let cache = DownloadableMediaMemoryCache()
+        let key = memoryKey("replacement")
         let thumbnail = makeImage(.cyan, size: CGSize(width: 64, height: 64))
         let media = makeImage(.purple, size: CGSize(width: 1024, height: 768))
 
         for image in [thumbnail, media, thumbnail] {
-            XCTAssertTrue(cache.insert(
-                image,
-                forKey: "replacement",
-                collectionId: "collection"
-            ))
-            XCTAssertTrue(cache.image(forKey: "replacement") === image)
+            XCTAssertTrue(cache.insert(image, forKey: key))
+            XCTAssertTrue(cache.image(forKey: key) === image)
             if image === thumbnail {
-                XCTAssertTrue(
-                    cache.thumbnailImageForTesting(forKey: "replacement") === image
-                )
-                XCTAssertNil(cache.mediaImageForTesting(forKey: "replacement"))
+                XCTAssertTrue(cache.thumbnailImageForTesting(forKey: key) === image)
+                XCTAssertNil(cache.mediaImageForTesting(forKey: key))
             } else {
-                XCTAssertTrue(
-                    cache.mediaImageForTesting(forKey: "replacement") === image
-                )
-                XCTAssertNil(cache.thumbnailImageForTesting(forKey: "replacement"))
+                XCTAssertTrue(cache.mediaImageForTesting(forKey: key) === image)
+                XCTAssertNil(cache.thumbnailImageForTesting(forKey: key))
             }
         }
     }
@@ -84,11 +73,11 @@ extension DownloadableMediaCacheTests {
         let medium = makeImage(.green)
         let large = makeImage(.blue)
         let full = makeImage(.yellow)
-        let key = "variants"
-        cache.insert(full, forKey: key, collectionId: "collection")
-        cache.insert(large, forKey: key, collectionId: "collection", variant: .downsampled(maxPixelWidth: 480))
-        cache.insert(small, forKey: key, collectionId: "collection", variant: .downsampled(maxPixelWidth: 0))
-        cache.insert(medium, forKey: key, collectionId: "collection", variant: .downsampled(maxPixelWidth: 240))
+        let key = memoryKey("variants")
+        cache.insert(full, forKey: key)
+        cache.insert(large, forKey: key, variant: .downsampled(maxPixelWidth: 480))
+        cache.insert(small, forKey: key, variant: .downsampled(maxPixelWidth: 0))
+        cache.insert(medium, forKey: key, variant: .downsampled(maxPixelWidth: 240))
 
         let smallest = try XCTUnwrap(cache.lookup(forKey: key, variant: nil))
         XCTAssertTrue(smallest.entry.image === small)
@@ -106,12 +95,12 @@ extension DownloadableMediaCacheTests {
 
     func testRemovingInjectedVariantRevealsItsCachedReplacement() throws {
         let cache = DownloadableMediaMemoryCache()
-        let key = "replacement"
+        let key = memoryKey("replacement")
         let variant = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 320)
         let injected = makeImage(.cyan)
         let replacement = makeImage(.magenta)
-        cache.installInjectedImage(injected, forKey: key, collectionId: "collection", variant: variant)
-        cache.insert(replacement, forKey: key, collectionId: "collection", variant: variant)
+        cache.installInjectedImage(injected, forKey: key, variant: variant)
+        cache.insert(replacement, forKey: key, variant: variant)
         let hit = try XCTUnwrap(cache.lookup(forKey: key, variant: nil))
         XCTAssertTrue(hit.entry.image === injected)
         XCTAssertFalse(hit.recordsDiskAccess)
@@ -130,35 +119,23 @@ extension DownloadableMediaCacheTests {
         let retiredMedia = makeImage(.blue, size: CGSize(width: 1024, height: 768))
         let activeImage = makeImage(.green)
         let activeMedia = makeImage(.purple, size: CGSize(width: 1024, height: 768))
-        cache.insert(
-            retiredImage,
-            forKey: "retired",
-            collectionId: "collection"
-        )
-        cache.insert(
-            retiredMedia,
-            forKey: "retired-media",
-            collectionId: "collection"
-        )
+        let retiredImageKey = memoryKey("retired")
+        let retiredMediaKey = memoryKey("retired-media")
+        let activeImageKey = memoryKey("active")
+        let activeMediaKey = memoryKey("active-media")
+        cache.insert(retiredImage, forKey: retiredImageKey)
+        cache.insert(retiredMedia, forKey: retiredMediaKey)
 
         cache.clear()
-        cache.insert(
-            activeImage,
-            forKey: "active",
-            collectionId: "collection"
-        )
-        cache.insert(
-            activeMedia,
-            forKey: "active-media",
-            collectionId: "collection"
-        )
+        cache.insert(activeImage, forKey: activeImageKey)
+        cache.insert(activeMedia, forKey: activeMediaKey)
         let retirementRanOnMainThread = await cache.waitForRetirementForTesting()
 
         XCTAssertEqual(retirementRanOnMainThread, false)
-        XCTAssertNil(cache.image(forKey: "retired"))
-        XCTAssertNil(cache.image(forKey: "retired-media"))
-        XCTAssertTrue(cache.image(forKey: "active") === activeImage)
-        XCTAssertTrue(cache.image(forKey: "active-media") === activeMedia)
+        XCTAssertNil(cache.image(forKey: retiredImageKey))
+        XCTAssertNil(cache.image(forKey: retiredMediaKey))
+        XCTAssertTrue(cache.image(forKey: activeImageKey) === activeImage)
+        XCTAssertTrue(cache.image(forKey: activeMediaKey) === activeMedia)
     }
 
     func testMemoryWarningClearsBothPoolsAndPreservesNewerCachedImages() async {
@@ -312,6 +289,32 @@ extension DownloadableMediaCacheTests {
         cache.handleMemoryWarningForTesting()
 
         XCTAssertTrue(cache.hasForegroundFileWorkForTesting(for: descriptor))
+    }
+
+    func testMemoryWarningKeepsForegroundDownloadAfterThumbnailLeaseEnds() async throws {
+        let fixture = try makeControlledCacheFixture()
+        let blocker = try await occupyDownloadSlots(in: fixture)
+        let thumbnail = makeDescriptor(name: "shared", collectionId: "collection", tokenIndex: 0)
+        let current = PlayerMediaDescriptor(
+            collectionId: thumbnail.collectionId, tokenId: thumbnail.tokenId,
+            tokenIndex: thumbnail.tokenIndex, media: thumbnail.media
+        )
+        let cache = fixture.cache
+        let lease = cache.fileLease(for: thumbnail)
+        cache.prepareWindow(.init(
+            currentDescriptor: current, descriptors: [current], decodedDescriptors: [],
+            adjacentDescriptor: nil, includesCurrentInDecodedDescriptors: false
+        ), ownerId: UUID())
+        cache.handleMemoryWarningForTesting()
+        lease.release()
+        try await waitForControlledEvent("thumbnail lease released") {
+            await cache.waitForFileLeaseCountForTesting(for: current, expectedCount: 0)
+        }
+        XCTAssertTrue(cache.hasScheduledFileWorkForTesting(for: current))
+        try await freeDownloadSlot(blocker, in: fixture)
+        try await completeQueuedDownload(for: current, in: fixture, data: Data([1]))
+        try await waitForDownloadToFinish(current, in: cache)
+        XCTAssertEqual(cache.knownLocalFileURL(for: thumbnail), fixture.layout.location(for: current).mediaURL)
     }
 
     func testMemoryWarningDropsPendingVariantDuringRunningDecode()

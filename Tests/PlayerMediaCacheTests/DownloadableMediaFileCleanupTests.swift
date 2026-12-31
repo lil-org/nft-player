@@ -17,6 +17,14 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         ))
     }
 
+    private func withAspectRatio(_ item: DownloadableMediaDiskLocation) -> DownloadableMediaDiskLocation {
+        let descriptor = item.descriptor
+        return layout.location(for: PlayerMediaDescriptor(
+            collectionId: descriptor.collectionId, tokenId: descriptor.tokenId, tokenIndex: descriptor.tokenIndex,
+            media: descriptor.media, aspectRatio: .init(width: 4, height: 3)
+        ))
+    }
+
     private actor WebDownloader: DownloadableMediaDownloading {
         let replacement = Data("<html>Replacement</html>".utf8)
         private(set) var requests = 0
@@ -62,8 +70,8 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
     private let gate = DownloadableMediaAsyncRequest<Void>()
     private let original = Data(" ".utf8)
     private let metadata = Data("sidecar".utf8)
-    private lazy var page = webLocation("web/alias")
-    private lazy var alias = webLocation("web:alias")
+    private lazy var page = webLocation("web/page")
+    private lazy var resizedPage = withAspectRatio(page)
 
     private func waitForQueuedReader(_ item: DownloadableMediaDiskLocation) async {
         let deadline = ContinuousClock.now + .seconds(2)
@@ -143,22 +151,24 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
     }
 
     private func queueDiscards(
-        staleAlias: Bool = false, betweenRequests: () -> Void = {}
+        staleSecondVersion: Bool = false, betweenRequests: () -> Void = {}
     ) async throws -> (first: Task<Void, Never>, second: Task<Void, Never>) {
         addTeardownBlock { [gate] in gate.finish(()) }
-        XCTAssertNotEqual(page.key, alias.key)
-        XCTAssertEqual(page.mediaURL, alias.mediaURL)
+        XCTAssertNotEqual(page.descriptor, resizedPage.descriptor)
+        XCTAssertEqual(page.key, resizedPage.key)
+        XCTAssertEqual(page.mediaURL, resizedPage.mediaURL)
+        XCTAssertEqual(page.metadataURL, resizedPage.metadataURL)
         try FileManager.default.createDirectory(at: page.collectionDirectoryURL, withIntermediateDirectories: true)
         try original.write(to: page.mediaURL)
         try metadata.write(to: page.metadataURL)
-        let secondVersion = try await index(alias)
-        if staleAlias {
-            try FileManager.default.removeItem(at: alias.mediaURL)
-            _ = await cache.existingFileURL(for: alias.descriptor)
+        let secondVersion = try await index(resizedPage)
+        if staleSecondVersion {
+            try FileManager.default.removeItem(at: page.mediaURL)
+            _ = await cache.existingFileURL(for: page.descriptor)
             try original.write(to: page.mediaURL)
         }
         let firstVersion = try await index(page)
-        XCTAssertEqual(firstVersion.generation != secondVersion.generation, staleAlias)
+        XCTAssertEqual(firstVersion.generation != secondVersion.generation, staleSecondVersion)
         cache.beforeCorruptFileRemovalForTesting = { [gate] in await gate.wait() }
         let first = Task.immediate { @MainActor [cache] in await cache.discardFailedWebMedia(firstVersion) }
         XCTAssertNil(cache.knownLocalFileURL(for: page.descriptor))
@@ -178,7 +188,7 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: page.metadataURL.path))
         XCTAssertNil(cache.fileGeneration(for: page.mediaURL))
         XCTAssertNil(cache.knownLocalFileURL(for: page.descriptor))
-        XCTAssertNil(cache.knownLocalFileURL(for: alias.descriptor))
+        XCTAssertNil(cache.knownLocalFileURL(for: resizedPage.descriptor))
     }
 
     private func assertPreserved(_ data: Data) throws {
@@ -187,20 +197,43 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         XCTAssertEqual(cache.knownLocalFileURL(for: page.descriptor), page.mediaURL)
     }
 
-    func testWebDiscardThroughAliasRemovesPairAfterFirstDiscardIsCancelled() async throws {
+    func testWebDiscardIgnoresLeaseAndPreservesFilesForDistinctCollection() async throws {
+        let other = webLocation("web:page")
+        XCTAssertNotEqual(page.key, other.key)
+        XCTAssertNotEqual(page.mediaURL, other.mediaURL)
+        XCTAssertNotEqual(page.metadataURL, other.metadataURL)
+        try FileManager.default.createDirectory(at: other.collectionDirectoryURL, withIntermediateDirectories: true)
+        let otherMetadata = Data("other sidecar".utf8)
+        try downloader.replacement.write(to: other.mediaURL)
+        try otherMetadata.write(to: other.metadataURL)
+        let version = try await index(other)
+        let lease = cache.fileLease(for: other.descriptor)
+        defer { lease.release() }
+
+        let requests = try await queueDiscards()
+        XCTAssertEqual(cache.knownLocalFileURL(for: other.descriptor), other.mediaURL)
+        await finish(requests)
+        assertRemoved()
+        XCTAssertEqual(cache.knownLocalFileURL(for: other.descriptor), other.mediaURL)
+        XCTAssertEqual(cache.fileGeneration(for: other.mediaURL), version.generation)
+        XCTAssertEqual(try Data(contentsOf: other.mediaURL), downloader.replacement)
+        XCTAssertEqual(try Data(contentsOf: other.metadataURL), otherMetadata)
+    }
+
+    func testQueuedWebDiscardRemovesPairAfterFirstDiscardIsCancelled() async throws {
         let requests = try await queueDiscards()
         requests.first.cancel()
         await finish(requests)
         assertRemoved()
     }
 
-    func testWebDiscardDuringAliasDownloadDoesNotReuseFailedHTML() async throws {
-        let started = expectation(description: "Alias download started")
+    func testWebDiscardDuringDownloadDoesNotReuseFailedHTML() async throws {
+        let started = expectation(description: "Page download started")
         await downloader.failNextDownload { [gate] in
             started.fulfill()
             await gate.wait()
         }
-        let transfer = Task { [cache, alias] in await cache.file(for: alias.descriptor) }
+        let transfer = Task { [cache, resizedPage] in await cache.file(for: resizedPage.descriptor) }
         defer {
             gate.finish(())
             transfer.cancel()
@@ -226,17 +259,17 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         assertRemoved()
     }
 
-    func testReaderQueuedBehindAliasDiscardReceivesOnlyRedownloadedHTML() async throws {
+    func testReaderQueuedBehindWebDiscardReceivesOnlyRedownloadedHTML() async throws {
         let requests = try await queueDiscards()
         let generation = try XCTUnwrap(cache.fileGeneration(for: page.mediaURL))
         let received = expectation(description: "Reader received the replacement HTML")
-        let reader = Task.immediate { @MainActor [cache, alias, downloader] in
-            let url = await cache.file(for: alias.descriptor)
-            XCTAssertEqual(url, alias.mediaURL)
+        let reader = Task.immediate { @MainActor [cache, resizedPage, downloader] in
+            let url = await cache.file(for: resizedPage.descriptor)
+            XCTAssertEqual(url, resizedPage.mediaURL)
             if let url { XCTAssertEqual(try? Data(contentsOf: url), downloader.replacement) }
             received.fulfill()
         }
-        await waitForQueuedReader(alias)
+        await waitForQueuedReader(resizedPage)
         requests.first.cancel()
         await finish(requests)
         await fulfillment(of: [received], timeout: 2)
@@ -244,19 +277,19 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         await reader.value
         let count = await downloader.requests
         XCTAssertEqual(count, 1)
-        XCTAssertNotEqual(try XCTUnwrap(cache.fileGeneration(for: alias.mediaURL)), generation)
+        XCTAssertNotEqual(try XCTUnwrap(cache.fileGeneration(for: page.mediaURL)), generation)
     }
 
     func testQueuedWebDiscardPreservesAtomicReplacementAndSidecar() async throws {
         let requests = try await queueDiscards()
-        try downloader.replacement.write(to: alias.mediaURL, options: .atomic)
+        try downloader.replacement.write(to: page.mediaURL, options: .atomic)
         requests.first.cancel()
         await finish(requests)
         try assertPreserved(downloader.replacement)
     }
 
-    func testPreservedReplacementIsAnnouncedEvenWhenLastDiscardUsesStaleAlias() async throws {
-        let requests = try await queueDiscards(staleAlias: true)
+    func testPreservedReplacementIsAnnouncedEvenWhenLastDiscardUsesStaleGeneration() async throws {
+        let requests = try await queueDiscards(staleSecondVersion: true)
         try downloader.replacement.write(to: page.mediaURL, options: .atomic)
         let available = XCTNSNotificationExpectation(
             name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, notificationCenter: cache.notificationCenter
@@ -270,7 +303,7 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         await fulfillment(of: [available], timeout: 2)
     }
 
-    func testQueuedWebDiscardRespectsLeaseThroughAlias() async throws {
+    func testQueuedWebDiscardRespectsLeaseAcrossAspectRatios() async throws {
         let requests = try await queueDiscards()
         let lease = cache.fileLease(for: page.descriptor)
         defer { lease.release() }
@@ -294,22 +327,22 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
     }
 #endif
 
-    func testCacheHidesFailedGenerationFromAllAliasesAndRemovesPairAfterRelease() async throws {
+    func testCacheHidesFailedGenerationAcrossAspectRatiosAndRemovesPairAfterRelease() async throws {
         let item = location("file/lease")
-        let alias = location("file:lease")
+        let resized = withAspectRatio(item)
         let manager = FileManager.default
         try manager.createDirectory(at: item.collectionDirectoryURL, withIntermediateDirectories: true)
         try Data([0]).write(to: item.mediaURL)
         try Data([1]).write(to: item.metadataURL)
-        for reader in [item, alias] {
+        for reader in [item, resized] {
             let url = await cache.existingFileURL(for: reader.descriptor)
             XCTAssertEqual(url, item.mediaURL)
         }
         let generation = try XCTUnwrap(cache.fileGeneration(for: item.mediaURL))
-        let lease = cache.fileLease(for: alias.descriptor)
+        let lease = cache.fileLease(for: resized.descriptor)
         let secondLease = cache.fileLease(for: item.descriptor)
         let thirdLease = cache.fileLease(for: item.descriptor)
-        for failed in [item, alias, item] {
+        for failed in [item, resized, item] {
             await cache.didFailToDecode(at: failed, generation: generation, origin: .cachedFile)
         }
         secondLease.release()
@@ -317,9 +350,9 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         let rejected = await cache.file(for: item.descriptor)
         XCTAssertNil(rejected)
         XCTAssertEqual(cache.fileState(forKey: item.key), .blocked)
-        XCTAssertEqual(cache.fileState(forKey: alias.key), .blocked)
-        XCTAssertEqual(try Data(contentsOf: alias.mediaURL), Data([0]))
-        XCTAssertEqual(try Data(contentsOf: alias.metadataURL), Data([1]))
+        XCTAssertNil(cache.knownLocalFileURL(for: resized.descriptor))
+        XCTAssertEqual(try Data(contentsOf: item.mediaURL), Data([0]))
+        XCTAssertEqual(try Data(contentsOf: item.metadataURL), Data([1]))
 
         let removed = XCTNSNotificationExpectation(
             name: .downloadableMediaCacheFileAvailabilityDidChange, object: nil, notificationCenter: cache.notificationCenter
@@ -332,23 +365,23 @@ final class DownloadableMediaFileCleanupTests: XCTestCase {
         XCTAssertNil(cache.fileGeneration(for: item.mediaURL))
     }
 
-    func testDeferredFailureCannotDeleteOrBlockReplacementThroughAlias() async throws {
+    func testDeferredFailureCannotDeleteOrBlockReplacementWithDifferentAspectRatio() async throws {
         let item = location("new/file")
-        let alias = location("new:file")
+        let resized = withAspectRatio(item)
         try FileManager.default.createDirectory(at: item.collectionDirectoryURL, withIntermediateDirectories: true)
         try Data([0]).write(to: item.mediaURL)
         _ = await cache.existingFileURL(for: item.descriptor)
         let original = try XCTUnwrap(cache.fileGeneration(for: item.mediaURL))
-        let lease = cache.fileLease(for: alias.descriptor)
+        let lease = cache.fileLease(for: resized.descriptor)
         await cache.didFailToDecode(at: item, generation: original, origin: .cachedFile)
 
-        try FileManager.default.removeItem(at: alias.mediaURL)
-        let missing = await cache.existingFileURL(for: alias.descriptor)
+        try FileManager.default.removeItem(at: item.mediaURL)
+        let missing = await cache.existingFileURL(for: resized.descriptor)
         XCTAssertNil(missing)
         let replacement = Data([1])
-        try replacement.write(to: alias.mediaURL)
-        let updated = await cache.existingFileURL(for: alias.descriptor)
-        XCTAssertEqual(updated, alias.mediaURL)
+        try replacement.write(to: item.mediaURL)
+        let updated = await cache.existingFileURL(for: resized.descriptor)
+        XCTAssertEqual(updated, item.mediaURL)
         let current = try XCTUnwrap(cache.fileGeneration(for: item.mediaURL))
         XCTAssertNotEqual(original, current)
         lease.release()

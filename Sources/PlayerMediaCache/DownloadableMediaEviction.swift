@@ -110,7 +110,7 @@ final class DownloadableMediaEviction {
 
     func cancelRemovals(collectionId: String, fileNames: Set<String>) {
         for removal in pending.values
-        where store.layout.sharesDirectory(removal.collectionId, collectionId) && removal.fileNames.isSubset(of: fileNames) {
+        where removal.collectionId == collectionId && removal.fileNames.isSubset(of: fileNames) {
             removal.token.cancel()
         }
     }

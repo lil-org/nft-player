@@ -34,25 +34,21 @@ final class DownloadableMediaDemand {
     }
 
     private let eviction: DownloadableMediaEviction
-    private(set) var assets = [String: Asset]()
+    private(set) var assets = [DownloadableMediaKey: Asset]()
 
     init(eviction: DownloadableMediaEviction) {
         self.eviction = eviction
     }
 
-    subscript(key: String) -> Asset? { assets[key] }
+    subscript(key: DownloadableMediaKey) -> Asset? { assets[key] }
 
-    func hasLease(atPath path: String, in planner: DownloadableMediaWindowPlanner) -> Bool {
-        assets.values.contains { $0.leases > 0 && planner.location(for: $0.descriptor).mediaPath == path }
-    }
-
-    func acquire(_ descriptor: Descriptor, key: String, _ update: (inout Asset) -> Void) {
+    func acquire(_ descriptor: Descriptor, key: DownloadableMediaKey, _ update: (inout Asset) -> Void) {
         if assets[key] == nil { eviction.retain(descriptor) }
         update(&assets[key, default: Asset(descriptor: descriptor)])
     }
 
     @discardableResult
-    func release<T>(_ key: String, _ update: (inout Asset) -> T) -> T? {
+    func release<T>(_ key: DownloadableMediaKey, _ update: (inout Asset) -> T) -> T? {
         guard let index = assets.index(forKey: key) else { return nil }
         let result = update(&assets.values[index])
         let asset = assets.values[index]
@@ -64,28 +60,28 @@ final class DownloadableMediaDemand {
     }
 
     @discardableResult
-    func removeRequest(_ id: UUID, key: String) -> Bool {
+    func removeRequest(_ id: UUID, key: DownloadableMediaKey) -> Bool {
         release(key) {
             $0.images.removeValue(forKey: id) != nil || $0.files.removeValue(forKey: id) != nil
         } == true
     }
 
-    func hasImageDemand(forKey key: String) -> Bool {
+    func hasImageDemand(forKey key: DownloadableMediaKey) -> Bool {
         assets[key]?.images.isEmpty == false
     }
 
-    func hasForegroundImageDemand(forKey key: String) -> Bool {
+    func hasForegroundImageDemand(forKey key: DownloadableMediaKey) -> Bool {
         assets[key]?.images.values.contains {
             $0.policy == .foreground && !$0.result.isCancelled
         } == true
     }
 
-    func requestedVariants(forKey key: String) -> Set<Variant> {
+    func requestedVariants(forKey key: DownloadableMediaKey) -> Set<Variant> {
         guard let asset = assets[key] else { return [] }
         return Set(asset.images.values.compactMap { $0.result.isCancelled ? nil : $0.variant })
     }
 
-    func detachImages(forKey key: String, satisfying variant: Variant? = nil) -> [ImageRequest] {
+    func detachImages(forKey key: DownloadableMediaKey, satisfying variant: Variant? = nil) -> [ImageRequest] {
         release(key) { asset in
             guard let variant else {
                 defer { asset.images.removeAll() }
@@ -97,7 +93,7 @@ final class DownloadableMediaDemand {
         } ?? []
     }
 
-    func detachFiles(forKey key: String) -> [FileRequest] {
+    func detachFiles(forKey key: DownloadableMediaKey) -> [FileRequest] {
         release(key) { asset in
             defer { asset.files.removeAll() }
             return Array(asset.files.values)

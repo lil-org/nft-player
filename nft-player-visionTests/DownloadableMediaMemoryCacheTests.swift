@@ -8,13 +8,15 @@ nonisolated final class DownloadableMediaMemoryCacheTests: XCTestCase {}
 
 @MainActor
 extension DownloadableMediaMemoryCacheTests {
+    private func imageDescriptor(_ id: String, _ index: Int) -> PlayerMediaDescriptor {
+        PlayerMediaDescriptor(
+            collectionId: id, tokenId: String(index), tokenIndex: index,
+            media: .staticImage(url: URL(string: "https://cdn.lil.org/player/images/\(index).webp")!, fileExtension: "webp")
+        )
+    }
+
     func testPlaybackOnlyDecodesTheSelectionAtFullSize() throws {
-        let builder = PlayerMediaWindowBuilder { id, index in
-            PlayerMediaDescriptor(
-                collectionId: id, tokenId: String(index), tokenIndex: index,
-                media: .staticImage(url: URL(string: "https://cdn.lil.org/player/images/\(index).webp")!, fileExtension: "webp")
-            )
-        }
+        let builder = PlayerMediaWindowBuilder { self.imageDescriptor($0, $1) }
         let planner = DownloadableMediaWindowPlanner(layout: .live)
         let owner = UUID()
         for index in [20, 21, 20] {
@@ -32,14 +34,15 @@ extension DownloadableMediaMemoryCacheTests {
 
     func testPlaybackPreviewIsProvisionalAndRetiredOnUpgrade() {
         let cache = DownloadableMediaMemoryCache()
+        let key = DownloadableMediaKey(imageDescriptor("images", 0))
         let preview = UIImage()
         let original = UIImage()
-        cache.insert(preview, forKey: "a", collectionId: "images", variant: .playbackPreview)
-        XCTAssertNil(cache.image(forKey: "a"))
-        XCTAssertTrue(cache.sharpestLookup(forKey: "a")?.entry.image === preview)
-        cache.insert(original, forKey: "a", collectionId: "images")
-        XCTAssertTrue(cache.sharpestLookup(forKey: "a")?.entry.image === original)
-        XCTAssertTrue(cache.image(forKey: "a", variant: .playbackPreview) === original)
+        cache.insert(preview, forKey: key, variant: .playbackPreview)
+        XCTAssertNil(cache.image(forKey: key))
+        XCTAssertTrue(cache.sharpestLookup(forKey: key)?.entry.image === preview)
+        cache.insert(original, forKey: key)
+        XCTAssertTrue(cache.sharpestLookup(forKey: key)?.entry.image === original)
+        XCTAssertTrue(cache.image(forKey: key, variant: .playbackPreview) === original)
     }
 
     func testVideoPrefetchLimitsDoNotEvictCachedNeighbors() throws {
@@ -66,25 +69,27 @@ extension DownloadableMediaMemoryCacheTests {
         let cache = DownloadableMediaMemoryCache(decodedDescriptorCount: 8)
         let small = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 160)
         let image = UIImage()
-        for key in ["keep", "discard", "other"] {
-            let collection = key == "other" ? "b" : "a"
-            cache.insert(image, forKey: key, collectionId: collection, variant: small)
-            cache.insert(image, forKey: key, collectionId: collection)
+        let keep = DownloadableMediaKey(imageDescriptor("a", 0))
+        let discard = DownloadableMediaKey(imageDescriptor("a", 1))
+        let other = DownloadableMediaKey(imageDescriptor("b", 0))
+        for key in [keep, discard, other] {
+            cache.insert(image, forKey: key, variant: small)
+            cache.insert(image, forKey: key)
         }
 
-        cache.evictOutsideWindow(collectionId: "a", allowedMediaKeys: ["keep"])
-        XCTAssertNil(cache.lookup(forKey: "discard", variant: nil))
-        XCTAssertNil(cache.image(forKey: "discard", variant: small))
-        XCTAssertNil(cache.image(forKey: "discard"))
-        for key in ["keep", "other"] {
+        cache.evictOutsideWindow(collectionId: "a", allowedMediaKeys: [keep])
+        XCTAssertNil(cache.lookup(forKey: discard, variant: nil))
+        XCTAssertNil(cache.image(forKey: discard, variant: small))
+        XCTAssertNil(cache.image(forKey: discard))
+        for key in [keep, other] {
             XCTAssertEqual(cache.lookup(forKey: key, variant: nil)?.entry.variant, small)
             XCTAssertTrue(cache.image(forKey: key) === image)
         }
 
         cache.evictOutsideActiveCollection("b")
-        XCTAssertNil(cache.image(forKey: "keep", variant: small))
-        XCTAssertNil(cache.image(forKey: "keep"))
-        XCTAssertTrue(cache.image(forKey: "other") === image)
-        XCTAssertEqual(cache.lookup(forKey: "other", variant: nil)?.entry.variant, small)
+        XCTAssertNil(cache.image(forKey: keep, variant: small))
+        XCTAssertNil(cache.image(forKey: keep))
+        XCTAssertTrue(cache.image(forKey: other) === image)
+        XCTAssertEqual(cache.lookup(forKey: other, variant: nil)?.entry.variant, small)
     }
 }

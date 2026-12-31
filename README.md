@@ -77,7 +77,13 @@ On tvOS and visionOS, a refresh, stream error or two seconds of buffering can re
 
 When a playing stream stalls, the player confirms the stall before verifying an eligible cached file and again before switching to it. If the cache lists a previously failed copy, the player checks the disk first and confirms the stall only if it finds a replacement. If the file disappears, the player can request it once more per stall or error. Joining a pending download preserves that retry. A navigation failure allows one automatic retry of the wrapper after remote playback starts. A media error rules out that copy until the file changes.
 
-[DownloadableMediaCache](Sources/PlayerMediaCache/DownloadableMediaCache.swift) tracks demand and leases by media key. The disk store tracks file generations by path. Cleanup for a corrupt image waits for the last lease, rejects exports of that copy and allows one replacement download. Web media cleanups for the same path run in order. Readers wait until cleanup finishes and receive a notification if a replacement survives.
+[DownloadableMediaKey](Sources/PlayerMediaCache/DownloadableMediaKey.swift) gives each asset one collection directory and filename, shared by download requests, file leases and decoded images. The key includes the collection ID, token index, token ID, source URL fingerprint and file extension. Display purpose and aspect ratio share the same file. Decoded sizes have separate memory entries.
+
+New downloads go into `DownloadableTokenMedia-v2`. For the first seven days after that directory is created, a cache miss can [reuse a legacy file](Sources/PlayerMediaCache/DownloadableMediaLegacyCache.swift) and its metadata. The original collection and token IDs must map unambiguously to the exact spelling on disk. If the move fails or the name is ambiguous, the player downloads the asset as usual.
+
+After the grace period, each cache startup removes up to 2,048 old entries in the background. Playback and eviction use only the versioned directory.
+
+[DownloadableMediaCache](Sources/PlayerMediaCache/DownloadableMediaCache.swift) checks the file generation before cleanup so a delayed failure cannot delete a replacement. Cleanup for a corrupt image waits for the last lease, rejects exports of that copy and allows one replacement download. Web media cleanups for the same key run in order. Readers wait until cleanup finishes and receive a notification if a replacement survives.
 
 [PlayerMediaPresentation](Sources/PlayerMedia/PlayerMediaPresentation.swift) checks the artwork after its HTML wrapper loads. Each document gets one check at a time. Replacing a document cancels the old check. Local images must load successfully before the player preloads a neighbor or resets the limit of one automatic recovery attempt for a missing animated image. HTML and video can retry on a later refresh.
 

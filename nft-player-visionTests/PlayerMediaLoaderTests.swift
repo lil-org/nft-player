@@ -782,34 +782,32 @@ extension PlayerMediaLoaderTests {
         XCTAssertEqual(page.html, PlayerMediaHTML.createVideoHTML(videoURL: local.absoluteString, startTime: 2.5))
     }
 
-    func testFailedVideoDownloadKeepsPendingAliasLookupForRecovery() async throws {
-        try await verifyAliasRecovery(.failed, evicted: false)
+    func testFailedVideoDownloadKeepsPendingAvailabilityLookupForRecovery() async throws {
+        try await verifyAvailabilityRecovery(.failed, evicted: false)
     }
 
     func testFailedStreamReacquiresFileEvictedDuringAvailabilityLookup() async throws {
-        try await verifyAliasRecovery(.failed, evicted: true)
+        try await verifyAvailabilityRecovery(.failed, evicted: true)
     }
 
     func testStalledStreamReacquiresFileEvictedDuringAvailabilityLookup() async throws {
-        try await verifyAliasRecovery(.stalled, evicted: true)
+        try await verifyAvailabilityRecovery(.stalled, evicted: true)
     }
 
     func testResumedStreamSkipsRetryAfterEvictionDuringAvailabilityLookup() async throws {
-        try await verifyAliasRecovery(.resumed, evicted: true)
+        try await verifyAvailabilityRecovery(.resumed, evicted: true)
     }
 
     private enum StreamState {
         case failed, stalled, resumed
     }
 
-    private func verifyAliasRecovery(_ state: StreamState, evicted: Bool) async throws {
+    private func verifyAvailabilityRecovery(_ state: StreamState, evicted: Bool) async throws {
         let item = Descriptor(
             collectionId: "video/alias", tokenId: "0", tokenIndex: 0,
             media: .video(url: URL(string: "https://cdn.lil.org/movie.mp4")!, fileExtension: "mp4")
         )
-        let alias = Descriptor(collectionId: "video:alias", tokenId: "0", tokenIndex: 0, media: item.media)
-        let local = DownloadableMediaCacheLayout.live.location(for: alias).mediaURL
-        XCTAssertEqual(local, DownloadableMediaCacheLayout.live.location(for: item).mediaURL)
+        let local = DownloadableMediaCacheLayout.live.location(for: item).mediaURL
         let source = Source()
         let loader = source.makeLoader()
         let stream = try await openFallback(item, in: loader, ownsWindow: false)
@@ -844,7 +842,13 @@ extension PlayerMediaLoaderTests {
         }
         if evicted { try await failDownload() }
 
-        let checking = expectation(description: "Alias notification started a disk lookup")
+        let other = Descriptor(collectionId: "video:alias", tokenId: "0", tokenIndex: 0, media: item.media)
+        source.onKnownFile = { XCTFail("A different collection triggered a video lookup") }
+        await publish(.becameAvailable, for: other, to: loader)
+        source.onKnownFile = nil
+        XCTAssertEqual(loader.fallback(for: item)?.id, stream.id)
+
+        let checking = expectation(description: "Availability notification started a disk lookup")
         var lookup: CheckedContinuation<URL?, Never>?
         source.existingFile = { descriptor in
             XCTAssertEqual(descriptor, item)
@@ -855,8 +859,7 @@ extension PlayerMediaLoaderTests {
             XCTAssertFalse(Task.isCancelled)
             return file
         }
-        source.files[alias] = local
-        await publish(.becameAvailable, for: alias, to: loader)
+        await publish(.becameAvailable, for: item, to: loader)
         await fulfillment(of: [checking], timeout: 2)
         source.existingFile = nil
         if state == .resumed { resumed = expectation(description: "Playback rechecked after resuming") }
@@ -870,8 +873,7 @@ extension PlayerMediaLoaderTests {
         }
         let recovered = resumed ?? nextChange(loader, for: item)
         if evicted {
-            source.files[alias] = nil
-            await publish(.becameUnavailable, for: alias, to: loader)
+            await publish(.becameUnavailable, for: item, to: loader)
         } else {
             source.files[item] = local
         }

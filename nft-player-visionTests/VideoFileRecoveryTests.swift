@@ -1,4 +1,5 @@
 import Observation
+import PlayerCatalog
 @_spi(Testing) import PlayerMediaCache
 import PlayerMedia
 import XCTest
@@ -63,9 +64,6 @@ extension VideoFileRecoveryTests {
         let loader: PlayerMediaLoader
         let firstLookup = XCTestExpectation(description: "Rechecked the cached video")
         var url: URL { layout.location(for: item).mediaURL }
-        var alias: Descriptor {
-            Descriptor(collectionId: "video:alias", tokenId: "0", tokenIndex: 0, media: item.media)
-        }
         var page: PlayerMediaLoader.WebPage? {
             guard case let .web(page) = loader.content(for: item) else { return nil }
             return page
@@ -160,30 +158,34 @@ extension VideoFileRecoveryTests {
         return original
     }
 
-    func testDownloadForAliasResumesFailedStreamWithoutAnIndexEntry() async throws {
+    func testDownloadWithUpdatedAspectRatioResumesFailedStream() async throws {
         let fixture = Fixture()
         defer { fixture.close() }
         let original = try await failStreamWithBadCopyStillOnDisk(fixture)
         try await fixture.evict()
-        let alias = fixture.alias
-        XCTAssertNotEqual(fixture.layout.cacheKey(for: alias), fixture.layout.cacheKey(for: fixture.item))
-        XCTAssertEqual(fixture.layout.location(for: alias).mediaURL, fixture.url)
+        let item = fixture.item
+        let sized = Descriptor(
+            collectionId: item.collectionId, tokenId: item.tokenId, tokenIndex: item.tokenIndex,
+            media: item.media, aspectRatio: AspectRatio(width: 16, height: 9)
+        )
+        XCTAssertEqual(fixture.layout.cacheKey(for: sized), fixture.layout.cacheKey(for: item))
+        XCTAssertEqual(fixture.layout.location(for: sized).mediaURL, fixture.url)
 
         let resumed = fixture.nextContentChange()
         let observer = Task.immediate { await fixture.loader.observeFileAvailability(in: fixture.cache) }
         defer { observer.cancel() }
-        let downloaded = await fixture.cache.file(for: alias)
+        let downloaded = await fixture.cache.file(for: sized)
         XCTAssertEqual(downloaded, fixture.url)
         await fulfillment(of: [resumed], timeout: 5)
         try await fixture.assertReplacement(of: original, at: 3.5)
     }
 
 #if DEBUG
-    func testStreamFailureAfterQueuedStallResolvedByEvictedAlias() async throws {
+    func testStreamFailureReacquiresVideoDiscoveredWhileQueuedThenEvicted() async throws {
         try await verifyQueuedStall(evictBeforeDelivery: false)
     }
 
-    func testQueuedAliasEvictedBeforeDeliveryReacquiresVideo() async throws {
+    func testQueuedVideoEvictedBeforeDeliveryIsReacquired() async throws {
         try await verifyQueuedStall(evictBeforeDelivery: true)
     }
 
@@ -202,11 +204,10 @@ extension VideoFileRecoveryTests {
                 media: .video(url: URL(string: "https://example.invalid/\(index).mp4")!, fileExtension: "mp4")
             )
         }
-        await fixture.downloader.hold(blockers.map(\.url) + [fixture.alias.url])
-        let initial = Array(blockers.dropLast()) + [fixture.alias]
-        let tasks = initial.map { item in Task { await cache.file(for: item) } }
+        await fixture.downloader.hold(blockers.map(\.url))
+        let tasks = blockers.map { item in Task { await cache.file(for: item) } }
         defer { tasks.forEach { $0.cancel() } }
-        for item in initial { await fixture.waitForWork(item) }
+        for item in blockers { await fixture.waitForWork(item) }
 
         let resumed = expectation(description: "Playback resumed while the stall download was queued")
         stream.onStall(2.5) { check in
@@ -214,11 +215,11 @@ extension VideoFileRecoveryTests {
             resumed.fulfill()
         }
         await fixture.waitForWork(fixture.item)
-        let next = try XCTUnwrap(blockers.last)
-        let extra = Task { await cache.file(for: next) }
-        defer { extra.cancel() }
-        await fixture.waitForWork(next)
-        await fixture.downloader.release(fixture.alias.url)
+        try Data([3]).write(to: fixture.url)
+        let publisher = DownloadableMediaAvailabilityPublisher(
+            layout: fixture.layout, notificationCenter: cache.notificationCenter
+        )
+        publisher.post(.becameAvailable, scope: .file(fixture.url))
         await fulfillment(of: [resumed], timeout: 5)
         XCTAssertEqual(fixture.loader.fallback(for: fixture.item)?.id, stream.id)
         let replacement = try XCTUnwrap(cache.fileGeneration(for: fixture.url))
@@ -394,8 +395,19 @@ extension VideoFileRecoveryTests {
         try await fixture.assertReplacement(of: original, at: 3.5)
     }
 
-    func testStreamErrorReacquiresVideoWhenAliasDiscoveredEviction() async throws {
-        try await verifyUnreportedEvictionBeforeInterruption(after: .media(), checkAlias: true)
+    func testLookupForAnotherCollectionLeavesVideoGenerationIntact() async throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        _ = try await fixture.openStream(after: .media())
+        let original = try XCTUnwrap(fixture.cache.fileGeneration(for: fixture.url))
+        try fixture.evictWithoutUpdatingIndex()
+        let other = Descriptor(collectionId: "video:alias", tokenId: "0", tokenIndex: 0, media: fixture.item.media)
+        XCTAssertNotEqual(fixture.layout.cacheKey(for: other), fixture.layout.cacheKey(for: fixture.item))
+        XCTAssertNotEqual(fixture.layout.location(for: other).mediaURL, fixture.url)
+        let existing = await fixture.cache.existingFileURL(for: other)
+        XCTAssertNil(existing)
+        XCTAssertEqual(fixture.cache.fileGeneration(for: fixture.url), original)
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: fixture.item), fixture.url)
     }
 
     func testStreamStallReacquiresSilentlyEvictedFailedVideo() async throws {
@@ -403,18 +415,13 @@ extension VideoFileRecoveryTests {
     }
 
     private func verifyUnreportedEvictionBeforeInterruption(
-        after failure: PlayerMediaLoader.Failure, stalled: Bool = false, checkAlias: Bool = false
+        after failure: PlayerMediaLoader.Failure, stalled: Bool = false
     ) async throws {
         let fixture = Fixture()
         defer { fixture.close() }
         let stream = try await fixture.openStream(after: failure)
         let original = try XCTUnwrap(fixture.cache.fileGeneration(for: fixture.url))
         try fixture.evictWithoutUpdatingIndex()
-        if checkAlias {
-            let existing = await fixture.cache.existingFileURL(for: fixture.alias)
-            XCTAssertNil(existing)
-            XCTAssertNil(fixture.cache.fileGeneration(for: fixture.url))
-        }
 
         let resumed = fixture.nextContentChange()
         if stalled {

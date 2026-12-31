@@ -12,6 +12,10 @@ nonisolated final class DownloadableMediaQueueTests: XCTestCase {
         )
     }
 
+    private func key(_ name: String) -> DownloadableMediaKey {
+        DownloadableMediaKey(makeDescriptor(name: name))
+    }
+
     func testPendingDownloadsDeduplicateAndPromoteForegroundRequests() {
         let layout = DownloadableMediaCacheLayout.live
         let first = makeDescriptor(name: "pending-first")
@@ -65,52 +69,53 @@ nonisolated final class DownloadableMediaQueueTests: XCTestCase {
     }
 
     func testPendingDownloadReorderingPreservesPriorityAndRemainingOrder() {
-        let keys = ["tail-a", "demand-b", "near", "demand-a", "tail-b"]
+        let names = ["tail-a", "demand-b", "near", "demand-a", "tail-b"]
         var queue = DownloadableMediaPendingQueue()
-        for key in keys {
-            queue.enqueue(makeDescriptor(name: key), forKey: key, at: .back)
+        for name in names {
+            let descriptor = makeDescriptor(name: name)
+            queue.enqueue(descriptor, forKey: DownloadableMediaKey(descriptor), at: .back)
         }
 
         queue.reorder(
-            priorityKeys: ["demand-a", "demand-b", "unknown-priority"],
-            preferredKeys: ["near", "near", "demand-a", "unknown-preference"]
+            priorityKeys: [key("demand-a"), key("demand-b"), key("unknown-priority")],
+            preferredKeys: ["near", "near", "demand-a", "unknown-preference"].map(key)
         )
 
         XCTAssertEqual(
             queue.entries.map(\.key),
-            ["demand-b", "demand-a", "near", "tail-a", "tail-b"]
+            ["demand-b", "demand-a", "near", "tail-a", "tail-b"].map(key)
         )
-        XCTAssertTrue(keys.allSatisfy { queue.contains($0) })
-        XCTAssertFalse(queue.contains("unknown-priority"))
-        XCTAssertFalse(queue.contains("unknown-preference"))
+        XCTAssertTrue(names.allSatisfy { queue.contains(key($0)) })
+        XCTAssertFalse(queue.contains(key("unknown-priority")))
+        XCTAssertFalse(queue.contains(key("unknown-preference")))
     }
 
     func testPendingDownloadRemovalPreservesSurvivorsAndAllowsReenqueue() {
-        let keys = ["first", "second", "third", "fourth"]
         var queue = DownloadableMediaPendingQueue()
-        for key in keys {
-            queue.enqueue(makeDescriptor(name: key), forKey: key, at: .back)
+        for name in ["first", "second", "third", "fourth"] {
+            let descriptor = makeDescriptor(name: name)
+            queue.enqueue(descriptor, forKey: DownloadableMediaKey(descriptor), at: .back)
         }
 
-        let removed = queue.removeAll { ["first", "third"].contains($0.key) }
-        XCTAssertEqual(removed.map(\.key), ["first", "third"])
-        XCTAssertEqual(queue.entries.map(\.key), ["second", "fourth"])
-        XCTAssertFalse(queue.contains("first"))
-        XCTAssertFalse(queue.contains("third"))
-        XCTAssertEqual(queue.remove(forKey: "second")?.key, "second")
-        XCTAssertNil(queue.remove(forKey: "second"))
-        XCTAssertFalse(queue.contains("second"))
-        XCTAssertEqual(queue.entries.map(\.key), ["fourth"])
+        let first = key("first"), second = key("second"), third = key("third"), fourth = key("fourth")
+        let removed = queue.removeAll { [first, third].contains($0.key) }
+        XCTAssertEqual(removed.map(\.key), [first, third])
+        XCTAssertEqual(queue.entries.map(\.key), [second, fourth])
+        XCTAssertFalse(queue.contains(first))
+        XCTAssertFalse(queue.contains(third))
+        XCTAssertEqual(queue.remove(forKey: second)?.key, second)
+        XCTAssertNil(queue.remove(forKey: second))
+        XCTAssertFalse(queue.contains(second))
+        XCTAssertEqual(queue.entries.map(\.key), [fourth])
 
-        let first = makeDescriptor(name: "requeued-first")
-        XCTAssertTrue(queue.enqueue(first, forKey: "first", at: .back))
-        XCTAssertEqual(queue.entries.map(\.key), ["fourth", "first"])
-        XCTAssertTrue(queue.contains("first"))
+        XCTAssertTrue(queue.enqueue(makeDescriptor(name: "first"), forKey: first, at: .back))
+        XCTAssertEqual(queue.entries.map(\.key), [fourth, first])
+        XCTAssertTrue(queue.contains(first))
     }
 
-    private func drain(_ queue: DownloadableMediaDecodeQueue) -> [String] {
+    private func drain(_ queue: DownloadableMediaDecodeQueue) -> [DownloadableMediaKey] {
         var queue = queue
-        var result = [String]()
+        var result = [DownloadableMediaKey]()
         while let next = queue.popNext(
             foregroundKey: nil, runningPrefetchKey: nil, hasForegroundDemand: { _ in false }
         ) {
@@ -121,53 +126,55 @@ nonisolated final class DownloadableMediaQueueTests: XCTestCase {
 
     func testPendingDecodePriorityBucketsPreserveOrderAndDeduplicate() {
         var queue = DownloadableMediaDecodeQueue()
-        for key in ["tail", "foreground", "demand-b", "near", "demand-a", "demand-b"] {
-            queue.enqueue(key, hasDemand: key.hasPrefix("demand"))
+        for name in ["tail", "foreground", "demand-b", "near", "demand-a", "demand-b"] {
+            queue.enqueue(key(name), hasDemand: name.hasPrefix("demand"))
         }
-        queue.prioritize(["near", "foreground", "tail", "near"])
-        queue.promote("foreground")
-        XCTAssertEqual(drain(queue), ["demand-b", "demand-a", "foreground", "near", "tail"])
+        queue.prioritize(["near", "foreground", "tail", "near"].map(key))
+        queue.promote(key("foreground"))
+        XCTAssertEqual(drain(queue), ["demand-b", "demand-a", "foreground", "near", "tail"].map(key))
     }
 
     func testAddingAndRemovingImageDemandReordersPendingDecode() {
         var queue = DownloadableMediaDecodeQueue()
-        for key in ["demanded", "foreground", "near", "tail"] {
-            queue.enqueue(key, hasDemand: false)
+        let demanded = key("demanded"), foreground = key("foreground"), near = key("near"), tail = key("tail")
+        for item in [demanded, foreground, near, tail] {
+            queue.enqueue(item, hasDemand: false)
         }
-        queue.prioritize(["near", "demanded"])
-        queue.promote("foreground")
-        XCTAssertEqual(drain(queue), ["foreground", "near", "demanded", "tail"])
-        queue.enqueue("demanded", hasDemand: true)
-        XCTAssertEqual(drain(queue), ["demanded", "foreground", "near", "tail"])
-        queue.enqueue("demanded", hasDemand: false)
-        queue.promote("foreground")
-        XCTAssertEqual(drain(queue), ["foreground", "demanded", "near", "tail"])
+        queue.prioritize([near, demanded])
+        queue.promote(foreground)
+        XCTAssertEqual(drain(queue), [foreground, near, demanded, tail])
+        queue.enqueue(demanded, hasDemand: true)
+        XCTAssertEqual(drain(queue), [demanded, foreground, near, tail])
+        queue.enqueue(demanded, hasDemand: false)
+        queue.promote(foreground)
+        XCTAssertEqual(drain(queue), [foreground, demanded, near, tail])
     }
 
     func testDecodeQueueRechecksForegroundDemandAndSkipsRunningFile() {
         var queue = DownloadableMediaDecodeQueue()
-        for key in ["first", "second", "third", "fourth"] {
-            queue.enqueue(key, hasDemand: true)
+        let first = key("first"), second = key("second"), third = key("third"), fourth = key("fourth")
+        for item in [first, second, third, fourth] {
+            queue.enqueue(item, hasDemand: true)
         }
-        let next = queue.popNext(foregroundKey: "fourth", runningPrefetchKey: "second") {
-            $0 == "second" || $0 == "third"
+        let next = queue.popNext(foregroundKey: fourth, runningPrefetchKey: second) {
+            $0 == second || $0 == third
         }
-        XCTAssertEqual(next?.key, "third")
+        XCTAssertEqual(next?.key, third)
         XCTAssertEqual(next?.isForeground, true)
-        XCTAssertNil(queue.popNext(foregroundKey: nil, runningPrefetchKey: "second") { $0 == "second" })
-        queue.foregroundDemandAdded(forKey: "first")
-        XCTAssertEqual(queue.popNext(foregroundKey: "second", runningPrefetchKey: nil) {
-            $0 == "first"
-        }?.key, "first")
-        XCTAssertEqual(queue.popNext(foregroundKey: "second", runningPrefetchKey: nil) {
-            $0 == "fourth"
-        }?.key, "second")
-        XCTAssertEqual(drain(queue), ["fourth"])
+        XCTAssertNil(queue.popNext(foregroundKey: nil, runningPrefetchKey: second) { $0 == second })
+        queue.foregroundDemandAdded(forKey: first)
+        XCTAssertEqual(queue.popNext(foregroundKey: second, runningPrefetchKey: nil) {
+            $0 == first
+        }?.key, first)
+        XCTAssertEqual(queue.popNext(foregroundKey: second, runningPrefetchKey: nil) {
+            $0 == fourth
+        }?.key, second)
+        XCTAssertEqual(drain(queue), [fourth])
     }
 
     func testDecodeQueueChecksEachWaitingKeyOnceWhileDrainingStableDemand() {
         var queue = DownloadableMediaDecodeQueue()
-        let keys = (0..<512).map(String.init)
+        let keys = (0..<512).map { key(String($0)) }
         for key in keys { queue.enqueue(key, hasDemand: true) }
         var checks = 0
         for key in keys {
@@ -184,13 +191,14 @@ nonisolated final class DownloadableMediaQueueTests: XCTestCase {
 
     func testRepeatedBackgroundDemandDoesNotRescanPendingDecodes() {
         var queue = DownloadableMediaDecodeQueue()
-        let keys = (0..<512).map(String.init)
+        let keys = (0..<512).map { key(String($0)) }
+        let busy = key("busy")
         for key in keys { queue.enqueue(key, hasDemand: false) }
         var checks = 0
         for _ in 0..<2 {
             for key in keys {
                 queue.enqueue(key, hasDemand: true)
-                let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: "busy") { _ in
+                let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: busy) { _ in
                     checks += 1
                     return false
                 }
@@ -200,26 +208,27 @@ nonisolated final class DownloadableMediaQueueTests: XCTestCase {
         }
         XCTAssertEqual(drain(queue), keys)
         queue.foregroundDemandAdded(forKey: keys[0])
-        let promoted = queue.popNext(foregroundKey: nil, runningPrefetchKey: "busy") { $0 == keys[0] }
+        let promoted = queue.popNext(foregroundKey: nil, runningPrefetchKey: busy) { $0 == keys[0] }
         XCTAssertEqual(promoted?.key, keys[0])
         XCTAssertEqual(promoted?.isForeground, true)
     }
 
     func testBlockedReplacementDoesNotRescanWaitingDemand() {
         var queue = DownloadableMediaDecodeQueue()
-        queue.enqueue("replacement", hasDemand: true)
+        let replacement = key("replacement")
+        queue.enqueue(replacement, hasDemand: true)
         var checks = 0
         for index in 0..<128 {
-            queue.enqueue(String(index), hasDemand: true)
-            let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: "replacement") { key in
+            queue.enqueue(key(String(index)), hasDemand: true)
+            let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: replacement) { key in
                 checks += 1
-                return key == "replacement"
+                return key == replacement
             }
             XCTAssertNil(next)
         }
         XCTAssertEqual(checks, 128)
-        let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: nil) { $0 == "replacement" }
-        XCTAssertEqual(next?.key, "replacement")
+        let next = queue.popNext(foregroundKey: nil, runningPrefetchKey: nil) { $0 == replacement }
+        XCTAssertEqual(next?.key, replacement)
         XCTAssertEqual(next?.isForeground, true)
     }
 

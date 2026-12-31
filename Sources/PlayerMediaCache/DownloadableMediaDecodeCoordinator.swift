@@ -4,13 +4,13 @@ import os
 
 @MainActor
 protocol DownloadableMediaDecodeDelegate: AnyObject {
-    var foregroundKey: String? { get }
+    var foregroundKey: DownloadableMediaKey? { get }
     func didDecodeImage(
         _ entry: DownloadableMediaImageEntry,
         for descriptor: PlayerMediaDescriptor,
-        key: String
+        key: DownloadableMediaKey
     ) -> Bool
-    func fileState(forKey key: String) -> DownloadableMediaFileState
+    func fileState(forKey key: DownloadableMediaKey) -> DownloadableMediaFileState
     func didFailToDecode(
         at location: DownloadableMediaDiskLocation,
         generation: UInt64?,
@@ -38,11 +38,11 @@ final class DownloadableMediaDecodeCoordinator {
     private let planner: DownloadableMediaWindowPlanner
     private let diskStore: DownloadableMediaDiskStore
     private let demand: DownloadableMediaDemand
-    private var windowVariants = [String: Set<Variant>]()
-    private var active = [String: Decode]()
+    private var windowVariants = [DownloadableMediaKey: Set<Variant>]()
+    private var active = [DownloadableMediaKey: Decode]()
     private var pending = DownloadableMediaDecodeQueue()
-    private var runningForegroundKey: String?
-    private var runningPrefetchKey: String?
+    private var runningForegroundKey: DownloadableMediaKey?
+    private var runningPrefetchKey: DownloadableMediaKey?
     weak var delegate: (any DownloadableMediaDecodeDelegate)?
 
     init(
@@ -110,7 +110,7 @@ final class DownloadableMediaDecodeCoordinator {
     }
 
     func decodeWindow(_ requests: [Request]) {
-        var preferredKeys = [String]()
+        var preferredKeys = [DownloadableMediaKey]()
         preferredKeys.reserveCapacity(requests.count)
         for request in requests {
             let location = planner.location(for: request.descriptor)
@@ -135,7 +135,7 @@ final class DownloadableMediaDecodeCoordinator {
         startNextIfNeeded()
     }
 
-    private func preferredVariant(forKey key: String) -> Variant? {
+    private func preferredVariant(forKey key: DownloadableMediaKey) -> Variant? {
         discardCachedVariants(forKey: key)
         for variant in demand.requestedVariants(forKey: key).sorted(by: Variant.higherPriority)
         where memoryCache.image(forKey: key, variant: variant) == nil {
@@ -145,7 +145,7 @@ final class DownloadableMediaDecodeCoordinator {
     }
 
     private func settlePendingWindowDecodeVariants(
-        forKey key: String,
+        forKey key: DownloadableMediaKey,
         attemptedVariant: Variant,
         cachedVariant: Variant?
     ) {
@@ -157,7 +157,7 @@ final class DownloadableMediaDecodeCoordinator {
         windowVariants[key] = variants.isEmpty ? nil : variants
     }
 
-    private func discardCachedVariants(forKey key: String) {
+    private func discardCachedVariants(forKey key: DownloadableMediaKey) {
         guard let variants = windowVariants[key] else { return }
         let remaining = variants.filter { memoryCache.image(forKey: key, variant: $0) == nil }
         windowVariants[key] = remaining.isEmpty ? nil : remaining
@@ -179,23 +179,23 @@ final class DownloadableMediaDecodeCoordinator {
         enqueueKey(key)
     }
 
-    func demandChanged(forKey key: String, addedForegroundDemand: Bool = false) {
+    func demandChanged(forKey key: DownloadableMediaKey, addedForegroundDemand: Bool = false) {
         if addedForegroundDemand { pending.foregroundDemandAdded(forKey: key) }
         updatePendingDemand(forKey: key)
         reconcile(forKey: key)
         startNextIfNeeded()
     }
 
-    func updatePendingDemand(forKey key: String) {
+    func updatePendingDemand(forKey key: DownloadableMediaKey) {
         if pending.contains(key) { enqueueKey(key) }
     }
 
-    private func enqueueKey(_ key: String) {
+    private func enqueueKey(_ key: DownloadableMediaKey) {
         pending.enqueue(key, hasDemand: demand.hasImageDemand(forKey: key))
         promoteForeground()
     }
 
-    private func reconcile(forKey key: String) {
+    private func reconcile(forKey key: DownloadableMediaKey) {
         guard let decode = active[key] else { return }
         let preferred = preferredVariant(forKey: key)
         guard preferred != decode.variant, decode.generation.invalidateIfPending() else { return }

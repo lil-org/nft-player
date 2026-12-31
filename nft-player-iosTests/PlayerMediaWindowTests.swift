@@ -98,20 +98,21 @@ extension PlayerMediaWindowTests {
 #if DEBUG
     func testFullImageRetiresOnlyThePlaybackPreviewAfterAdmission() {
         let cache = DownloadableMediaMemoryCache()
+        let key = DownloadableMediaKey(descriptor("pictures", 0))
         let grid = DownloadableMediaImageDecodeVariant.downsampled(maxPixelWidth: 416)
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
         let preview = renderer.image { _ in }
         let thumbnail = renderer.image { _ in }
         let full = renderer.image { _ in }
-        XCTAssertTrue(cache.insert(thumbnail, forKey: "a", collectionId: "pictures", variant: grid))
-        XCTAssertTrue(cache.insert(preview, forKey: "a", collectionId: "pictures", variant: .playbackPreview))
+        XCTAssertTrue(cache.insert(thumbnail, forKey: key, variant: grid))
+        XCTAssertTrue(cache.insert(preview, forKey: key, variant: .playbackPreview))
         cache.setAcceptsInsertionsForTesting(false)
-        XCTAssertFalse(cache.insert(full, forKey: "a", collectionId: "pictures"))
-        XCTAssertTrue(cache.image(forKey: "a", variant: .playbackPreview) === preview)
+        XCTAssertFalse(cache.insert(full, forKey: key))
+        XCTAssertTrue(cache.image(forKey: key, variant: .playbackPreview) === preview)
         cache.setAcceptsInsertionsForTesting(true)
-        XCTAssertTrue(cache.insert(full, forKey: "a", collectionId: "pictures"))
-        XCTAssertTrue(cache.image(forKey: "a", variant: .playbackPreview) === full)
-        XCTAssertTrue(cache.image(forKey: "a", variant: grid) === thumbnail)
+        XCTAssertTrue(cache.insert(full, forKey: key))
+        XCTAssertTrue(cache.image(forKey: key, variant: .playbackPreview) === full)
+        XCTAssertTrue(cache.image(forKey: key, variant: grid) === thumbnail)
     }
 #endif
 

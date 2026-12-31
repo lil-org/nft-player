@@ -235,19 +235,9 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
     }
 
     func testLateDecodeFailureUsesReplacementAfterEviction() async throws {
-        try await verifyReplacementDuringDecode(throughAlias: false)
-    }
-
-    func testLateDecodeFailureUsesReplacementFromAnotherCacheKey() async throws {
-        try await verifyReplacementDuringDecode(throughAlias: true)
-    }
-
-    private func verifyReplacementDuringDecode(throughAlias: Bool) async throws {
         let fixture = try makeControlledCacheFixture()
         let item = makeDescriptor(name: "shared", collectionId: "decode/replacement", tokenIndex: 0)
-        let alias = makeDescriptor(name: "shared", collectionId: "decode:replacement", tokenIndex: 0)
         let url = fixture.layout.location(for: item).mediaURL
-        XCTAssertEqual(url, fixture.layout.location(for: alias).mediaURL)
 
         let image = Task { await fixture.cache.image(for: item) }
         defer { image.cancel() }
@@ -256,11 +246,10 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
         let original = try XCTUnwrap(fixture.cache.fileGeneration(for: url))
         try FileManager.default.removeItem(at: url)
 
-        let target = throughAlias ? alias : item
-        let reader = Task { await fixture.cache.file(for: target) }
+        let reader = Task { await fixture.cache.file(for: item) }
         defer { reader.cancel() }
         let expected = makeImage(.blue)
-        try await completeQueuedDownload(for: target, in: fixture, data: XCTUnwrap(expected.pngData()), at: 1)
+        try await completeQueuedDownload(for: item, in: fixture, data: XCTUnwrap(expected.pngData()), at: 1)
         let installed = try await waitForControlledTaskValue(reader, event: "replacement installed")
         XCTAssertEqual(installed, url)
         let replacement = try XCTUnwrap(fixture.cache.fileGeneration(for: url))
@@ -279,19 +268,58 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
         XCTAssertEqual(transfers.startedRequestIDs.count, 2)
     }
 
+    func testLateDecodeFailureLeavesLeasedDownloadForDistinctCollectionIntact() async throws {
+        let cleaned = expectation(description: "Failed download removed")
+        let fixture = try makeControlledCacheFixture(afterCorruptFileRecovery: { cleaned.fulfill() })
+        let item = makeDescriptor(name: "shared", collectionId: "decode/shared", tokenIndex: 0)
+        let other = makeDescriptor(name: "shared", collectionId: "decode:shared", tokenIndex: 0)
+        let failedLocation = fixture.layout.location(for: item)
+        let otherLocation = fixture.layout.location(for: other)
+        XCTAssertNotEqual(failedLocation.key, otherLocation.key)
+        XCTAssertNotEqual(failedLocation.mediaURL, otherLocation.mediaURL)
+        XCTAssertNotEqual(failedLocation.metadataURL, otherLocation.metadataURL)
+
+        let image = Task { await fixture.cache.image(for: item) }
+        defer { image.cancel() }
+        try await completeQueuedDownload(for: item, in: fixture, data: Data([0]), at: 0)
+        try await waitForControlledEvent("original decode") { await fixture.decoder.waitForStartedDecodeCount(1) }
+        let lease = fixture.cache.fileLease(for: other)
+        defer { lease.release() }
+        let reader = Task { await fixture.cache.file(for: other) }
+        defer { reader.cancel() }
+        let bytes = Data([1])
+        try await completeQueuedDownload(for: other, in: fixture, data: bytes, at: 1)
+        let installed = try await waitForControlledTaskValue(reader, event: "other collection download")
+        XCTAssertEqual(installed, otherLocation.mediaURL)
+        let generation = try XCTUnwrap(fixture.cache.fileGeneration(for: otherLocation.mediaURL))
+        let metadata = try Data(contentsOf: otherLocation.metadataURL)
+
+        let failed = await fixture.decoder.completeNext(with: .init(image: nil))
+        XCTAssertTrue(failed)
+        let result = try await waitForControlledTaskValue(image, event: "original decode failure")
+        XCTAssertNil(result)
+        await fulfillment(of: [cleaned], timeout: 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failedLocation.mediaPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failedLocation.metadataURL.path))
+        XCTAssertEqual(fixture.cache.knownLocalFileURL(for: other), otherLocation.mediaURL)
+        XCTAssertEqual(fixture.cache.fileGeneration(for: otherLocation.mediaURL), generation)
+        XCTAssertEqual(try Data(contentsOf: otherLocation.mediaURL), bytes)
+        XCTAssertEqual(try Data(contentsOf: otherLocation.metadataURL), metadata)
+    }
+
     func testLeaseAcquiredDuringCorruptCleanupCompletesAfterRedownload() async throws {
         try await verifyLeaseDuringCorruptCleanup(.held)
     }
 
-    func testAliasLeaseAcquiredDuringCorruptCleanupDefersRemoval() async throws {
-        try await verifyLeaseDuringCorruptCleanup(.alias)
+    func testLeaseWithDifferentAspectRatioAcquiredDuringCorruptCleanupDefersRemoval() async throws {
+        try await verifyLeaseDuringCorruptCleanup(.resized)
     }
 
     func testQueuedReplacementWaitsForLeaseAcquiredDuringCorruptCleanup() async throws {
         try await verifyLeaseDuringCorruptCleanup(.queued)
     }
 
-    func testAliasReplacementIsReadableBeforeAndAfterRejectedFileLeaseEnds() async throws {
+    func testReplacementIsReadableBeforeAndAfterRejectedFileLeaseEnds() async throws {
         try await verifyLeaseDuringCorruptCleanup(.replaced)
     }
 
@@ -304,7 +332,7 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
     }
 
     private enum CleanupLease {
-        case held, alias, queued, replaced, export, transient
+        case held, resized, queued, replaced, export, transient
     }
 
     private func verifyLeaseDuringCorruptCleanup(_ scenario: CleanupLease) async throws {
@@ -315,15 +343,16 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
             afterRetainedDecodeFailure: { retained.fulfill() }
         )
         addTeardownBlock { await gate.resume() }
-        let item = makeDescriptor(name: "corrupt-with-lease", collectionId: "lease/alias", tokenIndex: 0)
-        let alias = makeDescriptor(name: "corrupt-with-lease", collectionId: "lease:alias", tokenIndex: 0)
+        let item = makeDescriptor(name: "corrupt-with-lease", collectionId: "lease", tokenIndex: 0)
+        let resized = PlayerMediaDescriptor(
+            collectionId: item.collectionId, tokenId: item.tokenId, tokenIndex: item.tokenIndex,
+            media: item.media, purpose: item.purpose, aspectRatio: .init(width: 4, height: 3)
+        )
         let location = fixture.layout.location(for: item)
+        XCTAssertEqual(fixture.layout.cacheKey(for: resized), location.key)
         try FileManager.default.createDirectory(at: location.collectionDirectoryURL, withIntermediateDirectories: true)
         let blocker = scenario == .queued ? try await occupyDownloadSlots(in: fixture) : nil
         if blocker == nil { try Data([0]).write(to: location.mediaURL) }
-        let queuedAlias = blocker.map { _ in Task { await fixture.cache.file(for: alias) } }
-        defer { queuedAlias?.cancel() }
-        if queuedAlias != nil { try await waitForQueuedMiss(alias, in: fixture.cache) }
         let image = Task { await fixture.cache.image(for: item) }
         defer { image.cancel() }
         if blocker != nil {
@@ -337,7 +366,9 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
         XCTAssertTrue(failed)
         try await waitForControlledEvent("cleanup paused") { await gate.waitUntilPaused() }
 
-        let lease = fixture.cache.fileLease(for: scenario == .alias || scenario == .queued ? alias : item)
+        let queuedReader = blocker.map { _ in Task.immediate { @MainActor in await fixture.cache.file(for: resized) } }
+        defer { queuedReader?.cancel() }
+        let lease = fixture.cache.fileLease(for: scenario == .resized || scenario == .queued ? resized : item)
         defer { lease.release() }
         let expected = makeImage(.blue)
         let data = try XCTUnwrap(expected.pngData())
@@ -358,20 +389,20 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
             lease.release()
             await fixture.cache.waitForFileLeaseCountForTesting(for: item, expectedCount: 0)
             await gate.resume()
-        case .held, .alias, .queued, .replaced:
-            if scenario == .alias {
-                let lookup = await fixture.cache.existingFileURL(for: alias)
+        case .held, .resized, .queued, .replaced:
+            if scenario == .resized {
+                let lookup = await fixture.cache.existingFileURL(for: resized)
                 XCTAssertNil(lookup)
             }
             if let blocker {
-                let aliasKey = fixture.layout.cacheKey(for: alias)
-                XCTAssertEqual(fixture.cache.fileState(forKey: aliasKey), .blocked)
+                XCTAssertEqual(fixture.cache.fileDemandCountForTesting(for: item), 1)
+                XCTAssertEqual(fixture.cache.fileState(forKey: location.key), .blocked)
                 try await freeDownloadSlot(blocker, in: fixture)
             }
             await gate.resume()
             await fulfillment(of: [retained], timeout: 2)
-            if let queuedAlias {
-                let file = try await waitForControlledTaskValue(queuedAlias, event: "queued alias rejects failed generation")
+            if let queuedReader {
+                let file = try await waitForControlledTaskValue(queuedReader, event: "queued reader rejects failed generation")
                 XCTAssertNil(file)
             }
             XCTAssertEqual(fixture.cache.imageDemandCountForTesting(for: item), 1)
@@ -379,7 +410,7 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
             XCTAssertNil(premature)
             XCTAssertEqual(try Data(contentsOf: location.mediaURL), Data([0]))
 
-            for reader in [item, alias] {
+            for reader in [item, resized] {
                 let existing = await fixture.cache.existingFileURL(for: reader)
                 XCTAssertNil(existing)
                 XCTAssertNil(fixture.cache.knownLocalFileURL(for: reader))
@@ -390,10 +421,10 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
             if scenario == .replaced {
                 let rejected = try XCTUnwrap(fixture.cache.fileGeneration(for: location.mediaURL))
                 try FileManager.default.removeItem(at: location.mediaURL)
-                let download = Task { await fixture.cache.file(for: alias) }
+                let download = Task { await fixture.cache.file(for: resized) }
                 defer { download.cancel() }
-                try await completeQueuedDownload(for: alias, in: fixture, data: data, at: 0)
-                let installed = try await waitForControlledTaskValue(download, event: "alias download")
+                try await completeQueuedDownload(for: resized, in: fixture, data: data, at: 0)
+                let installed = try await waitForControlledTaskValue(download, event: "replacement download")
                 XCTAssertEqual(installed, location.mediaURL)
                 let replacement = try XCTUnwrap(fixture.cache.fileGeneration(for: location.mediaURL))
                 XCTAssertNotEqual(replacement, rejected)
@@ -417,7 +448,7 @@ final class DownloadableMediaRecoveryTests: MediaCacheTestCase {
         XCTAssertTrue(result === expected)
         XCTAssertEqual(try Data(contentsOf: location.mediaURL), data)
         XCTAssertEqual(fixture.cache.knownLocalFileURL(for: item), location.mediaURL)
-        let replacement = await fixture.cache.existingFileURL(for: alias)
+        let replacement = await fixture.cache.existingFileURL(for: resized)
         XCTAssertEqual(replacement, location.mediaURL)
         XCTAssertEqual(fixture.cache.imageDemandCountForTesting(for: item), 0)
     }

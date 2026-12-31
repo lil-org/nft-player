@@ -332,32 +332,38 @@ final class DownloadableMediaSchedulingTests: MediaCacheTestCase {
                 planner: DownloadableMediaWindowPlanner(layout: fixture.layout)
             ))
         )
+        let current = makeDescriptor(name: "current")
+        let foregroundKey = DownloadableMediaKey(current)
+        func enqueue(_ name: String, foreground: Bool) -> DownloadableMediaKey {
+            let descriptor = makeDescriptor(name: name)
+            let key = DownloadableMediaKey(descriptor)
+            scheduler.enqueue(descriptor, key: key, foreground: foreground)
+            return key
+        }
         func start() {
             scheduler.startIfNeeded(
-                connectionID: nil, foregroundKey: "current",
+                connectionID: nil, foregroundKey: foregroundKey,
                 eligibility: { _, _ in .start }, priority: { _ in 1 },
                 prepare: { _, _ in true },
                 completed: { _, _, _, _ in }
             )
         }
-        for key in ["a", "b", "c", "d"] {
-            scheduler.enqueue(makeDescriptor(name: key), key: key, foreground: false)
-        }
+        for name in ["a", "b", "c"] { _ = enqueue(name, foreground: false) }
+        let cancelled = enqueue("d", foreground: false)
         start()
         try await waitForControlledEvent("all slots occupied") {
             await fixture.downloader.waitForStartedRequestCount(4)
         }
-        let current = makeDescriptor(name: "current")
-        scheduler.enqueue(current, key: "current", foreground: true)
-        scheduler.cancel("d") { _ in start() }
-        scheduler.enqueue(makeDescriptor(name: "new"), key: "new", foreground: true)
+        scheduler.enqueue(current, key: foregroundKey, foreground: true)
+        scheduler.cancel(cancelled) { _ in start() }
+        let newKey = enqueue("new", foreground: true)
         try await waitForControlledEvent("next download after cancellation") {
             await fixture.downloader.waitForStartedRequestCount(5)
         }
         let next = await fixture.downloader.startedRequest(at: 4)
         XCTAssertEqual(next.sourceURL, current.url)
-        XCTAssertTrue(scheduler.contains("new"))
-        XCTAssertNil(scheduler.ongoing["new"])
+        XCTAssertTrue(scheduler.contains(newKey))
+        XCTAssertNil(scheduler.ongoing[newKey])
     }
 
     func testControlledDownloaderRejectsStalePriorityRevision() async throws {

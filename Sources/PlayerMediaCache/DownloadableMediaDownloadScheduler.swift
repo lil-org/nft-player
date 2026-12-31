@@ -26,7 +26,7 @@ final class DownloadableMediaDownloadScheduler {
     private let stagingRoot: URL
     private let demand: DownloadableMediaDemand
     private var pending = DownloadableMediaPendingQueue()
-    private(set) var ongoing = [String: Download]()
+    private(set) var ongoing = [DownloadableMediaKey: Download]()
 
     init(downloader: any DownloadableMediaDownloading, stagingRoot: URL, demand: DownloadableMediaDemand) {
         self.downloader = downloader
@@ -34,24 +34,24 @@ final class DownloadableMediaDownloadScheduler {
         self.demand = demand
     }
 
-    func contains(_ key: String) -> Bool {
+    func contains(_ key: DownloadableMediaKey) -> Bool {
         pending.contains(key) || ongoing[key] != nil
     }
 
-    func needsSlot(for foregroundKeys: Set<String>) -> Bool {
+    func needsSlot(for foregroundKeys: Set<DownloadableMediaKey>) -> Bool {
         ongoing.count == Self.maximumConcurrentDownloads
             && foregroundKeys.contains(where: pending.contains)
             && !ongoing.values.contains { $0.isCancelling || $0.isFinalizing }
     }
 
-    func enqueue(_ descriptor: Descriptor, key: String, foreground: Bool) {
+    func enqueue(_ descriptor: Descriptor, key: DownloadableMediaKey, foreground: Bool) {
         guard ongoing[key] == nil else { return }
         if pending.enqueue(descriptor, forKey: key, at: foreground ? .front : .back) {
             demand.acquire(descriptor, key: key) { $0.downloading = true }
         }
     }
 
-    func reorder(preferredKeys: [String], hasDemand: (String) -> Bool) {
+    func reorder(preferredKeys: [DownloadableMediaKey], hasDemand: (DownloadableMediaKey) -> Bool) {
         guard !pending.entries.isEmpty else { return }
         let priority = Set(pending.entries.lazy.map(\.key).filter(hasDemand))
         pending.reorder(priorityKeys: priority, preferredKeys: preferredKeys)
@@ -59,9 +59,9 @@ final class DownloadableMediaDownloadScheduler {
 
     func startIfNeeded(
         connectionID: UUID?,
-        foregroundKey: String?,
-        eligibility: (String, Descriptor) -> Eligibility,
-        priority: (String) -> Float,
+        foregroundKey: DownloadableMediaKey?,
+        eligibility: (DownloadableMediaKey, Descriptor) -> Eligibility,
+        priority: (DownloadableMediaKey) -> Float,
         prepare: @escaping @MainActor (Descriptor, UUID) async -> Bool,
         completed: @escaping @MainActor (Descriptor, UUID, DownloadableMediaDownloadResult, TimeInterval) async -> Void
     ) {
@@ -95,12 +95,12 @@ final class DownloadableMediaDownloadScheduler {
         }
     }
 
-    func requeue(_ key: String, foreground: Bool) {
+    func requeue(_ key: DownloadableMediaKey, foreground: Bool) {
         guard let download = ongoing.removeValue(forKey: key) else { return }
         pending.enqueue(download.descriptor, forKey: key, at: foreground ? .front : .back)
     }
 
-    func updatePriority(_ priority: Float, for key: String, newDemand: Bool = false) {
+    func updatePriority(_ priority: Float, for key: DownloadableMediaKey, newDemand: Bool = false) {
         guard var download = ongoing[key], newDemand || download.priority != priority else { return }
         download.priority = priority
         download.priorityRevision &+= 1
@@ -110,28 +110,28 @@ final class DownloadableMediaDownloadScheduler {
         Task { await downloader.setPriority(priority, for: id, revision: revision) }
     }
 
-    func markFinalizing(_ key: String) {
+    func markFinalizing(_ key: DownloadableMediaKey) {
         ongoing[key]?.isFinalizing = true
     }
 
-    func removePending(_ key: String) {
+    func removePending(_ key: DownloadableMediaKey) {
         if pending.remove(forKey: key) != nil { demand.release(key) { $0.downloading = false } }
     }
 
-    func removePending(where shouldRemove: (String, Descriptor) -> Bool) {
+    func removePending(where shouldRemove: (DownloadableMediaKey, Descriptor) -> Bool) {
         for removed in pending.removeAll(where: { shouldRemove($0.key, $0.descriptor) }) {
             demand.release(removed.key) { $0.downloading = false }
         }
     }
 
-    func finish(key: String, id: UUID) -> Bool {
+    func finish(key: DownloadableMediaKey, id: UUID) -> Bool {
         guard let download = ongoing[key], download.id == id else { return false }
         ongoing.removeValue(forKey: key)
         demand.release(key) { $0.downloading = false }
         return true
     }
 
-    func cancel(_ key: String, completion: @escaping @MainActor (Descriptor) -> Void) {
+    func cancel(_ key: DownloadableMediaKey, completion: @escaping @MainActor (Descriptor) -> Void) {
         guard let download = ongoing[key], !download.isCancelling, !download.isFinalizing else { return }
         ongoing[key]?.isCancelling = true
         download.operation.cancel()

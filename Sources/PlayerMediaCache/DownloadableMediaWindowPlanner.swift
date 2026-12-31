@@ -16,15 +16,15 @@ import PlayerMedia
         public let foregroundDecodeVariant: DownloadableMediaImageDecodeVariant?
         public let decodedRequests: [DecodeRequest]
         public let downloadDescriptors: [Descriptor]
-        let locationsByKey: [String: DownloadableMediaDiskLocation]
+        let locationsByKey: [DownloadableMediaKey: DownloadableMediaDiskLocation]
     }
 
     public struct ActiveWindow {
         let collectionId: String
         public internal(set) var fileNames = Set<String>()
         public internal(set) var protectedPaths = Set<String>()
-        public internal(set) var allowedKeys = Set<String>()
-        var decodedKeys = Set<String>()
+        public internal(set) var allowedKeys = Set<DownloadableMediaKey>()
+        var decodedKeys = Set<DownloadableMediaKey>()
     }
 
     private struct Registration {
@@ -42,10 +42,9 @@ import PlayerMedia
         init(_ descriptor: Descriptor, layout: DownloadableMediaCacheLayout) {
             let location = layout.location(for: descriptor)
             self.location = location
-            let urls = [location.mediaURL, location.metadataURL]
-            names = urls.map(\.lastPathComponent)
+            names = [location.key.fileName, location.key.metadataFileName]
 #if os(iOS) || os(macOS)
-            paths = urls.map(layout.diskPath(for:))
+            paths = [location.mediaURL, location.metadataURL].map(layout.diskPath(for:))
 #else
             paths = []
 #endif
@@ -70,7 +69,7 @@ import PlayerMedia
         registrations.contains { !$0.suspended && $0.window.playback != nil }
     }
 
-    func playbackDescriptor(forKey key: String) -> Descriptor? {
+    func playbackDescriptor(forKey key: DownloadableMediaKey) -> Descriptor? {
         for registration in registrations where !registration.suspended && registration.window.playback != nil {
             if let item = registration.window.descriptors.first(where: { self.key(for: $0) == key }) {
                 return item
@@ -83,7 +82,7 @@ import PlayerMedia
         files[descriptor]?.location ?? layout.location(for: descriptor)
     }
 
-    public func key(for descriptor: Descriptor) -> String {
+    public func key(for descriptor: Descriptor) -> DownloadableMediaKey {
         files[descriptor]?.location.key ?? layout.cacheKey(for: descriptor)
     }
 
@@ -149,10 +148,10 @@ import PlayerMedia
         }
         var active = ActiveWindow(collectionId: first.window.currentDescriptor.collectionId)
         var next = [Descriptor: File]()
-        var locations = [String: DownloadableMediaDiskLocation]()
+        var locations = [DownloadableMediaKey: DownloadableMediaDiskLocation]()
         var downloads = [Descriptor]()
         var decoded = [DecodeRequest]()
-        var decodedKeys = Set<String>()
+        var decodedKeys = Set<DownloadableMediaMemoryKey>()
 
         func file(for descriptor: Descriptor) -> File {
             if let existing = next[descriptor] { return existing }
@@ -194,7 +193,7 @@ import PlayerMedia
                 let key = file(for: descriptor).location.key
                 active.decodedKeys.insert(key)
                 let variant = window.decodeVariant(for: descriptor)
-                if decodedKeys.insert(variant.cacheKey(forMediaKey: key)).inserted {
+                if decodedKeys.insert(DownloadableMediaMemoryKey(key, variant: variant)).inserted {
                     decoded.append(DecodeRequest(descriptor: descriptor, variant: variant))
                 }
             }
