@@ -19,13 +19,6 @@ final class GridPlaneRenderer {
         case destinationPhantom
     }
 
-    enum SourcePresentationRole {
-        case awaitingClassification
-        case marginCoverage
-        case destinationTransition
-        case sourceFallback
-    }
-
     struct GridModeCellFrameCorrectionGeometry {
         let currentToTerminal: CGAffineTransform
         let terminalScreenOffsetY: CGFloat
@@ -116,9 +109,9 @@ final class GridPlaneRenderer {
     private static let edgeHandoffDistance: CGFloat = 128
     static let contentFadeOutDuration: TimeInterval = 0.12
 
-    private weak var collectionView:
+    private(set) weak var collectionView:
         MobilePlayerCollectionBrowserCollectionView?
-    private weak var viewportView: UIView?
+    private(set) weak var viewportView: UIView?
     private(set) var phantomShapeStructureBuildCount = 0
     private(set) var phantomShapeMaskBuildCount = 0
 
@@ -136,46 +129,16 @@ final class GridPlaneRenderer {
 
     func applySourcePresentation(
         to cell: MobilePlayerCollectionBrowserCell,
-        role: SourcePresentationRole,
+        role: PlayerBrowserGridSourceRole,
         visibleAlpha: CGFloat,
         interruptingAnimation: Bool = false
     ) {
         setSourceCellAlpha(1, on: cell)
-        switch role {
-        case .awaitingClassification:
-            if cell.holdsCarryoverForPendingBaseImage {
-                cell.setTransitionContentAlpha(
-                    1,
-                    interruptingAnimation: interruptingAnimation
-                )
-            }
-        case .marginCoverage:
-            cell.setTransitionContentAlpha(
-                cell.holdsCarryoverForPendingBaseImage ? 1 : 0,
-                interruptingAnimation: interruptingAnimation
-            )
-        case .destinationTransition:
-            cell.setTransitionContentAlpha(
-                visibleAlpha,
-                interruptingAnimation: interruptingAnimation
-            )
-        case .sourceFallback:
-            // Photos never fades the outgoing plane: a cell whose destination
-            // content has not arrived keeps its old pixels at full opacity
-            // until the arrival crossfades in or the commit carries them over.
-            // Fading it out uncovers the background wherever nothing else
-            // paints that region — the flanks of a zoom-in most visibly.
-            if cell.holdsCarryoverForPendingBaseImage {
-                cell.setTransitionContentAlpha(
-                    1,
-                    interruptingAnimation: interruptingAnimation
-                )
-            } else if !cell.hasCarryoverContent {
-                cell.setTransitionContentAlpha(
-                    0,
-                    interruptingAnimation: interruptingAnimation
-                )
-            }
+        if let alpha = role.contentAlpha(
+            incoming: visibleAlpha, holdsPendingBase: cell.holdsCarryoverForPendingBaseImage,
+            hasCarryover: cell.hasCarryoverContent
+        ) {
+            cell.setTransitionContentAlpha(alpha, interruptingAnimation: interruptingAnimation)
         }
     }
 
@@ -1124,8 +1087,7 @@ final class GridPlaneRenderer {
             addSourceFrame(id)
         }
         for id in sources.preparedRepresentationIDs
-        where !sources.marginCoverageRepresentationIDs.contains(id)
-            && session.sourceRepresentationOwnsTransitionVisual(id) {
+        where sources.role(for: id, coverage: session.sourceCoverage) == .destinationTransition {
             addSourceFrame(id)
         }
         return frames

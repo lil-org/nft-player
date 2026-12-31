@@ -117,7 +117,6 @@ struct GridModePlaneContext {
 
 @MainActor
 final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
-    private typealias CarryoverRetention = GridMaterializer.CarryoverRetention
     typealias CellConfiguration = GridMaterializer.CellConfiguration
     typealias ContentAccess = GridMaterializer.ContentAccess
     typealias ImageAccess = GridMaterializer.ImageAccess
@@ -157,10 +156,6 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     typealias MaterializationDrainResult = GridMaterializationScheduler.DrainResult
-    typealias MaterializationKind = GridMaterializer.MaterializationKind
-    typealias MaterializationPriority = GridMaterializer.MaterializationPriority
-    typealias MaterializationJob = GridMaterializer.MaterializationJob
-    typealias MaterializationQueue = GridMaterializer.MaterializationQueue
     typealias Session = GridRenderSession
 
     final class CommitState {
@@ -190,8 +185,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         var snapshotDrainResult: MaterializationDrainResult?
     }
 
-    typealias PromotionRepresentationKey =
-        GridMaterializer.PromotionRepresentationKey
+    typealias PromotionRepresentationKey = PlayerBrowserGridPromotionKey<ObjectIdentifier>
     typealias PendingDetailRepresentationKey = GridDetailKey
 
     typealias GridModeCellFrameCorrection =
@@ -208,16 +202,17 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
 
     private let materializer: GridMaterializer
     private var scheduler: GridMaterializationScheduler { materializer.scheduler }
+    private var planeRenderer: GridPlaneRenderer { materializer.planeRenderer }
     private(set) var lifecycle: Lifecycle = .idle
     private var deferredTransitionFrameDrivingState: Bool?
     private var transitionFrameState: TransitionFrameState?
 
     private var collectionView: MobilePlayerCollectionBrowserCollectionView? {
-        materializer.collectionView
+        planeRenderer.collectionView
     }
 
     private var viewportView: UIView? {
-        materializer.viewportView
+        planeRenderer.viewportView
     }
 
     var destinationPlanBuildCount: Int {
@@ -229,16 +224,16 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     var phantomShapeStructureBuildCount: Int {
-        materializer.phantomShapeStructureBuildCount
+        planeRenderer.phantomShapeStructureBuildCount
     }
 
     var phantomShapeMaskBuildCount: Int {
-        materializer.phantomShapeMaskBuildCount
+        planeRenderer.phantomShapeMaskBuildCount
     }
 
 #if DEBUG
     var phantomShapeMaskCommitAttemptCount: Int {
-        materializer.phantomShapeMaskCommitAttemptCount
+        planeRenderer.phantomShapeMaskCommitAttemptCount
     }
 
     var independentMaterializerDisplayLinkStartCount: Int {
@@ -292,50 +287,49 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     var planeChangeNeedsVisualCover: Bool {
-        guard case let .active(session) = lifecycle else { return false }
-        return session.lastContentFadeAlpha > 0
-            || session.contentFadeAnimationMayBeActive
+        guard let session = materializer.activeSession else { return false }
+        return session.fade.needsCover
     }
 
-    var pendingMaterializationWorkCount: Int {
-        materializer.pendingWorkCount
-    }
+    var pendingMaterializationWorkCount: Int { scheduler.queue.count }
 
     var pendingDetailMaterializationWorkCount: Int {
-        materializer.pendingDetailWorkCount
+        scheduler.queue.count { $0.kind.workKind == .detail }
     }
 
-    var pendingDetailMaterializationRepresentationIDs:
-        Set<ObjectIdentifier> {
-        materializer.pendingDetailRepresentationIDs
+    var pendingDetailMaterializationRepresentationIDs: Set<ObjectIdentifier> {
+        detailRepresentationIDs(visibleOnly: false)
     }
 
-    var pendingDetailMaterializationRepresentationKeys:
-        Set<PendingDetailRepresentationKey> {
-        materializer.pendingDetailRepresentationKeys
+    var pendingVisibleDetailMaterializationRepresentationIDs: Set<ObjectIdentifier> {
+        detailRepresentationIDs(visibleOnly: true)
     }
 
-    var pendingVisibleDetailMaterializationRepresentationIDs:
-        Set<ObjectIdentifier> {
-        materializer.pendingVisibleDetailRepresentationIDs
+    private func detailRepresentationIDs(visibleOnly: Bool) -> Set<ObjectIdentifier> {
+        scheduler.queue.representationIDs { job in
+            guard !visibleOnly || job.priority == .visibleRepresentation,
+                  case let .detail(_, _, id, _) = job.kind else { return nil }
+            return id
+        }
     }
 
-    var pendingPromotionRepresentationKeys:
-        Set<PromotionRepresentationKey> {
-        materializer.pendingPromotionRepresentationKeys
+    var pendingDetailMaterializationRepresentationKeys: Set<PendingDetailRepresentationKey> {
+        scheduler.queue.pendingDetailRepresentationKeys()
+    }
+
+    var pendingPromotionRepresentationKeys: Set<PromotionRepresentationKey> {
+        scheduler.queue.promotionRepresentationKeys()
     }
 
     var pendingTransitionImageCompletionWorkCount: Int {
-        materializer.pendingTransitionImageCompletionWorkCount
+        scheduler.queue.count { $0.kind.workKind == .transitionImageCompletion }
     }
 
     var pendingVisibleTransitionImageCompletionWorkCount: Int {
-        materializer.pendingVisibleTransitionImageCompletionWorkCount
+        scheduler.queue.count { $0.priority == .visibleRepresentation && $0.kind.workKind == .transitionImageCompletion }
     }
 
-    var transitionWorkQueueFilterPassCount: UInt {
-        materializer.scheduler.queue.transitionWorkFilterPassCount
-    }
+    var transitionWorkQueueFilterPassCount: UInt { scheduler.queue.transitionWorkFilterPassCount }
 
     var anchorTokenIndex: Int? {
         currentSession?.gestureAnchor?.tokenIndex
@@ -351,26 +345,26 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     var managedCells: [MobilePlayerCollectionBrowserCell] {
-        materializer.managedCells(session: currentSession)
+        materializer.cells.managedCells(session: currentSession)
     }
 
     var phantomShapeMaskedFrames: [CGRect] {
-        materializer.phantomShapeMaskedFrames(session: currentSession)
+        planeRenderer.phantomShapeMaskedFrames(session: currentSession)
     }
 
     var viewportRenderCells: [MobilePlayerCollectionBrowserCell] {
-        materializer.viewportRenderCells(session: currentSession)
+        materializer.cells.viewportRenderCells(session: currentSession)
     }
 
     var transitionThumbnailWindow:
         MobilePlayerCollectionBrowserImagePipeline.TransitionWindow? {
-        guard case let .active(session) = lifecycle else { return nil }
+        guard let session = materializer.activeSession else { return nil }
         return materializer.transitionThumbnailWindow(session: session)
     }
 
     @discardableResult
     func reconcilePublishedImageSources() -> Bool {
-        guard case let .active(session) = lifecycle else { return false }
+        guard let session = materializer.activeSession else { return false }
         materializer.reconcilePublishedImageSources(session: session)
         return true
     }
@@ -378,21 +372,19 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     func viewportRenderCells(
         at tokenIndex: Int
     ) -> [MobilePlayerCollectionBrowserCell] {
-        materializer.viewportRenderCells(
+        materializer.cells.viewportRenderCells(
             session: currentSession,
             at: tokenIndex
         )
     }
 
+    private var currentCommit: CommitState? {
+        guard !materializer.isClearingTransitionContent, case let .committing(commit) = lifecycle else { return nil }
+        return commit
+    }
+
     private var currentSession: Session? {
-        switch lifecycle {
-        case .idle:
-            return nil
-        case let .active(session):
-            return session
-        case let .committing(commit):
-            return commit.session
-        }
+        materializer.activeSession ?? currentCommit?.session
     }
 
     @discardableResult
@@ -499,14 +491,14 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
             frame,
             commitsPendingPhantomMask: false
         )
-        materializer.commitPhantomShapeExclusionMask(session: session)
+        planeRenderer.commitPhantomShapeExclusionMask(session: session)
         return result
     }
 
     @discardableResult
     func installPlane(_ request: GridModePlaneRequest) -> Bool {
-        guard case let .active(session) = lifecycle,
-              let plane = materializer.makePlaneContext(
+        guard let session = materializer.activeSession,
+              let plane = planeRenderer.makePlaneContext(
                   request: request,
                   session: session
               ) else {
@@ -519,12 +511,14 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         )
         session.plane = plane
         session.zoomRebase = nil
+        let generation = session.generations.content
         materializer.extendSourceCoverageIfNeeded(
             session: session,
             layout: request.transitionLayout.fromLayout,
             targetPlaneID: request.id,
             installsStructuralCoverage: false
         )
+        guard materializer.isCurrent(session, generation: generation) else { return false }
         materializer.classifyDetailedSourceRepresentations(
             session: session,
             plane: plane
@@ -533,7 +527,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
             session: session,
             plane: plane
         )
-        return true
+        return materializer.isCurrent(session, generation: generation)
     }
 
     @discardableResult
@@ -543,16 +537,8 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         panDeltaY: CGFloat,
         sourceLayout: MobilePlayerBrowserLayout
     ) -> Bool {
-        guard case let .active(session) = lifecycle,
-              collectionView != nil,
-              viewportView != nil,
-              scale.isFinite,
-              scale > 0,
-              isSafelyQuantizable(scale, step: 0.0005),
-              isSafelyQuantizable(panDeltaY, step: 0.5) else {
-            return false
-        }
-        session.lastPanDeltaY = panDeltaY
+        guard let session = materializer.activeSession,
+              collectionView != nil, viewportView != nil else { return false }
         if let planeID {
             return renderSettle(
                 id: planeID,
@@ -562,7 +548,10 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
                 panDeltaY: panDeltaY
             )
         }
-        guard materializer.applyZoomTransform(
+        guard PlayerBrowserGridRenderFrame.accepts(scale: scale, panDeltaY: panDeltaY) else { return false }
+        let generation = session.generations.content
+        session.lastPanDeltaY = panDeltaY
+        guard planeRenderer.applyZoomTransform(
             session: session,
             scale: scale,
             panDeltaY: panDeltaY,
@@ -572,22 +561,24 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
             session: session,
             layout: sourceLayout
         )
-        if let appliedScale = materializer.appliedPlaneScale() {
-            materializer.applySourceSeamCompensations(
+        guard materializer.isCurrent(session, generation: generation) else { return false }
+        if let appliedScale = planeRenderer.appliedPlaneScale() {
+            planeRenderer.applySourceSeamCompensations(
                 session: session,
                 naturalSpacing: sourceLayout.interItemSpacing,
                 targetSpacing: sourceLayout.interItemSpacing,
                 appliedScale: appliedScale
             )
-            materializer.refreshPhantomShapeStructure(session: session)
+            planeRenderer.refreshPhantomShapeStructure(session: session)
         }
         materializer.enqueueViewportPromotions(session: session)
+        guard materializer.isCurrent(session, generation: generation) else { return false }
         materializer.applyContentFade(
             session: session,
             alpha: 0,
             animated: true
         )
-        materializer.refreshPhantomShapeExclusionMask(session: session)
+        planeRenderer.refreshPhantomShapeExclusionMask(session: session)
         return true
     }
 
@@ -599,24 +590,20 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         presentationProgress: CGFloat? = nil,
         panDeltaY: CGFloat
     ) -> Bool {
-        guard case let .active(session) = lifecycle,
-              scale.isFinite,
-              scale > 0,
-              isSafelyQuantizable(scale, step: 0.0005),
-              isSafelyQuantizable(panDeltaY, step: 0.5),
-              var plane = session.plane,
-              plane.id == id else {
-            return false
-        }
+        guard let session = materializer.activeSession,
+              var plane = session.plane, plane.id == id,
+              let collectionView, viewportView != nil,
+              let frame = PlayerBrowserGridRenderFrame(
+                planeID: id, scale: scale, panDeltaY: panDeltaY,
+                settleProgress: settleProgress, presentationProgress: presentationProgress ?? settleProgress,
+                displayScale: collectionView.traitCollection.displayScale,
+                sourceGeometryRevision: session.sourceRepresentations.geometryRevision
+              ) else { return false }
         session.lastPanDeltaY = panDeltaY
         session.lastRenderedScale = scale
-        applyPlaneFrames(
-            session: session,
-            plane: &plane,
-            scale: scale,
-            settleProgress: settleProgress,
-            presentationProgress: presentationProgress ?? settleProgress
-        )
+        let generation = session.generations.content
+        applyPlaneFrames(session: session, plane: &plane, frame: frame)
+        guard materializer.isCurrent(session, generation: generation) else { return false }
         session.plane = plane
         return true
     }
@@ -626,20 +613,18 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         id: UUID,
         presentationProgress: CGFloat
     ) -> Bool {
-        guard case let .active(session) = lifecycle,
+        guard let session = materializer.activeSession,
               session.plane?.id == id,
               presentationProgress.isFinite else {
             return false
         }
-        let contentFadeAlpha = PlayerBrowserGridCrossfade.incomingContentAlpha(
-            settleProgress: presentationProgress
-        )
+        let generation = session.generations.content
         materializer.applyContentFade(
             session: session,
-            alpha: contentFadeAlpha,
+            alpha: PlayerBrowserGridCrossfade.incomingContentAlpha(settleProgress: presentationProgress),
             animated: false
         )
-        return true
+        return materializer.isCurrent(session, generation: generation)
     }
 
     func installZoomRebase(
@@ -649,11 +634,11 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         anchor: CGPoint,
         sourceLayout: MobilePlayerBrowserLayout
     ) {
-        guard case let .active(session) = lifecycle else {
+        guard let session = materializer.activeSession else {
             currentSession?.zoomRebase = nil
             return
         }
-        materializer.installZoomRebase(
+        planeRenderer.installZoomRebase(
             session: session,
             currentTransform: currentTransform,
             scale: scale,
@@ -664,8 +649,8 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     func reanchorSettlingRendering(at screenPoint: CGPoint) {
-        guard case let .active(session) = lifecycle else { return }
-        materializer.reanchorSettlingRendering(
+        guard let session = materializer.activeSession else { return }
+        planeRenderer.reanchorSettlingRendering(
             session: session,
             at: screenPoint
         )
@@ -676,17 +661,19 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         mode: MobileCollectionBrowserGridMode,
         capturesFallbackSources: Bool = false
     ) -> CommitPreparation? {
-        guard case let .active(session) = lifecycle,
+        guard let session = materializer.activeSession,
               let plane = session.plane,
               plane.id == id,
               plane.toMode == mode else {
             return nil
         }
-        if session.sourceCoverageRefreshIsDirty {
+        if session.refresh.sourceCoverage {
+            let generation = session.generations.content
             materializer.refreshDetailedSourceRepresentations(
                 session: session,
                 plane: plane
             )
+            guard materializer.isCurrent(session, generation: generation) else { return nil }
         }
         guard let plan = session.itemPlan else { return nil }
         let sources = materializer.captureVisibleCarryoverSources(
@@ -719,7 +706,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
 
     @discardableResult
     func completeCommit(_ preparation: CommitPreparation) -> Bool {
-        guard case let .committing(commit) = lifecycle,
+        guard let commit = currentCommit,
               commit.id == preparation.id,
               !commit.isComplete,
               commit.plane?.id == preparation.planeRequest.id else {
@@ -738,7 +725,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     func prepareDirectCommit() -> DirectCommitPreparation? {
-        guard case let .active(session) = lifecycle else { return nil }
+        guard let session = materializer.activeSession else { return nil }
         scheduler.cancel()
         let commit = CommitState(
             session: session,
@@ -756,7 +743,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     func completeDirectCommit(
         _ preparation: DirectCommitPreparation
     ) -> Bool {
-        guard case let .committing(commit) = lifecycle,
+        guard let commit = currentCommit,
               commit.id == preparation.id,
               !commit.isComplete,
               commit.plane == nil else {
@@ -767,7 +754,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     func abortDirectCommit(_ preparation: DirectCommitPreparation? = nil) {
-        guard case let .committing(commit) = lifecycle,
+        guard let commit = currentCommit,
               commit.plane == nil,
               !commit.isComplete,
               preparation == nil || preparation?.id == commit.id else {
@@ -778,7 +765,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     func abortCommit(_ preparation: CommitPreparation? = nil) {
-        guard case let .committing(commit) = lifecycle,
+        guard let commit = currentCommit,
               !commit.isComplete,
               preparation == nil || preparation?.id == commit.id else {
             return
@@ -791,7 +778,7 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
 
     @discardableResult
     func discardPlane(id: UUID, sourceLayout: MobilePlayerBrowserLayout) -> Bool {
-        guard case let .active(session) = lifecycle else { return false }
+        guard let session = materializer.activeSession else { return false }
         guard let plane = session.plane else { return true }
         guard plane.id == id, let collectionView else { return false }
         if let anchor = session.visualAnchor
@@ -856,56 +843,15 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
     }
 
     private func applyPlaneFrames(
-        session: Session,
-        plane: inout GridModePlaneContext,
-        scale: CGFloat,
-        settleProgress: CGFloat,
-        presentationProgress: CGFloat
+        session: Session, plane: inout GridModePlaneContext, frame: PlayerBrowserGridRenderFrame
     ) {
-        guard let collectionView, viewportView != nil else { return }
-        let settleProgress = PlayerBrowserGridCrossfade.sanitizedProgress(
-            settleProgress
-        )
-        let presentationProgress = PlayerBrowserGridCrossfade
-            .sanitizedProgress(presentationProgress)
-        let contentFadeAlpha = PlayerBrowserGridCrossfade.incomingContentAlpha(
-            settleProgress: presentationProgress
-        )
-        let revision = GridRenderFrameRevision(
-            planeID: plane.id,
-            scale: quantized(scale, step: 0.0005),
-            settleProgress: quantizedProgress(
-                settleProgress,
-                distinguishesZero: true
-            ),
-            presentationProgress: quantizedProgress(
-                presentationProgress,
-                distinguishesZero: true,
-                boundary: PlayerBrowserGridCrossfade
-                    .contentFadeRearmSettleProgress
-            ),
-            panDeltaY: quantized(session.lastPanDeltaY, step: 0.5),
-            displayScale: max(collectionView.traitCollection.displayScale, 1),
-            sourceGeometryRevision: session.sourceRepresentations.geometryRevision
-        )
-        let requiresRecovery = session.sourceCoverageRefreshIsDirty
-            || session.destinationPlanRefreshIsDirty
-            || session.phantomShapeRefreshIsDirty
-            || session.managedCellPlanRefreshIsPending
-        let requiresVisualUpdate = session.lastPlaneFrameRevision != revision
-            || requiresRecovery
-        let contentFadeWillSweepWithoutAnimation = presentationProgress > 0
-            && (session.lastContentFadeAlpha != contentFadeAlpha
-                || session.contentFadeAnimationMayBeActive)
-        session.lastSettleProgress = settleProgress
-        session.currentContentFadeTargetAlpha = contentFadeAlpha
-        guard materializer.applyPlaneTransform(
-            session: session,
-            plane: &plane,
-            scale: scale,
-            settleProgress: settleProgress
-        ) else { return }
-        guard requiresVisualUpdate else { return }
+        let generation = session.generations.content
+        let requiresVisualUpdate = frame.requiresUpdate(after: session.lastPlaneFrameRevision, refresh: session.refresh)
+        let contentFadeWillSweepWithoutAnimation = session.fade.stage(frame)
+        session.lastSettleProgress = frame.settleProgress
+        guard planeRenderer.applyPlaneTransform(
+            session: session, plane: &plane, scale: session.lastRenderedScale, settleProgress: frame.settleProgress
+        ), requiresVisualUpdate else { return }
         materializer.extendDestinationCoverageIfNeeded(
             session: session,
             plane: plane
@@ -916,20 +862,21 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
             targetPlaneID: plane.id,
             installsStructuralCoverage: false
         )
-        let appliedScale = materializer.appliedPlaneScale()
-        materializer.reconcileCellFrameCorrectionClassifications(
+        guard materializer.isCurrent(session, generation: generation) else { return }
+        let appliedScale = planeRenderer.appliedPlaneScale()
+        planeRenderer.reconcileCellFrameCorrectionClassifications(
             session: session,
             plane: plane,
             defersStableTransform: appliedScale != nil,
             defersPresentationUpdate: contentFadeWillSweepWithoutAnimation
         )
         if let appliedScale {
-            materializer.applyCellFrameCorrections(
+            planeRenderer.applyCellFrameCorrections(
                 session: session,
                 plane: plane,
                 appliedScale: appliedScale
             )
-            materializer.applySeamCompensations(
+            planeRenderer.applySeamCompensations(
                 session: session,
                 plane: plane,
                 appliedScale: appliedScale
@@ -937,66 +884,20 @@ final class MobilePlayerCollectionBrowserGridRenderer: NSObject {
         }
         session.sourceRepresentations.clearDeferredClassificationPaint()
         materializer.enqueueViewportPromotions(session: session)
+        guard materializer.isCurrent(session, generation: generation) else { return }
         materializer.reconcileForegroundDestinationEligibility(
             session: session,
             plane: plane
         )
-        if presentationProgress > 0 {
-            materializer.applyContentFade(
-                session: session,
-                alpha: contentFadeAlpha,
-                animated: false
-            )
-        } else {
-            materializer.applyContentFade(
-                session: session,
-                alpha: 0,
-                animated: true
-            )
+        guard materializer.isCurrent(session, generation: generation) else { return }
+        materializer.applyContentFade(session: session, alpha: frame.targetAlpha, animated: frame.animated)
+        guard materializer.isCurrent(session, generation: generation) else { return }
+        if let policy = frame.rearm {
+            materializer.rearmFallbacks(session: session, policy: policy)
+            guard materializer.isCurrent(session, generation: generation) else { return }
         }
-        if presentationProgress
-            <= PlayerBrowserGridCrossfade.contentFadeRearmSettleProgress {
-            materializer.rearmLockedFallbackRepresentationsWhileContentIsHidden(
-                session: session,
-                dropsUnpreparedGeometry: settleProgress == 0
-            )
-        }
-        materializer.refreshPhantomShapeExclusionMask(session: session)
-        session.lastPlaneFrameRevision = revision
-    }
-
-    private func quantizedProgress(
-        _ value: CGFloat,
-        distinguishesZero: Bool = false,
-        boundary: CGFloat? = nil
-    ) -> Int {
-        var semanticRevision = 0
-        if distinguishesZero, value != 0 {
-            semanticRevision |= 1
-        }
-        if let boundary, value > boundary {
-            semanticRevision |= 2
-        }
-        return quantized(value, step: 1.0 / 480) * 4 + semanticRevision
-    }
-
-    private func quantized(_ value: CGFloat, step: CGFloat) -> Int {
-        guard isSafelyQuantizable(value, step: step) else {
-            guard !value.isNaN else { return 0 }
-            return value.sign == .minus ? Int.min : Int.max
-        }
-        return Int((value / step).rounded(.toNearestOrAwayFromZero))
-    }
-
-    private func isSafelyQuantizable(
-        _ value: CGFloat,
-        step: CGFloat
-    ) -> Bool {
-        guard value.isFinite, step.isFinite, step > 0 else { return false }
-        let rounded = (value / step).rounded(.toNearestOrAwayFromZero)
-        return rounded.isFinite
-            && rounded > CGFloat(Int.min)
-            && rounded < CGFloat(Int.max)
+        planeRenderer.refreshPhantomShapeExclusionMask(session: session)
+        session.lastPlaneFrameRevision = frame.revision
     }
 
     func didConfigureCell(

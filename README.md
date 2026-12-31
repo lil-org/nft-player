@@ -37,6 +37,12 @@ In the iOS collection browser, [CollectionBrowserViewport](nft-player-ios/Collec
 
 [PlayerBrowserGridDestinationPlan](Sources/PlayerPlayback/PlayerBrowserGridDestinationPlan.swift) maps selected source cells to destination items before rendering. Aligned grids use a fixed row and column shift. Other layouts match the nearest destination. When cells compete for the same item, visible cells take priority over buffered cells and the lower source index breaks ties. The renderer uses the same mapping for thumbnail requests, animation and the final handoff. A destination stays uncovered until its source has a prepared image.
 
+During a pinch, [PlayerBrowserGridRenderFrame](Sources/PlayerPlayback/PlayerBrowserGridRenderFrame.swift) tracks geometry and fade progress separately. The renderer can skip equivalent frames, but it must process changes that start a fade, reverse it or release a fallback. The [coverage plan](Sources/PlayerPlayback/PlayerBrowserGridSourceCoverage.swift) removes overlapping temporary cells as soon as a source can draw the destination. If that source disappears during a fade, the renderer fills the gap before painting the next frame.
+
+The [scheduler](Sources/PlayerPlayback/PlayerBrowserGridScheduler.swift) picks the next operation within the available frame budget. The [work queue](Sources/PlayerPlayback/PlayerBrowserGridWorkQueue.swift) keeps one entry per job and releases cancelled image results immediately. The [representation store](Sources/PlayerPlayback/PlayerBrowserGridRepresentationStore.swift) tracks each cell independently, even when two cells show the same artwork. When a cell is reused, the player retires work for the old item before calling cancellation handlers.
+
+[GridMaterializer](nft-player-ios/GridMaterializer.swift) applies these decisions on iOS. [GridTransitionCells](nft-player-ios/GridTransitionCells.swift) registers and recycles views, [GridTransitionImages](nft-player-ios/GridTransitionImages.swift) loads and installs artwork, and [GridPlaneRenderer](nft-player-ios/GridPlaneRenderer.swift) applies transforms and masks.
+
 The [image pipeline](nft-player-ios/MobilePlayerCollectionBrowserImagePipeline.swift) sends one thumbnail request through the playback session to the [shared planner](Features/CollectionBrowser/CollectionBrowseThumbnailWindowPlanner.swift), which also serves the Mac browser.
 
 [PlayerMediaRecoverySession](Sources/PlayerMedia/PlayerMediaRecoverySession.swift) coordinates file lookups, fallback playback and retries across all four apps and the iOS external display. Changing artwork cancels pending work and releases the old file lease. Updating the neighboring artwork keeps the current session alive.
@@ -118,11 +124,13 @@ scripts/test.sh swift --filter BookmarkPartitionSyncTests
 scripts/test.sh swift --filter PlayerMediaPlaybackTests
 scripts/test.sh swift --filter PlayerMediaRecoverySessionTests
 scripts/test.sh swift --filter PlayerMediaCacheTests
+scripts/test.sh swift --filter PlayerPlaybackTests
 scripts/test.sh swift --filter DownloadableMediaFileCleanupTests
 scripts/test.sh swift --filter CollectionPlatformAvailabilityTests
 scripts/test.sh macos
 scripts/test.sh ios nft-player-iosTests/ArtBlocksExternalDisplayTests
 scripts/test.sh ios nft-player-iosTests/DownloadableMediaCacheTests
+scripts/test.sh ios nft-player-iosTests/MobilePlayerCollectionBrowserGridRendererTests nft-player-iosTests/GridMaterializationSchedulerTests
 scripts/test.sh ios nft-player-iosTests/MobileCollectionBrowserGridModePresentationTests/testCachedGridScrollingAndTransitionPerformance
 scripts/test.sh visionos
 scripts/test.sh artblocks

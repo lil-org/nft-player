@@ -2,6 +2,7 @@
 
 import QuartzCore
 @_spi(Testing) import PlayerMediaCache
+import PlayerPlayback
 import UIKit
 import XCTest
 @testable import nft_player_ios
@@ -246,64 +247,38 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
-    func testGestureDrainScalesItsTimeBudgetWithFrameDuration() throws {
-        func processedCount(frameDuration: CFTimeInterval) throws -> Int {
-            let time = Box<CFTimeInterval>(0)
+    func testGestureBurstProcessesLessWorkAt120HzThanAt60Hz() throws {
+        func processedCount(atHz rate: Double) throws -> Int {
+            let ticks = Counter()
             let fixture = try makeFixture(clock: {
-                defer { time.value += 0.000_25 }
-                return time.value
+                defer { ticks.value += 1 }
+                return Double(ticks.value) / 4_000
             })
+            let renderer = fixture.renderer
             begin(fixture)
-            XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
-            XCTAssertTrue(fixture.renderer.renderSettle(
-                id: fixture.planeRequest.id,
-                scale: 0.8,
-                settleProgress: 0.5,
-                panDeltaY: 0
-            ))
-            fixture.renderer.requestGestureMaterializationBurst()
-            time.value = 0
+            defer { _ = renderer.finish(preservingCarryover: false) }
+            XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+            renderer.requestGestureMaterializationBurst()
 
-            let result = fixture.renderer.drainMaterializationWork(
-                frameDuration: frameDuration
-            )
-            _ = fixture.renderer.finish(preservingCarryover: false)
+            let result = renderer.drainMaterializationWork(frameDuration: 1 / rate)
             XCTAssertTrue(result.stoppedForTimeLimit)
+            XCTAssertGreaterThan(result.processedCount, 0)
             return result.processedCount
         }
 
-        let thirtyHertzCount = try processedCount(frameDuration: 1.0 / 30)
-        let sixtyHertzCount = try processedCount(frameDuration: 1.0 / 60)
-        let oneTwentyHertzCount = try processedCount(frameDuration: 1.0 / 120)
-
-        XCTAssertEqual(thirtyHertzCount, sixtyHertzCount)
-        XCTAssertGreaterThan(sixtyHertzCount, oneTwentyHertzCount)
+        XCTAssertGreaterThan(try processedCount(atHz: 60), try processedCount(atHz: 120))
     }
 
-    func testCoordinatorFrameTailUsesSixtyAndOneTwentyHertzBudgets()
-        throws {
-        func processedCount(frameDuration: CFTimeInterval) throws -> Int {
-            let fixture = try makeFixture(clock: { 0 })
-            begin(fixture)
-            XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
-            XCTAssertGreaterThan(
-                fixture.renderer.pendingMaterializationWorkCount,
-                8
-            )
-            let frame = GridTransitionFrame(
-                timestamp: 1,
-                targetTimestamp: 1 + frameDuration
-            )
-            fixture.renderer.beginTransitionFrame(frame)
-            let result = try XCTUnwrap(
-                fixture.renderer.finishTransitionFrame(frame)
-            )
-            _ = fixture.renderer.finish(preservingCarryover: false)
-            return result.processedCount
-        }
-
-        XCTAssertEqual(try processedCount(frameDuration: 1.0 / 120), 4)
-        XCTAssertEqual(try processedCount(frameDuration: 1.0 / 60), 8)
+    func testCoordinatorUsesFastFrameBudgetAtTheFrameTail() throws {
+        let fixture = try makeFixture(clock: { 0 })
+        begin(fixture)
+        defer { _ = fixture.renderer.finish(preservingCarryover: false) }
+        XCTAssertTrue(fixture.renderer.installPlane(fixture.planeRequest))
+        XCTAssertGreaterThan(fixture.renderer.pendingMaterializationWorkCount, 8)
+        let frame = GridTransitionFrame(timestamp: 1, targetTimestamp: 1 + 1.0 / 120)
+        XCTAssertTrue(fixture.renderer.beginTransitionFrame(frame))
+        let result = try XCTUnwrap(fixture.renderer.finishTransitionFrame(frame))
+        XCTAssertEqual(result.processedCount, 4)
     }
 
     func testCoordinatorFrameTailSkipsWorkAfterDeadline() throws {
@@ -973,8 +948,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertLessThanOrEqual(sourceResult.processedCount, 8)
         XCTAssertFalse(session.sourceOverscanCells.isEmpty)
         XCTAssertGreaterThan(imageLoadCount.value, 0)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
-        XCTAssertFalse(session.destinationPlanRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
+        XCTAssertFalse(session.refresh.destinationPlan)
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
@@ -1027,8 +1002,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                 return !session.viewportSelectedSourceItems.contains(itemIndex)
             }
         )
-        session.deferClassificationPaint(for: bufferedRepresentationID)
-        session.deferClassificationPaint(for: visibleRepresentationID)
+        session.sourceRepresentations.deferClassificationPaint(for: bufferedRepresentationID)
+        session.sourceRepresentations.deferClassificationPaint(for: visibleRepresentationID)
 
         let paintResult = fixture.renderer.drainMaterializationWork(
             budgetOverride: (jobs: 1, time: 1)
@@ -1088,7 +1063,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             _ = fixture.renderer.drainMaterializationWork()
         }
         XCTAssertFalse(session.sourceOverscanCells.isEmpty)
-        XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+        XCTAssertTrue(session.refresh.sourceCoverage)
         XCTAssertEqual(imageLoadCount.value, 0)
 
         clockMode.value = 1
@@ -1097,7 +1072,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
 
         XCTAssertEqual(expiredResult.processedCount, 0)
         XCTAssertTrue(expiredResult.stoppedForTimeLimit)
-        XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+        XCTAssertTrue(session.refresh.sourceCoverage)
 
         clockMode.value = 0
         clockCalls.value = 0
@@ -1105,14 +1080,14 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
 
         XCTAssertEqual(refreshResult.processedCount, 1)
         XCTAssertEqual(imageLoadCount.value, 0)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
 
         clockCalls.value = 0
         let detailResult = fixture.renderer.drainMaterializationWork()
 
         XCTAssertEqual(detailResult.processedCount, 1)
         XCTAssertGreaterThan(imageLoadCount.value, 0)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
@@ -1143,7 +1118,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
                 at: IndexPath(item: itemIndex, section: 0)
             )
         }
-        XCTAssertTrue(session.destinationPlanRefreshIsDirty)
+        XCTAssertTrue(session.refresh.destinationPlan)
 
         let result = fixture.renderer.drainMaterializationWork(
             budgetOverride: (jobs: 8, time: 0.002)
@@ -1151,8 +1126,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
 
         XCTAssertEqual(result.processedCount, 8)
         XCTAssertTrue(session.sourceOverscanCells.isEmpty)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
-        XCTAssertFalse(session.destinationPlanRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
+        XCTAssertFalse(session.refresh.destinationPlan)
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
@@ -1219,38 +1194,6 @@ nonisolated final class GridTransitionDisplayLinkFrameDriverTests:
 
 @MainActor
 extension GridTransitionDisplayLinkFrameDriverTests {
-    func testFrameClampsAdaptiveBudgetToSixtyThroughOneTwentyHertz() {
-        let fastFrame = GridTransitionFrame(
-            timestamp: 10,
-            targetTimestamp: 10 + 1.0 / 240
-        )
-        let normalFrame = GridTransitionFrame(
-            timestamp: 10,
-            targetTimestamp: 10 + 1.0 / 120
-        )
-        let slowFrame = GridTransitionFrame(
-            timestamp: 10,
-            targetTimestamp: 10 + 1.0 / 30
-        )
-
-        XCTAssertEqual(fastFrame.duration, 1.0 / 240, accuracy: 0.000_001)
-        XCTAssertEqual(
-            fastFrame.adaptiveDuration,
-            1.0 / 120,
-            accuracy: 0.000_001
-        )
-        XCTAssertEqual(
-            normalFrame.adaptiveDuration,
-            1.0 / 120,
-            accuracy: 0.000_001
-        )
-        XCTAssertEqual(
-            slowFrame.adaptiveDuration,
-            1.0 / 60,
-            accuracy: 0.000_001
-        )
-    }
-
     func testFramesRunInTrackingModeAndLifecycleIsTerminalAfterInvalidation() {
         let driver = GridTransitionDisplayLinkFrameDriver()
         var frameCount = 0

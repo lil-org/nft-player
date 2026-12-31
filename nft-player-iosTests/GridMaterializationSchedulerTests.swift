@@ -41,16 +41,19 @@ extension GridMaterializationSchedulerTests {
             }
         }
 
-        func processMaterialization(_ job: GridMaterializer.MaterializationJob) {
+        func processMaterialization(_ job: GridMaterializationQueue.Job) {
             guard case let .promotion(_, _, index) = job.kind else {
                 return XCTFail("Unexpected job")
             }
             processed.append(index)
         }
 
-        func flushDeferredRenderRefresh() -> Bool {
+        func flushDeferredRenderRefresh(
+            _ kind: PlayerBrowserGridScheduler.Refresh.Kind, session: GridRenderSession
+        ) -> Bool {
+            XCTAssertEqual(kind, .phantomShape)
             refreshAttempts += 1
-            if canRefresh { session.phantomShapeRefreshIsDirty = false }
+            if canRefresh { session.refresh.phantomShape = false }
             return canRefresh
         }
 
@@ -60,10 +63,6 @@ extension GridMaterializationSchedulerTests {
         }
 
         func refreshPhantomShapeExclusionMask(session: GridRenderSession) {}
-
-        func flushDeferredSourceCoverage(session: GridRenderSession) {
-            XCTFail("Unexpected source coverage refresh")
-        }
 
         func paintDeferredClassification(
             _ representationID: ObjectIdentifier,
@@ -198,7 +197,7 @@ extension GridMaterializationSchedulerTests {
         let scheduler = GridMaterializationScheduler(clock: { driver.now }, frameDriver: driver)
         scheduler.work = work
         work.canRefresh = false
-        work.session.phantomShapeRefreshIsDirty = true
+        work.session.refresh.phantomShape = true
         work.enqueue(0..<2, on: scheduler)
         let result = scheduler.drain(budgetOverride: (2, 0.002))
         XCTAssertEqual(result.processedCount, 1)

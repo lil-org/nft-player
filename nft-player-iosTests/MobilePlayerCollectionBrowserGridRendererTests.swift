@@ -641,9 +641,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertNil(session.foregroundCurrentViewportCoverage.installedRect)
         XCTAssertNil(session.foregroundTerminalViewportCoverage.installedRect)
         XCTAssertNil(session.currentPhantomPlan)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
-        XCTAssertFalse(session.destinationPlanRefreshIsDirty)
-        XCTAssertFalse(session.phantomShapeRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
+        XCTAssertFalse(session.refresh.destinationPlan)
+        XCTAssertFalse(session.refresh.phantomShape)
     }
 
     func testMismatchedPlaneOperationsAreRejected() throws {
@@ -833,7 +833,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: 0.5,
             panDeltaY: 0
         ))
-        XCTAssertGreaterThan(session.lastContentFadeAlpha, 0)
+        XCTAssertGreaterThan(session.fade.alpha, 0)
         XCTAssertTrue(fixture.renderer.planeChangeNeedsVisualCover)
 
         XCTAssertTrue(fixture.renderer.renderSettle(
@@ -842,8 +842,8 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: 0,
             panDeltaY: 0
         ))
-        XCTAssertEqual(session.lastContentFadeAlpha, 0, accuracy: 0.000_001)
-        XCTAssertTrue(session.contentFadeAnimationMayBeActive)
+        XCTAssertEqual(session.fade.alpha, 0, accuracy: 0.000_001)
+        XCTAssertTrue(session.fade.isAnimating)
         XCTAssertTrue(fixture.renderer.planeChangeNeedsVisualCover)
 
         _ = try XCTUnwrap(fixture.renderer.prepareCommit(
@@ -963,14 +963,14 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: 0.5,
             panDeltaY: 0
         ))
-        XCTAssertGreaterThan(session.lastContentFadeAlpha, 0)
+        XCTAssertGreaterThan(session.fade.alpha, 0)
         XCTAssertTrue(fixture.renderer.renderSettle(
             id: fixture.planeRequest.id,
             scale: scale,
             settleProgress: 0,
             panDeltaY: 0
         ))
-        XCTAssertTrue(session.contentFadeAnimationMayBeActive)
+        XCTAssertTrue(session.fade.isAnimating)
 
         let sourceOpacity = CABasicAnimation(keyPath: "opacity")
         sourceOpacity.duration = 10
@@ -983,7 +983,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             PlayerBrowserGridCrossfade.incomingContentAlpha(
                 settleProgress: zeroAlphaPresentationProgress
             ),
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             accuracy: 0.000_001
         )
 
@@ -995,7 +995,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         ))
         XCTAssertNil(sourceCell.layer.animation(forKey: "opacity"))
         XCTAssertNil(container.layer.animation(forKey: "opacity"))
-        XCTAssertFalse(session.contentFadeAnimationMayBeActive)
+        XCTAssertFalse(session.fade.isAnimating)
 
         let laterContentOpacity = CABasicAnimation(keyPath: "opacity")
         laterContentOpacity.duration = 10
@@ -1006,7 +1006,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: zeroAlphaPresentationProgress,
             panDeltaY: 0
         ))
-        XCTAssertFalse(session.contentFadeAnimationMayBeActive)
+        XCTAssertFalse(session.fade.isAnimating)
         XCTAssertNotNil(container.layer.animation(forKey: "opacity"))
 
         let laterSourceOpacity = CABasicAnimation(keyPath: "opacity")
@@ -1048,7 +1048,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             presentationProgress: 0,
             panDeltaY: 0
         ))
-        XCTAssertTrue(session.contentFadeAnimationMayBeActive)
+        XCTAssertTrue(session.fade.isAnimating)
         let opacity = CABasicAnimation(keyPath: "opacity")
         opacity.duration = 10
         sourceCell.layer.add(opacity, forKey: "opacity")
@@ -1061,7 +1061,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             panDeltaY: 0
         ))
 
-        XCTAssertFalse(session.contentFadeAnimationMayBeActive)
+        XCTAssertFalse(session.fade.isAnimating)
         XCTAssertNil(sourceCell.layer.animation(forKey: "opacity"))
     }
 

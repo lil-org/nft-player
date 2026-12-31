@@ -658,6 +658,29 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
 
         let tailStart = PlayerBrowserGridCrossfade
             .contentFadeEndSettleProgress
+        func renderTail(_ progress: CGFloat) {
+            XCTAssertTrue(fixture.renderer.renderSettle(
+                id: fixture.planeRequest.id,
+                scale: terminalScale,
+                settleProgress: progress,
+                presentationProgress: 1,
+                panDeltaY: 0
+            ))
+        }
+        drainQueuedWork(fixture)
+        renderTail(tailStart)
+        drainQueuedWork(fixture)
+        let overlay = try XCTUnwrap(transitionContentContainer(in: sourceRepresentation.cell))
+        for (progress, held) in [(tailStart, true), (tailStart + 0.000_01, false), (tailStart, true)] {
+            XCTAssertTrue(session.refresh.isEmpty)
+            renderTail(progress)
+            XCTAssertEqual(
+                session.sourceRepresentations.marginCoverageRepresentationIDs.contains(representationID),
+                held
+            )
+            XCTAssertEqual(overlay.alpha, held ? 0 : 1)
+        }
+
         let progressAtNinety = (0.9 - tailStart) / (1 - tailStart)
         XCTAssertTrue(fixture.renderer.renderSettle(
             id: fixture.planeRequest.id,
@@ -949,7 +972,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: settleProgress,
             panDeltaY: 0
         ))
-        XCTAssertGreaterThan(session.lastContentFadeAlpha, 0)
+        XCTAssertGreaterThan(session.fade.alpha, 0)
         XCTAssertEqual(representation.cell.alpha, 1, accuracy: 0.000_001)
         XCTAssertEqual(contentContainer.alpha, 0, accuracy: 0.000_001)
         XCTAssertNil(session.sourceRepresentations.cellFrameCorrections[representationID])
@@ -1011,7 +1034,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         )
         XCTAssertEqual(
             contentContainer.alpha,
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             accuracy: 0.000_001
         )
         drainQueuedWork(fixture)
@@ -1021,7 +1044,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertNotNil(session.sourceRepresentations.cellFrameCorrections[representationID])
         XCTAssertEqual(
             contentContainer.alpha,
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             accuracy: 0.000_001
         )
 
@@ -1081,7 +1104,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         )
         XCTAssertEqual(
             contentContainer.alpha,
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             accuracy: 0.000_001
         )
 
@@ -1124,6 +1147,27 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             expectedTerminalFrame.height,
             accuracy: 0.01
         )
+
+        let edge = fixture.viewportView.bounds.maxY - destinationFrame.minY
+        let pinchScale = pow(scale, settleProgress)
+        func renderPan(_ pan: CGFloat) {
+            XCTAssertTrue(fixture.renderer.renderSettle(
+                id: fixture.planeRequest.id, scale: pinchScale, settleProgress: settleProgress,
+                presentationProgress: 1, panDeltaY: pan
+            ))
+        }
+        drainQueuedWork(fixture)
+        renderPan(edge + 0.01)
+        drainQueuedWork(fixture)
+        for (pan, held) in [(edge + 0.01, true), (edge - 0.01, false), (edge + 0.01, true)] {
+            XCTAssertTrue(session.refresh.isEmpty)
+            renderPan(pan)
+            XCTAssertEqual(
+                session.sourceRepresentations.marginCoverageRepresentationIDs.contains(representationID),
+                held
+            )
+            XCTAssertEqual(contentContainer.alpha, held ? 0 : 1, accuracy: 0.000_001)
+        }
     }
 
     func testLockedMarginCoverageFadesWhenPanReclassifiesItOnScreen()
@@ -1246,7 +1290,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             presentationProgress: 0.2,
             panDeltaY: 0
         ))
-        XCTAssertEqual(session.lastContentFadeAlpha, 0, accuracy: 0.000_001)
+        XCTAssertEqual(session.fade.alpha, 0, accuracy: 0.000_001)
         XCTAssertFalse(
             session.sourceRepresentations.preparedRepresentationIDs.contains(representationID)
         )
@@ -1314,9 +1358,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             _ = fixture.renderer.drainMaterializationWork()
             if session.currentPhantomPlan?.shapeCoverage != nil,
                !session.sourceRepresentations.marginCoverageRepresentationIDs.isEmpty,
-               !session.sourceCoverageRefreshIsDirty,
-               !session.destinationPlanRefreshIsDirty,
-               !session.phantomShapeRefreshIsDirty {
+               !session.refresh.sourceCoverage,
+               !session.refresh.destinationPlan,
+               !session.refresh.phantomShape {
                 break
             }
         }
@@ -1656,7 +1700,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             accuracy: 0.000_001
         )
         XCTAssertEqual(
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             PlayerBrowserGridCrossfade.incomingContentAlpha(
                 settleProgress: firstPresentationProgress
             ),
@@ -1664,7 +1708,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         )
         XCTAssertEqual(
             contentContainer.alpha,
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             accuracy: 0.000_001
         )
 
@@ -2094,7 +2138,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             from: fixture.viewportView
         )
         XCTAssertTrue(session.selectedSourceItems.contains(0))
-        XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+        XCTAssertTrue(session.refresh.sourceCoverage)
         XCTAssertEqual(
             fixture.renderer.sourceCoverageBuildCount,
             sourceCoverageBuildCount
@@ -2105,7 +2149,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             ) == true
         )
         drainQueuedWork(fixture)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
         XCTAssertGreaterThan(
             fixture.renderer.sourceCoverageBuildCount,
             sourceCoverageBuildCount
@@ -2895,20 +2939,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: 0.8,
             panDeltaY: 0
         ))
-        let firstCorrectedFrames = session.sourceRepresentations.cellFrameCorrections.values
-            .compactMap { entry -> (
-                cell: MobilePlayerCollectionBrowserCell,
-                frame: CGRect
-            )? in
-                guard let cell = entry.cell
-                    as? MobilePlayerCollectionBrowserCell else {
-                    return nil
-                }
-                return (
-                    cell,
-                    cell.convert(cell.bounds, to: fixture.collectionView)
-                )
-            }
+        let firstCorrectedFrames = session.sourceRepresentations.cellFrameCorrections.values.map { entry in
+            (cell: entry.cell, frame: entry.cell.convert(entry.cell.bounds, to: fixture.collectionView))
+        }
         XCTAssertFalse(firstCorrectedFrames.isEmpty)
         let structuralLayer: CAShapeLayer
         switch shapeCoverage {
@@ -2996,9 +3029,9 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         for _ in 0 ..< 100 {
             _ = fixture.renderer.drainMaterializationWork()
             if !session.sourceRepresentations.cellFrameCorrections.isEmpty,
-               !session.sourceCoverageRefreshIsDirty,
-               !session.destinationPlanRefreshIsDirty,
-               !session.phantomShapeRefreshIsDirty {
+               !session.refresh.sourceCoverage,
+               !session.refresh.destinationPlan,
+               !session.refresh.phantomShape {
                 break
             }
         }
@@ -3185,7 +3218,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
 
         XCTAssertEqual(result.processedCount, 1)
         XCTAssertTrue(result.stoppedForTimeLimit)
-        XCTAssertTrue(session.phantomShapeRefreshIsDirty)
+        XCTAssertTrue(session.refresh.phantomShape)
         let phantom = try XCTUnwrap(
             session.phantomCells[candidate.destinationItemIndex]
         )
@@ -3286,7 +3319,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             preparedMarginID = representationID
             XCTAssertEqual(result.processedCount, 1)
             XCTAssertTrue(result.stoppedForTimeLimit)
-            XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+            XCTAssertTrue(session.refresh.sourceCoverage)
             let representation = try XCTUnwrap(
                 session.sourceRepresentations.records[representationID]
             )
@@ -3347,7 +3380,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             presentationProgress: 0.2,
             panDeltaY: 0
         ))
-        XCTAssertEqual(session.lastContentFadeAlpha, 0, accuracy: 0.000_001)
+        XCTAssertEqual(session.fade.alpha, 0, accuracy: 0.000_001)
         let shapeView = try XCTUnwrap(session.phantomShapeView)
         var selectedCorrectionRepresentationID: ObjectIdentifier?
 
@@ -3390,7 +3423,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             selectedCorrectionRepresentationID = representationID
             XCTAssertEqual(result.processedCount, 1)
             XCTAssertTrue(result.stoppedForTimeLimit)
-            XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+            XCTAssertTrue(session.refresh.sourceCoverage)
             XCTAssertEqual(
                 fixture.renderer.phantomShapeStructureBuildCount,
                 structureBuildCount
@@ -3403,16 +3436,10 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         let correctedRepresentationID = try XCTUnwrap(
             selectedCorrectionRepresentationID
         )
-        let corrected = try XCTUnwrap(
-            session.sourceRepresentations.cellFrameCorrections[correctedRepresentationID]
-        )
-        let frame = corrected.cell.convert(
-            corrected.cell.bounds,
-            to: fixture.collectionView
-        )
         let correctedCell = try XCTUnwrap(
-            corrected.cell as? MobilePlayerCollectionBrowserCell
+            session.sourceRepresentations.cellFrameCorrections[correctedRepresentationID]?.cell
         )
+        let frame = correctedCell.convert(correctedCell.bounds, to: fixture.collectionView)
         let point = CGPoint(x: frame.midX, y: frame.midY)
         XCTAssertTrue(shapeView.frame.contains(point))
         XCTAssertTrue(fixture.renderer.phantomShapeMaskedFrames.contains(frame))
@@ -3586,20 +3613,20 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             visibleSourceCell,
             at: indexPath
         )
-        XCTAssertTrue(session.managedCellPlanRefreshIsPending)
+        XCTAssertTrue(session.refresh.managedCells)
         let viewportBounds = fixture.viewportView.bounds
         fixture.viewportView.bounds = .zero
         let stalledRefresh = fixture.renderer.drainMaterializationWork()
 
         XCTAssertEqual(stalledRefresh.processedCount, 0)
-        XCTAssertTrue(session.managedCellPlanRefreshIsPending)
+        XCTAssertTrue(session.refresh.managedCells)
 
         fixture.viewportView.bounds = viewportBounds
         clockCalls.value = 0
         let refresh = fixture.renderer.drainMaterializationWork()
 
         XCTAssertEqual(refresh.processedCount, 1)
-        XCTAssertFalse(session.managedCellPlanRefreshIsPending)
+        XCTAssertFalse(session.refresh.managedCells)
         XCTAssertFalse(
             fixture.renderer.phantomShapeMaskedFrames.contains(departedFrame)
         )

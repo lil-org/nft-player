@@ -1,5 +1,8 @@
 import Foundation
+import PlayerPlayback
 import os
+
+typealias GridMaterializationQueue = PlayerBrowserGridWorkQueue<GridTransitionImages.Completion>
 
 private let gridMaterializerSignposter = OSSignposter(
     subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player",
@@ -9,13 +12,14 @@ private let gridMaterializerSignposter = OSSignposter(
 @MainActor
 protocol GridMaterializationWork: AnyObject {
     var activeSession: GridRenderSession? { get }
-    func processMaterialization(_ job: GridMaterializer.MaterializationJob)
+    func processMaterialization(_ job: GridMaterializationQueue.Job)
     func paintDeferredClassification(
         _ representationID: ObjectIdentifier,
         session: GridRenderSession
     ) -> Bool
-    func flushDeferredSourceCoverage(session: GridRenderSession)
-    func flushDeferredRenderRefresh() -> Bool
+    func flushDeferredRenderRefresh(
+        _ kind: PlayerBrowserGridScheduler.Refresh.Kind, session: GridRenderSession
+    ) -> Bool
     func commitPhantomShapeExclusionMask(session: GridRenderSession)
     func refreshPhantomShapeExclusionMask(session: GridRenderSession)
 }
@@ -28,23 +32,12 @@ final class GridMaterializationScheduler {
         let stoppedForTimeLimit: Bool
     }
 
-    typealias Budget = (jobs: Int, time: TimeInterval)
-
-    private enum Step {
-        case queuedJob
-        case sourceCoverage
-        case classification(ObjectIdentifier)
-        case renderRefresh
-    }
-
-    private static let defaultBudget: Budget = (8, 0.002)
-    private static let fastFrameBudget: Budget = (4, 0.001)
-    private static let minimumSourceBatchCapacity = 4
+    typealias Budget = PlayerBrowserGridScheduler.Budget
 
     private let clock: () -> TimeInterval
     private let frameDriver: any GridTransitionFrameDriving
     weak var work: (any GridMaterializationWork)?
-    var queue = GridMaterializer.MaterializationQueue()
+    var queue = GridMaterializationQueue()
     private(set) var isExternallyFrameDriven = false
     private(set) var isDraining = false
 
@@ -77,8 +70,8 @@ final class GridMaterializationScheduler {
 
     func enqueue(
         sessionID: UUID,
-        priority: GridMaterializer.MaterializationPriority,
-        kind: GridMaterializer.MaterializationKind
+        priority: GridMaterializationQueue.Priority,
+        kind: GridMaterializationQueue.Kind
     ) {
         if queue.enqueue(sessionID: sessionID, priority: priority, kind: kind) {
             startIfNeeded()
@@ -124,18 +117,11 @@ final class GridMaterializationScheduler {
         commitsPendingPhantomMask: Bool = true
     ) -> DrainResult {
         if commitsPendingPhantomMask,
-           frame.targetTimestamp - clock() >= frame.adaptiveDuration / 2,
+           frame.canCommitMask(at: clock()),
            let session = work?.activeSession {
             work?.commitPhantomShapeExclusionMask(session: session)
         }
-        let budget = frame.adaptiveDuration <= 1.0 / 90
-            ? Self.fastFrameBudget
-            : Self.defaultBudget
-        let remainingTime = max(frame.targetTimestamp - clock(), 0)
-        let result = drain(
-            budgetOverride: (budget.jobs, min(budget.time, remainingTime)),
-            commitsPhantomMask: false
-        )
+        let result = drain(budgetOverride: frame.budget(at: clock()), commitsPhantomMask: false)
 #if DEBUG
         externalFrameDrainCount += 1
         if clock() > frame.targetTimestamp {
@@ -146,16 +132,13 @@ final class GridMaterializationScheduler {
     }
 
     private func consumeBudget(frameDuration: TimeInterval?) -> Budget {
-        guard let session = work?.activeSession,
-              session.pendingGestureMaterializationBurst else {
-            return Self.defaultBudget
+        guard let session = work?.activeSession, session.pendingGestureMaterializationBurst else {
+            return PlayerBrowserGridScheduler.defaultBudget
         }
         session.pendingGestureMaterializationBurst = false
-        guard session.plane != nil else { return Self.defaultBudget }
-        let duration = frameDuration.flatMap {
-            $0.isFinite && $0 > 0 ? $0 : nil
-        } ?? GridTransitionFrame.maximumDuration
-        return (32, min(0.004, duration * 0.24))
+        return session.plane == nil
+            ? PlayerBrowserGridScheduler.defaultBudget
+            : PlayerBrowserGridScheduler.gestureBudget(frameDuration: frameDuration)
     }
 
     @discardableResult
@@ -175,38 +158,27 @@ final class GridMaterializationScheduler {
         isDraining = true
         defer { isDraining = false }
         let requestedBudget = consumeBudget(frameDuration: frameDuration)
-        let budget = budgetOverride ?? requestedBudget
-        var processedCount = 0
-        var canBatchDirtySource = false
-        drainLoop: while processedCount < budget.jobs, clock() - start < budget.time,
+        var schedule = PlayerBrowserGridScheduler(budget: budgetOverride ?? requestedBudget)
+        drainLoop: while schedule.canRun(elapsed: clock() - start),
               let work, let session = work.activeSession,
-              let step = nextStep(
-                  session: session,
-                  remainingCount: budget.jobs - processedCount,
-                  canBatchDirtySource: canBatchDirtySource
+              let step = schedule.nextStep(
+                  job: queue.firstWork,
+                  refresh: session.nextRefresh,
+                  deferred: session.sourceRepresentations.deferredClassificationPaintRepresentationIDs,
+                  selection: session.itemPlan?.selection,
+                  order: { session.sourceRepresentations.records[$0]?.order }
               ) {
             switch step {
             case .queuedJob:
-                let job = queue.removeFirst()
-                work.processMaterialization(job)
-                switch job.kind {
-                case .detail, .source, .transitionImageCompletion:
-                    canBatchDirtySource = true
-                case .destination, .promotion:
-                    canBatchDirtySource = false
-                }
-            case .sourceCoverage:
-                work.flushDeferredSourceCoverage(session: session)
-                canBatchDirtySource = false
+                work.processMaterialization(queue.removeFirst())
             case let .classification(id):
                 guard work.paintDeferredClassification(id, session: session) else { break drainLoop }
-                canBatchDirtySource = false
-            case .renderRefresh:
-                guard work.flushDeferredRenderRefresh() else { break drainLoop }
+            case let .refresh(kind):
+                guard work.flushDeferredRenderRefresh(kind, session: session) else { break drainLoop }
             }
-            processedCount += 1
+            schedule.didComplete(step)
         }
-        if processedCount > 0, let session = work?.activeSession {
+        if schedule.processedCount > 0, let session = work?.activeSession {
             if commitsPhantomMask {
                 work?.refreshPhantomShapeExclusionMask(session: session)
             } else if session.defersPhantomShapeMaskCommits {
@@ -217,84 +189,21 @@ final class GridMaterializationScheduler {
         let pending = hasWork
         if !pending { frameDriver.stop() }
         return DrainResult(
-            processedCount: processedCount,
+            processedCount: schedule.processedCount,
             elapsed: elapsed,
-            stoppedForTimeLimit: pending && elapsed >= budget.time
+            stoppedForTimeLimit: pending && elapsed >= schedule.budget.time
         )
-    }
-
-    private func nextStep(
-        session: GridRenderSession,
-        remainingCount: Int,
-        canBatchDirtySource: Bool
-    ) -> Step? {
-        let job = queue.first
-        if session.sourceCoverageRefreshIsDirty {
-            if canBatchDirtySource, let job,
-               canBatchSourceCoverageRefresh(with: job, remainingCount: remainingCount) {
-                return .queuedJob
-            }
-            return .sourceCoverage
-        }
-        let classification = session.nextDeferredClassificationRepresentationID
-        if let classification,
-           session.deferredClassificationIsVisible(classification),
-           job?.priority != .visibleRepresentation {
-            return .classification(classification)
-        }
-        let needsRefresh = session.hasNonClassificationDeferredRenderRefresh
-        if needsRefresh && (job == nil || remainingCount == 1) {
-            return .renderRefresh
-        }
-        guard let job else { return classification.map(Step.classification) }
-        if case .source = job.kind, remainingCount < Self.minimumSourceBatchCapacity {
-            if let classification { return .classification(classification) }
-            return needsRefresh ? .renderRefresh : nil
-        }
-        return .queuedJob
-    }
-
-    private func canBatchSourceCoverageRefresh(
-        with job: GridMaterializer.MaterializationJob,
-        remainingCount: Int
-    ) -> Bool {
-        switch job.kind {
-        case .detail, .transitionImageCompletion:
-            return remainingCount >= 2
-        case .source:
-            return remainingCount >= Self.minimumSourceBatchCapacity
-        case .destination, .promotion:
-            return false
-        }
     }
 }
 
 private extension GridRenderSession {
+    var nextRefresh: PlayerBrowserGridScheduler.Refresh.Kind? {
+        refresh.next(hasPlane: plane != nil, hasPhantomPlan: currentPhantomPlan != nil)
+    }
+
     var hasDeferredRenderRefresh: Bool {
         !sourceRepresentations.deferredClassificationPaintRepresentationIDs.isEmpty
-            || hasNonClassificationDeferredRenderRefresh
+            || nextRefresh != nil
             || (!defersPhantomShapeMaskCommits && phantomShapeMaskIsDirty)
-    }
-
-    var hasNonClassificationDeferredRenderRefresh: Bool {
-        sourceCoverageRefreshIsDirty
-            || destinationPlanRefreshIsDirty
-            || phantomShapeRefreshIsDirty
-            || (plane == nil && managedCellPlanRefreshIsPending && currentPhantomPlan != nil)
-    }
-
-    var nextDeferredClassificationRepresentationID: ObjectIdentifier? {
-        sourceRepresentations.deferredClassificationPaintRepresentationIDs.min { lhs, rhs in
-            let lhsItem = sourceRepresentations.records[lhs]?.itemIndex ?? Int.max
-            let rhsItem = sourceRepresentations.records[rhs]?.itemIndex ?? Int.max
-            return sourceItemPrecedes(lhsItem, rhsItem)
-        }
-    }
-
-    func deferredClassificationIsVisible(_ representationID: ObjectIdentifier) -> Bool {
-        guard let itemIndex = sourceRepresentations.records[representationID]?.itemIndex else {
-            return false
-        }
-        return viewportSelectedSourceItems.contains(itemIndex)
     }
 }

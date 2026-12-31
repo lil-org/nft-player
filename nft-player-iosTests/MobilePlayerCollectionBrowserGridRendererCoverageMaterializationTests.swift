@@ -2,86 +2,12 @@
 
 import QuartzCore
 import UIKit
+import PlayerPlayback
 import XCTest
 @testable import nft_player_ios
 
 @MainActor
 extension MobilePlayerCollectionBrowserGridRendererTests {
-    func testQueueCompactsPriorityChangesWithoutReorderingJobs() {
-        var queue = GridMaterializer.MaterializationQueue()
-        let session = UUID()
-        let id = ObjectIdentifier(self)
-        for token in 0..<128 {
-            queue.enqueue(
-                sessionID: session,
-                priority: .deferred,
-                kind: .promotion(contentGeneration: 1, representationID: id, tokenIndex: token)
-            )
-        }
-
-        for step in 0..<2_000 {
-            queue.reprioritizePromotion(
-                sessionID: session,
-                contentGeneration: 1,
-                representationID: id,
-                tokenIndex: 1,
-                priority: step.isMultiple(of: 2) ? .visibleRepresentation : .deferred
-            )
-        }
-        queue.enqueue(
-            sessionID: session,
-            priority: .visibleRepresentation,
-            kind: .promotion(contentGeneration: 1, representationID: id, tokenIndex: 2)
-        )
-        XCTAssertEqual(queue.count, 128)
-        XCTAssertLessThanOrEqual(queue.heapEntryCount, 2 * queue.count)
-
-        var tokens = [Int]()
-        while !queue.isEmpty {
-            guard case let .promotion(_, _, token) = queue.removeFirst().kind else {
-                return XCTFail("Unexpected job")
-            }
-            tokens.append(token)
-        }
-        XCTAssertEqual(tokens, [2, 0, 1] + Array(3..<128))
-        XCTAssertEqual(queue.heapEntryCount, 0)
-    }
-
-    func testQueueCompactsCancelledDetailsWhileOtherWorkStaysQueued() {
-        var queue = GridMaterializer.MaterializationQueue()
-        let session = UUID()
-        let plane = UUID()
-        let id = ObjectIdentifier(self)
-        queue.enqueue(
-            sessionID: session,
-            priority: .visibleRepresentation,
-            kind: .promotion(contentGeneration: 1, representationID: id, tokenIndex: 0)
-        )
-        let items = 0..<500
-        for item in items {
-            queue.enqueue(
-                sessionID: session,
-                priority: .deferred,
-                kind: .detail(planeID: plane, contentGeneration: 1, representationID: id, sourceItem: item)
-            )
-        }
-        XCTAssertEqual(queue.count, items.count + 1)
-
-        for item in items {
-            queue.removeDetail(
-                sessionID: session,
-                planeID: plane,
-                contentGeneration: 1,
-                representationID: id,
-                sourceItem: item
-            )
-        }
-        XCTAssertEqual(queue.count, 1)
-        XCTAssertLessThanOrEqual(queue.heapEntryCount, 64)
-        XCTAssertEqual(queue.removeFirst().priority, .visibleRepresentation)
-        XCTAssertNil(queue.first)
-    }
-
     func testTargetedViewportCellsMatchIdleVisibleCells() throws {
         let fixture = try makeFixture(
             itemCount: 30,
@@ -379,7 +305,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             phantomCellIDs.contains(ObjectIdentifier($0))
         }
         XCTAssertTrue(session.sourceOverscanCells.isEmpty)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
         XCTAssertFalse(visiblePhantomCells.isEmpty)
         XCTAssertTrue(visiblePhantomCells.allSatisfy(
             \.usesForegroundImageLoading
@@ -672,7 +598,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertTrue(session.sourceRepresentations.preparedRepresentationIDs.contains(
             representationID
         ))
-        XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+        XCTAssertTrue(session.refresh.sourceCoverage)
         XCTAssertNil(
             session.sourceCoverage.readyDestinationByRepresentation[
                 representationID
@@ -686,7 +612,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             panDeltaY: 0
         ))
 
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
         XCTAssertNotNil(
             session.sourceCoverage.readyDestinationByRepresentation[
                 representationID
@@ -711,7 +637,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         guard case let .active(session) = fixture.renderer.lifecycle else {
             return XCTFail("Expected an active renderer session")
         }
-        let planGeneration = session.destinationPlaneCellPlanGeneration
+        let planGeneration = session.generations.destination
 
         fixture.renderer.didConfigureCell(
             MobilePlayerCollectionBrowserCell(frame: .zero),
@@ -731,7 +657,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         // discard every queued phantom, and the replan that re-enqueues them
         // is the lowest-priority job in the drain.
         XCTAssertEqual(
-            session.destinationPlaneCellPlanGeneration,
+            session.generations.destination,
             planGeneration
         )
 
@@ -741,7 +667,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertEqual(refreshResult.processedCount, 8)
         XCTAssertEqual(fixture.renderer.destinationPlanBuildCount, 2)
         XCTAssertGreaterThan(
-            session.destinationPlaneCellPlanGeneration,
+            session.generations.destination,
             planGeneration,
             "the replan itself advances the generation"
         )
@@ -776,7 +702,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         guard case let .active(session) = fixture.renderer.lifecycle else {
             return XCTFail("Expected an active renderer session")
         }
-        let planGeneration = session.destinationPlaneCellPlanGeneration
+        let planGeneration = session.generations.destination
 
         let result = fixture.renderer.drainMaterializationWork()
 
@@ -784,10 +710,10 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertEqual(imageLoadCount.value, 1)
         XCTAssertEqual(fixture.renderer.destinationPlanBuildCount, 1)
         XCTAssertEqual(
-            session.destinationPlaneCellPlanGeneration,
+            session.generations.destination,
             planGeneration
         )
-        XCTAssertFalse(session.destinationPlanRefreshIsDirty)
+        XCTAssertFalse(session.refresh.destinationPlan)
         XCTAssertEqual(fixture.renderer.sourceCoverageBuildCount, 1)
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
@@ -864,7 +790,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertEqual(result.processedCount, 8)
         XCTAssertGreaterThan(session.sourceRepresentations.preparedRepresentationIDs.count, 1)
         XCTAssertEqual(fixture.renderer.sourceCoverageBuildCount, 2)
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
@@ -913,7 +839,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             fixture.renderer.sourceCoverageBuildCount,
             sourceCoverageBuildCount + 1
         )
-        XCTAssertFalse(session.sourceCoverageRefreshIsDirty)
+        XCTAssertFalse(session.refresh.sourceCoverage)
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
@@ -967,7 +893,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         let source = try XCTUnwrap(lateSource)
         let representationID = ObjectIdentifier(source)
 
-        XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+        XCTAssertTrue(session.refresh.sourceCoverage)
         XCTAssertFalse(
             session.sourceRepresentations.marginCoverageRepresentationIDs.contains(representationID)
         )

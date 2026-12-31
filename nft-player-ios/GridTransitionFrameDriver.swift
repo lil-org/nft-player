@@ -1,3 +1,4 @@
+import PlayerPlayback
 import QuartzCore
 import UIKit
 import os
@@ -7,24 +8,7 @@ private let gridTransitionFrameSignposter = OSSignposter(
     category: "GridTransitionFrame"
 )
 
-struct GridTransitionFrame: Equatable {
-    static let minimumDuration: TimeInterval = 1.0 / 120
-    static let maximumDuration: TimeInterval = 1.0 / 60
-
-    let timestamp: TimeInterval
-    let targetTimestamp: TimeInterval
-    let duration: TimeInterval
-
-    init(timestamp: TimeInterval, targetTimestamp: TimeInterval) {
-        self.timestamp = timestamp
-        self.targetTimestamp = targetTimestamp
-        duration = max(targetTimestamp - timestamp, 0)
-    }
-
-    var adaptiveDuration: TimeInterval {
-        min(max(duration, Self.minimumDuration), Self.maximumDuration)
-    }
-}
+typealias GridTransitionFrame = PlayerBrowserGridScheduler.Frame
 
 @MainActor
 protocol GridTransitionFrameDriving: AnyObject {

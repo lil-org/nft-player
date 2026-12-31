@@ -646,7 +646,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: 0.2,
             panDeltaY: 0
         ))
-        XCTAssertEqual(session.lastContentFadeAlpha, 0, accuracy: 0.000_001)
+        XCTAssertEqual(session.fade.alpha, 0, accuracy: 0.000_001)
 
         let baseImageView = try XCTUnwrap(
             sourceCell.contentView.subviews.first {
@@ -685,7 +685,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         XCTAssertEqual(sourceCell.alpha, 1, accuracy: 0.000_001)
         XCTAssertEqual(
             try XCTUnwrap(transitionContentContainer(in: sourceCell)).alpha,
-            session.lastContentFadeAlpha,
+            session.fade.alpha,
             accuracy: 0.000_001
         )
         XCTAssertEqual(loadCount.value, 0)
@@ -1037,6 +1037,245 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
         _ = fixture.renderer.finish(preservingCarryover: false)
     }
 
+    private func makeCancellationFixture(
+        itemCount: Int, onCancel: Box<(@MainActor () -> Void)?>
+    ) throws -> Fixture {
+        try makeFixture(
+            itemCount: itemCount, showsSourceCell: true, providesContentAccess: true, anchorItemIndex: 0,
+            imageAccess: .init(
+                cachedImage: { _, _ in nil },
+                loadImage: { _, _ in { onCancel.value?() } }
+            )
+        )
+    }
+
+    func testCancellingAnImageCanDiscardThePlaneDuringReveal() throws {
+        try checkDiscardDuringReveal { $0.renderSettle(id: $1, scale: 1, settleProgress: 0.5, panDeltaY: 0) }
+        try checkDiscardDuringReveal { $0.renderInteractionFade(id: $1, presentationProgress: 0.5) }
+    }
+
+    private func checkDiscardDuringReveal(
+        _ reveal: (MobilePlayerCollectionBrowserGridRenderer, UUID) -> Bool
+    ) throws {
+        let onCancel = Box<(@MainActor () -> Void)?>(nil)
+        let fixture = try makeCancellationFixture(itemCount: 1, onCancel: onCancel)
+        let renderer = fixture.renderer
+        defer { _ = renderer.finish(preservingCarryover: false) }
+        begin(fixture)
+        XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+        drainQueuedWork(fixture)
+        let session = try activeSession(fixture)
+        XCTAssertFalse(session.sourceRepresentations.transitionImageLoads.isEmpty)
+        let id = fixture.planeRequest.id
+        onCancel.value = {
+            onCancel.value = nil
+            XCTAssertTrue(session.sourceRepresentations.transitionImageLoads.isEmpty)
+            XCTAssertTrue(renderer.discardPlane(id: id, sourceLayout: fixture.sourceLayout))
+        }
+        defer { onCancel.value = nil }
+        XCTAssertFalse(reveal(renderer, id))
+        XCTAssertNil(session.plane)
+        XCTAssertNil(session.lastPlaneFrameRevision)
+        XCTAssertFalse(session.fade.needsCover)
+        XCTAssertEqual(renderer.pendingMaterializationWorkCount, 0)
+    }
+
+    func testPlaneReplacementDuringOverscanRecyclingPreservesReplacementSourcePlan() throws {
+        let onCancel = Box<(@MainActor () -> Void)?>(nil)
+        let fixture = try makeCancellationFixture(itemCount: 300, onCancel: onCancel)
+        let renderer = fixture.renderer
+        defer { _ = renderer.finish(preservingCarryover: false) }
+        begin(fixture)
+        XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+        drainQueuedWork(fixture)
+        let session = try activeSession(fixture)
+        XCTAssertTrue(session.sourceOverscanCells.values.contains {
+            session.sourceRepresentations.transitionImageLoads[ObjectIdentifier($0)] != nil
+        })
+        let replacement = replacementRequest(for: fixture.planeRequest)
+        var replacementSourceGeneration: UInt?
+        onCancel.value = {
+            onCancel.value = nil
+            XCTAssertTrue(renderer.installPlane(replacement))
+            replacementSourceGeneration = session.generations.source
+        }
+        defer { onCancel.value = nil }
+
+        let panDeltaY: CGFloat = -1650
+        XCTAssertFalse(renderer.renderSettle(
+            id: fixture.planeRequest.id, scale: 1, settleProgress: 0, panDeltaY: panDeltaY
+        ))
+        XCTAssertEqual(session.plane?.id, replacement.id)
+        XCTAssertEqual(session.generations.source, try XCTUnwrap(replacementSourceGeneration))
+        drainQueuedWork(fixture)
+        XCTAssertFalse(session.sourceOverscanCells.isEmpty)
+        XCTAssertTrue(renderer.renderSettle(
+            id: replacement.id, scale: 1, settleProgress: 0, panDeltaY: panDeltaY
+        ))
+        drainQueuedWork(fixture)
+        XCTAssertEqual(session.plane?.id, replacement.id)
+        XCTAssertFalse(session.sourceOverscanCells.isEmpty)
+    }
+
+    func testResetRejectsZoomDuringImageCancellationAndResumesRendering() throws {
+        let onCancel = Box<(@MainActor () -> Void)?>(nil)
+        let fixture = try makeCancellationFixture(itemCount: 300, onCancel: onCancel)
+        let renderer = fixture.renderer
+        defer { _ = renderer.finish(preservingCarryover: false) }
+        let viewport = fixture.viewportView.bounds
+        begin(fixture, gestureAnchor: GridModeGestureAnchor(
+            tokenIndex: 0, viewportPoint: CGPoint(x: viewport.midX, y: viewport.midY),
+            relativeItemPoint: CGPoint(x: 0.5, y: 0.5), baseContentOffsetY: 0
+        ))
+        XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+        drainQueuedWork(fixture)
+        let session = try activeSession(fixture)
+        renderer.setTransitionFrameDriving(true)
+        onCancel.value = {
+            onCancel.value = nil
+            renderer.setTransitionFrameDriving(false)
+            XCTAssertFalse(renderer.renderZoom(
+                planeID: nil, scale: 0.4, panDeltaY: 50, sourceLayout: fixture.sourceLayout
+            ))
+        }
+        defer { onCancel.value = nil }
+
+        _ = renderer.reset()
+
+        XCTAssertNil(onCancel.value)
+        XCTAssertFalse(session.defersPhantomShapeMaskCommits)
+        XCTAssertEqual(session.lastPanDeltaY, 0)
+        XCTAssertEqual(renderer.pendingMaterializationWorkCount, 0)
+        XCTAssertTrue(session.sourceOverscanCells.isEmpty)
+        drainQueuedWork(fixture)
+        XCTAssertEqual(renderer.pendingMaterializationWorkCount, 0)
+        XCTAssertTrue(session.sourceOverscanCells.isEmpty)
+        XCTAssertTrue(session.sourceRepresentations.records.isEmpty)
+        XCTAssertTrue(renderer.renderZoom(planeID: nil, scale: 0.4, panDeltaY: 0, sourceLayout: fixture.sourceLayout))
+        drainQueuedWork(fixture)
+        XCTAssertFalse(session.sourceOverscanCells.isEmpty)
+    }
+
+    func testImageCancellationCannotAbortCommitDuringTeardown() throws {
+        let onCancel = Box<(@MainActor () -> Void)?>(nil)
+        let fixture = try makeCancellationFixture(itemCount: 1, onCancel: onCancel)
+        let renderer = fixture.renderer
+        defer { _ = renderer.finish(preservingCarryover: false) }
+        begin(fixture)
+        XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+        drainQueuedWork(fixture)
+        onCancel.value = {
+            onCancel.value = nil
+            renderer.abortCommit()
+        }
+        defer { onCancel.value = nil }
+
+        let preparation = try XCTUnwrap(renderer.prepareCommit(
+            id: fixture.planeRequest.id, mode: fixture.planeRequest.toMode
+        ))
+        XCTAssertNil(onCancel.value)
+        XCTAssertEqual(renderer.lifecycleName, .committing)
+        XCTAssertTrue(renderer.completeCommit(preparation))
+    }
+
+    func testReconfigurationDuringImageCancellationKeepsLatestRegistration() throws {
+        try checkReentrantCellReuse(recyclingOverscan: false)
+    }
+
+    func testReconfigurationDuringOverscanRecyclingKeepsLatestRegistration() throws {
+        try checkReentrantCellReuse(recyclingOverscan: true)
+    }
+
+    func testWillDisplayDuringImageCancellationRetiresMatchingOverscanCell() throws {
+        let onCancel = Box<(@MainActor () -> Void)?>(nil)
+        let fixture = try makeCancellationFixture(itemCount: 300, onCancel: onCancel)
+        let renderer = fixture.renderer
+        defer { _ = renderer.finish(preservingCarryover: false) }
+        begin(fixture)
+        XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+        drainQueuedWork(fixture)
+        let session = try activeSession(fixture)
+        let store = session.sourceRepresentations
+        let cell = try XCTUnwrap(fixture.collectionView.cellForItem(at: IndexPath(item: 0, section: 0))
+            as? MobilePlayerCollectionBrowserCell)
+        let id = ObjectIdentifier(cell)
+        XCTAssertNotNil(store.transitionImageLoads[id])
+        let item = try XCTUnwrap(session.sourceOverscanCells.keys.min())
+        let overscan = try XCTUnwrap(session.sourceOverscanCells[item])
+        let path = IndexPath(item: item, section: 0)
+        cell.configure(
+            contentIdentity: MobilePlayerBrowserContentIdentity(collectionId: "collection", tokenIndex: item),
+            itemCount: fixture.sourceLayout.itemCount, imageSources: nil, requiredImageQuality: .thumbnail,
+            missingDescriptorFallbackSpec: PlayerMediaPlaceholderSpec(aspectRatio: nil), imageLoadPolicy: .disabled
+        )
+        onCancel.value = {
+            guard store.transitionImageLoads[id] == nil else { return }
+            onCancel.value = nil
+            renderer.willDisplayCell(cell, at: path)
+        }
+        defer { onCancel.value = nil }
+
+        renderer.didConfigureCell(cell, at: path)
+        XCTAssertNil(onCancel.value)
+        drainQueuedWork(fixture)
+
+        XCTAssertEqual(store.records[id]?.itemIndex, item)
+        XCTAssertNil(session.sourceOverscanCells[item])
+        XCTAssertNil(store.records[ObjectIdentifier(overscan)])
+        XCTAssertNil(overscan.superview)
+        assertSourceRepresentationIndexesConsistent(session)
+    }
+
+    private func checkReentrantCellReuse(recyclingOverscan: Bool) throws {
+        let onCancel = Box<(@MainActor () -> Void)?>(nil)
+        let fixture = try makeCancellationFixture(itemCount: 300, onCancel: onCancel)
+        let renderer = fixture.renderer
+        defer { _ = renderer.finish(preservingCarryover: false) }
+        begin(fixture)
+        XCTAssertTrue(renderer.installPlane(fixture.planeRequest))
+        drainQueuedWork(fixture)
+        let session = try activeSession(fixture)
+        let store = session.sourceRepresentations
+        let cell: MobilePlayerCollectionBrowserCell
+        let outerItem: Int
+        if recyclingOverscan {
+            cell = MobilePlayerCollectionBrowserCell(frame: .zero)
+            outerItem = try XCTUnwrap(session.sourceOverscanCells.first { _, candidate in
+                store.transitionImageLoads[ObjectIdentifier(candidate)] != nil
+            }?.key)
+        } else {
+            cell = try XCTUnwrap(fixture.collectionView.visibleCells.first as? MobilePlayerCollectionBrowserCell)
+            cell.frame.origin.y = fixture.viewportView.bounds.maxY * 4
+            XCTAssertNotNil(store.transitionImageLoads[ObjectIdentifier(cell)])
+            outerItem = fixture.sourceLayout.itemCount - 1
+            XCTAssertNil(session.sourceOverscanCells[outerItem])
+        }
+        let latestItem = fixture.sourceLayout.itemCount - 2
+        XCTAssertNil(session.sourceOverscanCells[latestItem])
+        @MainActor func assign(_ item: Int) {
+            cell.configure(
+                contentIdentity: MobilePlayerBrowserContentIdentity(collectionId: "collection", tokenIndex: item),
+                itemCount: fixture.sourceLayout.itemCount, imageSources: nil, requiredImageQuality: .thumbnail,
+                missingDescriptorFallbackSpec: PlayerMediaPlaceholderSpec(aspectRatio: nil), imageLoadPolicy: .disabled
+            )
+            renderer.didConfigureCell(cell, at: IndexPath(item: item, section: 0))
+        }
+        onCancel.value = {
+            onCancel.value = nil
+            assign(latestItem)
+        }
+        defer { onCancel.value = nil }
+
+        assign(outerItem)
+
+        XCTAssertNil(onCancel.value)
+        XCTAssertTrue(cell.represents(tokenIndex: latestItem))
+        XCTAssertEqual(store.records[ObjectIdentifier(cell)]?.itemIndex, latestItem)
+        drainQueuedWork(fixture)
+        XCTAssertEqual(store.records[ObjectIdentifier(cell)]?.itemIndex, latestItem)
+        assertSourceRepresentationIndexesConsistent(session)
+    }
+
     func testFadeReversalRetriesPreviouslyLockedFallback() async throws {
         let callbacks = Box<[(UIImage?) -> Void]>([])
         let cancellationCount = Counter()
@@ -1274,7 +1513,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             settleProgress: 0.5,
             panDeltaY: 0
         ))
-        XCTAssertGreaterThan(session.lastContentFadeAlpha, 0)
+        XCTAssertGreaterThan(session.fade.alpha, 0)
         XCTAssertTrue(
             session.sourceRepresentations.marginCoverageRepresentationIDs.contains(representationID)
         )
@@ -2797,7 +3036,7 @@ extension MobilePlayerCollectionBrowserGridRendererTests {
             _ = fixture.renderer.drainMaterializationWork()
         }
         XCTAssertNotNil(session.sourceOverscanCells[0])
-        XCTAssertTrue(session.sourceCoverageRefreshIsDirty)
+        XCTAssertTrue(session.refresh.sourceCoverage)
         XCTAssertFalse(session.selectedSourceItems.contains(0))
         let sourceCoverageBuildCount = fixture.renderer
             .sourceCoverageBuildCount

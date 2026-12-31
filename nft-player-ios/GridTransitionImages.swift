@@ -2,6 +2,7 @@ import UIKit
 import PlayerMedia
 import PlayerMediaCache
 import PlayerCatalog
+import PlayerPlayback
 
 @MainActor
 struct GridTransitionImages {
@@ -100,11 +101,14 @@ struct GridTransitionImages {
         )
     }
 
-    struct Completion {
+    struct Completion: PlayerBrowserGridImageCompletion {
         let loadID: UUID
         let representationID: ObjectIdentifier
         let request: GridRenderTransitionImageRequest
         let loadedImage: ImageAccess.LoadedImage?
+
+        nonisolated var planeID: UUID { request.planeID }
+        nonisolated var contentGeneration: UInt { request.contentGeneration }
     }
 
     struct Content {
@@ -186,7 +190,7 @@ struct GridTransitionImages {
         let quality = plane.toMode.requiredImageQuality
         let retained = store.preparedRepresentationIDs.contains(id) && store.detailedSourceCellItems[id] == sourceItem
         let display = installCachedImage(
-            content, in: cell, retainingOverlay: retained, quality: quality, alpha: session.lastContentFadeAlpha
+            content, in: cell, retainingOverlay: retained, quality: quality, alpha: session.fade.alpha
         )
         let fallback: Preparation = display == .empty ? .unavailable : .ready
         guard display != .satisfied, let descriptor = content.imageSources.descriptor(for: quality) else {
@@ -198,7 +202,7 @@ struct GridTransitionImages {
             sourceItem: sourceItem,
             destinationItem: destinationItem,
             planeID: plane.id,
-            contentGeneration: session.transitionContentGeneration,
+            contentGeneration: session.generations.content,
             contentIdentity: content.contentIdentity,
             requiredImageQuality: quality,
             requiredImageDecodeVariant: plane.imageDecodeVariant,
@@ -210,14 +214,14 @@ struct GridTransitionImages {
             if eligible, load.request == request { return pending }
             cancel()
         }
-        guard eligible, session.lastContentFadeAlpha <= 0 else { return fallback }
+        guard eligible, session.fade.alpha <= 0 else { return fallback }
         let loadID = UUID()
         let cancellation = imageAccess.loadImage(descriptor, variant: plane.imageDecodeVariant) { image in
             let completion = Completion(loadID: loadID, representationID: id, request: request, loadedImage: image)
             Task { @MainActor in enqueue(completion) }
         }
         guard let cancellation else { return fallback }
-        guard session.plane?.id == request.planeID, session.transitionContentGeneration == request.contentGeneration,
+        guard session.plane?.id == request.planeID, session.generations.content == request.contentGeneration,
               cell.represents(tokenIndex: sourceItem), matchesCurrentContent(request), isEligible() else {
             cancellation()
             return fallback
@@ -280,7 +284,7 @@ struct GridTransitionImages {
         let id = completion.representationID
         let request = completion.request
         let store = session.sourceRepresentations
-        guard session.transitionContentGeneration == request.contentGeneration,
+        guard session.generations.content == request.contentGeneration,
               let plane = session.plane, plane.id == request.planeID,
               plane.imageDecodeVariant == request.requiredImageDecodeVariant,
               let load = store.transitionImageLoads[id],
@@ -288,32 +292,38 @@ struct GridTransitionImages {
         store.takeImageLoad(for: id)
         guard session.destinationBySource[request.sourceItem] == request.destinationItem,
               let cell = cell(), matchesCurrentContent(request) else { return .none }
-        guard let image = completion.loadedImage, image.variant.satisfies(request.requiredImageDecodeVariant) else {
+        let image = completion.loadedImage
+        let action = session.sourceCoverage.imageAction(
+            for: id, destination: request.destinationItem,
+            hasImage: image?.variant.satisfies(request.requiredImageDecodeVariant) == true,
+            hasCarryover: cell.hasCarryoverContent,
+            fading: session.fade.alpha > 0,
+            locked: store.lockedFallbackRepresentationIDs.contains(id),
+            prepared: store.preparedRepresentationIDs.contains(id)
+        )
+        switch action {
+        case .ignore:
+            return .none
+        case .restoreBase:
             cell.installDeferredBaseImageIfNoIncomingOverlay()
             return .none
+        case let .lockFallback(restoreBase):
+            if restoreBase { cell.installDeferredBaseImageIfNoIncomingOverlay() }
+            return .lockFallback
+        case .prepare, .upgrade:
+            break
         }
-        guard !cell.hasCarryoverContent else { return .lockFallback }
-        let fading = session.lastContentFadeAlpha > 0
-        let locked = store.lockedFallbackRepresentationIDs.contains(id)
-        if fading {
-            guard !locked, store.preparedRepresentationIDs.contains(id),
-                  session.sourceCoverage.readyDestinationByRepresentation[id] == request.destinationItem else {
-                cell.installDeferredBaseImageIfNoIncomingOverlay()
-                return .lockFallback
-            }
-        } else if locked {
-            return .none
-        }
+        guard let image else { return .none }
         cell.installTransitionContent(
             image: image.image,
             descriptor: request.descriptor,
             imageDecodeVariant: image.variant,
             usesNativeMetalCardCornerMask: request.descriptor.usesNativeMetalCardPresentation,
-            targetAlpha: session.transitionContentAlpha(for: id, alpha: session.lastContentFadeAlpha),
-            animated: fading,
+            targetAlpha: session.transitionContentAlpha(for: id, alpha: session.fade.alpha),
+            animated: action == .upgrade,
             identity: request.contentIdentity
         )
-        return fading ? .none : .prepared(cell, plane)
+        return action == .upgrade ? .none : .prepared(cell, plane)
     }
 
     func fallbackCarryoverSource(
