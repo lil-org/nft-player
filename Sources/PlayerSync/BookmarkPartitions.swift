@@ -63,10 +63,12 @@ nonisolated struct BookmarkPartitions: Sendable {
         var uploads: [String: Data] = [:]
         var splits = Set<String>()
         var didChange = false
+        var versionsToConfirm = Records()
     }
 
     var branches = Set<String>()
     var leaves: [String: Records] = [:]
+    var incompleteSplits = Set<String>()
 
     func leafPrefix(collection: String, token: String) -> String {
         guard !branches.isEmpty else { return Self.root }
@@ -92,14 +94,15 @@ nonisolated struct BookmarkPartitions: Sendable {
     }
 
     func plan(for records: Records, forcing splits: Set<String>) throws -> Plan {
+        var plan = Plan(versionsToConfirm: records)
         var buckets = [String: Records]()
         for (collection, tokens) in records {
             for (id, bookmark) in tokens {
                 let prefix = leafPrefix(collection: collection, token: id)
                 buckets[prefix, default: [:]][collection, default: [:]][id] = bookmark
+                if incompleteSplits.contains(prefix) { plan.versionsToConfirm[collection]?[id] = nil }
             }
         }
-        var plan = Plan()
         for branch in branches {
             for prefix in try Self.children(of: branch) where !branches.contains(prefix) {
                 let bucket = buckets[prefix] ?? [:]

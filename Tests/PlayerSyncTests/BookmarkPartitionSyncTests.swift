@@ -1,4 +1,5 @@
 import CloudKit
+import CryptoKit
 import XCTest
 @_spi(Testing) @testable import PlayerSync
 
@@ -138,6 +139,11 @@ final class BookmarkPartitionSyncTests: XCTestCase {
     private func history(_ store: PlayerBookmarksStore) async throws -> History {
         let data = await store.syncedBookmarksData()
         return try JSONDecoder().decode(History.self, from: XCTUnwrap(data))
+    }
+
+    private func pendingEdits(_ suite: String, in directory: URL) throws -> Set<PlayerBookmarkPresentationState.Target> {
+        var storage = BookmarkStorage(defaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory)
+        return try storage.read().contents.pending
     }
 
     private func leaf(_ name: String) throws -> History {
@@ -509,6 +515,30 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         XCTAssertTrue(cloud.saves.isEmpty)
     }
 
+    func testUnpublishedNestedSplitOnlyDelaysConfirmationOfItsOwnEdits() async throws {
+        let (_, parent, token) = try await interruptNestedSplit()
+        let children = try (0..<16).map { try leaf(parent + String($0, radix: 16)) }
+        let staged = try XCTUnwrap(children.compactMap { $0["collection"]?[token] }.first)
+        let sibling = try XCTUnwrap(leaf(root + "-a")["collection"]?.first)
+        let suite = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        var storage = BookmarkStorage(defaults: defaults, overflowDirectory: directory)
+        let edits = [token: staged, sibling.key: sibling.value]
+        let pending = Set(edits.keys.map { PlayerBookmarkPresentationState.Target(collectionId: "collection", tokenId: $0) })
+        try storage.save(["collection": edits], rejected: [:], pending: pending)
+
+        let reader = device(suite: suite, overflowDirectory: directory)
+        cloud.failedPublication = parent
+        await synchronize(reader.sync, expectFailure: true)
+        XCTAssertEqual(try pendingEdits(suite, in: directory), [.init(collectionId: "collection", tokenId: token)])
+
+        cloud.failedPublication = nil
+        await synchronize(reader.sync)
+        XCTAssertTrue(try pendingEdits(suite, in: directory).isEmpty)
+    }
+
     func testFailedNestedProbeLeavesPublishedDataReadableAndRetriesOnWarmCache() async throws {
         let (_, parent, token) = try await interruptNestedSplit()
         let reader = device()
@@ -572,6 +602,30 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         await synchronize(reader.sync)
         let after = try await history(reader.store)
         XCTAssertEqual(after["collection"]?[token]?.isDeleted, true)
+    }
+
+    func testIncompleteNestedSplitOnlyKeepsEditsInThatLeafPending() async throws {
+        let (_, parent, token) = try await interruptNestedSplit()
+        let missing = try XCTUnwrap(cloud.records.removeValue(forKey: parent + "f"))
+        cloud.rejectedLargeRecords.removeAll()
+        let other = root + "-a"
+        let otherToken = try XCTUnwrap(leaf(other)["collection"]?.first { !$0.value.isDeleted }?.key)
+        let suite = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = device(suite: suite, overflowDirectory: directory)
+        await synchronize(editor.sync)
+        await editor.store.toggleBookmark(collectionId: "collection", tokenId: token)
+        await editor.store.toggleBookmark(collectionId: "collection", tokenId: otherToken)
+        await synchronize(editor.sync)
+
+        XCTAssertEqual(try leaf(other)["collection"]?[otherToken]?.isDeleted, true)
+        XCTAssertEqual(try leaf(parent)["collection"]?[token]?.isDeleted, true)
+        XCTAssertEqual(try pendingEdits(suite, in: directory), [.init(collectionId: "collection", tokenId: token)])
+
+        cloud.records[missing.recordID.recordName] = missing
+        await synchronize(editor.sync)
+        XCTAssertTrue(try pendingEdits(suite, in: directory).isEmpty)
     }
 
     func testConcurrentLegacyEditSurvivesPublicationConflict() async throws {
@@ -1003,6 +1057,80 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         let offline = device(suite: suite, overflowDirectory: directory)
         let restored = try await history(offline.store)
         XCTAssertTrue(restored == original)
+    }
+
+    func testSmallRootUploadClearsPendingEditOnlyAfterSuccess() async throws {
+        let suite = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = device(suite: suite, overflowDirectory: directory)
+        await writer.store.toggleBookmark(collectionId: "collection", tokenId: "new")
+        cloud.failedSave = root
+        await synchronize(writer.sync, expectFailure: true)
+        XCTAssertEqual(try pendingEdits(suite, in: directory), [.init(collectionId: "collection", tokenId: "new")])
+
+        cloud.failedSave = nil
+        await synchronize(writer.sync)
+        XCTAssertEqual(cloud.records[root]?["schemaVersion"] as? Int, 1)
+        XCTAssertTrue(try pendingEdits(suite, in: directory).isEmpty)
+    }
+
+    func testColdEvictionPreservesPendingAdditionAndDeletionAfterNewerCloudChanges() async throws {
+        PlayerSyncLogicalClock.resetForTesting()
+        defer { PlayerSyncLogicalClock.resetForTesting() }
+        let now = Date()
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let suite = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var remote = try seedLegacyHistory(count: 2)
+        let writer = device(suite: suite, overflowDirectory: directory)
+        await synchronize(writer.sync)
+        await writer.store.toggleBookmark(collectionId: "collection", tokenId: "token-1")
+        await writer.store.toggleBookmark(collectionId: "collection", tokenId: "new")
+        let edited = try await history(writer.store)
+        let deletion = try XCTUnwrap(edited["collection"]?["token-1"])
+        let addition = try XCTUnwrap(edited["collection"]?["new"])
+        XCTAssertTrue(deletion.isDeleted)
+        XCTAssertFalse(addition.isDeleted)
+
+        let newer = PlayerBookmark(bookmarkedAt: now.addingTimeInterval(60))
+        for index in 0..<3072 {
+            let token = Data(SHA512.hash(data: Data(String(index).utf8))).base64EncodedString()
+            remote["other", default: [:]][token] = newer
+        }
+        cloud.records[root]?["payloadData"] = try JSONEncoder().encode(remote) as NSData
+        cloud.failedFetch = root + "-6"
+        await synchronize(writer.sync, expectFailure: true)
+        XCTAssertTrue(cloud.saves.isEmpty)
+        try FileManager.default.removeItem(at: directory)
+
+        let restarted = device(suite: suite, overflowDirectory: directory)
+        let offline = try await history(restarted.store)
+        XCTAssertLessThan(offline["other"]?.count ?? 0, 3072)
+        XCTAssertEqual(offline["collection"]?["token-1"], deletion)
+        XCTAssertEqual(offline["collection"]?["new"], addition)
+        let pending: Set<PlayerBookmarkPresentationState.Target> = [
+            .init(collectionId: "collection", tokenId: "token-1"),
+            .init(collectionId: "collection", tokenId: "new")
+        ]
+        XCTAssertEqual(try pendingEdits(suite, in: directory), pending)
+
+        cloud.failedFetch = nil
+        cloud.failedPublication = root
+        await synchronize(restarted.sync, expectFailure: true)
+        XCTAssertEqual(try pendingEdits(suite, in: directory), pending)
+
+        cloud.failedPublication = nil
+        await synchronize(restarted.sync)
+        XCTAssertEqual(cloud.records[root]?["schemaVersion"] as? Int, 2)
+        XCTAssertTrue(try pendingEdits(suite, in: directory).isEmpty)
+        let reader = device()
+        await synchronize(reader.sync)
+        let published = try await history(reader.store)
+        remote["collection"]?["token-1"] = deletion
+        remote["collection"]?["new"] = addition
+        XCTAssertTrue(published == remote)
     }
 
     func testEvictionAfterCorruptReplacementPreservesAndUploadsAnOlderLocalDeletion() async throws {

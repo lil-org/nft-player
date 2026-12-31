@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import PlayerSync
+@_spi(Testing) @testable import PlayerSync
 
 @MainActor
 final class CombinedDefaultsBudgetTests: XCTestCase {
@@ -140,6 +140,433 @@ final class CombinedDefaultsBudgetTests: XCTestCase {
         for snapshot in defaults.snapshots {
             XCTAssertLessThan(try size(snapshot), 1_000_000)
         }
+    }
+
+    func testEvictionUnderBudgetPressureKeepsOlderPendingEditsAndTheirRejections() throws {
+        defer { cleanUp() }
+        let defaults = RecordingDefaults(domain: suite)
+        defaults.set(Data(count: 995_000), forKey: "occupied")
+        var library = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        var local = bookmarks(8_000)
+        let edits = [
+            "added": PlayerBookmark(bookmarkedAt: .distantPast),
+            "removed": PlayerBookmark(bookmarkedAt: .distantPast, isDeleted: true)
+        ]
+        local["edits"] = edits
+        let pending = Set(edits.keys.map { PlayerBookmarkPresentationState.Target(collectionId: "edits", tokenId: $0) })
+        let rejected = [
+            "added": RejectedBookmarkVersions(PlayerBookmark(bookmarkedAt: .distantFuture, isDeleted: true), depth: 1),
+            "removed": RejectedBookmarkVersions(PlayerBookmark(bookmarkedAt: .distantFuture), depth: 2)
+        ]
+        let earlier = PlayerBookmark(bookmarkedAt: Date.distantFuture.addingTimeInterval(-60))
+        var quarantine = bookmarks(500).mapValues { $0.mapValues { _ in RejectedBookmarkVersions(earlier, depth: 1) } }
+        quarantine["edits"] = rejected
+        try library.save(local, rejected: quarantine, pending: pending)
+
+        let recovered = try recoverAfterEviction()
+        XCTAssertEqual(recovered.pending, pending)
+        XCTAssertEqual(recovered.local["edits"], edits)
+        XCTAssertEqual(recovered.rejected["edits"], rejected)
+        for snapshot in defaults.snapshots {
+            XCTAssertLessThan(try size(snapshot), 1_000_000)
+        }
+    }
+
+    private func savePendingEdits(
+        defaults: UserDefaults, rejected: BookmarkStorage.Quarantine = [:]
+    ) throws -> (local: BookmarkStorage.Records, pending: BookmarkStorage.Pending) {
+        defaults.set(Data(count: 995_000), forKey: "occupied")
+        var library = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        var local = bookmarks(8_000)
+        let edits = try XCTUnwrap(bookmarks(140)["collection"])
+        local["edits"] = edits
+        let pending = Set(edits.keys.map { PlayerBookmarkPresentationState.Target(collectionId: "edits", tokenId: $0) })
+        try library.save(local, rejected: rejected, pending: pending)
+        return (local, pending)
+    }
+
+    private func recoverAfterEviction() throws -> BookmarkStorage.Contents {
+        try FileManager.default.removeItem(at: directory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        try assertBudget(defaults)
+        var reopened = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        return try reopened.read().contents
+    }
+
+    func testEvictionKeepsUnrelatedRejectionWhenPendingEditsNeedMostOfTheBudget() throws {
+        defer { cleanUp() }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let deletion = PlayerBookmark(bookmarkedAt: .distantFuture, isDeleted: true)
+        let rejected = ["collection": ["new": RejectedBookmarkVersions(deletion, depth: 1)]]
+        let (local, pending) = try savePendingEdits(defaults: defaults, rejected: rejected)
+
+        let recovered = try recoverAfterEviction()
+        XCTAssertEqual(recovered.pending, pending)
+        XCTAssertEqual(recovered.local["edits"], local["edits"])
+        XCTAssertEqual(recovered.rejected, rejected)
+    }
+
+    func testConfirmationPreservesTheOnlyRecoveryCopyUntilSpaceIsAvailable() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let budgetDomain = suite + ".pressure"
+        defer {
+            defaults.removePersistentDomain(forName: budgetDomain)
+            cleanUp()
+        }
+        let deletion = PlayerBookmark(bookmarkedAt: .distantFuture, isDeleted: true)
+        let rejected = ["collection": ["new": RejectedBookmarkVersions(deletion, depth: 1)]]
+        let (_, pending) = try savePendingEdits(defaults: defaults, rejected: rejected)
+        try FileManager.default.removeItem(at: directory)
+        let marker = try XCTUnwrap(defaults.dictionary(forKey: bookmarkKey))
+        var storage = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: budgetDomain)
+        let original = try storage.read().contents
+        defaults.setPersistentDomain(["occupied": Data(count: 999_000)], forName: budgetDomain)
+        try storage.save(original.local, rejected: rejected, pending: [])
+        XCTAssertEqual(storage.current?.pending, pending)
+        XCTAssertTrue(NSDictionary(dictionary: marker).isEqual(to: try XCTUnwrap(defaults.dictionary(forKey: bookmarkKey))))
+
+        var restarted = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: budgetDomain)
+        let recovered = try restarted.read().contents
+        XCTAssertTrue(recovered.local == original.local)
+        XCTAssertEqual(recovered.rejected, rejected)
+        XCTAssertEqual(recovered.pending, pending)
+
+        defaults.removePersistentDomain(forName: budgetDomain)
+        defaults.removeObject(forKey: "occupied")
+        try restarted.save(recovered.local, rejected: rejected, pending: [])
+        var reader = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        let confirmed = try reader.read().contents
+        XCTAssertTrue(confirmed.pending.isEmpty)
+        XCTAssertTrue(confirmed.local == original.local)
+        XCTAssertEqual(confirmed.rejected, rejected)
+    }
+
+    func testPublishedPartitionsConfirmMatchingEditsBeforeSavingRejectionsUnderPressure() async throws {
+        try await verifyPublishedEdits(needsUpload: false)
+    }
+
+    func testPublishedEditsFreeSpaceEvenWhenOneUploadRemains() async throws {
+        try await verifyPublishedEdits(needsUpload: true)
+    }
+
+    private func verifyPublishedEdits(needsUpload: Bool) async throws {
+        defer { cleanUp() }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let (local, pending) = try savePendingEdits(defaults: defaults)
+        let conflicts = Set(pending.prefix(66))
+        let deletion = PlayerBookmark(bookmarkedAt: .distantFuture, isDeleted: true)
+        var cloud = local
+        var expectedPending = conflicts
+        if needsUpload {
+            let missing = try XCTUnwrap(pending.subtracting(conflicts).first)
+            cloud["edits"]?[missing.tokenId] = nil
+            expectedPending.insert(missing)
+        }
+        var rejected = BookmarkStorage.Quarantine()
+        for target in conflicts {
+            cloud["edits"]?[target.tokenId] = deletion
+            rejected["edits", default: [:]][target.tokenId] = RejectedBookmarkVersions(deletion, depth: 1)
+        }
+        var tree = BookmarkPartitions(branches: [BookmarkPartitions.root])
+        let seed = try tree.plan(for: cloud, forcing: [])
+        for (prefix, data) in seed.uploads {
+            tree.leaves[prefix] = try await BookmarkPartitions.decode(data, at: prefix)
+        }
+        let store = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        do {
+            _ = try await store.partitionPlan(tree, forcing: [], preservingUnseen: false, unpublished: [BookmarkPartitions.root])
+            XCTFail("Unpublished partitions must keep all pending edits")
+        } catch {
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace)
+        }
+        let plan = try await store.partitionPlan(tree, forcing: [], preservingUnseen: false)
+        XCTAssertEqual(plan.uploads.count, needsUpload ? 1 : 0)
+        XCTAssertTrue(plan.splits.isEmpty)
+
+        let recovered = try recoverAfterEviction()
+        XCTAssertEqual(recovered.pending, expectedPending)
+        XCTAssertEqual(recovered.rejected, rejected)
+        for target in expectedPending {
+            XCTAssertEqual(recovered.local["edits"]?[target.tokenId], local["edits"]?[target.tokenId])
+        }
+    }
+
+    private func assertMergeOutOfSpace(
+        _ payload: Data, in store: PlayerBookmarksStore, preservingUnseen: Bool = false, line: UInt = #line
+    ) async {
+        do {
+            _ = try await store.mergeCloudBookmarksData(payload, preservingUnseen: preservingUnseen)
+            XCTFail("Expected the bookmark merge to exceed the remaining defaults budget", line: line)
+        } catch {
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace, line: line)
+        }
+    }
+
+    private func storeAfterFailedRejectionSave(
+        defaults: UserDefaults, remote: PlayerBookmark, archiveBackup: URL? = nil, rejected: BookmarkStorage.Quarantine = [:]
+    ) async throws -> (store: PlayerBookmarksStore, payload: Data, edits: [String: PlayerBookmark]) {
+        let (local, _) = try savePendingEdits(defaults: defaults, rejected: rejected)
+        let edits = try XCTUnwrap(local["edits"])
+        var cloud = ["edits": edits.mapValues { _ in remote }]
+        if let archiveBackup {
+            cloud["offline"] = ["new": remote]
+            try FileManager.default.moveItem(at: directory.appendingPathComponent("BookmarkSnapshot.plist"), to: archiveBackup)
+        }
+        let store = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        let payload = try JSONEncoder().encode(cloud)
+        await assertMergeOutOfSpace(payload, in: store, preservingUnseen: archiveBackup != nil)
+        let outbound = try await store.cloudBookmarksData(ifDifferentFrom: payload)
+        XCTAssertEqual(try JSONDecoder().decode(BookmarkStorage.Records.self, from: XCTUnwrap(outbound))["edits"], edits)
+
+        defaults.removeObject(forKey: "occupied")
+        return (store, payload, edits)
+    }
+
+    func testFailedRejectionSaveStillProtectsPendingEditsWhenCloudDatesBecomePlausible() async throws {
+        try await verifyRejectionRetry(restoringArchive: false)
+    }
+
+    func testRestoringSameArchiveKeepsArchivedAndRetriedRejections() async throws {
+        try await verifyRejectionRetry(restoringArchive: true)
+    }
+
+    private func verifyRejectionRetry(restoringArchive: Bool) async throws {
+        PlayerSyncLogicalClock.resetForTesting()
+        defer {
+            cleanUp()
+            PlayerSyncLogicalClock.resetForTesting()
+        }
+        let now = Date()
+        let future = now.addingTimeInterval(48 * 3600)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let deleted = PlayerBookmark(bookmarkedAt: now, updatedAt: future, isDeleted: true)
+        let archived = PlayerBookmark(bookmarkedAt: now, updatedAt: now.addingTimeInterval(72 * 3600), isDeleted: true)
+        let backup = restoringArchive ? directory.appendingPathComponent("backup") : nil
+        var rejected = BookmarkStorage.Quarantine()
+        if restoringArchive {
+            rejected = bookmarks(500).mapValues { $0.mapValues { _ in RejectedBookmarkVersions(deleted, depth: 1) } }
+            rejected["offline"] = ["new": RejectedBookmarkVersions(archived, depth: 1)]
+        }
+        let (store, payload, edits) = try await storeAfterFailedRejectionSave(
+            defaults: defaults, remote: deleted, archiveBackup: backup, rejected: rejected
+        )
+        var expected = Set(edits.keys.map { PlayerBookmarkPresentationState.Target(collectionId: "edits", tokenId: $0) })
+        if let backup {
+            var subset = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+            XCTAssertNil(try subset.read().contents.rejected["offline"]?["new"])
+            try FileManager.default.moveItem(at: backup, to: directory.appendingPathComponent("BookmarkSnapshot.plist"))
+            try await store.prepareForSync()
+            let added = await store.toggleBookmark(collectionId: "offline", tokenId: "new")
+            XCTAssertTrue(added)
+            expected.insert(.init(collectionId: "offline", tokenId: "new"))
+        }
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        _ = try await store.mergeCloudBookmarksData(payload)
+        var restarted = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        let recovered = try restarted.read().contents
+        XCTAssertTrue(recovered.local["edits"] == edits)
+        XCTAssertEqual(recovered.local["collection"]?.count, 8_000)
+        XCTAssertEqual(recovered.pending, expected)
+        XCTAssertEqual(recovered.rejected["edits"]?.count, edits.count)
+        if restoringArchive {
+            XCTAssertEqual(recovered.local["offline"]?["new"]?.isDeleted, false)
+            let versions = try XCTUnwrap(recovered.rejected["offline"]?["new"])
+            XCTAssertEqual(versions[archived]?.depth, 1)
+            XCTAssertEqual(versions[deleted]?.depth, 0)
+            let next = PlayerBookmarksStore(
+                userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+            )
+            PlayerSyncTimestampPolicy.setCurrentDateForTesting(archived.updatedAt)
+            _ = try await next.mergeCloudBookmarksData(JSONEncoder().encode(["offline": ["new": archived]]))
+            let kept = try await next.readBookmark(collectionId: "offline", tokenId: "new")
+            XCTAssertTrue(kept)
+        }
+    }
+
+    func testRestoringBookmarkOmittedFromRecoveryProtectsSubsequentDeletion() async throws {
+        PlayerSyncLogicalClock.resetForTesting()
+        defer {
+            cleanUp()
+            PlayerSyncLogicalClock.resetForTesting()
+        }
+        let now = Date()
+        let future = now.addingTimeInterval(48 * 3600)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let (local, _) = try savePendingEdits(defaults: defaults)
+        let archive = directory.appendingPathComponent("BookmarkSnapshot.plist")
+        let backup = directory.appendingPathComponent("backup")
+        try FileManager.default.moveItem(at: archive, to: backup)
+        var subset = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        let recovered = try subset.read().contents.local
+        let token = try XCTUnwrap(local["collection"]?.keys.first { recovered["collection"]?[$0] == nil })
+        let remote = PlayerBookmark(bookmarkedAt: now, updatedAt: future)
+        let edits = try XCTUnwrap(local["edits"]).mapValues { _ in remote }
+        let payload = try JSONEncoder().encode(["edits": edits, "collection": [token: remote]])
+        let store = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        await assertMergeOutOfSpace(payload, in: store, preservingUnseen: true)
+
+        defaults.removeObject(forKey: "occupied")
+        try FileManager.default.moveItem(at: backup, to: archive)
+        let active = try await store.readBookmark(collectionId: "collection", tokenId: token)
+        XCTAssertTrue(active)
+        let bookmarked = await store.toggleBookmark(collectionId: "collection", tokenId: token)
+        XCTAssertFalse(bookmarked)
+
+        let restarted = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        _ = try await restarted.mergeCloudBookmarksData(payload)
+        let restored = try await restarted.readBookmark(collectionId: "collection", tokenId: token)
+        XCTAssertFalse(restored)
+    }
+
+    func testRestoringUnnumberedArchiveProtectsLocalDeletionAfterRestart() async throws {
+        PlayerSyncLogicalClock.resetForTesting()
+        defer {
+            cleanUp()
+            PlayerSyncLogicalClock.resetForTesting()
+        }
+        let now = Date()
+        let future = now.addingTimeInterval(48 * 3600)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let active = PlayerBookmark(bookmarkedAt: now)
+        let marker: [String: Any] = [
+            "snapshot": 1, "complete": false, "quarantine": Data("{}".utf8),
+            "recent": try JSONEncoder().encode(["collection": ["target": active]])
+        ]
+        defaults.set(marker, forKey: bookmarkKey)
+        defaults.set(Data(count: 995_000), forKey: "occupied")
+        let store = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        var remote = bookmarks(900)
+        remote["collection"]?["target"] = PlayerBookmark(bookmarkedAt: now, updatedAt: future)
+        let payload = try JSONEncoder().encode(remote)
+        await assertMergeOutOfSpace(payload, in: store, preservingUnseen: true)
+
+        defaults.removeObject(forKey: "occupied")
+        var original = bookmarks(8_000)
+        let archiveOnly = try XCTUnwrap(original["collection"]?.keys.first)
+        original["collection"]?["target"] = active
+        let snapshot = BookmarkStorage.Snapshot(bookmarks: try JSONEncoder().encode(original), quarantine: nil)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try PropertyListEncoder().encode(snapshot).write(to: directory.appendingPathComponent("BookmarkSnapshot.plist"))
+        try await store.prepareForSync()
+        let restored = try await store.readBookmark(collectionId: "collection", tokenId: archiveOnly)
+        XCTAssertTrue(restored)
+        let bookmarked = await store.toggleBookmark(collectionId: "collection", tokenId: "target")
+        XCTAssertFalse(bookmarked)
+
+        let restarted = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        _ = try await restarted.mergeCloudBookmarksData(payload)
+        let resurrected = try await restarted.readBookmark(collectionId: "collection", tokenId: "target")
+        XCTAssertFalse(resurrected)
+    }
+
+    func testRetryProtectsBookmarksAddedBeforeAndAfterAFailedMerge() async throws {
+        PlayerSyncLogicalClock.resetForTesting()
+        defer {
+            cleanUp()
+            PlayerSyncLogicalClock.resetForTesting()
+        }
+        let now = Date()
+        let future = now.addingTimeInterval(48 * 3600)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        let deletion = PlayerBookmark(bookmarkedAt: now, updatedAt: future, isDeleted: true)
+        let payload = try JSONEncoder().encode(["collection": ["before": deletion, "after": deletion]])
+        _ = try await store.mergeCloudBookmarksData(payload)
+        let before = await store.toggleBookmark(collectionId: "collection", tokenId: "before")
+        XCTAssertTrue(before)
+
+        var replacement = bookmarks(900)
+        replacement["collection"]?["before"] = PlayerBookmark(
+            bookmarkedAt: now, updatedAt: future.addingTimeInterval(-3600), isDeleted: true
+        )
+        defaults.set(Data(count: 995_000), forKey: "occupied")
+        await assertMergeOutOfSpace(try JSONEncoder().encode(replacement), in: store)
+        defaults.removeObject(forKey: "occupied")
+
+        let after = await store.toggleBookmark(collectionId: "collection", tokenId: "after")
+        XCTAssertTrue(after)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        _ = try await store.mergeCloudBookmarksData(payload)
+        for token in ["before", "after"] {
+            let retained = try await store.readBookmark(collectionId: "collection", tokenId: token)
+            XCTAssertTrue(retained, token)
+        }
+    }
+
+    func testLocalDeletionAfterFailedRejectionSaveSurvivesRestartBeforeSync() async throws {
+        PlayerSyncLogicalClock.resetForTesting()
+        defer {
+            cleanUp()
+            PlayerSyncLogicalClock.resetForTesting()
+        }
+        let now = Date()
+        let future = now.addingTimeInterval(48 * 3600)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let active = PlayerBookmark(bookmarkedAt: now, updatedAt: future)
+        let (store, payload, edits) = try await storeAfterFailedRejectionSave(defaults: defaults, remote: active)
+        let token = try XCTUnwrap(edits.keys.first)
+        let bookmarked = await store.toggleBookmark(collectionId: "edits", tokenId: token)
+        XCTAssertFalse(bookmarked)
+        var reader = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        let saved = try reader.read().contents
+        XCTAssertEqual(saved.local["edits"]?[token]?.isDeleted, true)
+        XCTAssertEqual(saved.rejected, ["edits": [token: RejectedBookmarkVersions(active, depth: 0)]])
+
+        let restarted = PlayerBookmarksStore(
+            userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: directory, budgetDomain: suite
+        )
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        _ = try await restarted.mergeCloudBookmarksData(payload)
+        let restored = try await restarted.readBookmark(collectionId: "edits", tokenId: token)
+        XCTAssertFalse(restored)
+    }
+
+    func testOversizedPendingEditsLeaveTheArchiveAndRecoveryUntouched() throws {
+        defer { cleanUp() }
+        let defaults = RecordingDefaults(domain: suite)
+        defaults.set(Data(count: 995_000), forKey: "occupied")
+        var library = BookmarkStorage(defaults: defaults, overflowDirectory: directory, budgetDomain: suite)
+        var local = bookmarks(8_000)
+        let previous = PlayerBookmarkPresentationState.Target(collectionId: "edits", tokenId: "original")
+        local["edits"] = ["original": PlayerBookmark(bookmarkedAt: .distantPast, isDeleted: true)]
+        try library.save(local, rejected: [:], pending: [previous])
+        let archive = directory.appendingPathComponent("BookmarkSnapshot.plist")
+        let saved = try Data(contentsOf: archive)
+        defaults.snapshots.removeAll()
+
+        var pending: Set<PlayerBookmarkPresentationState.Target> = [previous]
+        for _ in 0..<500 {
+            let id = UUID().uuidString
+            local["edits"]?[id] = PlayerBookmark(bookmarkedAt: .distantPast)
+            pending.insert(.init(collectionId: "edits", tokenId: id))
+        }
+        XCTAssertThrowsError(try library.save(local, rejected: [:], pending: pending)) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace)
+        }
+        XCTAssertTrue(defaults.snapshots.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: archive), saved)
+        XCTAssertEqual(try library.read().contents.pending, [previous])
     }
 
     func testArchiveIsNotPublishedWhenEvenItsMarkerCannotFit() throws {

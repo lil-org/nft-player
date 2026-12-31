@@ -64,7 +64,6 @@ final class BookmarkPartitionSync {
         fileprivate var contents = BookmarkPartitions()
         fileprivate var records = [String: CKRecord]()
         fileprivate var uncheckedLeaves = Set<String>()
-        fileprivate var hasIncompleteSplit = false
 
         init(root: CKRecord?, firstChild: CKRecord? = nil) {
             records[Partitions.root] = root
@@ -195,16 +194,17 @@ final class BookmarkPartitionSync {
                 didChange = didChange || merge.didChangeLocalValue
                 throw error
             }
+            let pending = tree.contents.branches.filter {
+                tree.records[$0]?[PlayerCloudRecords.payloadDataField] as? Data != Partitions.branch
+            }
             let plan = try await store.partitionPlan(
-                tree.contents, forcing: splits, preservingUnseen: tree.hasIncompleteSplit
+                tree.contents, forcing: splits, preservingUnseen: !tree.contents.incompleteSplits.isEmpty,
+                unpublished: pending
             )
             didChange = didChange || plan.didChange
             if !plan.splits.isEmpty {
                 try await expand(plan.splits, fillingMissing: true, tree: &tree)
                 continue
-            }
-            let pending = tree.contents.branches.filter {
-                tree.records[$0]?[PlayerCloudRecords.payloadDataField] as? Data != Partitions.branch
             }
             if !plan.uploads.isEmpty || !pending.isEmpty { didChange = true }
             // A new intermediate node has no prior leaf through which to discover its children.
@@ -217,6 +217,7 @@ final class BookmarkPartitionSync {
                 let markers = Dictionary(uniqueKeysWithValues: branches.map { ($0, Partitions.branch) })
                 try await writeBookmarks(markers, updating: &tree.records)
             }
+            try await store.confirmPublished(plan.versionsToConfirm)
             return
         }
     }
@@ -237,7 +238,7 @@ final class BookmarkPartitionSync {
                     if let recovered = try await recoverSplit(prefix, in: tree) {
                         tree = recovered
                     } else {
-                        tree.hasIncompleteSplit = true
+                        tree.contents.incompleteSplits.insert(prefix)
                     }
                 }
             }

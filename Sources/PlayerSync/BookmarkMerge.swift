@@ -243,10 +243,21 @@ nonisolated struct RejectedBookmarkVersions: Codable, Equatable {
     }
 
     mutating func reject(_ value: PlayerBookmark, depth: Int) {
-        if let index = versions.firstIndex(where: { $0.value == value }) {
-            if depth > versions[index].depth { versions[index].depth = depth }
+        insert(Version(value, depth: depth))
+    }
+
+    func union(_ other: Self) -> Self {
+        var result = self
+        for version in other.versions { result.insert(version) }
+        return result
+    }
+
+    private mutating func insert(_ version: Version) {
+        if let index = versions.firstIndex(where: { $0.value == version.value }) {
+            versions[index].depth = max(versions[index].depth, version.depth)
+            if !version.eligible { versions[index].eligible = false }
         } else {
-            versions.append(Version(value, depth: depth))
+            versions.append(version)
             sort()
         }
     }

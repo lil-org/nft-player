@@ -111,11 +111,14 @@ public actor PlayerBookmarksStore {
     private let updatesSharedSnapshot: Bool
     private var latest = Date.distantPast
     private var pendingRepair: Records?
+    private var retryRejections: Quarantine?
     private var readFailed = false
 
-    @_spi(Testing) public init(userDefaults: sending UserDefaults = .standard, overflowDirectory: URL? = nil) {
+    @_spi(Testing) public init(
+        userDefaults: sending UserDefaults = .standard, overflowDirectory: URL? = nil, budgetDomain: String? = nil
+    ) {
         updatesSharedSnapshot = userDefaults === UserDefaults.standard
-        storage = BookmarkStorage(defaults: userDefaults, overflowDirectory: overflowDirectory)
+        storage = BookmarkStorage(defaults: userDefaults, overflowDirectory: overflowDirectory, budgetDomain: budgetDomain)
     }
 
     public nonisolated static func storedBookmarkState(
@@ -226,38 +229,96 @@ public actor PlayerBookmarksStore {
     func mergeCloudBookmarksData(_ data: Data?, preservingUnseen: Bool = false) throws -> PlayerSyncMergeResult {
         let remote = try data.map { try JSONDecoder().decode(Records.self, from: $0) }
         let tree = BookmarkPartitions(leaves: remote.map { [BookmarkPartitions.root: $0] } ?? [:])
-        let merge = try reconcile(tree, preservingUnseen: preservingUnseen)
+        let merge = try reconcile(
+            tree, preservingUnseen: preservingUnseen, unpublished: preservingUnseen ? [BookmarkPartitions.root] : []
+        )
         return data == nil ? .ignored : merge.result
     }
 
     func mergeReadablePartitions(_ tree: BookmarkPartitions) throws -> PlayerSyncMergeResult {
-        try reconcile(tree, preservingUnseen: true).result
+        try reconcile(tree, preservingUnseen: true, unpublished: [BookmarkPartitions.root]).result
     }
 
     func partitionPlan(
-        _ tree: BookmarkPartitions, forcing splits: Set<String>, preservingUnseen: Bool
+        _ tree: BookmarkPartitions, forcing splits: Set<String>, preservingUnseen: Bool, unpublished: Set<String> = []
     ) throws -> BookmarkPartitions.Plan {
-        try reconcile(tree, preservingUnseen: preservingUnseen, forcing: splits).plan
+        try reconcile(tree, preservingUnseen: preservingUnseen, forcing: splits, unpublished: unpublished).plan
     }
 
     private func reconcile(
-        _ tree: BookmarkPartitions, preservingUnseen: Bool, forcing splits: Set<String>? = nil
+        _ tree: BookmarkPartitions, preservingUnseen: Bool, forcing splits: Set<String>? = nil, unpublished: Set<String>
     ) throws -> (result: PlayerSyncMergeResult, plan: BookmarkPartitions.Plan) {
         try Task.checkCancellation()
         let local = try load(forSync: true)
+        let previous = retryRejections ?? quarantine
         let merge = try BookmarkMerge(
-            local: local, previous: quarantine, tree: tree, preservingUnseen: preservingUnseen,
+            local: local, previous: previous, tree: tree, preservingUnseen: preservingUnseen,
             forcing: splits, now: PlayerSyncTimestampPolicy.currentDate
         )
         if let date = merge.latestRemoteUpdate { PlayerSyncLogicalClock.observe(date, for: .bookmarks) }
-        if merge.plan.didChange || merge.rejected != quarantine {
-            try commit(merge.records, rejected: merge.rejected, notify: merge.plan.didChange)
+        let pending = unconfirmed(in: merge.records, rejected: merge.rejected, comparedWith: tree, excluding: unpublished)
+        if merge.plan.didChange || merge.rejected != quarantine || pending != pendingEdits {
+            do {
+                try commit(merge.records, rejected: merge.rejected, pending: pending, notify: merge.plan.didChange)
+            } catch {
+                retryRejections = previous.merging(merge.rejected) { existing, incoming in
+                    existing.merging(incoming) { $0.union($1) }
+                }
+                throw error
+            }
         }
+        retryRejections = nil
         return (merge.result, merge.plan)
+    }
+
+    private var pendingEdits: BookmarkStorage.Pending { storage.current?.pending ?? [] }
+
+    private func unconfirmed(
+        in local: Records, rejected: Quarantine, comparedWith cloud: BookmarkPartitions, excluding unpublished: Set<String> = []
+    ) -> BookmarkStorage.Pending {
+        guard !unpublished.contains(BookmarkPartitions.root) else { return pendingEdits }
+        return pendingEdits.filter { key in
+            let collection = key.collectionId, token = key.tokenId
+            let prefix = cloud.leafPrefix(collection: collection, token: token)
+            guard !cloud.incompleteSplits.contains(prefix),
+                  !unpublished.contains(where: { prefix.hasPrefix($0) }),
+                  let remote = cloud.leaves[prefix]?[collection]?[token] else { return true }
+            return rejected[collection]?[token] != nil || local[collection]?[token] != remote
+        }
+    }
+
+    func confirmPublished(_ payload: Data) throws {
+        guard !pendingEdits.isEmpty else { return }
+        try confirmPublished(JSONDecoder().decode(Records.self, from: payload))
+    }
+
+    func confirmPublished(_ records: BookmarkPartitions.Records) throws {
+        guard !pendingEdits.isEmpty else { return }
+        let local = try load(forSync: true)
+        let cloud = BookmarkPartitions(leaves: [BookmarkPartitions.root: records])
+        let pending = unconfirmed(in: local, rejected: retryRejections ?? quarantine, comparedWith: cloud)
+        guard pending != pendingEdits else { return }
+        try storage.save(local, rejected: quarantine, pending: pending)
     }
 
     private var lastKnown: Records { pendingRepair ?? storage.current?.local ?? [:] }
     private var quarantine: Quarantine { storage.current?.rejected ?? [:] }
+
+    private func restoredRejections(
+        from before: BookmarkStorage.Contents?, to restored: BookmarkStorage.Contents
+    ) -> Quarantine? {
+        guard let retryRejections, let before, let revision = before.snapshot.revision,
+              restored.snapshot.revision == revision else { return nil }
+        var result = restored.rejected
+        for (collection, tokens) in retryRejections {
+            for (id, versions) in tokens {
+                if let previous = before.local[collection]?[id], previous != restored.local[collection]?[id] { continue }
+                let archived = restored.rejected[collection]?[id]
+                result[collection, default: [:]][id] = archived?.union(versions) ?? versions
+            }
+        }
+        return result
+    }
 
     private func load(forSync: Bool = false) throws -> Records {
         do {
@@ -266,6 +327,7 @@ public actor PlayerBookmarksStore {
             let now = PlayerSyncTimestampPolicy.currentDate
             if before?.snapshot != contents.snapshot {
                 pendingRepair = nil
+                retryRejections = restoredRejections(from: before, to: contents)
             } else if !migrate, pendingRepair == nil, PlayerSyncTimestampPolicy.isPlausible(latest, relativeTo: now) {
                 if readFailed { publish(contents.local) }
                 return contents.local
@@ -277,7 +339,7 @@ public actor PlayerBookmarksStore {
             let repair = records != contents.local
             if repair || migrate {
                 do {
-                    try storage.save(records, rejected: contents.rejected)
+                    try storage.save(records, rejected: contents.rejected, pending: contents.pending)
                     if repair { localChanges.reportRepair([.bookmarks]) }
                 } catch {
                     Self.logger.error("Failed to persist bookmarks: \(error.localizedDescription)")
@@ -300,8 +362,8 @@ public actor PlayerBookmarksStore {
         }
     }
 
-    private func commit(_ records: Records, rejected: Quarantine, notify: Bool) throws {
-        try storage.save(records, rejected: rejected)
+    private func commit(_ records: Records, rejected: Quarantine, pending: BookmarkStorage.Pending, notify: Bool) throws {
+        try storage.save(records, rejected: rejected, pending: pending)
         latest = observeTimestamps(in: records)
         publish(records, notify: notify)
     }
@@ -331,9 +393,15 @@ public actor PlayerBookmarksStore {
 
         records[collection, default: [:]][id] = updated
         var rejected = quarantine
+        if let retry = retryRejections?[collection]?[id] {
+            rejected[collection, default: [:]][id] = quarantine[collection]?[id]?.union(retry) ?? retry
+        }
         rejected[collection]?[id]?.protectLocalEdit()
         do {
-            try commit(records, rejected: rejected, notify: true)
+            try commit(records, rejected: rejected, pending: pendingEdits.union([target]), notify: true)
+            if let protected = rejected[collection]?[id] {
+                retryRejections?[collection, default: [:]][id] = protected
+            }
         } catch {
             return existing?.isDeleted == false
         }
@@ -359,6 +427,7 @@ public actor PlayerBookmarksStore {
     func resetForTesting() {
         storage.clear()
         pendingRepair = nil
+        retryRejections = nil
         latest = .distantPast
         readFailed = false
         if updatesSharedSnapshot {

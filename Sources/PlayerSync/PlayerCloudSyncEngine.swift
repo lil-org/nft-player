@@ -144,7 +144,16 @@ final class PlayerCloudSyncEngine {
             snapshots.removeAll(keepingCapacity: true)
             for (domain, record) in uploads {
                 let response = saved[record.recordID]
-                if case .success = response { continue }
+                if case .success = response {
+                    if domain == .bookmarks, let data = record[PlayerCloudRecords.payloadDataField] as? Data {
+                        do {
+                            try await bookmarksStore.confirmPublished(data)
+                        } catch {
+                            fail(domain, operation: "confirm", response: .failure(error))
+                        }
+                    }
+                    continue
+                }
                 if domain == .bookmarks, case .failure(let error) = response,
                    (error as? CKError)?.code == .limitExceeded,
                    await partitions.shouldSplitRejectedRoot(record) {

@@ -4,9 +4,48 @@ import Foundation
 nonisolated struct BookmarkStorage {
     typealias Records = BookmarkPartitions.Records
     typealias Quarantine = BookmarkMerge.Quarantine
+    typealias Pending = Set<PlayerBookmarkPresentationState.Target>
+
+    private struct StoredBookmark: Codable {
+        let value: PlayerBookmark
+        let pending: Bool
+
+        private enum CodingKeys: CodingKey { case pending }
+
+        init(value: PlayerBookmark, pending: Bool) {
+            self.value = value
+            self.pending = pending
+        }
+
+        init(from decoder: Decoder) throws {
+            value = try PlayerBookmark(from: decoder)
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            pending = try fields.decodeIfPresent(Bool.self, forKey: .pending) ?? false
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try value.encode(to: encoder)
+            if pending {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(true, forKey: .pending)
+            }
+        }
+    }
+
+    private static func encode(_ records: Records, pending: Pending) throws -> Data {
+        guard !pending.isEmpty else { return try JSONEncoder().encode(records) }
+        var stored = [String: [String: StoredBookmark]]()
+        for (collection, tokens) in records {
+            stored[collection] = Dictionary(uniqueKeysWithValues: tokens.map { id, bookmark in
+                let edited = pending.contains(.init(collectionId: collection, tokenId: id))
+                return (id, StoredBookmark(value: bookmark, pending: edited))
+            })
+        }
+        return try JSONEncoder().encode(stored)
+    }
 
     struct Snapshot: Codable, Equatable {
-        let bookmarks: Data?
+        var bookmarks: Data?
         let quarantine: Data?
         var revision: Int? = nil
 
@@ -14,12 +53,24 @@ nonisolated struct BookmarkStorage {
             max(bookmarks?.count ?? 0, quarantine?.count ?? 0) > BookmarkStorage.inlineLimit
         }
 
-        func decode() throws -> Contents {
+        func decode(trackingEdits: Bool) throws -> Contents {
             do {
                 let decoder = JSONDecoder()
-                let local = try bookmarks.map { try decoder.decode(Records.self, from: $0) } ?? [:]
+                var pending = Pending()
+                let local: Records
+                if trackingEdits, let bookmarks {
+                    let stored = try decoder.decode([String: [String: StoredBookmark]].self, from: bookmarks)
+                    for (collection, tokens) in stored {
+                        for (id, entry) in tokens where entry.pending {
+                            pending.insert(.init(collectionId: collection, tokenId: id))
+                        }
+                    }
+                    local = stored.mapValues { $0.mapValues(\.value) }
+                } else {
+                    local = try bookmarks.map { try decoder.decode(Records.self, from: $0) } ?? [:]
+                }
                 let rejected = try quarantine.map { try decoder.decode(Quarantine.self, from: $0) } ?? [:]
-                return Contents(snapshot: self, local: local, rejected: rejected)
+                return Contents(snapshot: self, local: local, rejected: rejected, pending: pending)
             } catch {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -30,6 +81,7 @@ nonisolated struct BookmarkStorage {
         var snapshot: Snapshot
         let local: Records
         let rejected: Quarantine
+        var pending: Pending
     }
 
     private static let inlineLimit = 128 * 1024
@@ -147,7 +199,7 @@ nonisolated struct BookmarkStorage {
 
     private mutating func loadInline(_ snapshot: Snapshot, migrating: Bool = false) throws -> Contents {
         if case let .inline(contents, pending) = cache, pending == migrating, contents.snapshot == snapshot { return contents }
-        let contents = try snapshot.decode()
+        let contents = try snapshot.decode(trackingEdits: archiveURL != nil)
         cache = .inline(contents, migrating: migrating)
         return contents
     }
@@ -161,8 +213,22 @@ nonisolated struct BookmarkStorage {
         // Complete defaults win ties. Legacy unnumbered files require an archive marker.
         let candidate = snapshot.revision ?? (complete ? 0 : revision)
         guard candidate > revision || (!complete && candidate == revision) else { return nil }
-        let contents = try snapshot.decode()
+        var contents = try snapshot.decode(trackingEdits: true)
+        contents.snapshot.revision = candidate
         let fingerprint = Data(SHA256.hash(data: data))
+        if !complete, candidate == revision, !contents.pending.isEmpty,
+           let marker = defaults.dictionary(forKey: Self.key), marker["archiveSHA256"] as? Data == fingerprint,
+           let recent = try? Self.unpack(marker["recent"]),
+           let recovered = try? JSONDecoder().decode([String: [String: StoredBookmark]].self, from: recent) {
+            let pending = contents.pending.filter { target in
+                guard let entry = recovered[target.collectionId]?[target.tokenId] else { return true }
+                return entry.pending || entry.value != contents.local[target.collectionId]?[target.tokenId]
+            }
+            if pending != contents.pending {
+                contents.snapshot.bookmarks = try Self.encode(contents.local, pending: pending)
+                contents.pending = pending
+            }
+        }
         try refreshRecovery(for: contents, fingerprint: fingerprint)
         cache = .archive(contents, file, fingerprint: fingerprint)
         return contents
@@ -256,15 +322,23 @@ nonisolated struct BookmarkStorage {
             ))
             if try available(compressed) >= 0 { return compressed }
             guard fingerprint != nil else { throw CocoaError(.fileWriteOutOfSpace) }
+            let required = try requiredRecovery(for: contents)
+            let minimum = value(required)
+            let spare = try available(minimum)
+            guard spare >= 0 else { throw CocoaError(.fileWriteOutOfSpace) }
             let empty = Data("{}".utf8)
-            let minimum = value((empty, empty, false))
-            let remaining = try available(minimum)
-            guard remaining >= 0 else { throw CocoaError(.fileWriteOutOfSpace) }
-            var limit = min(Self.inlineLimit, remaining / (contents.rejected.isEmpty ? 1 : 2))
-            while limit > empty.count {
-                let reduced = try value(recovery(for: contents, limit: limit))
-                if try available(reduced) >= 0 { return reduced }
-                limit /= 2
+            let localBytes = try available(value((empty, required.rejected, false))) - spare
+            let rejectedBytes = try available(value((required.local, empty, false))) - spare
+            var extra = spare
+            while extra > 0 {
+                guard let reduced = try recovery(
+                    for: contents,
+                    limit: min(Self.inlineLimit, localBytes + extra),
+                    rejectionLimit: min(Self.inlineLimit, rejectedBytes + extra)
+                ) else { break }
+                let candidate = value(reduced)
+                if try available(candidate) >= 0 { return candidate }
+                extra /= 2
             }
             return minimum
         }
@@ -316,17 +390,23 @@ nonisolated struct BookmarkStorage {
         return Self.compressed(data, limit: limit)
     }
 
-    mutating func save(_ local: Records, rejected: Quarantine) throws {
+    mutating func save(_ local: Records, rejected: Quarantine, pending edits: Pending = []) throws {
+        let pending = archiveURL == nil ? [] : edits
+        if case let .recovery(previous, observed) = cache,
+           pending.isStrictSubset(of: previous.pending), local == previous.local, rejected == previous.rejected {
+            try confirmRecovery(previous, pending: pending, observed: observed)
+            return
+        }
         let revision = current?.snapshot.revision
         let legacyQuarantine = revision == nil ? current?.snapshot.quarantine : nil
         let fileBacked = cache?.usesArchive == true ||
             (archiveURL != nil && (legacyQuarantine?.count ?? 0) > Self.inlineLimit)
         let needsSnapshot = fileBacked || revision != nil || legacyQuarantine != nil || !rejected.isEmpty
         let snapshot = Snapshot(
-            bookmarks: local.isEmpty && !needsSnapshot ? nil : try JSONEncoder().encode(local),
+            bookmarks: local.isEmpty && !needsSnapshot ? nil : try Self.encode(local, pending: pending),
             quarantine: rejected.isEmpty ? nil : try JSONEncoder().encode(rejected)
         )
-        var contents = Contents(snapshot: snapshot, local: local, rejected: rejected)
+        var contents = Contents(snapshot: snapshot, local: local, rejected: rejected, pending: pending)
         let pair = try recovery(for: contents)
         if case let .recovery(_, observed) = cache, let url = archiveURL,
            let file = try Self.version(at: url), file != observed {
@@ -350,6 +430,26 @@ nonisolated struct BookmarkStorage {
         }
     }
 
+    private mutating func confirmRecovery(_ previous: Contents, pending: Pending, observed: FileVersion?) throws {
+        let data = try Self.encode(previous.local, pending: pending)
+        guard let recent = Self.packed(data) else { return }
+        if let url = archiveURL, let file = try Self.version(at: url), file != observed {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        try PlayerDefaultsBudget.publicationLock.withLock {
+            guard var marker = defaults.dictionary(forKey: Self.key),
+                  marker["snapshot"] as? Int == 1, marker["complete"] as? Bool == false,
+                  (marker["revision"] as? Int ?? 0) == previous.snapshot.revision else { return }
+            marker["recent"] = recent
+            guard try budget.availableBytes(afterStoring: marker, forKey: Self.key, in: defaults) >= 0 else { return }
+            defaults.set(marker, forKey: Self.key)
+            var confirmed = previous
+            confirmed.snapshot.bookmarks = data
+            confirmed.pending = pending
+            cache = .recovery(confirmed, observed)
+        }
+    }
+
     mutating func clear() {
         defaults.removeObject(forKey: Self.key)
         defaults.removeObject(forKey: Self.quarantineKey)
@@ -357,24 +457,52 @@ nonisolated struct BookmarkStorage {
         cache = nil
     }
 
-    private func recovery(for contents: Contents, limit: Int = Self.inlineLimit) throws -> Recovery {
+    private func recovery(for contents: Contents) throws -> Recovery {
+        try recovery(for: contents, limit: Self.inlineLimit, rejectionLimit: Self.inlineLimit)
+            ?? requiredRecovery(for: contents)
+    }
+
+    private static func packed(_ data: Data) -> Any? {
+        if let packed = compressed(data) { return packed }
+        return data.count <= inlineLimit ? data : nil
+    }
+
+    private func requiredRecovery(for contents: Contents) throws -> Recovery {
+        var edits = Records()
+        var matches = Quarantine()
+        for target in contents.pending {
+            let collection = target.collectionId, token = target.tokenId
+            edits[collection, default: [:]][token] = contents.local[collection]?[token]
+            if let rejection = contents.rejected[collection]?[token] {
+                matches[collection, default: [:]][token] = rejection
+            }
+        }
+        guard let local = try Self.packed(Self.encode(edits, pending: contents.pending)),
+              let rejected = try Self.packed(JSONEncoder().encode(matches)) else {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        return (local, rejected, false)
+    }
+
+    private func recovery(for contents: Contents, limit: Int, rejectionLimit: Int) throws -> Recovery? {
         let local = contents.local, rejected = contents.rejected
         let primary = inline(contents.snapshot.bookmarks, limit: limit)
-        let quarantine = inline(contents.snapshot.quarantine, limit: limit)
+        let quarantine = inline(contents.snapshot.quarantine, limit: rejectionLimit)
         if (local.isEmpty || primary != nil) && (rejected.isEmpty || quarantine != nil) {
             let empty = Data("{}".utf8)
             return (primary ?? empty, quarantine ?? empty, true)
         }
-        let encoder = JSONEncoder()
         let entries = local.flatMap { collection, tokens in
-            tokens.map { (collection, $0.key, $0.value) }
-        }.sorted { $0.2.updatedAt > $1.2.updatedAt }
-        // If either side overflows, shorten the same local history prefix on both sides.
-        var count = primary == nil ? min(entries.count, 2048) : entries.count
+            tokens.map { id, bookmark in
+                (collection, id, bookmark, pending: contents.pending.contains(.init(collectionId: collection, tokenId: id)))
+            }
+        }.sorted { $0.pending != $1.pending ? $0.pending : $0.2.updatedAt > $1.2.updatedAt }
+        let required = contents.pending.count
+        var count = primary == nil ? min(entries.count, required + 2048) : entries.count
         while true {
             var recent = Records()
             var matches = Quarantine()
-            for (collection, token, bookmark) in entries.prefix(count) {
+            for (collection, token, bookmark, _) in entries.prefix(count) {
                 recent[collection, default: [:]][token] = bookmark
                 if let rejection = rejected[collection]?[token] {
                     matches[collection, default: [:]][token] = rejection
@@ -382,37 +510,40 @@ nonisolated struct BookmarkStorage {
             }
             var saved = count == entries.count ? primary : nil
             if saved == nil {
-                let history = try encoder.encode(recent)
+                let history = try Self.encode(recent, pending: contents.pending)
                 if history.count <= limit { saved = history }
-                else if count == 1 { saved = inline(history, limit: limit) }
+                else if count == 1 || required > 0 { saved = inline(history, limit: limit) }
             }
             if let saved {
                 if let quarantine { return (saved, quarantine, false) }
-                let protected = try encoder.encode(matches)
-                if protected.count <= limit {
-                    let extra = try Self.fillQuarantine(matches, from: rejected, available: limit - protected.count)
-                    return (saved, extra, false)
+                if let filled = try fillQuarantine(matches, from: rejected, limit: rejectionLimit) {
+                    return (saved, filled, false)
                 }
-                if let packed = inline(protected, limit: limit) { return (saved, packed, false) }
             }
-            count /= 2
+            guard count > required else { return nil }
+            count = required + (count - required) / 2
         }
     }
 
-    private static func fillQuarantine(_ matches: Quarantine, from rejected: Quarantine, available: Int) throws -> Data {
+    private func fillQuarantine(_ matches: Quarantine, from rejected: Quarantine, limit: Int) throws -> Any? {
+        let encoder = JSONEncoder()
+        let protected = try encoder.encode(matches)
+        let packed = protected.count > limit ? Self.compressed(protected, limit: limit) : nil
+        let available = limit - (packed?["lzfse"]?.length ?? protected.count)
+        guard available >= 0 else { return nil }
+
         // Preserve the next records that could become plausible before another online refresh.
         let candidates = rejected.flatMap { collection, tokens in
             tokens.map { (collection, $0.key, $0.value) }
         }.sorted { $0.2.earliestUpdate < $1.2.earliestUpdate }
         var result = matches
         var budget = available
-        let encoder = JSONEncoder()
         for (collection, token, bookmark) in candidates where matches[collection]?[token] == nil {
             let cost = try encoder.encode([collection: [token: bookmark]]).count
-            guard cost <= budget else { break }
+            guard cost <= budget || (packed != nil && budget == available) else { break }
             result[collection, default: [:]][token] = bookmark
             budget -= cost
         }
-        return try encoder.encode(result)
+        return inline(try encoder.encode(result), limit: limit) ?? packed
     }
 }
