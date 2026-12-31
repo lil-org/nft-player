@@ -168,8 +168,10 @@ extension PlayerWebContentLoadCoordinatorTests {
             }
         )
         func load() {
-            coordinator.loadLocalHTMLString("page", htmlDirectoryURL: directory, allowingReadAccessTo: root,
-                                            onSuccess: { succeeded.fulfill() }, onFailure: { XCTFail() })
+            coordinator.loadMediaHTML(
+                "page", location: .file(directory: directory, readAccess: root),
+                onSuccess: { succeeded.fulfill() }, onFailure: { XCTFail() }
+            )
         }
         load()
         load()
@@ -201,12 +203,14 @@ extension PlayerWebContentLoadCoordinatorTests {
             }
         )
         for _ in 0..<2 {
-            coordinator.loadLocalHTMLString("page", htmlDirectoryURL: directory, allowingReadAccessTo: root,
-                                            onFailure: { failed.fulfill() })
+            coordinator.loadMediaHTML(
+                "page", location: .file(directory: directory, readAccess: root),
+                onFailure: { failed.fulfill() }
+            )
         }
         await fulfillment(of: [failed], timeout: 2)
         try FileManager.default.removeItem(at: directory)
-        coordinator.loadLocalHTMLString("page", htmlDirectoryURL: directory, allowingReadAccessTo: root)
+        coordinator.loadMediaHTML("page", location: .file(directory: directory, readAccess: root))
         await fulfillment(of: [started], timeout: 2)
         coordinator.invalidateRequestedContent()
     }
@@ -230,7 +234,7 @@ extension PlayerWebContentLoadCoordinatorTests {
                 return navigation
             }
         )
-        coordinator.loadLocalHTMLString("page", htmlDirectoryURL: root, allowingReadAccessTo: root)
+        coordinator.loadMediaHTML("page", location: .file(directory: root, readAccess: root))
         view.frame = .zero
         await fulfillment(of: [hidden], timeout: 2)
         let prepared = try FileManager.default.contentsOfDirectory(atPath: root.path)
@@ -258,7 +262,7 @@ extension PlayerWebContentLoadCoordinatorTests {
                 return nil
             }
         )
-        coordinator.loadLocalHTMLString("page", htmlDirectoryURL: root, allowingReadAccessTo: root)
+        coordinator.loadMediaHTML("page", location: .file(directory: root, readAccess: root))
         view.frame = .zero
         await fulfillment(of: [hidden], timeout: 2)
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
@@ -309,12 +313,16 @@ extension PlayerWebContentLoadCoordinatorTests {
             loadFileURL: { _, _ in nil },
             localFile: PlayerLocalHTMLFile { try await gate.write($0, to: $1, started: started, finished: finished) }
         )
-        coordinator.loadLocalHTMLString("page", htmlDirectoryURL: root, allowingReadAccessTo: root,
-                                        onFailure: { first.fulfill() })
+        coordinator.loadMediaHTML(
+            "page", location: .file(directory: root, readAccess: root),
+            onFailure: { first.fulfill() }
+        )
         await fulfillment(of: [started], timeout: 2)
         view.frame = .zero
-        coordinator.loadLocalHTMLString("page", htmlDirectoryURL: root, allowingReadAccessTo: root,
-                                        onFailure: { second.fulfill() })
+        coordinator.loadMediaHTML(
+            "page", location: .file(directory: root, readAccess: root),
+            onFailure: { second.fulfill() }
+        )
         view.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
         coordinator.loadPendingContentIfNeeded(wasVisible: false, isVisible: true)
         await gate.resume()
@@ -339,10 +347,12 @@ extension PlayerWebContentLoadCoordinatorTests {
             },
             localFile: PlayerLocalHTMLFile { try await gate.write($0, to: $1, started: started, finished: finished) }
         )
-        coordinator.loadLocalHTMLString("old", htmlDirectoryURL: root, allowingReadAccessTo: root,
-                                        onSuccess: { XCTFail() }, onFailure: { XCTFail() })
+        coordinator.loadMediaHTML(
+            "old", location: .file(directory: root, readAccess: root),
+            onSuccess: { XCTFail() }, onFailure: { XCTFail() }
+        )
         await fulfillment(of: [started], timeout: 2)
-        coordinator.loadLocalHTMLString("new", htmlDirectoryURL: root, allowingReadAccessTo: root)
+        coordinator.loadMediaHTML("new", location: .file(directory: root, readAccess: root))
         await fulfillment(of: [replacement], timeout: 2)
         await gate.resume()
         await fulfillment(of: [finished], timeout: 2)
@@ -370,8 +380,10 @@ extension PlayerWebContentLoadCoordinatorTests {
             localFile: PlayerLocalHTMLFile { try await gate.write($0, to: $1, started: started, finished: finished) }
         )
         coordinator.loadHTMLString("previous", baseURL: nil)
-        coordinator.loadLocalHTMLString("page", htmlDirectoryURL: root, allowingReadAccessTo: root,
-                                        onSuccess: { XCTFail() }, onFailure: { XCTFail() })
+        coordinator.loadMediaHTML(
+            "page", location: .file(directory: root, readAccess: root),
+            onSuccess: { XCTFail() }, onFailure: { XCTFail() }
+        )
         await fulfillment(of: [stopped, started], timeout: 2, enforceOrder: true)
         XCTAssertFalse(coordinator.didFail(previous, error: URLError(.badURL)))
         coordinator.prepareForStopLoading()

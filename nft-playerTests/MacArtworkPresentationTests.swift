@@ -325,7 +325,7 @@ extension MacArtworkPresentationTests {
             PlayerMediaHTML.createImageHTML(
                 imageURL: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
             ),
-            fileAccess: nil,
+            location: .inline,
             onPresentationRetry: { XCTFail("Unexpected retry") },
             confirmPresentation: { _ in
                 confirming = true

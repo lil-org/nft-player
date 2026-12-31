@@ -110,20 +110,15 @@ public final class PlayerWebContentLoadCoordinator {
         if case .loaded = current.phase { action?() }
     }
 
-    public func loadLocalHTMLString(
-        _ string: String,
-        htmlDirectoryURL: URL,
-        allowingReadAccessTo readAccessURL: URL,
-        onPresentationRetry: (() -> Void)? = nil,
-        onSuccess: (() -> Void)? = nil,
-        onFailure: (() -> Void)? = nil
+    public func loadMediaHTML(
+        _ html: String, location: PlayerMediaHTMLLocation,
+        onPresentationRetry: (() -> Void)? = nil, onSuccess: (() -> Void)? = nil, onFailure: (() -> Void)? = nil
     ) {
-        load(
-            .localHTML(string, directory: htmlDirectoryURL, readAccess: readAccessURL),
-            onPresentationRetry: onPresentationRetry,
-            onSuccess: onSuccess,
-            onFailure: onFailure
-        )
+        let content: Content = switch location {
+        case .inline: .html(html, baseURL: nil)
+        case let .file(directory, readAccess): .localHTML(html, directory: directory, readAccess: readAccess)
+        }
+        load(content, onPresentationRetry: onPresentationRetry, onSuccess: onSuccess, onFailure: onFailure)
     }
 
     public func invalidateRequestedContent() {

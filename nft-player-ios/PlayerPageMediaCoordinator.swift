@@ -2,11 +2,6 @@ import PlayerMedia
 import PlayerMediaCache
 import UIKit
 
-enum PlayerMediaHTMLLocation: Equatable {
-    case inline
-    case file(directory: URL, readAccess: URL)
-}
-
 @MainActor
 protocol PlayerPageMediaRendering: PlayerVideoObserving {
     func clearContent()
@@ -35,7 +30,7 @@ protocol PlayerPageMediaRendering: PlayerVideoObserving {
         provisionalImage: UIImage?,
         loadProvisionalImage: ((@escaping (UIImage?) -> Void) -> (() -> Void)?)?
     )
-    func preloadWebImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void)
+    func preloadWebImage(_ version: PlayerMediaFileVersion, completion: @escaping (Bool) -> Void)
     func updateImageFallbackPreload(_ url: URL?)
 }
 
@@ -75,15 +70,15 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         var cachedImage: (PlayerMediaDescriptor) -> UIImage?
         var image: (PlayerMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?
         var imageSize: (URL) async -> CGSize?
-        let media: PlayerLocalMedia.Sources
+        let media: PlayerMediaSources
 
-        static func live(cache: DownloadableMediaCache = .shared, fitsHTMLToViewport: Bool = false) -> Self {
+        static func live(cache: DownloadableMediaCache = .shared) -> Self {
             Self(
                 thumbnailDescriptor: { CollectionCatalog.collectionBrowseThumbnailDescriptor(for: $0) },
                 cachedImage: { cache.cachedDecodedImage(for: $0) },
                 image: { await cache.image(for: $0, policy: $1) },
                 imageSize: { await PlayerMediaMetadata.imageSize(at: $0, allowSVGFallback: false) },
-                media: .live(cache: cache, fitsHTMLToViewport: fitsHTMLToViewport)
+                media: PlayerMediaSources(cache: cache)
             )
         }
     }
@@ -124,7 +119,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         self.notificationCenter = notificationCenter ?? dependencies.media.cache.notificationCenter
         self.onContentMetrics = onContentMetrics
         self.hasActiveZoomTransform = hasActiveZoomTransform
-        localMedia = PlayerLocalMedia(sources: dependencies.media, mode: surface == .player ? .pager : .externalDisplay)
+        localMedia = dependencies.media.localMedia(for: surface == .player ? .pager : .externalDisplay)
         localMedia.presenter = self
     }
 
@@ -153,7 +148,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         cancelPresentation()
         switch request {
         case let .downloadable(media, cached):
-            recovery.select(PlayerMediaSelection(media.descriptor))
+            recovery.select(media)
             if media.descriptor.isStaticImage {
                 renderImage(media, cached: cached ?? cachedPlaybackImage(for: media.descriptor))
             } else {
@@ -201,6 +196,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     func updateAdjacentImage(_ adjacent: PlayerMediaDescriptor?) {
         guard let playback, playback.request.adjacentImage != adjacent else { return }
         playback.request = PlayerMediaSelection(playback.descriptor, adjacent: adjacent)
+        recovery.select(playback.request)
         if surface == .player, state.isPlayingRemote, playback.kind == .image {
             renderer.updateImageFallbackPreload(playback.request.adjacentImage?.url)
         } else {
@@ -354,7 +350,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
             MainActor.assumeIsolated {
                 guard let self, let item, self.playback === item else { return }
                 if changes.current {
-                    self.localMedia.cancelPreparation()
+                    self.localMedia.versions.cancelPreparation()
                     self.resolveMedia(item)
                 }
                 if changes.adjacent { self.localMedia.refreshPreload(item.request.adjacentImage) }
@@ -449,9 +445,8 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
     }
 
     func prepareMediaFile(_ revision: PlayerMediaFileRevision, replacingFailed: Bool) {
-        guard let item = playback else { return }
         if replacingFailed { renderer.invalidateWebMediaLoad() }
-        localMedia.prepare(item.descriptor, at: revision)
+        localMedia.prepare(revision)
     }
 
     func resolveMediaInterruption() {
@@ -499,8 +494,9 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
 
     func showMediaFallback(_ fallback: PlayerMediaPresentation.Fallback, id: UUID) {
         guard let item = playback else { return }
-        renderer.renderWebMedia(fallback.html, contentKind: item.kind, location: .inline, provisionalImage: item.preview) {
-            [weak self, weak item] outcome in
+        renderer.renderWebMedia(
+            fallback.playbackHTML(), contentKind: item.kind, location: .inline, provisionalImage: item.preview
+        ) { [weak self, weak item] outcome in
             guard let self, let item, playback === item else { return false }
             guard outcome.isPresented else {
                 recovery.fallbackFailed(id)
@@ -559,7 +555,7 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
         resolveMedia(playback)
     }
 
-    func preloadLocalImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
+    func preloadLocalImage(_ version: PlayerMediaFileVersion, completion: @escaping (Bool) -> Void) {
         renderer.preloadWebImage(version, completion: completion)
     }
 
@@ -573,40 +569,31 @@ final class PlayerPageMediaCoordinator: PlayerLocalMediaPresenter {
             if interruption.isStall { preparePreview(for: item) }
             if item.preview == nil { onWaitingForFile() }
         }
-        switch item.kind {
-        case .image:
-            if surface == .player { loadImageSizeIfNeeded(for: load) }
-            renderLocal(load.imageHTML, load: load, for: item)
-        case .video:
-            if surface == .player { localMedia.loadVideoSize(load) }
-            let html = PlayerMediaHTML.createVideoHTML(
-                videoURL: load.version.fileURL.absoluteString, startTime: state.startTime
-            )
-            renderLocal(html, load: load, for: item)
-        case .htmlDocument:
-            showPreview(item)
-            localMedia.renderDocument(load) { [weak self] document in
-                guard let self else { return }
-                guard let document else { return localFailure(load, for: item) }
-                if surface == .player {
-                    if let size = document.viewportSize {
+        if item.kind == .htmlDocument { showPreview(item) }
+        localMedia.preparePage(load) { [weak self, weak item] page in
+            guard let self, let item, playback === item else { return }
+            guard let page else { return localFailure(load, for: item) }
+            if surface == .player {
+                switch page.kind {
+                case .image: loadImageSizeIfNeeded(for: load)
+                case .video: localMedia.loadVideoSize(load)
+                case .htmlDocument:
+                    if let size = page.viewportSize {
                         publishContentMetrics(.staticImage(size), policy: .preserveActiveZoom)
                     } else {
                         publishContentMetrics(.viewport)
                     }
                 }
-                renderLocal(document.html, load: load, for: item)
             }
+            renderLocal(page, load: load, for: item)
         }
     }
 
-    private func renderLocal(_ html: String, load: PlayerLocalMedia.Load, for item: WebPlayback) {
-        let directory = cache.webViewHTMLDirectoryURL
-        let location: PlayerMediaHTMLLocation = item.kind == .htmlDocument && surface == .externalDisplay
-            ? .inline
-            : .file(directory: directory, readAccess: item.kind == .htmlDocument ? directory : cache.webViewReadAccessURL)
-        renderer.renderWebMedia(html, contentKind: item.kind, location: location, provisionalImage: item.preview) {
-            [weak self, weak item] outcome in
+    private func renderLocal(_ page: PlayerMediaPage, load: PlayerLocalMedia.Load, for item: WebPlayback) {
+        renderer.renderWebMedia(
+            page.html, contentKind: page.kind,
+            location: cache.location(for: page, mode: recovery.mode), provisionalImage: item.preview
+        ) { [weak self, weak item] outcome in
             guard let self, let item, await localMedia.validate(load, outcome: outcome) else { return false }
             if let failure = outcome.failure {
                 localFailure(load, for: item, failure: failure)

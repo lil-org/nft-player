@@ -17,15 +17,13 @@ private final class ArtBlocksRenderingMessageHandler: NSObject, WKScriptMessageH
     }
 }
 
-class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
+class AutoReloadingWebView: WKWebView, WKNavigationDelegate, PlayerWebContentHost {
 
     private enum ArtworkPresentation {
         case waiting, ready, presented
     }
 
-    private static var prewarmTimer: Timer?
-    private static var prewarmedWebView: AutoReloadingWebView?
-    private static var didSchedulePrewarm = false
+    private static let prewarmer = PlayerWebViewPrewarmer<AutoReloadingWebView>()
 
     private var artworkCollectionId: String?
     private var artworkTokenId: String?
@@ -76,19 +74,10 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     private var didReportArtworkError = false
     private let artworkMessageHandler = ArtBlocksRenderingMessageHandler()
 
-    private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
-        hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
-        stopLoading: { [weak self] in self?.performSuperStopLoading() },
-        loadHTMLString: { [weak self] string, baseURL in
-            self?.performSuperLoadHTMLString(string, baseURL: baseURL)
-        },
-        loadFileURL: { [weak self] fileURL, readAccessURL in
-            self?.performSuperLoadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
-        }
-    )
+    private lazy var contentLoadCoordinator = makeContentLoadCoordinator()
 
     static var new: AutoReloadingWebView {
-        let wkWebView = takePrewarmedWebView() ?? AutoReloadingWebView(frame: .zero, configuration: webConfiguration())
+        let wkWebView = prewarmer.take() ?? AutoReloadingWebView(frame: .zero, configuration: .player())
         wkWebView.frame = .zero
         wkWebView.applyPlayerDefaults()
         wkWebView.isHidden = false
@@ -98,7 +87,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     static func newArtBlocksRenderer() -> AutoReloadingWebView {
         let webView = AutoReloadingWebView(
             frame: .zero,
-            configuration: webConfiguration(suppressesIncrementalRendering: false)
+            configuration: .player(suppressesIncrementalRendering: false)
         )
         webView.applyPlayerDefaults()
         return webView
@@ -168,58 +157,12 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
     }
 
     static func scheduleFirstUsePrewarm() {
-        guard !didSchedulePrewarm, prewarmedWebView == nil else { return }
-        didSchedulePrewarm = true
-
-        let timer = Timer(timeInterval: 1.15, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                prewarmTimer = nil
-                prewarmForFirstUseIfNeeded()
-            }
+        prewarmer.schedule {
+            AutoReloadingWebView(frame: prewarmFrame, configuration: .player()).prewarmed()
         }
-        prewarmTimer = timer
-        RunLoop.main.add(timer, forMode: .default)
     }
 
-    private static func prewarmForFirstUseIfNeeded() {
-        guard prewarmedWebView == nil else { return }
-        guard UIApplication.shared.applicationState == .active else {
-            didSchedulePrewarm = false
-            return
-        }
-
-        let webView = AutoReloadingWebView(frame: CGRect(x: 0, y: 0, width: 8, height: 8), configuration: webConfiguration())
-        webView.isHidden = true
-        webView.isUserInteractionEnabled = false
-        webView.applyPlayerDefaults()
-        webView.loadHTMLString("<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>", baseURL: nil)
-        prewarmedWebView = webView
-    }
-
-    private static func takePrewarmedWebView() -> AutoReloadingWebView? {
-        let webView = prewarmedWebView
-        prewarmedWebView = nil
-        prewarmTimer?.invalidate()
-        prewarmTimer = nil
-        return webView
-    }
-
-    private static func webConfiguration(suppressesIncrementalRendering: Bool = true) -> WKWebViewConfiguration {
-        let webConfiguration = WKWebViewConfiguration()
-        webConfiguration.suppressesIncrementalRendering = suppressesIncrementalRendering
-        webConfiguration.allowsInlineMediaPlayback = true
-        webConfiguration.mediaTypesRequiringUserActionForPlayback = []
-        webConfiguration.userContentController.addUserScript(
-            WKUserScript(
-                source: "document.addEventListener('contextmenu', function(e) { e.preventDefault(); }, false);",
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
-            )
-        )
-        return webConfiguration
-    }
-
-    private func applyPlayerDefaults() {
+    func applyPlayerDefaults() {
         navigationDelegate = self
         isOpaque = false
         backgroundColor = .black
@@ -328,17 +271,9 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         dependencyRequest = nil
         dependencyNavigation = nil
         removeArtworkDependencyCover()
-        let success = { completion(true) }
-        let failure = { completion(false) }
-        switch location {
-        case .inline:
-            contentLoadCoordinator.loadHTMLString(html, baseURL: nil, onSuccess: success, onFailure: failure)
-        case let .file(directory, readAccess):
-            contentLoadCoordinator.loadLocalHTMLString(
-                html, htmlDirectoryURL: directory, allowingReadAccessTo: readAccess,
-                onSuccess: success, onFailure: failure
-            )
-        }
+        contentLoadCoordinator.loadMediaHTML(
+            html, location: location, onSuccess: { completion(true) }, onFailure: { completion(false) }
+        )
     }
 
     func observeVideoStartupStall(_ onStall: @escaping @MainActor () -> Void) {
@@ -404,7 +339,7 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         reportArtworkError("The artwork renderer stopped. Try again, or move to another item.")
     }
 
-    private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
+    func navigate(toHTML string: String, baseURL: URL?) -> WKNavigation? {
         guard let artworkCollectionId, let artworkTokenId, let preparedArtwork else {
             let navigation = super.loadHTMLString(string, baseURL: baseURL)
             dependencyNavigation = dependencyRequest == nil ? nil : navigation
@@ -446,11 +381,11 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         return navigation
     }
 
-    private func performSuperLoadFileURL(_ fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+    func navigate(toFile fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
         super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
     }
 
-    private func performSuperStopLoading() {
+    func stopPlayerNavigation() {
         super.stopLoading()
     }
 
@@ -684,10 +619,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
         }
     }
 
-    private var hasVisibleSize: Bool {
-        return bounds.size.width > 5 && bounds.size.height > 5
-    }
-    
     private func loadPendingContentIfNeeded(oldRect: CGRect) {
         if let scale = artworkScale, !scale.matchesSize(in: self) {
             artworkResolutionReloadTask?.cancel()
@@ -707,10 +638,6 @@ class AutoReloadingWebView: WKWebView, WKNavigationDelegate {
             wasVisible: hasVisibleSize(oldRect),
             isVisible: hasVisibleSize
         )
-    }
-    
-    private func hasVisibleSize(_ rect: CGRect) -> Bool {
-        return rect.size.width > 5 && rect.size.height > 5
     }
     
 }

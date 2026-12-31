@@ -45,11 +45,11 @@ struct TvPlayerMediaView: View {
                     .onAppear { onDependencyFailureChange?(false) }
             case let .web(page):
                 TvGeneratedTokenView(
-                    webContent: localWebContent(for: descriptor, page: page),
+                    webContent: .localHTML(string: page.html, directoryURL: DownloadableMediaCache.shared.webViewHTMLDirectoryURL),
                     localMedia: .init(
                         id: page.id,
-                        kind: descriptor.webMediaKind,
-                        expectedURL: descriptor.webMediaKind == .video ? page.fileURL : page.imageURL,
+                        kind: page.kind,
+                        expectedURL: page.expectedURL,
                         onPresented: { [weak loader, id = page.id] in loader?.webPageDidPresent(id) },
                         onFailure: { [weak loader, id = page.id] failure in
                             await loader?.webPageDidFail(id, failure: failure)
@@ -62,11 +62,8 @@ struct TvPlayerMediaView: View {
                 .id(page.id)
             case let .fallback(html, preload):
                 let fallback = loader.fallback(for: descriptor)
-                let content = fallback.map {
-                    appendingMediaSignals(to: html, kind: $0.kind, id: $0.id, url: $0.url, isFallback: true)
-                } ?? html
                 TvGeneratedTokenView(
-                    webContent: .web(.html(content)),
+                    webContent: .web(.html(html)),
                     fallbackMedia: fallback,
                     imagePreload: preload,
                     fallbackURL: fallbackURL(for: token, descriptor: descriptor),
@@ -111,51 +108,6 @@ struct TvPlayerMediaView: View {
         )
         if window == nil { cache.clearActiveWindow(ownerId: ownerId) }
         loader.load(PlayerMediaSelection(descriptor, adjacent: window?.adjacentDescriptor))
-    }
-
-    private func localWebContent(
-        for descriptor: PlayerMediaDescriptor,
-        page: PlayerMediaLoader.WebPage
-    ) -> TvWebContent<ArtworkSource> {
-        let html = appendingMediaSignals(
-            to: page.html, kind: descriptor.webMediaKind, id: page.id, url: page.fileURL, isFallback: false
-        )
-        return .localHTML(string: html, directoryURL: DownloadableMediaCache.shared.webViewHTMLDirectoryURL)
-    }
-
-    private func appendingMediaSignals(
-        to html: String, kind: PlayerMediaDescriptor.WebMediaKind, id: UUID, url: URL, isFallback: Bool
-    ) -> String {
-        guard kind != .htmlDocument else { return html }
-        let signals: String
-        if kind == .video {
-            signals = isFallback
-                ? PlayerVideoSignals.fallbackScript(id: id, url: url)
-                : PlayerVideoSignals.localScript(id: id, url: url)
-        } else {
-            signals = """
-            (() => {
-                const element = document.getElementById("\(kind.elementID)");
-                function signalFailure() {
-                    window.location.href = "\(PlayerVideoSignals.urlScheme)://error/\(id.uuidString)?position=0";
-                }
-                if (element?.error) return signalFailure();
-                element?.addEventListener("error", signalFailure, { once: true });
-            })();
-            """
-        }
-        let script = "<script>\n\(signals)\n</script>"
-
-        guard let bodyCloseRange = html.range(
-            of: "</body>",
-            options: [.caseInsensitive, .backwards]
-        ) else {
-            return html + "\n" + script
-        }
-
-        var html = html
-        html.insert(contentsOf: "\n\(script)\n", at: bodyCloseRange.lowerBound)
-        return html
     }
 
     private func fallbackURL(for token: GeneratedToken) -> URL? {

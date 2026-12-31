@@ -56,14 +56,14 @@ extension DownloadableMediaCacheTests {
 
     func mediaPlayer(
         cache: DownloadableMediaCache, renderer: PageMediaRendererSpy,
-        fileVersion: @escaping (URL, PlayerMediaDescriptor) async -> PlayerMediaFileVersion = PlayerMediaFileVersion.load
+        fileVersion: @escaping PlayerMediaFileVersions.Read = PlayerMediaFileVersion.load
     ) -> PlayerPageMediaCoordinator {
         PlayerPageMediaCoordinator(
             renderer: renderer,
             dependencies: .init(
                 thumbnailDescriptor: { _ in nil }, cachedImage: { _ in nil },
                 image: { _, _ in nil }, imageSize: { _ in nil },
-                media: .live(cache: cache, fitsHTMLToViewport: false, fileVersion: fileVersion)
+                media: .init(cache: cache, fileVersion: fileVersion)
             ),
             onContentMetrics: { _, _ in }, hasActiveZoomTransform: { false }
         )

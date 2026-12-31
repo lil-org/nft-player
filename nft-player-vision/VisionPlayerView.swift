@@ -1227,7 +1227,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
         generation: DownloadableMediaCache.shared.fileGeneration(for:)
     )
     private var currentVideoSizeIdentity: VisionMediaSizeRequest?
-    private var currentVideoVersion: PlayerMediaMetadata.FileVersion?
+    private var currentVideoVersion: PlayerMediaFileVersion?
     private var videoSizeLoad: Task<Void, Never>?
     private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
     private(set) var pagePosition: PlayerPagePosition
@@ -1627,7 +1627,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
                 return
             }
 
-            let size = await DownloadableMediaVideoLayout.displaySize(at: url)
+            let size = await PlayerMediaMetadata.videoSize(at: url)
             guard !Task.isCancelled, self.currentVideoSizeIdentity == identity else { return }
             let latest = await videoVersions.readVersion(at: url, for: identity.descriptor)
             guard !Task.isCancelled, self.currentVideoSizeIdentity == identity,
@@ -1662,7 +1662,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
         applyVideoSizeIfCurrent(cachedSize, for: currentVideoVersion)
     }
 
-    private func applyVideoSizeIfCurrent(_ size: CGSize, for version: PlayerMediaMetadata.FileVersion) {
+    private func applyVideoSizeIfCurrent(_ size: CGSize, for version: PlayerMediaFileVersion) {
         guard currentVideoVersion == version,
               let identity = currentVideoSizeIdentity, identity.generation == renderGeneration,
               identity.revision == version.revision, identity.isCurrent,
@@ -1788,7 +1788,9 @@ private struct VisionPlayerMediaView: View {
                     .background(Color.black)
             case let .web(page):
                 VisionWebView(
-                    content: localWebContent(for: request.descriptor, page: page),
+                    content: .localHTML(
+                        page: page, location: DownloadableMediaCache.shared.location(for: page, mode: .continuous)
+                    ),
                     onLocalMediaPresented: { [weak loader, id = page.id] in loader?.webPageDidPresent(id) },
                     onLocalFailure: { [weak loader, id = page.id] failure in
                         Task { await loader?.webPageDidFail(id, failure: failure) }
@@ -1847,23 +1849,6 @@ private struct VisionPlayerMediaView: View {
         }
     }
 
-    private func localWebContent(
-        for descriptor: PlayerMediaDescriptor,
-        page: PlayerMediaLoader.WebPage
-    ) -> VisionWebContent {
-        let cache = DownloadableMediaCache.shared
-        let directory = cache.webViewHTMLDirectoryURL
-        let readAccess: URL
-        if case .html = descriptor.media {
-            readAccess = directory
-        } else {
-            readAccess = cache.webViewReadAccessURL
-        }
-        return .localHTML(
-            page: page, kind: descriptor.webMediaKind, htmlDirectoryURL: directory, readAccessURL: readAccess
-        )
-    }
-
     private enum ZoomRequest: Equatable {
         case layout(VisionPlayerZoomContentLayout, Int)
         case file(VisionMediaSizeRequest)
@@ -1875,7 +1860,7 @@ private struct VisionPlayerMediaView: View {
         case let .image(entry):
             return .layout(.intrinsicMediaSize(entry.image.size), layoutGeneration)
         case let .web(page):
-            if case .html = descriptor.media {
+            if page.kind == .htmlDocument {
                 let layout = page.viewportSize.map(VisionPlayerZoomContentLayout.intrinsicMediaSize) ?? .viewport
                 return .layout(layout, layoutGeneration)
             }

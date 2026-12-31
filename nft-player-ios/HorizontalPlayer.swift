@@ -463,7 +463,7 @@ final class FullscreenTokenMediaRenderer {
         )
     }
 
-    func preloadWebImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
+    func preloadWebImage(_ version: PlayerMediaFileVersion, completion: @escaping (Bool) -> Void) {
         guard let webView else {
             completion(false)
             return
@@ -1829,7 +1829,7 @@ private class SpecificPageViewController: UIViewController, UIScrollViewDelegate
         case let .downloadable(descriptor):
             guard let window = prepareCurrentDownloadableMediaWindow() else {
                 let request = PlayerMediaSelection(descriptor, direction: preferredPrefetchDirection)
-                renderWebContent(.html(PlayerMediaSelection(descriptor).fallbackHTML))
+                renderWebContent(.html(PlayerMediaPresentation.Fallback(request).playbackHTML()))
                 mediaRenderer.updateImageFallbackPreload(request.adjacentImage?.url)
                 break
             }

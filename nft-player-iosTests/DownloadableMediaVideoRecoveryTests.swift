@@ -27,7 +27,7 @@ extension DownloadableMediaCacheTests {
         let gate = ControlledDownloadableMediaAsyncGate()
         addTeardownBlock { await gate.resume() }
         var awaitingReplacement = true
-        let media = PlayerLocalMedia.Sources.live(cache: cache, fitsHTMLToViewport: false) { url, descriptor in
+        let media = PlayerMediaSources(cache: cache) { url, descriptor in
             if awaitingReplacement, cache.fileGeneration(for: url) != originalGeneration {
                 awaitingReplacement = false
                 await gate.pause()

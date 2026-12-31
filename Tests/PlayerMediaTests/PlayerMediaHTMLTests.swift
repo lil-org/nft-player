@@ -39,6 +39,40 @@ final class PlayerMediaHTMLTests: XCTestCase {
         }
     }
 
+    func testPlaybackPreloadsSeparatelyAndOnlyAddsSignalsWhenRequested() {
+        let url = URL(string: "https://cdn.lil.org/work.gif")!
+        let neighbor = URL(string: "https://cdn.lil.org/neighbor.gif")!
+        let image = PlayerMediaPresentation.Fallback.image(url, adjacent: neighbor)
+        let video = PlayerMediaPresentation.Fallback.video(url, startTime: 3)
+        let id = UUID()
+        XCTAssertTrue(image.html.contains("neighbor.gif"))
+        XCTAssertFalse(image.playbackHTML().contains("neighbor.gif"))
+        for fallback in [image, video] {
+            XCTAssertFalse(fallback.playbackHTML().contains(PlayerVideoSignals.urlScheme))
+            let html = fallback.playbackHTML(reportingTo: id)
+            XCTAssertTrue(html.contains("\(PlayerVideoSignals.urlScheme)://"))
+            XCTAssertTrue(html.contains(id.uuidString))
+            XCTAssertEqual(html.components(separatedBy: "Content-Security-Policy").count - 1, 1)
+        }
+        XCTAssertTrue(video.playbackHTML(reportingTo: id).contains(PlayerVideoSignals.fallbackScript(id: id, url: url)))
+    }
+
+    @MainActor
+    func testDocumentPreservesSourceAndLetsOnlyThePagerSizeItsOwnFrame() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(#"<svg viewBox="0 0 640 480"></svg>"#.utf8).write(to: file)
+        for mode in [PlayerMediaRecoverySession.Mode.pager, .externalDisplay, .desktop, .continuous] {
+            let page = await PlayerMediaHTML.renderDocument(
+                at: file, baseURL: "https://cdn.lil.org/final/location.html", mode: mode
+            )
+            let document = try XCTUnwrap(page)
+            XCTAssertEqual(document.viewportSize, CGSize(width: 640, height: 480))
+            XCTAssertEqual(document.html.contains("const tokenDocumentAspectWidth"), mode != .pager)
+            XCTAssertTrue(document.html.contains("location.html"))
+        }
+    }
+
     func testInlineArtworkTargetsTheDocumentFrameAndFitsTheRootSVG() {
         let svg = #"<svg viewBox="10 20 120 40"></svg>"#
         let size = PlayerMediaHTML.rootSVGViewBoxSize(in: svg)

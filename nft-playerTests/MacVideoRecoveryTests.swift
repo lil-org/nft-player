@@ -171,7 +171,7 @@ extension MacHTMLDownloadRetryTests {
         let (gate, release) = AsyncStream<Void>.makeStream()
         var preparing = false
         let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
-            let version = await PlayerLocalMedia.Version.load(fileURL: file, descriptor: descriptor)
+            let version = await PlayerMediaFileVersion.load(fileURL: file, descriptor: descriptor)
             preparing = true
             for await _ in gate {}
             return version
@@ -281,7 +281,7 @@ extension MacHTMLDownloadRetryTests {
         let (gate, release) = AsyncStream<Void>.makeStream()
         var preparing = false
         let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
-            let version = await PlayerLocalMedia.Version.load(fileURL: file, descriptor: descriptor)
+            let version = await PlayerMediaFileVersion.load(fileURL: file, descriptor: descriptor)
             preparing = true
             for await _ in gate {}
             return version

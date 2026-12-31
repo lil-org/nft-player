@@ -169,6 +169,18 @@ public final class PlayerMediaFileVersions {
         return validated(latest, at: version.revision, for: item) == version
     }
 
+    // Continuous playback can keep an already rendered document after eviction, but a replacement wins.
+    func canPresentDocument(
+        _ file: PlayerMediaFileVersion, original: PlayerMediaFileVersion?, rendered: Bool
+    ) async -> Bool {
+        if let original, original.hasMetadata {
+            let latest = await readVersion(at: file.fileURL, for: file.descriptor)
+            if latest?.hasMetadata == true, latest != original { return false }
+        }
+        let current = knownRevision(for: file.descriptor) ?? revision(at: file.fileURL)
+        return current == file.revision || (rendered && current.url == file.fileURL && current.generation == nil)
+    }
+
     public func refreshPreload(
         _ item: PlayerMediaDescriptor?,
         completion: @escaping @MainActor (PlayerMediaFileVersion?) -> Void

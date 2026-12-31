@@ -1,5 +1,6 @@
 import AppKit
 import PlayerCatalog
+import PlayerMedia
 @_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
@@ -603,7 +604,7 @@ extension MacPlayerPagingTests {
                     let image = try? await web.evaluateJavaScript("""
                         [tokenImage.complete, tokenImage.naturalWidth, tokenImage.getAttribute('src')]
                         """) as? [Any]
-                    let version = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+                    let version = await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
                         .withGeneration(cache.fileGeneration(for: url))
                     state = "loading \(web.isLoading), covered \(covered), image \(String(describing: image)), expected \(version.imageURL)"
                     return !web.isLoading && !covered && image?[0] as? Bool == true

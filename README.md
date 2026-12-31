@@ -45,7 +45,13 @@ The [scheduler](Sources/PlayerPlayback/PlayerBrowserGridScheduler.swift) picks t
 
 The [image pipeline](nft-player-ios/MobilePlayerCollectionBrowserImagePipeline.swift) sends one thumbnail request through the playback session to the [shared planner](Features/CollectionBrowser/CollectionBrowseThumbnailWindowPlanner.swift), which also serves the Mac browser.
 
-[PlayerMediaRecoverySession](Sources/PlayerMedia/PlayerMediaRecoverySession.swift) coordinates file lookups, fallback playback and retries across all four apps and the iOS external display. Changing artwork cancels pending work and releases the old file lease. Updating the neighboring artwork keeps the current session alive.
+### Media rendering
+
+[PlayerMediaSources](Shared/Services/PlayerMediaSources.swift) connects the download cache to one [PlayerMediaRecoverySession](Sources/PlayerMedia/PlayerMediaRecoverySession.swift) per player. The session coordinates file lookups, page preparation, fallback playback and retries across all four apps and the iOS external display. Changing artwork cancels pending work and releases the old file lease. Updating the neighboring artwork keeps the current session alive.
+
+[PlayerMediaPage](Sources/PlayerMedia/PlayerMediaPage.swift) binds a local page to the file version that produced it. Images use a versioned URL, and videos use the file URL and resume position. Both wrappers are ready synchronously. Downloaded HTML is read off the main actor, uses the final download URL as its base, and is checked for replacement before display. The Mac and external display present it inline. The iOS pager and visionOS restrict file access to the wrapper directory. The pager handles sizing in its zoom view.
+
+[PlayerLocalMedia](Sources/PlayerMedia/PlayerLocalMedia.swift) handles replacement, presentation checks and preloading on Mac and iOS. On tvOS and visionOS, [PlayerMediaLoader](Shared/Services/PlayerMediaLoader.swift) publishes the prepared page to SwiftUI. The platform views own previews, zoom and playback controls. On tvOS, the wrapper includes playback signals when it is built, so changing the preload leaves the playing document untouched.
 
 [PlayerMediaPlayback](Sources/PlayerMedia/PlayerMediaPlayback.swift) decides how to handle a failure. A newer cached file gets first priority. Otherwise the session can start a remote source, wait for a pending file or offer Retry. The iOS pager normally waits for its playback window. Mac previews stay cache-only. Renderers handle thumbnails, zoom and error presentation.
 

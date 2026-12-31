@@ -181,9 +181,9 @@ extension MacHTMLDownloadRetryTests {
         let url = try XCTUnwrap(URL(string: "data:image/gif;base64,\(encoded)"))
         let downloader = ArtworkFixtureDownloader(failures: [nil, gif, nil], artwork: gif)
         let (gate, release) = AsyncStream<Void>.makeStream()
-        var preparing: PlayerLocalMedia.Version?
+        var preparing: PlayerMediaFileVersion?
         let (media, cache, cleanup) = makeFixture(downloader: downloader) { file, descriptor in
-            let version = await PlayerLocalMedia.Version.load(fileURL: file, descriptor: descriptor)
+            let version = await PlayerMediaFileVersion.load(fileURL: file, descriptor: descriptor)
             preparing = version
             for await _ in gate {}
             return version
@@ -241,29 +241,27 @@ extension MacHTMLDownloadRetryTests {
         for replaced in [false, true] {
             var size = 1
             var afterRead: (() -> Void)?
-            let media = PlayerLocalMedia(sources: .init(
-                cache: .shared,
-                knownFile: { _ in file },
-                existingFile: { _ in file },
-                fileVersion: { url, descriptor in
-                    let version = PlayerLocalMedia.Version(
-                        fileURL: url, descriptor: descriptor, fileSize: size, contentModificationDate: nil
-                    )
-                    afterRead?()
-                    afterRead = nil
-                    return version
-                },
-                videoSize: { _ in nil },
-                document: { _, _ in nil }
-            ))
-            media.prepare(descriptor, at: .init(url: file, generation: nil))
+            var sources = PlayerMediaSources(cache: .shared)
+            sources.knownFile = { _ in file }
+            sources.existingFile = { _ in file }
+            sources.fileVersion = { url, descriptor in
+                let version = PlayerMediaFileVersion(
+                    fileURL: url, descriptor: descriptor, fileSize: size, contentModificationDate: nil
+                )
+                afterRead?()
+                afterRead = nil
+                return version
+            }
+            let media = sources.localMedia(for: .desktop)
+            media.recovery.select(.init(descriptor))
+            media.prepare(.init(url: file, generation: nil))
             try await waitUntil { media.current != nil }
             let original = try XCTUnwrap(media.current)
 
             afterRead = { [weak media] in
                 if replaced { size += 1 }
-                media?.cancelPreparation()
-                media?.prepare(descriptor, at: .init(url: file, generation: nil))
+                media?.versions.cancelPreparation()
+                media?.prepare(.init(url: file, generation: nil))
             }
             let accepted = await media.validate(original)
             XCTAssertEqual(accepted, !replaced)
@@ -485,7 +483,7 @@ extension MacHTMLDownloadRetryTests {
         let downloaded = await cache.file(for: previous)
         let previousURL = try XCTUnwrap(downloaded)
         let generation = try XCTUnwrap(cache.fileGeneration(for: previousURL))
-        let version = await PlayerMediaMetadata.FileVersion.load(fileURL: previousURL, descriptor: previous)
+        let version = await PlayerMediaFileVersion.load(fileURL: previousURL, descriptor: previous)
             .withGeneration(generation)
         try await waitUntil {
             let neighbor = try? await web.evaluateJavaScript("""
@@ -513,7 +511,7 @@ extension MacHTMLDownloadRetryTests {
         replacement.setColor(.red, atX: 0, y: 0)
         replacement.setColor(.blue, atX: 1, y: 0)
         try XCTUnwrap(replacement.representation(using: .gif, properties: [:])).write(to: previousURL, options: .atomic)
-        let revised = await PlayerMediaMetadata.FileVersion.load(fileURL: previousURL, descriptor: previous)
+        let revised = await PlayerMediaFileVersion.load(fileURL: previousURL, descriptor: previous)
             .withGeneration(generation)
         XCTAssertNotEqual(revised.imageURL, version.imageURL)
         DownloadableMediaAvailabilityPublisher(layout: .live, notificationCenter: cache.notificationCenter)
@@ -583,7 +581,7 @@ extension MacHTMLDownloadRetryTests {
         try await waitUntil { cache.knownLocalFileURL(for: descriptor) != nil }
         let file = try XCTUnwrap(cache.knownLocalFileURL(for: descriptor))
         let generation = try XCTUnwrap(cache.fileGeneration(for: file))
-        let version = await PlayerMediaMetadata.FileVersion.load(fileURL: file, descriptor: descriptor)
+        let version = await PlayerMediaFileVersion.load(fileURL: file, descriptor: descriptor)
             .withGeneration(generation)
         if !remoteFails {
             try await waitUntil { media.displayedMediaFrameInWindow == CGRect(x: 50, y: 0, width: 300, height: 300) }
@@ -627,7 +625,7 @@ extension MacHTMLDownloadRetryTests {
 
     func makeFixture(
         downloader: ArtworkFixtureDownloader,
-        fileVersion: @escaping MacPlayerMediaContainerView.FileVersionLoader = PlayerLocalMedia.Version.load
+        fileVersion: @escaping PlayerMediaFileVersions.Read = PlayerMediaFileVersion.load
     ) -> (MacPlayerMediaContainerView, DownloadableMediaCache, @MainActor () -> Void) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let layout = DownloadableMediaCacheLayout(

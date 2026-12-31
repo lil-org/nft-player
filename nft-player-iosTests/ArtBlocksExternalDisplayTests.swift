@@ -1331,7 +1331,7 @@ extension ArtBlocksExternalDisplayTests {
     private func cacheFile(
         _ data: Data, for item: PlayerMediaDescriptor,
         cache: DownloadableMediaCache, downloader: ExternalDisplayHTMLDownloader
-    ) async throws -> PlayerMediaMetadata.FileVersion {
+    ) async throws -> PlayerMediaFileVersion {
         let index = await downloader.requests.count
         let load = Task { await cache.file(for: item) }
         defer { load.cancel() }
@@ -1340,7 +1340,7 @@ extension ArtBlocksExternalDisplayTests {
         let file = await load.value
         let url = try XCTUnwrap(file)
         let generation = try XCTUnwrap(cache.fileGeneration(for: url))
-        return await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: item).withGeneration(generation)
+        return await PlayerMediaFileVersion.load(fileURL: url, descriptor: item).withGeneration(generation)
     }
 
     func testImagePreloadFollowsBackwardAndWidgetOrderWithoutReloading() async throws {

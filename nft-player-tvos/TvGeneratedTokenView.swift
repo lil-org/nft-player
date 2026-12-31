@@ -54,9 +54,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     </html>
     """
 
-    private static var prewarmTask: Task<Void, Never>?
-    private static var prewarmedContainer: WebViewContainer?
-    private static var didSchedulePrewarm = false
+    private static let prewarmer = PlayerWebViewPrewarmer<WebViewContainer>()
 
     let webContent: TvWebContent<ArtworkSource>
     let localMedia: LocalMedia?
@@ -82,42 +80,13 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     }
 
     static func scheduleFirstUsePrewarm() {
-        guard !didSchedulePrewarm, prewarmedContainer == nil else { return }
-        didSchedulePrewarm = true
-
-        prewarmTask = Task {
-            do {
-                try await Task.sleep(for: .seconds(1.15))
-                try Task.checkCancellation()
-            } catch {
-                return
-            }
-            prewarmTask = nil
-            prewarmForFirstUseIfNeeded()
+        prewarmer.schedule {
+            guard let container = makeWebViewContainer() else { return nil }
+            configureWebViewContainer(container)
+            container.webView.isHidden = true
+            container.target.perform(container.loadSelector, with: unloadedHTML, with: nil)
+            return container
         }
-    }
-
-    private static func prewarmForFirstUseIfNeeded() {
-        guard prewarmedContainer == nil else { return }
-        guard UIApplication.shared.applicationState == .active else {
-            didSchedulePrewarm = false
-            return
-        }
-
-        guard let container = makeWebViewContainer() else { return }
-        configureWebViewContainer(container)
-        container.webView.isHidden = true
-        container.target.perform(container.loadSelector, with: unloadedHTML, with: nil)
-        prewarmedContainer = container
-    }
-
-    private static func takePrewarmedWebViewContainer() -> WebViewContainer? {
-        guard Thread.isMainThread else { return nil }
-        let container = prewarmedContainer
-        prewarmedContainer = nil
-        prewarmTask?.cancel()
-        prewarmTask = nil
-        return container
     }
 
     private static func makeWebViewContainer() -> WebViewContainer? {
@@ -196,7 +165,7 @@ struct TvGeneratedTokenView: UIViewRepresentable {
     }
     
     func makeUIView(context: Context) -> UIView {
-        guard let container = Self.takePrewarmedWebViewContainer() ?? Self.makeWebViewContainer() else {
+        guard let container = Self.prewarmer.take() ?? Self.makeWebViewContainer() else {
             return UIView()
         }
 

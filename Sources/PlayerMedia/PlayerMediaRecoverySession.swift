@@ -22,6 +22,13 @@ public final class PlayerMediaRecoverySession {
 
     public enum Mode: Sendable {
         case pager, externalDisplay, desktop, continuous
+
+        public func retainsFile(for descriptor: PlayerMediaDescriptor) -> Bool {
+            switch (self, descriptor.media) {
+            case (.externalDisplay, _), (.continuous, .animatedImage): true
+            default: false
+            }
+        }
     }
 
     public enum FailurePolicy: Sendable {
@@ -47,6 +54,8 @@ public final class PlayerMediaRecoverySession {
     private let canReadVideo: @MainActor (URL) -> Bool
     private var cacheOnly = false
     private var phase = FilePhase.idle
+    private var documentTask: Task<Void, Never>?
+    private var validatingDocument: PlayerMediaFileRevision?
 
     public init(
         files: PlayerMediaFileResolver,
@@ -59,7 +68,10 @@ public final class PlayerMediaRecoverySession {
         playback = Playback(observation: mode == .continuous ? .continuous : .oneShot)
     }
 
-    isolated deinit { cancelFile() }
+    isolated deinit {
+        cancelPage()
+        cancelFile()
+    }
 
     public func select(_ selection: PlayerMediaSelection, cacheOnly: Bool = false) {
         if let current = self.selection, current.descriptor != selection.descriptor {
@@ -72,6 +84,7 @@ public final class PlayerMediaRecoverySession {
     }
 
     public func reset() {
+        cancelPage()
         cancelFile(reset: true)
         selection = nil
         cacheOnly = false
@@ -83,6 +96,52 @@ public final class PlayerMediaRecoverySession {
         versions.cancelPreparation()
         versions.cancelPreload()
         if reset { files.reset() } else { files.cancel() }
+    }
+
+    public var isValidatingCurrentDocument: Bool {
+        guard let validatingDocument, let selection else { return false }
+        return versions.replacement(for: selection.descriptor, since: validatingDocument) == nil
+    }
+
+    public func cancelPage() {
+        documentTask?.cancel()
+        documentTask = nil
+        validatingDocument = nil
+    }
+
+    public func preparePage(
+        _ file: PlayerMediaFileVersion, renderDocument: @escaping PlayerMediaPage.RenderDocument,
+        completion: @escaping @MainActor (PlayerMediaPage.Preparation) -> Void
+    ) {
+        guard selection?.descriptor == file.descriptor else { return }
+        cancelPage()
+        if let page = PlayerMediaPage(version: file, startTime: playback.startTime) {
+            return completion(.ready(page))
+        }
+
+        documentTask = Task { [weak self, mode, versions] in
+            guard !Task.isCancelled else { return }
+            let version = mode == .continuous
+                ? await versions.readVersion(at: file.fileURL, for: file.descriptor)
+                : file
+            guard !Task.isCancelled else { return }
+            let document = await renderDocument(version ?? file, mode)
+            guard !Task.isCancelled else { return }
+            let current: Bool
+            if mode == .continuous {
+                if document != nil { self?.validatingDocument = file.revision }
+                current = await versions.canPresentDocument(file, original: version, rendered: document != nil)
+            } else {
+                current = await versions.isCurrent(file)
+            }
+            guard !Task.isCancelled, let self else { return }
+            documentTask = nil
+            validatingDocument = nil
+            guard current else { return completion(.changed) }
+            let resolved = version ?? file
+            guard let document else { return completion(.unreadable(resolved)) }
+            completion(.ready(PlayerMediaPage(version: resolved, document: document)))
+        }
     }
 
     public func finishPresentation(_ outcome: PlayerMediaPresentation.Outcome) {

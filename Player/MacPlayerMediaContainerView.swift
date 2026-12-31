@@ -45,8 +45,6 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         case nativeMetalCard
     }
 
-    typealias FileVersionLoader = (URL, PlayerLocalMedia.Descriptor) async -> PlayerLocalMedia.Version
-
     private weak var playerMenuDelegate: PlayerMenuDelegate?
     private let mediaCache: DownloadableMediaCache
     private lazy var mediaWindowBuilder = PlayerMediaWindowBuilder()
@@ -94,13 +92,11 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
     init(
         playerMenuDelegate: PlayerMenuDelegate?,
         mediaCache: DownloadableMediaCache = .shared,
-        fileVersion: @escaping FileVersionLoader = PlayerLocalMedia.Version.load
+        fileVersion: @escaping PlayerMediaFileVersions.Read = PlayerMediaFileVersion.load
     ) {
         self.playerMenuDelegate = playerMenuDelegate
         self.mediaCache = mediaCache
-        localMedia = PlayerLocalMedia(sources: .live(
-            cache: mediaCache, fitsHTMLToViewport: true, fileVersion: fileVersion
-        ), mode: .desktop)
+        localMedia = PlayerMediaSources(cache: mediaCache, fileVersion: fileVersion).localMedia(for: .desktop)
         super.init(frame: .zero)
         localMedia.presenter = self
         wantsLayer = true
@@ -468,11 +464,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
 
         activeImageLoadTask = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
-            let entry = await cache.imageEntry(
-                for: descriptor,
-                policy: mode == .active ? .foreground : .preservingPrefetch,
-                variant: variant
-            ) { [weak self] preview in
+            let entry = await cache.playbackImage(for: descriptor, variant: variant) { [weak self] preview in
                 guard let self, self.representedImage?.descriptor == descriptor,
                       self.renderMode == .active, self.displayedImageVariant == nil else { return }
                 self.displayLoadedImage(preview)
@@ -571,45 +563,26 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
     }
 
     func presentLocalMedia(_ load: PlayerLocalMedia.Load, replacing source: PlayerMediaRecoverySession.Playback.Source) {
-        guard let context = webMediaContext else { return }
         let replacingFallback = source != .local
-        let fileURL = load.version.fileURL
-        let html: String
-        switch context.mediaKind {
-        case .image:
-            setZoomContentLayout(
-                load.imageSize.map(ZoomContentLayout.staticImage) ?? .viewport,
-                preservingZoom: replacingFallback
-            )
-            html = load.imageHTML
-        case .video:
-            html = PlayerMediaHTML.createVideoHTML(videoURL: fileURL.absoluteString, startTime: playback.startTime)
-        case .htmlDocument:
+        if webMediaContext?.mediaKind == .htmlDocument {
             clearVisibleContentForPendingDownload(preservingZoom: replacingFallback)
-            localMedia.renderDocument(load) { [weak self] document in
-                guard let self else { return }
-                guard let document else { return localMedia.recover(load, failure: .media()) }
-                setZoomContentLayout(
-                    document.viewportSize.map(ZoomContentLayout.staticImage) ?? .viewport,
-                    preservingZoom: replacingFallback
-                )
-                renderLocalWebContent(document.html, context: context, load: load)
-            }
-            return
         }
-        renderLocalWebContent(html, context: context, load: load)
+        localMedia.preparePage(load) { [weak self] page in
+            guard let self else { return }
+            guard let page else { return localMedia.recover(load, failure: .media()) }
+            if page.kind == .video {
+                localMedia.loadVideoSize(load, priority: .utility) { setZoomContentLayout(.viewport) }
+            } else {
+                let size = load.imageSize ?? page.viewportSize
+                setZoomContentLayout(size.map(ZoomContentLayout.staticImage) ?? .viewport, preservingZoom: replacingFallback)
+            }
+            renderLocalWebContent(page, load: load)
+        }
     }
 
-    private func renderLocalWebContent(_ html: String, context: PlayerMediaSelection, load: PlayerLocalMedia.Load) {
-        if context.mediaKind == .video {
-            localMedia.loadVideoSize(load, priority: .utility) {
-                setZoomContentLayout(.viewport)
-            }
-        }
-        prepareWebView(isEmpty: html.isEmpty).loadWebMedia(
-            html,
-            fileAccess: context.mediaKind == .htmlDocument ? nil
-                : (mediaCache.webViewHTMLDirectoryURL, mediaCache.webViewReadAccessURL),
+    private func renderLocalWebContent(_ page: PlayerMediaPage, load: PlayerLocalMedia.Load) {
+        prepareWebView(isEmpty: page.html.isEmpty).loadWebMedia(
+            page.html, location: mediaCache.location(for: page, mode: recovery.mode),
             onPresentationRetry: { [weak self] in
                 self?.localMedia.recover(load, failure: .navigation, policy: .retryImmediately)
             },
@@ -642,9 +615,8 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
     }
 
     func prepareMediaFile(_ revision: PlayerMediaFileRevision, replacingFailed: Bool) {
-        guard let context = webMediaContext else { return }
         if replacingFailed { webView?.invalidateRequestedContent() }
-        localMedia.prepare(context.descriptor, at: revision, measureImage: context.mediaKind == .image)
+        localMedia.prepare(revision)
     }
 
     func waitForMediaFile() {
@@ -679,7 +651,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         localMedia.clearPresentation()
     }
 
-    func preloadLocalImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
+    func preloadLocalImage(_ version: PlayerMediaFileVersion, completion: @escaping (Bool) -> Void) {
         guard let webView else {
             completion(false)
             return
@@ -905,7 +877,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
             return
         }
         if changes.current {
-            localMedia.cancelPreparation()
+            localMedia.versions.cancelPreparation()
             requestLocalWebContentIfNeeded()
         }
         if changes.adjacent { localMedia.refreshPreload(context.adjacentImage) }

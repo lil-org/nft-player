@@ -1,6 +1,5 @@
 // ∅ 2026 lil org
 
-import AVFoundation
 import CoreGraphics
 import Foundation
 import PlayerCatalog
@@ -655,27 +654,5 @@ nonisolated extension CollectionTokens.Item {
         case .staticImage:
             return .staticImage(url: resolved.url, fileExtension: fileExtension)
         }
-    }
-}
-
-nonisolated enum DownloadableMediaVideoLayout {
-    @concurrent
-    static func displaySize(at fileURL: URL) async -> CGSize? {
-        let asset = AVURLAsset(url: fileURL)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let (naturalSize, preferredTransform) = try? await track.load(
-                .naturalSize,
-                .preferredTransform
-              ) else {
-            return nil
-        }
-
-        let transformedSize = naturalSize.applying(preferredTransform)
-        let size = CGSize(
-            width: abs(transformedSize.width),
-            height: abs(transformedSize.height)
-        )
-        guard size.width > 0, size.height > 0 else { return nil }
-        return size
     }
 }

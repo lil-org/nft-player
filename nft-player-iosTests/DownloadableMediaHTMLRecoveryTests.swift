@@ -41,17 +41,13 @@ extension DownloadableMediaCacheTests {
         }
         let checked = expectation(description: "Page checked disk during reconnect")
         checked.assertForOverFulfill = false
-        let live = PlayerLocalMedia.Sources.live(cache: cache, fitsHTMLToViewport: false)
-        let media = PlayerLocalMedia.Sources(
-            cache: cache, knownFile: live.knownFile,
-            existingFile: { descriptor in
-                await disk.pause()
-                let url = await live.existingFile(descriptor)
-                checked.fulfill()
-                return url
-            },
-            fileVersion: live.fileVersion, videoSize: live.videoSize, document: live.document
-        )
+        var media = PlayerMediaSources(cache: cache)
+        media.existingFile = { descriptor in
+            await disk.pause()
+            let url = await cache.existingFileURL(for: descriptor)
+            checked.fulfill()
+            return url
+        }
         let renderer = PageMediaRendererSpy()
         let player = PlayerPageMediaCoordinator(
             renderer: renderer,

@@ -64,7 +64,7 @@ extension VideoFileRecoveryTests {
         let loader: PlayerMediaLoader
         let firstLookup = XCTestExpectation(description: "Rechecked the cached video")
         var url: URL { layout.location(for: item).mediaURL }
-        var page: PlayerMediaLoader.WebPage? {
+        var page: PlayerMediaPage? {
             guard case let .web(page) = loader.content(for: item) else { return nil }
             return page
         }
@@ -74,7 +74,7 @@ extension VideoFileRecoveryTests {
             cache = .init(layout: layout, downloader: downloader, notificationCenter: NotificationCenter())
             var dependencies = PlayerMediaLoader.Dependencies.live(cache: cache)
             var pending: XCTestExpectation? = firstLookup
-            dependencies.existingFile = { [lookup = dependencies.existingFile] item in
+            dependencies.media.existingFile = { [lookup = dependencies.media.existingFile] item in
                 let file = await lookup(item)
                 pending?.fulfill()
                 pending = nil

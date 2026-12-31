@@ -9,11 +9,22 @@ nonisolated extension PlayerMediaSelection {
 
 nonisolated extension PlayerMediaPresentation.Fallback {
     public var html: String {
+        if case let .image(url, adjacent?) = self {
+            return PlayerMediaHTML.createImageHTML(imageURL: url.absoluteString, nextImageURL: adjacent.absoluteString)
+        }
+        return playbackHTML()
+    }
+
+    // Live players update the neighbor after presentation without rebuilding the current page.
+    public func playbackHTML(reportingTo id: UUID? = nil) -> String {
         switch self {
-        case let .image(url, adjacent):
-            PlayerMediaHTML.createImageHTML(imageURL: url.absoluteString, nextImageURL: adjacent?.absoluteString)
+        case let .image(url, _):
+            PlayerMediaHTML.createImageHTML(imageURL: url.absoluteString, reportingTo: id)
         case let .video(url, startTime):
-            PlayerMediaHTML.createVideoHTML(videoURL: url.absoluteString, startTime: startTime)
+            PlayerMediaHTML.videoHTML(
+                videoURL: url.absoluteString, startTime: startTime,
+                signals: id.map { PlayerVideoSignals.fallbackScript(id: $0, url: url) }
+            )
         case .unavailable:
             PlayerMediaHTML.createHTMLDocumentPlaceholder()
         }
@@ -41,7 +52,7 @@ public nonisolated enum PlayerMediaHTML {
     public static func renderDocument(
         at fileURL: URL,
         baseURL: String,
-        includesViewportSizeInDocument: Bool = true
+        mode: PlayerMediaRecoverySession.Mode = .continuous
     ) async -> Document? {
         guard let documentHTML = try? String(contentsOf: fileURL, encoding: .utf8),
               documentHTML.contains(where: { !$0.isWhitespace && $0 != "\u{FEFF}" }) else { return nil }
@@ -50,16 +61,27 @@ public nonisolated enum PlayerMediaHTML {
             html: createInlineHTMLDocumentHTML(
                 documentHTML: documentHTML,
                 baseURL: baseURL,
-                contentSize: includesViewportSizeInDocument ? viewportSize : nil
+                contentSize: mode == .pager ? nil : viewportSize
             ),
             viewportSize: viewportSize
         )
     }
 
     public static func createImageHTML(
-        imageURL: String,
-        nextImageURL: String? = nil
+        imageURL: String, nextImageURL: String? = nil, reportingTo id: UUID? = nil
     ) -> String {
+        let signals = id.map { id in
+            """
+            (() => {
+                const element = document.getElementById("\(imageElementId)");
+                function signalFailure() {
+                    window.location.href = "\(PlayerVideoSignals.urlScheme)://error/\(id.uuidString)?position=0";
+                }
+                if (element?.error) return signalFailure();
+                element?.addEventListener("error", signalFailure, { once: true });
+            })();
+            """
+        }
         let script = """
         \(retainedPreloadFunctionJavaScript)
         const imageURL = \(javaScriptStringLiteral(imageURL));
@@ -75,11 +97,15 @@ public nonisolated enum PlayerMediaHTML {
         return page(
             for: .image,
             element: #"<img id="\#(imageElementId)" alt="">"#,
-            script: script
+            script: script, signals: signals
         )
     }
 
     public static func createVideoHTML(videoURL: String, startTime: TimeInterval = 0) -> String {
+        videoHTML(videoURL: videoURL, startTime: startTime, signals: nil)
+    }
+
+    static func videoHTML(videoURL: String, startTime: TimeInterval, signals: String?) -> String {
         let resumePlayback = startTime.isFinite && startTime > 0 ? """
         tokenVideo.addEventListener("loadedmetadata", () => {
             if (\(startTime) < tokenVideo.duration) tokenVideo.currentTime = \(startTime);
@@ -127,7 +153,7 @@ public nonisolated enum PlayerMediaHTML {
         return page(
             for: .video,
             element: #"<video id="\#(videoElementId)" autoplay\#(loopAttribute) muted playsinline webkit-playsinline preload="auto"></video>"#,
-            script: script
+            script: script, signals: signals
         )
     }
 
@@ -168,7 +194,7 @@ public nonisolated enum PlayerMediaHTML {
     }
 
     private static func page(
-        for kind: PlayerMediaDescriptor.WebMediaKind, element: String, script: String
+        for kind: PlayerMediaDescriptor.WebMediaKind, element: String, script: String, signals: String? = nil
     ) -> String {
         let style = kind == .htmlDocument ? """
             border: 0;
@@ -178,6 +204,7 @@ public nonisolated enum PlayerMediaHTML {
             object-fit: contain;
             display: block;
         """
+        let signalScript = signals.map { "\n<script>\n" + $0 + "\n</script>" } ?? ""
         return ArtworkAssetPolicy.protectHTML("""
         <!doctype html>
         <html>
@@ -209,7 +236,7 @@ public nonisolated enum PlayerMediaHTML {
         \(element)
         <script>
         \(script)
-        </script>
+        </script>\(signalScript)
         </body>
         </html>
         """)

@@ -31,7 +31,7 @@ class ExternalDisplayViewController: UIViewController {
     )
     private lazy var pageMedia = PlayerPageMediaCoordinator(
         renderer: mediaRenderer,
-        dependencies: .live(cache: mediaCache, fitsHTMLToViewport: true),
+        dependencies: .live(cache: mediaCache),
         surface: .externalDisplay,
         onWaitingForFile: { [weak self] in
             guard let self else { return }

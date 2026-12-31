@@ -4,7 +4,7 @@ import AppKit
 import WebKit
 import PlayerMedia
 
-final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
+final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving, PlayerWebContentHost {
 
     enum ArtworkPresentation {
         case pending, ready, failed
@@ -34,9 +34,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         }
     }
 
-    private static var prewarmTimer: Timer?
-    private static var prewarmedWebView: PlayerWebView?
-    private static var didSchedulePrewarm = false
+    private static let prewarmer = PlayerWebViewPrewarmer<PlayerWebView>()
 
     var passesPlayerGesturesThrough = false {
         didSet {
@@ -83,16 +81,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
     }
 #endif
 
-    private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
-        hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
-        stopLoading: { [weak self] in self?.performSuperStopLoading() },
-        loadHTMLString: { [weak self] string, baseURL in
-            self?.performSuperLoadHTMLString(string, baseURL: baseURL)
-        },
-        loadFileURL: { [weak self] fileURL, readAccessURL in
-            self?.performSuperLoadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
-        }
-    )
+    private lazy var contentLoadCoordinator = makeContentLoadCoordinator()
 
     isolated deinit {
         if let occlusionObservation {
@@ -102,70 +91,28 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
     }
 
     static func make(playerMenuDelegate: PlayerMenuDelegate?) -> PlayerWebView {
-        let webView = takePrewarmedWebView(playerMenuDelegate: playerMenuDelegate)
-            ?? PlayerWebView(frame: .zero, configuration: webConfiguration(), playerMenuDelegate: playerMenuDelegate)
+        let webView: PlayerWebView
+        if let prepared = prewarmer.take() {
+            prepared.frame = .zero
+            prepared.updatePlayerMenuDelegate(playerMenuDelegate)
+            prepared.invalidateRequestedContent()
+            webView = prepared
+        } else {
+            webView = PlayerWebView(frame: .zero, configuration: webConfiguration(), playerMenuDelegate: playerMenuDelegate)
+        }
         webView.applyPlayerDefaults()
         webView.isHidden = false
         return webView
     }
 
     static func scheduleFirstUsePrewarm() {
-        guard !didSchedulePrewarm, prewarmedWebView == nil else { return }
-        didSchedulePrewarm = true
-
-        let timer = Timer(timeInterval: 1.15, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                prewarmTimer = nil
-                prewarmForFirstUseIfNeeded()
-            }
+        prewarmer.schedule {
+            PlayerWebView(frame: prewarmFrame, configuration: webConfiguration(), playerMenuDelegate: nil).prewarmed()
         }
-        prewarmTimer = timer
-        RunLoop.main.add(timer, forMode: .default)
-    }
-
-    private static func prewarmForFirstUseIfNeeded() {
-        guard prewarmedWebView == nil else { return }
-        guard NSApplication.shared.isActive else {
-            didSchedulePrewarm = false
-            return
-        }
-
-        let webView = PlayerWebView(
-            frame: NSRect(x: 0, y: 0, width: 8, height: 8),
-            configuration: webConfiguration(),
-            playerMenuDelegate: nil
-        )
-        webView.isHidden = true
-        webView.applyPlayerDefaults()
-        webView.loadHTMLString("<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>", baseURL: nil)
-        prewarmedWebView = webView
-    }
-
-    private static func takePrewarmedWebView(playerMenuDelegate: PlayerMenuDelegate?) -> PlayerWebView? {
-        guard Thread.isMainThread else { return nil }
-
-        let webView = prewarmedWebView
-        prewarmedWebView = nil
-        prewarmTimer?.invalidate()
-        prewarmTimer = nil
-        webView?.frame = .zero
-        webView?.updatePlayerMenuDelegate(playerMenuDelegate)
-        webView?.invalidateRequestedContent()
-        return webView
     }
 
     private static func webConfiguration() -> WKWebViewConfiguration {
-        let webConfiguration = WKWebViewConfiguration()
-        webConfiguration.suppressesIncrementalRendering = true
-        webConfiguration.allowsAirPlayForMediaPlayback = true
-        webConfiguration.mediaTypesRequiringUserActionForPlayback = []
-        webConfiguration.userContentController.addUserScript(
-            WKUserScript(
-                source: "document.addEventListener('contextmenu', function(e) { e.preventDefault(); }, false);",
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
-            )
-        )
+        let webConfiguration = WKWebViewConfiguration.player()
         webConfiguration.userContentController.addUserScript(
             WKUserScript(
                 source: """
@@ -186,7 +133,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         return webConfiguration
     }
 
-    private func applyPlayerDefaults() {
+    func applyPlayerDefaults() {
         navigationDelegate = dependencyLoader
         dependencyLoader.onDocumentChange = { [weak self] prepared in
             guard let self else { return }
@@ -384,17 +331,9 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         onPresentationRetry: @escaping () -> Void,
         onFailure: @escaping () -> Void
     ) {
-        let html: String
-        switch fallback {
-        case let .image(url, _):
-            html = PlayerMediaHTML.createImageHTML(imageURL: url.absoluteString)
-        case .video:
-            html = fallback.html
-        case .unavailable:
-            return
-        }
+        guard fallback != .unavailable else { return }
         loadWebMedia(
-            html, fileAccess: nil, onPresentationRetry: onPresentationRetry,
+            fallback.playbackHTML(), location: .inline, onPresentationRetry: onPresentationRetry,
             confirmPresentation: { outcome in
                 if !outcome.isPresented { onFailure() }
                 return outcome.isPresented
@@ -406,7 +345,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
 
     func showImageFallback(_ request: PlayerMediaSelection, retryIfFailed: Bool = false) {
         let url = request.descriptor.url.absoluteString
-        dependencyLoader.ensureImageFallback(PlayerMediaHTML.createImageHTML(imageURL: url))
+        dependencyLoader.ensureImageFallback(PlayerMediaPresentation.Fallback(request).playbackHTML())
         if retryIfFailed {
             contentLoadCoordinator.whenCurrentHTMLCommits { [weak self] in
                 self?.retryFailedImageFallback(expectedURL: url)
@@ -454,26 +393,17 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
 
     func loadWebMedia(
         _ html: String,
-        fileAccess: (directory: URL, readAccess: URL)?,
+        location: PlayerMediaHTMLLocation,
         onPresentationRetry: @escaping () -> Void,
         confirmPresentation: @escaping @MainActor (PlayerMediaPresentation.Outcome) async -> Bool,
         onNavigationFailure: @escaping () -> Void
     ) {
         invalidateRequestedContent()
-        let loaded: () -> Void = { [weak self] in
-            self?.presentation?.confirmMedia = confirmPresentation
-        }
-        if let fileAccess {
-            contentLoadCoordinator.loadLocalHTMLString(
-                html, htmlDirectoryURL: fileAccess.directory, allowingReadAccessTo: fileAccess.readAccess,
-                onPresentationRetry: onPresentationRetry, onSuccess: loaded, onFailure: onNavigationFailure
-            )
-        } else {
-            contentLoadCoordinator.loadHTMLString(
-                html, baseURL: nil, onPresentationRetry: onPresentationRetry,
-                onSuccess: loaded, onFailure: onNavigationFailure
-            )
-        }
+        contentLoadCoordinator.loadMediaHTML(
+            html, location: location, onPresentationRetry: onPresentationRetry,
+            onSuccess: { [weak self] in self?.presentation?.confirmMedia = confirmPresentation },
+            onFailure: onNavigationFailure
+        )
     }
 
     func retireLocalImage() {
@@ -672,7 +602,7 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         }
     }
 
-    private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
+    func navigate(toHTML string: String, baseURL: URL?) -> WKNavigation? {
         if !string.isEmpty {
             beginPresentation()
             if let artBlocks, let presentation {
@@ -683,18 +613,14 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
         return super.loadHTMLString(string, baseURL: baseURL)
     }
 
-    private func performSuperLoadFileURL(_ fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+    func navigate(toFile fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
         beginPresentation()
         return super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
     }
 
-    private func performSuperStopLoading() {
+    func stopPlayerNavigation() {
         cancelPresentation()
         super.stopLoading()
-    }
-
-    private var hasVisibleSize: Bool {
-        hasVisibleSize(bounds)
     }
 
     private func loadPendingContentIfNeeded(oldRect: NSRect) {
@@ -703,10 +629,6 @@ final class PlayerWebView: WebViewWithMenu, PlayerVideoObserving {
             wasVisible: hasVisibleSize(oldRect),
             isVisible: hasVisibleSize
         )
-    }
-
-    private func hasVisibleSize(_ rect: NSRect) -> Bool {
-        rect.size.width > 5 && rect.size.height > 5
     }
 
     private var locksPlayedContentCursor: Bool {

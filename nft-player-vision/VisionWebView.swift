@@ -7,10 +7,7 @@ import PlayerMedia
 enum VisionWebContent {
     case artwork(ArtworkSource, preload: PlayerMediaLoader.ImagePreload? = nil)
     case fallback(String, media: PlayerMediaLoader.Fallback, preload: PlayerMediaLoader.ImagePreload?)
-    case localHTML(
-        page: PlayerMediaLoader.WebPage, kind: PlayerMediaDescriptor.WebMediaKind,
-        htmlDirectoryURL: URL, readAccessURL: URL
-    )
+    case localHTML(page: PlayerMediaPage, location: PlayerMediaHTMLLocation)
 }
 
 struct VisionWebView: UIViewRepresentable {
@@ -59,11 +56,9 @@ struct VisionWebView: UIViewRepresentable {
     }
 }
 
-final class VisionPlayerWebView: WKWebView {
+final class VisionPlayerWebView: WKWebView, PlayerWebContentHost {
 
-    private static var prewarmTask: Task<Void, Never>?
-    private static var prewarmedWebView: VisionPlayerWebView?
-    private static var didSchedulePrewarm = false
+    private static let prewarmer = PlayerWebViewPrewarmer<VisionPlayerWebView>()
 
     var artworkDependencyCache: PersistentArtworkDependencyCache {
         get { dependencyLoader.cache }
@@ -95,20 +90,11 @@ final class VisionPlayerWebView: WKWebView {
         }
     }
 
-    private lazy var contentLoadCoordinator = PlayerWebContentLoadCoordinator(
-        hasVisibleSize: { [weak self] in self?.hasVisibleSize == true },
-        stopLoading: { [weak self] in self?.performSuperStopLoading() },
-        loadHTMLString: { [weak self] string, baseURL in
-            self?.performSuperLoadHTMLString(string, baseURL: baseURL)
-        },
-        loadFileURL: { [weak self] fileURL, readAccessURL in
-            self?.performSuperLoadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
-        }
-    )
+    private lazy var contentLoadCoordinator = makeContentLoadCoordinator()
 
     static func make() -> VisionPlayerWebView {
-        let webView = takePrewarmedWebView()
-            ?? VisionPlayerWebView(frame: .zero, configuration: webConfiguration())
+        let webView = prewarmer.take()
+            ?? VisionPlayerWebView(frame: .zero, configuration: .player())
         webView.frame = .zero
         webView.isHidden = false
         webView.applyPlayerDefaults()
@@ -116,63 +102,12 @@ final class VisionPlayerWebView: WKWebView {
     }
 
     static func scheduleFirstUsePrewarm() {
-        guard !didSchedulePrewarm, prewarmedWebView == nil else { return }
-        didSchedulePrewarm = true
-
-        prewarmTask = Task {
-            do {
-                try await Task.sleep(for: .seconds(1.15))
-                try Task.checkCancellation()
-            } catch {
-                return
-            }
-            prewarmTask = nil
-            prewarmForFirstUseIfNeeded()
+        prewarmer.schedule {
+            VisionPlayerWebView(frame: prewarmFrame, configuration: .player()).prewarmed()
         }
     }
 
-    private static func prewarmForFirstUseIfNeeded() {
-        guard prewarmedWebView == nil else { return }
-        guard UIApplication.shared.applicationState == .active else {
-            didSchedulePrewarm = false
-            return
-        }
-
-        let webView = VisionPlayerWebView(
-            frame: CGRect(x: 0, y: 0, width: 8, height: 8),
-            configuration: webConfiguration()
-        )
-        webView.isHidden = true
-        webView.applyPlayerDefaults()
-        webView.loadHTMLString("<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>", baseURL: nil)
-        prewarmedWebView = webView
-    }
-
-    private static func takePrewarmedWebView() -> VisionPlayerWebView? {
-        guard Thread.isMainThread else { return nil }
-        let webView = prewarmedWebView
-        prewarmedWebView = nil
-        prewarmTask?.cancel()
-        prewarmTask = nil
-        return webView
-    }
-
-    private static func webConfiguration() -> WKWebViewConfiguration {
-        let webConfiguration = WKWebViewConfiguration()
-        webConfiguration.suppressesIncrementalRendering = true
-        webConfiguration.allowsInlineMediaPlayback = true
-        webConfiguration.mediaTypesRequiringUserActionForPlayback = []
-        webConfiguration.userContentController.addUserScript(
-            WKUserScript(
-                source: "document.addEventListener('contextmenu', function(e) { e.preventDefault(); }, false);",
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
-            )
-        )
-        return webConfiguration
-    }
-
-    private func applyPlayerDefaults() {
+    func applyPlayerDefaults() {
         navigationDelegate = dependencyLoader
         isUserInteractionEnabled = false
         isOpaque = false
@@ -225,23 +160,18 @@ final class VisionPlayerWebView: WKWebView {
             }
             mediaDocument?.preload = preload
             if mediaDocument?.presentation.isPresented == true { updatePreload(preload) }
-        case let .localHTML(page, kind, htmlDirectoryURL, readAccessURL):
+        case let .localHTML(page, location):
             if let mediaDocument, mediaDocument.id != page.id {
                 contentLoadCoordinator.invalidateRequestedContent()
             }
             contentLoadCoordinator.onContentLoaded = { [weak self] in
                 self?.checkMedia(
-                    id: page.id, kind: kind, expectedURL: kind == .video ? page.fileURL : page.imageURL,
+                    id: page.id, kind: page.kind, expectedURL: page.expectedURL,
                     preload: page.preload, onPresented: onLocalMediaPresented, onLocalFailure: onLocalFailure
                 )
             }
             dependencyLoader.reset()
-            contentLoadCoordinator.loadLocalHTMLString(
-                page.html,
-                htmlDirectoryURL: htmlDirectoryURL,
-                allowingReadAccessTo: readAccessURL,
-                onFailure: { onLocalFailure?(.navigation) }
-            )
+            contentLoadCoordinator.loadMediaHTML(page.html, location: location, onFailure: { onLocalFailure?(.navigation) })
             mediaDocument?.preload = page.preload
             if mediaDocument?.presentation.isPresented == true { updatePreload(page.preload) }
         }
@@ -443,23 +373,19 @@ final class VisionPlayerWebView: WKWebView {
         ])
     }
 
-    private func performSuperLoadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
+    func navigate(toHTML string: String, baseURL: URL?) -> WKNavigation? {
         mediaDocument = nil
         return super.loadHTMLString(string, baseURL: baseURL)
     }
 
-    private func performSuperLoadFileURL(_ fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+    func navigate(toFile fileURL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
         mediaDocument = nil
         return super.loadFileURL(fileURL, allowingReadAccessTo: readAccessURL)
     }
 
-    private func performSuperStopLoading() {
+    func stopPlayerNavigation() {
         mediaDocument = nil
         super.stopLoading()
-    }
-
-    private var hasVisibleSize: Bool {
-        hasVisibleSize(bounds)
     }
 
     private func loadPendingContentIfNeeded(oldRect: CGRect) {
@@ -467,9 +393,5 @@ final class VisionPlayerWebView: WKWebView {
             wasVisible: hasVisibleSize(oldRect),
             isVisible: hasVisibleSize
         )
-    }
-
-    private func hasVisibleSize(_ rect: CGRect) -> Bool {
-        rect.size.width > 5 && rect.size.height > 5
     }
 }

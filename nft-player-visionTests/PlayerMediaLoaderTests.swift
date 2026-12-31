@@ -6,6 +6,13 @@ import WebKit
 import XCTest
 @testable import nft_player_vision
 
+private extension PlayerMediaPage {
+    init(html: String, version: PlayerMediaFileVersion, viewportSize: CGSize?, nextImageURL: URL? = nil) {
+        self.init(version: version, document: .init(html: html, viewportSize: viewportSize))
+        self.nextImageURL = nextImageURL
+    }
+}
+
 nonisolated final class PlayerMediaLoaderTests: XCTestCase {}
 
 @MainActor
@@ -67,31 +74,33 @@ extension PlayerMediaLoaderTests {
         }
 
         func makeLoader(fileGeneration: (@MainActor (URL) -> UInt64?)? = nil) -> PlayerMediaLoader {
-            PlayerMediaLoader(dependencies: .init(
+            var media = PlayerMediaSources(cache: .shared)
+            media.knownFile = {
+                self.onKnownFile?()
+                return self.files[$0]
+            }
+            media.fileGeneration = fileGeneration ?? { _ in self.generation }
+            media.canReadVideo = { _ in true }
+            media.existingFile = { item in
+                if let check = self.existingFile { return await check(item) }
+                return self.files[item]
+            }
+            media.fileLease = { descriptor in
+                let lease = PlayerMediaFileLease {}
+                self.leasedFile = lease
+                self.leasedDescriptors.append(descriptor)
+                return lease
+            }
+            media.file = { await self.file($0) }
+            media.document = { file, _ in await self.render(file.descriptor, file.fileURL) }
+            media.discardFile = { self.discarded.append($0) }
+            return PlayerMediaLoader(dependencies: .init(
                 cachedImage: { _ in self.cachedImage },
                 image: { descriptor, variant, onPreview in
                     if let preview = self.latePreview { onPreview?(preview) }
                     return await self.image(descriptor, variant)
                 },
-                knownFile: {
-                    self.onKnownFile?()
-                    return self.files[$0]
-                },
-                fileGeneration: fileGeneration ?? { _ in self.generation },
-                canReadVideo: { _ in true },
-                existingFile: { item in
-                    if let check = self.existingFile { return await check(item) }
-                    return self.files[item]
-                },
-                fileLease: { descriptor in
-                    let lease = PlayerMediaFileLease {}
-                    self.leasedFile = lease
-                    self.leasedDescriptors.append(descriptor)
-                    return lease
-                },
-                file: { await self.file($0) },
-                renderDocument: { await self.render($0, $1) },
-                discardFile: { self.discarded.append($0) }
+                media: media
             ))
         }
     }
@@ -677,7 +686,7 @@ extension PlayerMediaLoaderTests {
         await fulfillment(of: [changed], timeout: 2)
         await loader.webPageDidFail(first.id)
         guard case let .web(updated) = loader.content(for: item) else { return XCTFail("Expected replacement") }
-        let revision = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: item)
+        let revision = await PlayerMediaFileVersion.load(fileURL: url, descriptor: item)
             .withGeneration(source.generation)
         XCTAssertNotEqual(first.id, updated.id)
         XCTAssertNotEqual(first.html, updated.html)
@@ -1723,7 +1732,7 @@ extension PlayerMediaLoaderTests {
         let timedOut = expectation(description: "Readiness check expired during decode")
         web.load(.localHTML(
             page: .init(html: html, version: page.version, viewportSize: nil),
-            kind: .image, htmlDirectoryURL: cache.webViewHTMLDirectoryURL, readAccessURL: cache.webViewReadAccessURL
+            location: .file(directory: cache.webViewHTMLDirectoryURL, readAccess: cache.webViewReadAccessURL)
         ), onLocalMediaPresented: {
             XCTFail("Presented an animation before decoding finished")
         }, onLocalFailure: { failure in
@@ -1764,8 +1773,7 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let failed = expectation(description: "WebKit detected a broken image in a loaded document")
         web.load(.localHTML(
-            page: page, kind: .image, htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
-            readAccessURL: cache.webViewReadAccessURL
+            page: page, location: .file(directory: cache.webViewHTMLDirectoryURL, readAccess: cache.webViewReadAccessURL)
         ), onLocalMediaPresented: {
             XCTFail("A broken image cannot confirm presentation")
         }, onLocalFailure: { failure in
@@ -1800,7 +1808,7 @@ extension PlayerMediaLoaderTests {
         await fulfillment(of: [nextChange(loader, for: item)], timeout: 2)
         guard case let .web(first) = loader.content(for: item) else { return XCTFail("Expected local image") }
 
-        func lose(_ page: PlayerMediaLoader.WebPage) async throws {
+        func lose(_ page: PlayerMediaPage) async throws {
             try FileManager.default.removeItem(at: page.fileURL)
             XCTAssertEqual(cache.knownLocalFileURL(for: item), page.fileURL)
             await loader.webPageDidFail(page.id)
@@ -1817,8 +1825,7 @@ extension PlayerMediaLoaderTests {
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let ready = expectation(description: "WebKit displayed the replacement image")
         web.load(.localHTML(
-            page: presented, kind: .image, htmlDirectoryURL: cache.webViewHTMLDirectoryURL,
-            readAccessURL: cache.webViewReadAccessURL
+            page: presented, location: .file(directory: cache.webViewHTMLDirectoryURL, readAccess: cache.webViewReadAccessURL)
         ), onLocalMediaPresented: {
             loader.webPageDidPresent(presented.id)
             ready.fulfill()
@@ -1899,11 +1906,11 @@ extension PlayerMediaLoaderTests {
         defer { web.unloadContent() }
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let presented = expectation(description: "Image confirmed on the third check")
-        let page = PlayerMediaLoader.WebPage(
+        let page = PlayerMediaPage(
             html: html, version: fileVersion(.animatedImage(url: file, fileExtension: "gif")),
             viewportSize: nil, nextImageURL: neighbor
         )
-        web.load(.localHTML(page: page, kind: .image, htmlDirectoryURL: root, readAccessURL: root),
+        web.load(.localHTML(page: page, location: .file(directory: root, readAccess: root)),
                  onLocalMediaPresented: { presented.fulfill() },
                  onLocalFailure: { _ in XCTFail("Premature fallback") })
         await fulfillment(of: [presented], timeout: 30)
@@ -2061,7 +2068,7 @@ extension PlayerMediaLoaderTests {
         }
         let presented = expectation(description: "Local video presented")
         web.load(
-            .localHTML(page: page, kind: .video, htmlDirectoryURL: root, readAccessURL: root),
+            .localHTML(page: page, location: .file(directory: root, readAccess: root)),
             onLocalMediaPresented: {
                 loader.webPageDidPresent(page.id)
                 presented.fulfill()
@@ -2314,7 +2321,7 @@ extension PlayerMediaLoaderTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("broken.mp4")
         try Data("unsupported media".utf8).write(to: file)
-        let page = PlayerMediaLoader.WebPage(
+        let page = PlayerMediaPage(
             html: PlayerMediaHTML.createVideoHTML(videoURL: file.absoluteString),
             version: fileVersion(.video(url: file, fileExtension: "mp4")), viewportSize: nil
         )
@@ -2326,7 +2333,7 @@ extension PlayerMediaLoaderTests {
             window.rootViewController = nil
         }
         let failed = expectation(description: "Local video failed to decode")
-        web.load(.localHTML(page: page, kind: .video, htmlDirectoryURL: root, readAccessURL: root),
+        web.load(.localHTML(page: page, location: .file(directory: root, readAccess: root)),
                  onLocalMediaPresented: { XCTFail("Broken video was presented") },
                  onLocalFailure: { failure in
                      if case .navigation = failure { XCTFail("Broken video reported a navigation failure") }
@@ -2343,7 +2350,7 @@ extension PlayerMediaLoaderTests {
         let html = PlayerMediaHTML.createInlineHTMLDocumentHTML(
             documentHTML: "<html><body>Artwork</body></html>", baseURL: nil
         )
-        let page = PlayerMediaLoader.WebPage(
+        let page = PlayerMediaPage(
             html: html, version: fileVersion(.html(url: root.appendingPathComponent("art.html"), fileExtension: "html")),
             viewportSize: nil
         )
@@ -2355,7 +2362,7 @@ extension PlayerMediaLoaderTests {
             window.rootViewController = nil
         }
         let presented = expectation(description: "Inline artwork loaded")
-        web.load(.localHTML(page: page, kind: .htmlDocument, htmlDirectoryURL: root, readAccessURL: root),
+        web.load(.localHTML(page: page, location: .file(directory: root, readAccess: root)),
                  onLocalMediaPresented: { presented.fulfill() },
                  onLocalFailure: { _ in XCTFail("Inline artwork failed") })
         await fulfillment(of: [presented], timeout: 30)
@@ -2376,13 +2383,13 @@ extension PlayerMediaLoaderTests {
         defer { web.unloadContent() }
         web.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
         let html = PlayerMediaHTML.createImageHTML(imageURL: current.absoluteString)
-        var page = PlayerMediaLoader.WebPage(
+        var page = PlayerMediaPage(
             html: html, version: fileVersion(.animatedImage(url: current, fileExtension: "gif")), viewportSize: nil
         )
         let ready = expectation(description: "WebKit finished loading the local image document")
         func load(_ nextImage: URL?) {
             page.nextImageURL = nextImage
-            web.load(.localHTML(page: page, kind: .image, htmlDirectoryURL: root, readAccessURL: root),
+            web.load(.localHTML(page: page, location: .file(directory: root, readAccess: root)),
                      onLocalMediaPresented: { ready.fulfill() },
                      onLocalFailure: { _ in XCTFail("Local image navigation failed") })
         }

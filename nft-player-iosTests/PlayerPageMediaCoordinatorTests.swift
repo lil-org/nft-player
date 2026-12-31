@@ -1403,9 +1403,8 @@ extension PlayerPageMediaCoordinatorTests {
         let gate = PageMediaGate()
         let suspended = expectation(description: "Reading original neighbor version")
         let cancelled = expectation(description: "Obsolete neighbor read cancelled")
-        var neighborRevision = 1
-        fixture.versionLoader = { [adjacent = fixture.adjacent] url, descriptor in
-            let revision = descriptor == adjacent ? neighborRevision : 1
+        fixture.versionLoader = { [weak fixture, adjacent = fixture.adjacent] url, descriptor in
+            let revision = descriptor == adjacent ? fixture?.revision ?? 1 : 1
             if descriptor == adjacent, revision == 1 {
                 suspended.fulfill()
                 await gate.wait()
@@ -1419,7 +1418,7 @@ extension PlayerPageMediaCoordinatorTests {
 
         let second = expectation(description: "Replacement neighbor preloaded")
         fixture.renderer.onPreload = { second.fulfill() }
-        neighborRevision = 2
+        fixture.revision = 2
         publisher.post(.becameAvailable, scope: .file(adjacentURL))
         await fulfillment(of: [second], timeout: 1)
         await gate.release()
@@ -1435,7 +1434,7 @@ extension PlayerPageMediaCoordinatorTests {
     func testReplacingDisplayedFileInvalidatesOnlyTheOldPresentation() async throws {
         let fixture = PageMediaFixture()
         let file = try XCTUnwrap(fixture.files[fixture.descriptor])
-        func version(at time: TimeInterval) -> PlayerMediaMetadata.FileVersion {
+        func version(at time: TimeInterval) -> PlayerMediaFileVersion {
             .init(
                 fileURL: file, descriptor: fixture.descriptor, fileSize: 128,
                 contentModificationDate: Date(timeIntervalSinceReferenceDate: time)
@@ -1502,15 +1501,15 @@ extension PlayerPageMediaCoordinatorTests {
             [.modificationDate: Date(timeIntervalSince1970: 1000)],
             ofItemAtPath: url.path
         )
-        let original = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+        let original = await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
         var cache = PlayerMediaMetadata.VideoSizeCache()
         let size = CGSize(width: 320, height: 180)
         cache.insert(size, for: original)
-        let unchanged = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+        let unchanged = await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
         XCTAssertEqual(cache[unchanged], size)
 
         try Data([2]).write(to: url, options: .atomic)
-        let replacement = await PlayerMediaMetadata.FileVersion.load(fileURL: url, descriptor: descriptor)
+        let replacement = await PlayerMediaFileVersion.load(fileURL: url, descriptor: descriptor)
         XCTAssertEqual(original.fileSize, 1)
         XCTAssertEqual(replacement.fileSize, original.fileSize)
         XCTAssertNil(cache[replacement])
@@ -1519,7 +1518,7 @@ extension PlayerPageMediaCoordinatorTests {
     func testVideoSizeCacheEvictsOldestOf24VersionsEvenAfterUpdate() {
         let descriptor = PageMediaFixture().descriptor
         let versions = (1...25).map { fileSize in
-            PlayerMediaMetadata.FileVersion(
+            PlayerMediaFileVersion(
                 fileURL: URL(fileURLWithPath: "/tmp/player-media.mp4"),
                 descriptor: descriptor,
                 fileSize: fileSize,
@@ -1630,7 +1629,7 @@ private final class PageMediaFixture {
     var document: PlayerMediaHTML.Document?
     var metrics = [Metrics]()
     var imageLoader: ((PlayerMediaDescriptor, DownloadableMediaImagePolicy) async -> UIImage?)?
-    var versionLoader: ((URL, PlayerMediaDescriptor) async -> PlayerLocalMedia.Version)?
+    var versionLoader: PlayerMediaFileVersions.Read?
     var onVersionRead: (() -> Void)?
     var onMetrics: ((Coordinator.ContentMetrics, Coordinator.ReplacementPolicy) -> Void)?
 
@@ -1646,33 +1645,30 @@ private final class PageMediaFixture {
     }
 
     func makeCoordinator(surface: Coordinator.Surface = .player, onMediaUnavailable: @escaping () -> Void = {}) -> Coordinator {
-        Coordinator(
+        var media = PlayerMediaSources(cache: .shared)
+        media.knownFile = {
+            self.localFileReadCount += 1
+            return self.files[$0]
+        }
+        media.existingFile = { self.files[$0] }
+        media.fileVersion = { url, descriptor in
+            self.onVersionRead?()
+            if let loader = self.versionLoader { return await loader(url, descriptor) }
+            return self.version(url: url, descriptor: descriptor)
+        }
+        media.videoSize = { _ in
+            self.videoSizeReadCount += 1
+            return self.videoSize
+        }
+        media.document = { _, _ in self.document }
+        return Coordinator(
             renderer: renderer,
             dependencies: .init(
                 thumbnailDescriptor: { _ in self.thumbnail },
                 cachedImage: { _ in self.cachedThumbnail },
                 image: { descriptor, priority in await self.imageLoader?(descriptor, priority) },
                 imageSize: { _ in nil },
-                media: .init(
-                    cache: .shared,
-                    knownFile: {
-                        self.localFileReadCount += 1
-                        return self.files[$0]
-                    },
-                    existingFile: { self.files[$0] },
-                    fileVersion: { url, descriptor in
-                        self.onVersionRead?()
-                        if let loader = self.versionLoader {
-                            return await loader(url, descriptor)
-                        }
-                        return self.version(url: url, descriptor: descriptor)
-                    },
-                    videoSize: { _ in
-                        self.videoSizeReadCount += 1
-                        return self.videoSize
-                    },
-                    document: { _, _ in self.document }
-                )
+                media: media
             ),
             notificationCenter: notificationCenter,
             surface: surface,
@@ -1690,7 +1686,7 @@ private final class PageMediaFixture {
         .downloadable(.init(descriptor, adjacent: adjacentDescriptor))
     }
 
-    func version(url: URL, descriptor: PlayerMediaDescriptor) -> PlayerLocalMedia.Version {
+    func version(url: URL, descriptor: PlayerMediaDescriptor) -> PlayerMediaFileVersion {
         .init(fileURL: url, descriptor: descriptor, fileSize: revision, contentModificationDate: nil)
     }
 
@@ -1727,7 +1723,7 @@ final class PageMediaRendererSpy: PlayerPageMediaRendering {
     var displayedImages = [UIImage]()
     var provisionalImages = [UIImage]()
     var webContents = [ArtworkSource]()
-    var preloads = [PlayerLocalMedia.Version]()
+    var preloads = [PlayerMediaFileVersion]()
     var fallbackPreloads = [URL?]()
     var preloadedURLs: [URL] { preloads.map(\.fileURL) }
     var nativeTokenIDs = [String]()
@@ -1798,7 +1794,7 @@ final class PageMediaRendererSpy: PlayerPageMediaRendering {
     ) {
         nativeTokenIDs.append(tokenId)
     }
-    func preloadWebImage(_ version: PlayerLocalMedia.Version, completion: @escaping (Bool) -> Void) {
+    func preloadWebImage(_ version: PlayerMediaFileVersion, completion: @escaping (Bool) -> Void) {
         preloads.append(version)
         onPreload?()
         completion(true)
