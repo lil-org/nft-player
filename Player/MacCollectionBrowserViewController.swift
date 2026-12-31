@@ -684,15 +684,8 @@ final class MacCollectionBrowserViewController: NSViewController,
         publicationState.observeCandidate(focusedTokenIndex)
         let publication = publicationState.settle(hasViewedToEnd: hasViewedToEnd)
         self.publicationState = publicationState
-        guard let publication else { return }
-        let playerModel = session.playerModel
-        let collectionId = snapshot.collectionId
-        let position = playerModel.viewingProgress(
-            collectionId: collectionId,
-            tokenIndex: publication.tokenIndex,
-            hasViewedToEnd: publication.hasViewedToEnd
-        )
-        playerModel.markViewed(position)
+        guard let publication, let page = session.playerModel.browserPage(at: publication.tokenIndex) else { return }
+        session.playerModel.playback.markViewed(page, hasViewedToEnd: publication.hasViewedToEnd)
     }
 
     // MARK: - Thumbnails

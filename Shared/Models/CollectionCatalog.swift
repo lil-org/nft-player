@@ -133,15 +133,18 @@ nonisolated enum CollectionCatalog {
             }
             manifest = cached
         } else if let repair, repair.failed.item.id == item.id {
-            manifest = try await cache.repairManifest(for: resource) { candidate in
-                let prepared = PreparedCollection(item: item, tokens: CollectionTokens(manifest: candidate))
-                return await repair.canOpen(Source(id: item.id, preparedCollection: prepared))
-            }
+            let prepared = try await cache.repairManifest(
+                for: resource,
+                preparing: { PreparedCollection(item: item, tokens: CollectionTokens(manifest: $0)) },
+                validating: { await repair.canOpen(Source(id: item.id, preparedCollection: $0)) }
+            )
+            try Task.checkCancellation()
+            return SuggestedItemsService.installPreparedCollection(prepared, replacing: repair.failed)
         } else {
             manifest = try await cache.manifest(for: resource)
         }
         try Task.checkCancellation()
-        return SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item, replacing: repair?.failed)
+        return SuggestedItemsService.installTokens(CollectionTokens(manifest: manifest), for: item)
     }
 
     @discardableResult
@@ -220,12 +223,19 @@ nonisolated enum CollectionCatalog {
 
         func canGenerateToken(at index: Int) -> Bool {
             guard isPreparedForPlayback, (0..<tokenCount).contains(index) else { return false }
-            if downloadable != nil { return mediaDescriptor(at: index) != nil }
+            if downloadable != nil { return playbackCandidates.contains(index) }
             return TokenGenerator.canGenerate(id: id, tokenIndex: index, preparedCollection: preparedCollection)
         }
 
-        func firstPlayableTokenIndex(upTo playableIndex: Int) -> Int {
-            (0..<playableIndex).first(where: canGenerateToken(at:)) ?? playableIndex
+        var playbackCandidates: IndexSet {
+            guard isPreparedForPlayback else { return [] }
+            return preparedCollection?.playbackCandidates ?? IndexSet(integersIn: 0..<tokenCount)
+        }
+
+        var playableTokenBounds: ClosedRange<Int>? {
+            let indices = playbackCandidates
+            guard let first = indices.first, let last = indices.last else { return nil }
+            return first...last
         }
 
         func context(for token: GeneratedToken) -> PlayerTokenContext? {
@@ -244,17 +254,6 @@ nonisolated enum CollectionCatalog {
                 isIndexAvailable: canGenerateToken
             )
         }
-
-#if os(macOS)
-        func tokenIdentity(at index: Int) -> (collectionName: String, tokenId: String)? {
-            guard canGenerateToken(at: index) else { return nil }
-            if let downloadable {
-                guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
-                return (downloadable.name, token.id)
-            }
-            return TokenGenerator.tokenIdentity(specificCollectionId: id, tokenIndex: index, preparedCollection: preparedCollection)
-        }
-#endif
     }
 
     static func tokenCount(specificCollectionId: String) -> Int {
@@ -309,10 +308,8 @@ nonisolated enum CollectionCatalog {
             tokenId: matchingProgress?.tokenId,
             tokenIndex: matchingProgress?.tokenIndex
         )
-        let anchorTokenIndex = anchorResolution.tokenIndex
-            ?? source.firstPlayableTokenIndex(upTo: insertedTokenIndex)
-
-        guard let anchorToken = source.generateToken(at: anchorTokenIndex) else {
+        guard let anchorTokenIndex = anchorResolution.tokenIndex ?? source.playbackCandidates.first,
+              let anchorToken = source.generateToken(at: anchorTokenIndex) else {
             return nil
         }
 

@@ -112,6 +112,56 @@ public nonisolated struct CompactTokenManifest: Decodable, Sendable {
             hashes?.contains(where: CollectionTokens.Item.hasWebGenerativeHash) == true
         }
 
+        func playbackCandidates(for playback: CatalogCollection.Playback, urlPrefix: String) -> IndexSet {
+            switch playback {
+            case .native:
+                return IndexSet(integersIn: 0..<count)
+            case .webGenerative:
+                guard let hashes else { return [] }
+                return candidates(excluding: []) { CollectionTokens.Item.hasWebGenerativeHash(hashes[$0]) }
+            case .downloadable:
+                guard count > excludedMediaIndices.count else { return [] }
+                func supported(_ suffix: String) -> Bool {
+                    ArtworkMediaResolver.resolveDownloadable(urlPrefix + suffix) != nil
+                }
+                if let urlTemplate {
+                    if urlTemplate.value != .id || explicitIDs == nil {
+                        guard !urlPrefix.isEmpty else { return [] }
+                        if urlPrefix.hasSuffix("/") {
+                            guard supported(urlTemplate.resolve(id: id(at: 0), index: 0)) else { return [] }
+                            return IndexSet(integersIn: 0..<(count - excludedMediaIndices.count))
+                        }
+                    }
+                    return candidates(excluding: excludedMediaIndices) { source in
+                        supported(urlTemplate.resolve(id: id(at: source), index: source))
+                    }
+                }
+                guard let urlSuffixes else { return [] }
+                return candidates(excluding: excludedMediaIndices) { source in
+                    guard let suffix = urlSuffixes[source] else { return false }
+                    return supported(suffix)
+                }
+            }
+        }
+
+        private func candidates(excluding exclusions: [Int], matching matches: (Int) -> Bool) -> IndexSet {
+            var result = IndexSet()
+            var skipped = 0
+            var start = 0
+            for source in 0..<count {
+                if skipped < exclusions.count, exclusions[skipped] == source {
+                    skipped += 1
+                } else if !matches(source) {
+                    let index = source - skipped
+                    if start < index { result.insert(integersIn: start..<index) }
+                    start = index + 1
+                }
+            }
+            let end = count - skipped
+            if start < end { result.insert(integersIn: start..<end) }
+            return result
+        }
+
         var hasNativeCardIDs: Bool {
             guard count > 0 else { return false }
             switch ids {

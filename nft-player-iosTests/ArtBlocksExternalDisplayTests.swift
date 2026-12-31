@@ -1378,15 +1378,13 @@ extension ArtBlocksExternalDisplayTests {
         try await waitForPreload(items[2])
         _ = try await fixture.webView.evaluateJavaScript("window.original = tokenImage; true")
 
-        let insertion = PlayerWidgetTokenInsertion(
-            insertedToken: token, insertedTokenIndex: 3,
-            anchorProgress: .init(
-                collectionId: current.collectionId, collectionName: token.collectionName,
-                tokenId: items[5].tokenId, tokenIndex: 5, tokenCount: items.count, hasViewedToEnd: false
+        let widget = try XCTUnwrap(builder.makeWindow(
+            at: .init(
+                collectionId: current.collectionId, tokenCount: items.count,
+                order: .init(anchorIndex: 5, insertedIndex: 3), page: .initial
             ),
-            isAnchorProgressResolved: true
-        )
-        let widget = try XCTUnwrap(builder.makeWindow(context: context, direction: .forward, insertion: insertion))
+            direction: .forward
+        ))
         updateExternalDisplayToken(token, media: PlayerMediaSelection(current, adjacent: widget.adjacentDescriptor))
         try await waitForPreload(items[5])
         let same = try await fixture.webView.evaluateJavaScript("window.original === tokenImage")

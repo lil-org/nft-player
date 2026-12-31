@@ -235,7 +235,8 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         mode: MacPlayerMediaRenderMode,
         downloadableMediaWindow: PlayerDownloadableMediaWindow?,
         adjacentDescriptor: PlayerMediaDescriptor?,
-        source: CollectionCatalog.Source? = nil
+        source: CollectionCatalog.Source? = nil,
+        context: PlayerTokenContext? = nil
     ) {
         isContentSuspended = false
         let tokenChanged = currentToken != token
@@ -271,7 +272,7 @@ final class MacPlayerMediaContainerView: NSView, PlayerLocalMediaPresenter {
         }
 
         let previousContext = currentTokenContext
-        let tokenContext = (source ?? CollectionCatalog.Source(id: token.fullCollectionId)).context(for: token)
+        let tokenContext = context ?? (source ?? CollectionCatalog.Source(id: token.fullCollectionId)).context(for: token)
         currentTokenContext = tokenContext
         if tokenChanged, mode == .transitionDestination,
            token.nativeMetalCardRenderKind == nil, token.media?.isStaticImage != true {

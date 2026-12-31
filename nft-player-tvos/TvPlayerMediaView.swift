@@ -10,11 +10,12 @@ import PlayerSync
 
 struct TvPlayerMediaView: View {
 
-    let token: GeneratedToken
-    let context: PlayerTokenContext?
+    let page: PlayerPlaybackPage
+    let playback: PlayerPlaybackSession
     let preferredPrefetchDirection: PlayerMediaPrefetchDirection
-    let mediaWindowBuilder: PlayerMediaWindowBuilder
     var onDependencyFailureChange: ((Bool) -> Void)?
+
+    private var token: GeneratedToken { page.token }
 
     @State private var ownerId = UUID()
     @State private var loader = PlayerMediaLoader()
@@ -43,30 +44,30 @@ struct TvPlayerMediaView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black)
                     .onAppear { onDependencyFailureChange?(false) }
-            case let .web(page):
+            case let .web(webPage):
                 TvGeneratedTokenView(
-                    webContent: .localHTML(string: page.html, directoryURL: DownloadableMediaCache.shared.webViewHTMLDirectoryURL),
+                    webContent: .localHTML(string: webPage.html, directoryURL: DownloadableMediaCache.shared.webViewHTMLDirectoryURL),
                     localMedia: .init(
-                        id: page.id,
-                        kind: page.kind,
-                        expectedURL: page.expectedURL,
-                        onPresented: { [weak loader, id = page.id] in loader?.webPageDidPresent(id) },
-                        onFailure: { [weak loader, id = page.id] failure in
+                        id: webPage.id,
+                        kind: webPage.kind,
+                        expectedURL: webPage.expectedURL,
+                        onPresented: { [weak loader, id = webPage.id] in loader?.webPageDidPresent(id) },
+                        onFailure: { [weak loader, id = webPage.id] failure in
                             await loader?.webPageDidFail(id, failure: failure)
                         }
                     ),
-                    imagePreload: page.preload,
-                    fallbackURL: fallbackURL(for: token, descriptor: descriptor),
+                    imagePreload: webPage.preload,
+                    fallbackURL: fallbackURL(for: descriptor),
                     onDependencyFailureChange: onDependencyFailureChange
                 )
-                .id(page.id)
+                .id(webPage.id)
             case let .fallback(html, preload):
                 let fallback = loader.fallback(for: descriptor)
                 TvGeneratedTokenView(
                     webContent: .web(.html(html)),
                     fallbackMedia: fallback,
                     imagePreload: preload,
-                    fallbackURL: fallbackURL(for: token, descriptor: descriptor),
+                    fallbackURL: fallbackURL(for: descriptor),
                     onDependencyFailureChange: onDependencyFailureChange
                 )
                 .id(fallback?.id)
@@ -80,20 +81,14 @@ struct TvPlayerMediaView: View {
         } else if case let .web(source) = token.content {
             TvGeneratedTokenView(
                 webContent: .web(source),
-                fallbackURL: fallbackURL(for: token),
+                fallbackURL: fallbackURL(for: nil),
                 onDependencyFailureChange: onDependencyFailureChange
             )
         }
     }
 
     private var renderKey: TvPlayerRenderKey {
-        TvPlayerRenderKey(
-            collectionId: context?.collectionId ?? token.fullCollectionId,
-            tokenId: token.id,
-            context: context,
-            media: token.media,
-            preferredPrefetchDirection: preferredPrefetchDirection
-        )
+        TvPlayerRenderKey(page: page, preferredPrefetchDirection: preferredPrefetchDirection)
     }
 
     private func renderCurrentContent() {
@@ -103,27 +98,22 @@ struct TvPlayerMediaView: View {
             loader.reset()
             return
         }
-        let window = cache.prepareWindow(
-            for: context, ownerId: ownerId, direction: preferredPrefetchDirection, using: mediaWindowBuilder
-        )
-        if window == nil { cache.clearActiveWindow(ownerId: ownerId) }
-        loader.load(PlayerMediaSelection(descriptor, adjacent: window?.adjacentDescriptor))
+        let adjacent: PlayerMediaDescriptor?
+        if let window = playback.downloadableMediaWindow(for: page, direction: preferredPrefetchDirection) {
+            adjacent = cache.prepareWindow(window, ownerId: ownerId).adjacentDescriptor
+        } else {
+            cache.clearActiveWindow(ownerId: ownerId)
+            adjacent = nil
+        }
+        loader.load(PlayerMediaSelection(descriptor, adjacent: adjacent))
     }
 
-    private func fallbackURL(for token: GeneratedToken) -> URL? {
-        fallbackURL(for: token, descriptor: nil)
-    }
-
-    private func fallbackURL(
-        for token: GeneratedToken,
-        descriptor: PlayerMediaDescriptor?
-    ) -> URL? {
+    private func fallbackURL(for descriptor: PlayerMediaDescriptor?) -> URL? {
         if let imageURL = directlyDecodableImageFallbackURL(for: descriptor) {
             return imageURL
         }
 
-        let collectionId = context?.collectionId ?? token.fullCollectionId
-        guard let collection = SuggestedItemsService.item(id: collectionId),
+        guard let collection = SuggestedItemsService.item(id: page.context.collectionId),
               collection.hasMid != false else {
             return nil
         }
@@ -137,13 +127,9 @@ struct TvPlayerMediaView: View {
         guard let script = collection.script, !script.kind.isNativeRenderer else {
             return nil
         }
-        let sourceIndex = context?.tokenIndex ?? CollectionCatalog.tokenIndex(
-            specificCollectionId: collectionId,
-            tokenId: token.id
-        )
         return CollectionBrowseImageURLMapping.generativeMidURL(
             slug: collection.internalSlug,
-            sourceIndex: sourceIndex
+            sourceIndex: page.context.tokenIndex
         )
     }
 
@@ -163,11 +149,8 @@ struct TvPlayerMediaView: View {
     }
 }
 
-private struct TvPlayerRenderKey: Hashable {
-    let collectionId: String
-    let tokenId: String
-    let context: PlayerTokenContext?
-    let media: PlayerMediaDescriptor.Media?
+private struct TvPlayerRenderKey: Equatable {
+    let page: PlayerPlaybackPage
     let preferredPrefetchDirection: PlayerMediaPrefetchDirection
 }
 

@@ -1,56 +1,37 @@
 import Foundation
 import Network
 import PlayerMedia
+import PlayerPlayback
 
 @MainActor
 public final class PlayerMediaWindowBuilder {
     public typealias Resolver = @MainActor @Sendable (String, Int) -> PlayerMediaDescriptor?
     private typealias Descriptor = PlayerMediaDescriptor
 
-    public nonisolated struct Insertion: Hashable, Sendable {
-        private let insertedIndex: Int
-        private let anchorIndex: Int
-
-        public init(insertedIndex: Int, anchorIndex: Int) {
-            self.insertedIndex = insertedIndex
-            self.anchorIndex = anchorIndex
-        }
-
-        public func tokenIndex(for page: Int) -> Int? {
-            guard page != 0 else { return insertedIndex }
-            let offset = page < 0 ? page : page - 1
-            let (index, overflow) = anchorIndex.addingReportingOverflow(offset)
-            return overflow ? nil : index
-        }
-
-        public func page(for tokenIndex: Int) -> Int {
-            tokenIndex - anchorIndex + (tokenIndex < anchorIndex ? 0 : 1)
-        }
-    }
-
     public nonisolated struct Position: Hashable, Sendable {
         let collectionId: String
-        let tokenIndex: Int
         let tokenCount: Int
-        let page: Int
-        let insertion: Insertion?
+        let order: PlayerPageOrder
+        let page: PlayerPagePosition
 
-        public init(
-            collectionId: String, tokenIndex: Int, tokenCount: Int,
-            page: Int = 0, insertion: Insertion? = nil
-        ) {
+        public init(collectionId: String, tokenCount: Int, order: PlayerPageOrder, page: PlayerPagePosition) {
             self.collectionId = collectionId
-            self.tokenIndex = tokenIndex
             self.tokenCount = tokenCount
-            self.page = insertion == nil ? tokenIndex : page
-            self.insertion = insertion
+            self.order = order
+            self.page = page
+        }
+
+        public init(collectionId: String, tokenIndex: Int, tokenCount: Int) {
+            self.init(
+                collectionId: collectionId, tokenCount: tokenCount,
+                order: PlayerPageOrder(anchorIndex: 0), page: PlayerPagePosition(position: tokenIndex)
+            )
         }
 
         func tokenIndex(offset: Int) -> Int? {
-            let (target, overflow) = page.addingReportingOverflow(offset)
-            guard !overflow else { return nil }
-            if let insertion { return insertion.tokenIndex(for: target) }
-            return target
+            guard let index = order.tokenIndex(for: page, offset: offset),
+                  index >= 0, index < tokenCount else { return nil }
+            return index
         }
     }
 
@@ -108,14 +89,14 @@ public final class PlayerMediaWindowBuilder {
     private let resolve: Resolver
     private var collectionId: String?
     private var descriptors = [Int: Descriptor]()
-    private var lastMove: (page: Int, direction: PlayerMediaPrefetchDirection, time: TimeInterval, rapid: Bool)?
+    private var lastMove: (position: Position, direction: PlayerMediaPrefetchDirection, time: TimeInterval, rapid: Bool)?
 
     public init(resolve: @escaping Resolver) {
         self.resolve = resolve
     }
 
     private func isContinuing(_ context: Position, direction: PlayerMediaPrefetchDirection, now: TimeInterval) -> Bool {
-        guard let lastMove, collectionId == context.collectionId else { return false }
+        guard let lastMove, collectionId == context.collectionId, lastMove.position.order == context.order else { return false }
         return lastMove.direction == direction && now - lastMove.time < 0.4
     }
 
@@ -128,8 +109,7 @@ public final class PlayerMediaWindowBuilder {
         let rapid = isContinuing(context, direction: direction, now: now) && lastMove?.rapid == true
         let radius = (capacity ?? PlayerMediaNetwork.shared.capacity).budget(rapid: rapid).preferred
         for distance in 1...radius {
-            guard let index = context.tokenIndex(offset: distance * direction.adjacentOffset),
-                  (0..<context.tokenCount).contains(index) else { break }
+            guard let index = context.tokenIndex(offset: distance * direction.adjacentOffset) else { break }
             if collectionId == context.collectionId, let cached = descriptors[index] { return cached }
             if let descriptor = resolve(context.collectionId, index) { return descriptor }
         }
@@ -148,10 +128,10 @@ public final class PlayerMediaWindowBuilder {
             lastMove = nil
         }
         let continuing = isContinuing(context, direction: direction, now: now)
-        if lastMove?.page != context.page {
-            let expected = lastMove?.page.addingReportingOverflow(direction.adjacentOffset)
-            let rapid = continuing && expected?.overflow == false && expected?.partialValue == context.page
-            lastMove = (context.page, direction, now, rapid)
+        if lastMove?.position != context {
+            let expected = lastMove?.position.page.position.addingReportingOverflow(direction.adjacentOffset)
+            let rapid = continuing && expected?.overflow == false && expected?.partialValue == context.page.position
+            lastMove = (context, direction, now, rapid)
         }
         let capacity = capacity ?? PlayerMediaNetwork.shared.capacity
         let budget = capacity.budget(rapid: continuing && lastMove?.rapid == true)
@@ -173,7 +153,6 @@ public final class PlayerMediaWindowBuilder {
         )
         for offset in offsets {
             guard let index = context.tokenIndex(offset: offset),
-                  index >= 0, index < context.tokenCount,
                   let descriptor = next[index] ?? descriptors[index] ?? resolve(context.collectionId, index) else {
                 if offset == 0 { return nil }
                 continue
@@ -192,7 +171,7 @@ public final class PlayerMediaWindowBuilder {
 #endif
                     continue
                 }
-                if context.insertion != nil, ordered.contains(descriptor) { continue }
+                if ordered.contains(descriptor) { continue }
                 remainingVideos -= 1
             }
             ordered.append(descriptor)
@@ -202,7 +181,7 @@ public final class PlayerMediaWindowBuilder {
                 decoded.append(descriptor)
             }
         }
-        guard let current = ordered.first, current.tokenIndex == context.tokenIndex else { return nil }
+        guard let current = ordered.first, current.tokenIndex == context.tokenIndex(offset: 0) else { return nil }
         descriptors = next
         return PlayerDownloadableMediaWindow(
             playback: Playback(context: context, direction: direction, capacity: capacity, resolve: resolve),

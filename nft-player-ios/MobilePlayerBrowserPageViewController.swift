@@ -11,7 +11,7 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     private let playbackSession: MobilePlaybackSession
     private let chrome: MobilePlayerChromeController
     private let contentViewController: VerticalCollectionBrowserViewController
-    private let tokenProvider: @MainActor (PlayerPagePosition) -> GeneratedToken?
+    private let displayToken: @MainActor (PlayerPlaybackPage) -> GeneratedToken?
     private var externalDisplayPosition: PlayerPagePosition?
     private var playerPageBackgroundColor = MobilePlayerBackgroundColor.defaultColor
     private lazy var moreMenu = makeMoreMenu()
@@ -28,8 +28,10 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
     ) {
         self.playbackSession = playbackSession
         self.chrome = chrome
-        self.tokenProvider = tokenProvider ?? {
-            playbackSession.getToken(pagePosition: $0)
+        if let tokenProvider {
+            self.displayToken = { tokenProvider($0.position) }
+        } else {
+            self.displayToken = { $0.token }
         }
         self.contentViewController = VerticalCollectionBrowserViewController(
             playbackSession: playbackSession
@@ -47,8 +49,10 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         }
         contentViewController.onInitialPagePosition = { [weak self] position in
             guard let self, self.modeController?.activeMode == .collectionBrowser,
-                  self.externalDisplayPosition == nil, let token = self.tokenProvider(position) else { return }
-            self.updateExternalDisplay(token, at: position)
+                  self.externalDisplayPosition == nil,
+                  let page = self.playbackSession.page(at: position),
+                  let token = self.displayToken(page) else { return }
+            self.updateExternalDisplay(token, at: page.position)
         }
         contentViewController.onSettledPagePosition = { [weak self] pagePosition, hasViewedToEnd in
             guard let self,
@@ -131,7 +135,10 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         contentViewController.setActive(active)
         guard active else { return }
         let pagePosition = contentViewController.currentPagePosition ?? playbackSession.startPagePosition()
-        updatePlayerNavigationTitle(for: pagePosition)
+        chrome.setPlayerNavigationTitle(
+            collectionTitle: playbackSession.initialPage.token.collectionName,
+            pageLabel: playbackSession.pageLabel(pagePosition: pagePosition) ?? ""
+        )
     }
 
     func flushSettledPosition() {
@@ -311,28 +318,18 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         pagePosition: PlayerPagePosition,
         hasViewedToEnd: Bool
     ) -> Bool {
-        guard let token = tokenProvider(pagePosition) else { return false }
-        updatePlayerNavigationTitle(for: pagePosition)
-        updateExternalDisplay(token, at: pagePosition)
+        guard let page = playbackSession.page(at: pagePosition), let token = displayToken(page) else { return false }
+        chrome.setPlayerNavigationTitle(collectionTitle: page.token.collectionName, pageLabel: page.pageLabel)
+        updateExternalDisplay(token, at: page.position)
         chrome.setPlayerBackgroundColor(MobilePlayerBackgroundColor.color(for: token))
         chrome.setLayoutInteractionState(
             playbackSession.layoutInteractionState(
                 displayMode: .collectionBrowser,
-                pagePosition: pagePosition,
+                pagePosition: page.position,
                 collectionBrowserAvailable: true
             )
         )
-        return playbackSession.markViewed(
-            pagePosition: pagePosition,
-            hasViewedToEnd: hasViewedToEnd
-        ) != nil
-    }
-
-    private func updatePlayerNavigationTitle(for pagePosition: PlayerPagePosition) {
-        chrome.setPlayerNavigationTitle(
-            collectionTitle: playbackSession.config.initialToken.collectionName,
-            pageLabel: playbackSession.pageLabel(pagePosition: pagePosition) ?? ""
-        )
+        return playbackSession.markViewed(page, hasViewedToEnd: hasViewedToEnd) != nil
     }
 
     private func openSelection(

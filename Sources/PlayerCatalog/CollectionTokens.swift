@@ -266,6 +266,10 @@ public nonisolated struct CollectionTokens: Codable, Sendable {
         Items(manifest: items.manifest, exclusions: excludedMediaIndices)
     }
 
+    public func playbackCandidates(for playback: CatalogCollection.Playback, urlPrefix: String? = nil) -> IndexSet {
+        media.playbackCandidates(for: playback, urlPrefix: urlPrefix ?? "")
+    }
+
     public init(from decoder: Decoder) throws {
         try self.init(manifest: CompactTokenManifest(from: decoder))
     }

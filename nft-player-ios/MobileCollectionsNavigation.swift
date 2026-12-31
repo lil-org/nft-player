@@ -397,13 +397,11 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
                 playerBackgroundColor: MobilePlayerBackgroundColor.color(for: config),
                 allowsNavigationBackSwipe: initialDisplayMode == .collectionBrowser
             )
-            if let widgetTokenInsertion = config.widgetTokenInsertion {
+            if config.widgetTokenInsertion != nil {
+                let page = playbackSession.initialPage
                 chrome.setPlayerNavigationTitle(
-                    collectionTitle: widgetTokenInsertion.insertedToken.collectionName,
-                    pageLabel: Strings.pagePosition(
-                        current: widgetTokenInsertion.insertedTokenIndex + 1,
-                        total: widgetTokenInsertion.anchorProgress.tokenCount
-                    )
+                    collectionTitle: page.token.collectionName,
+                    pageLabel: page.pageLabel
                 )
             }
             let onDismiss: () -> Void = { [weak self] in

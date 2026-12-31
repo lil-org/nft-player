@@ -1,4 +1,5 @@
 import Foundation
+import PlayerPlayback
 import PlayerSync
 
 nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable {
@@ -21,7 +22,8 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
     let start: Start
     let presentation: PlayerPresentationRequestGate.Request?
     let initialToken: GeneratedToken
-    let baseTokenIndex: Int
+    let initialNavigation: PlayerPageNavigation
+    let playableTokenBounds: ClosedRange<Int>
     let suppressesUnresolvedInitialProgress: Bool
 
     var collectionId: String { source.id }
@@ -44,6 +46,7 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
         self.start = start
         self.presentation = presentation
 
+        let order: PlayerPageOrder
         switch start {
         case let .widget(insertion):
             guard insertion.collectionId == source.id, insertion.insertedToken.fullCollectionId == source.id else {
@@ -55,20 +58,28 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
                 throw Failure.unavailableToken
             }
             initialToken = insertion.insertedToken
-            baseTokenIndex = insertion.anchorTokenIndex
+            order = insertion.order
             suppressesUnresolvedInitialProgress = !insertion.isAnchorProgressResolved
         case .start:
             initialToken = try Self.token(in: source, at: 0, tokenId: nil)
-            baseTokenIndex = 0
+            order = PlayerPageOrder(anchorIndex: 0)
             suppressesUnresolvedInitialProgress = false
         case let .resume(progress):
             guard progress.collectionId == source.id else { throw Failure.mismatchedCollection }
             let resolution = source.restorationResolution(tokenId: progress.tokenId, tokenIndex: progress.tokenIndex)
             guard let index = resolution.tokenIndex else { throw Failure.unavailableToken }
             initialToken = try Self.token(in: source, at: index, tokenId: progress.tokenId)
-            baseTokenIndex = index
+            order = PlayerPageOrder(anchorIndex: index)
             suppressesUnresolvedInitialProgress = !resolution.didResolveRequestedPosition
         }
+
+        guard let bounds = source.playableTokenBounds,
+              let navigation = order.navigation(
+                at: .initial, within: bounds, candidates: source.playbackCandidates,
+                isPlayable: source.canGenerateToken(at:)
+              ), navigation.tokenIndex == initialToken.tokenIndex else { throw Failure.unavailableToken }
+        playableTokenBounds = bounds
+        initialNavigation = navigation
     }
 
     @MainActor

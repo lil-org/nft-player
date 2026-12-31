@@ -88,11 +88,11 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
         model.didPresent()
         await PlayerPersistenceUpdates.flush()
         let after = await store.progressSnapshot()
-        let progress = try XCTUnwrap(after.progress(collectionId: model.currentToken.fullCollectionId))
+        let progress = try XCTUnwrap(after.progress(collectionId: model.currentPage.context.collectionId))
         XCTAssertEqual(progress.tokenId, "0")
         XCTAssertEqual(after.recentContinueViewingProgresses, [progress])
 
-        model.display(pagePosition: .initial.advanced(by: 1), direction: .forward)
+        model.display(try XCTUnwrap(model.page(at: .initial.advanced(by: 1))), direction: .forward)
         model.didPresent()
         await PlayerPersistenceUpdates.flush()
         let moved = await store.progressSnapshot()
@@ -107,11 +107,11 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
         let model = VisionPlayerModel.fixture(playback)
         model.didPresent()
         await PlayerPersistenceUpdates.flush()
-        XCTAssertEqual(model.currentToken.tokenIndex, 0)
-        XCTAssertFalse(model.canGoBack)
-        XCTAssertFalse(model.canGoForward)
-        XCTAssertTrue(model.showsCompletionControls)
-        let saved = await store.progress(collectionId: model.currentToken.fullCollectionId)
+        XCTAssertEqual(model.currentPage.token.tokenIndex, 0)
+        XCTAssertFalse(model.currentPage.canGoBack)
+        XCTAssertFalse(model.currentPage.canGoForward)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
+        let saved = await store.progress(collectionId: model.currentPage.context.collectionId)
         XCTAssertEqual(saved?.tokenIndex, 1)
         XCTAssertEqual(saved?.updatedAt, .distantPast)
     }
@@ -132,7 +132,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
         let scroll = try XCTUnwrap(page.view.subviews.compactMap { $0 as? UIScrollView }.first)
         scroll.setZoomScale(2, animated: false)
         let generation = page.renderGeneration
-        XCTAssertTrue(model.showsCompletionControls)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
 
         let cancelled = try XCTUnwrap(pager.restartCollection())
         cancelled.cancel()
@@ -143,7 +143,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
 
         let restart = try XCTUnwrap(pager.restartCollection())
         await restart.value
-        XCTAssertEqual(model.currentPagePosition, .initial)
+        XCTAssertEqual(model.currentPage.position, .initial)
         XCTAssertEqual(scroll.zoomScale, scroll.minimumZoomScale)
         XCTAssertEqual(page.renderGeneration, generation + 1)
         scroll.setZoomScale(2, animated: false)
@@ -157,7 +157,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
         let gate = PlayerPresentationRequestGate()
         let (playback, store) = try await prepareSession(gate: gate, intent: .widget(tokenId: "1"))
         let model = VisionPlayerModel.fixture(playback)
-        XCTAssertEqual(model.currentToken.id, "1")
+        XCTAssertEqual(model.currentPage.token.id, "1")
         await PlayerPersistenceUpdates.flush()
         let before = await store.progressSnapshot()
         XCTAssertEqual(before, .empty)
@@ -174,7 +174,7 @@ nonisolated final class CollectionOpeningTests: XCTestCase {
             let gate = PlayerPresentationRequestGate()
             let (playback, store) = try await prepareSession(gate: gate, intent: intent)
             let model = VisionPlayerModel.fixture(playback)
-            if case .widget = intent { XCTAssertEqual(model.currentToken.id, "1") }
+            if case .widget = intent { XCTAssertEqual(model.currentPage.token.id, "1") }
             gate.cancel()
             model.didPresent()
             await PlayerPersistenceUpdates.flush()

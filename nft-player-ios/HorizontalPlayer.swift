@@ -708,7 +708,7 @@ private final class PlayerEdgeTapHighlightView: UIView {
 }
 
 private struct HorizontalPlayerFocus: Equatable {
-    let pagePosition: PlayerPagePosition
+    let page: PlayerPlaybackPage
     let media: PlayerMediaSelection?
 }
 
@@ -729,8 +729,8 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
     private let artworkDependencyCache: PersistentArtworkDependencyCache
     private let chrome: MobilePlayerChromeController
     private let webGenerativePresentationMode: MobileWebGenerativePresentationMode
-    private let onFocusedPagePositionUpdate: (PlayerPagePosition) -> Void
-    private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
+    private let onFocusedPageUpdate: (PlayerPlaybackPage) -> Void
+    private let onSettledPageUpdate: (PlayerPlaybackPage, Bool) -> Bool
     private let onUnavailableNavigation: (() -> Void)
     private let onToggleChrome: (() -> Void)
     private let onZoomStateChange: ((Bool) -> Void)
@@ -740,8 +740,8 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
         chrome: MobilePlayerChromeController,
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
-        onFocusedPagePositionUpdate: @escaping (PlayerPagePosition) -> Void,
-        onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
+        onFocusedPageUpdate: @escaping (PlayerPlaybackPage) -> Void,
+        onSettledPageUpdate: @escaping (PlayerPlaybackPage, Bool) -> Bool,
         onUnavailableNavigation: @escaping () -> Void,
         onToggleChrome: @escaping () -> Void,
         onZoomStateChange: @escaping (Bool) -> Void
@@ -750,8 +750,8 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
         self.artworkDependencyCache = artworkDependencyCache
         self.chrome = chrome
         self.webGenerativePresentationMode = webGenerativePresentationMode
-        self.onFocusedPagePositionUpdate = onFocusedPagePositionUpdate
-        self.onSettledPagePositionUpdate = onSettledPagePositionUpdate
+        self.onFocusedPageUpdate = onFocusedPageUpdate
+        self.onSettledPageUpdate = onSettledPageUpdate
         self.onUnavailableNavigation = onUnavailableNavigation
         self.onToggleChrome = onToggleChrome
         self.onZoomStateChange = onZoomStateChange
@@ -767,8 +767,8 @@ struct HorizontalPlayerContainerView: UIViewControllerRepresentable {
             chrome: chrome,
             artworkDependencyCache: artworkDependencyCache,
             webGenerativePresentationMode: webGenerativePresentationMode,
-            onFocusedPagePositionUpdate: onFocusedPagePositionUpdate,
-            onSettledPagePositionUpdate: onSettledPagePositionUpdate,
+            onFocusedPageUpdate: onFocusedPageUpdate,
+            onSettledPageUpdate: onSettledPageUpdate,
             onUnavailableNavigation: onUnavailableNavigation,
             onToggleChrome: onToggleChrome,
             onZoomStateChange: onZoomStateChange
@@ -792,8 +792,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     let artworkDependencyCache: PersistentArtworkDependencyCache
     private let chrome: MobilePlayerChromeController
     private var webGenerativePresentationMode: MobileWebGenerativePresentationMode
-    private let onFocusedPagePositionUpdate: (PlayerPagePosition) -> Void
-    private let onSettledPagePositionUpdate: ((PlayerPagePosition, Bool) -> Bool)
+    private let onFocusedPageUpdate: (PlayerPlaybackPage) -> Void
+    private let onSettledPageUpdate: (PlayerPlaybackPage, Bool) -> Bool
     private let onUnavailableNavigation: (() -> Void)
     private let onToggleChrome: (() -> Void)
     private let onZoomStateChange: ((Bool) -> Void)
@@ -840,7 +840,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }()
     private var renderedPages = [PlayerPagePosition: (count: Int, media: PlayerMediaSelection?)]()
     private var displayedFocus: HorizontalPlayerFocus?
-    private var handledPagePosition: PlayerPagePosition?
+    private var handledPage: PlayerPlaybackPage?
     private var pendingEdgeTapHighlightSide: PlayerEdgeTapSide?
     private var edgeTapHighlightTask: Task<Void, Never>?
     private var edgeTapFlashTask: Task<Void, Never>?
@@ -851,8 +851,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         chrome: MobilePlayerChromeController,
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared,
         webGenerativePresentationMode: MobileWebGenerativePresentationMode,
-        onFocusedPagePositionUpdate: @escaping (PlayerPagePosition) -> Void,
-        onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool,
+        onFocusedPageUpdate: @escaping (PlayerPlaybackPage) -> Void,
+        onSettledPageUpdate: @escaping (PlayerPlaybackPage, Bool) -> Bool,
         onUnavailableNavigation: @escaping () -> Void,
         onToggleChrome: @escaping () -> Void,
         onZoomStateChange: @escaping (Bool) -> Void
@@ -861,8 +861,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         self.artworkDependencyCache = artworkDependencyCache
         self.chrome = chrome
         self.webGenerativePresentationMode = webGenerativePresentationMode
-        self.onFocusedPagePositionUpdate = onFocusedPagePositionUpdate
-        self.onSettledPagePositionUpdate = onSettledPagePositionUpdate
+        self.onFocusedPageUpdate = onFocusedPageUpdate
+        self.onSettledPageUpdate = onSettledPageUpdate
         self.onUnavailableNavigation = onUnavailableNavigation
         self.onToggleChrome = onToggleChrome
         self.onZoomStateChange = onZoomStateChange
@@ -930,7 +930,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     func activatePagerAfterModeSwitch(destination: PlayerPagePosition) {
         displayedFocus = nil
-        handledPagePosition = nil
+        handledPage = nil
         pagingVC.setActive(true)
         if !pagingVC.publishCurrentPagePosition() {
             updateDisplayedPagePosition(destination, forceUpdate: false)
@@ -949,8 +949,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     func navigatePager(_ direction: PlaybackNavigationDirection) {
-        if direction == .restartCollection, handledPagePosition == playbackSession.startPagePosition() {
-            handledPagePosition = nil
+        if direction == .restartCollection, handledPage?.position == playbackSession.startPagePosition() {
+            handledPage = nil
         }
         pagingVC.navigate(direction)
     }
@@ -966,8 +966,10 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     func flushPagerViewingProgress() {
-        guard pagingVC.isActive else { return }
-        publishSettledPageIfNeeded(pagingVC.settledPagePosition, forceUpdate: false)
+        guard pagingVC.isActive,
+              let page = displayedFocus?.page ?? playbackSession.page(at: pagingVC.settledPagePosition),
+              page.position == pagingVC.settledPagePosition else { return }
+        publishSettledPageIfNeeded(page, forceUpdate: false)
     }
 
     fileprivate func setWebGenerativePresentationMode(
@@ -1235,25 +1237,8 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     fileprivate func webGenerativeAspectRatio(
         for pagePosition: PlayerPagePosition
     ) -> AspectRatio? {
-        guard let token = getToken(pagePosition: pagePosition), token.isWebGenerative else {
-            return nil
-        }
-
-        if TokenGenerator.usesArtBlocksRenderer(collectionId: token.fullCollectionId) {
-            return playbackSession.webGenerativeToken(for: token)?.aspectRatio
-        }
-
-        guard let descriptor = playbackSession.collectionBrowseThumbnailDescriptor(
-            pagePosition: pagePosition
-        ) else {
-            return nil
-        }
-
-        guard descriptor.collectionId == token.fullCollectionId,
-              descriptor.tokenId == token.id else {
-            return nil
-        }
-        return descriptor.aspectRatio
+        guard let token = getToken(pagePosition: pagePosition) else { return nil }
+        return playbackSession.webGenerativeAspectRatio(for: token)
     }
 
     fileprivate func canRenderPagePosition(_ pagePosition: PlayerPagePosition) -> Bool {
@@ -1262,7 +1247,9 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         )
     }
 
-    fileprivate var pageBounds: ClosedRange<Int> { playbackSession.pageBounds }
+    fileprivate func destination(from position: PlayerPagePosition, in direction: PlayerPagerDirection) -> PlayerPagePosition? {
+        playbackSession.destination(from: position, direction: direction)
+    }
 
     fileprivate func startPagePosition() -> PlayerPagePosition {
         playbackSession.startPagePosition()
@@ -1276,8 +1263,9 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     fileprivate func didRefreshMedia(_ media: PlayerMediaSelection?, for pagePosition: PlayerPagePosition) {
         renderedPages[pagePosition]?.media = media
-        guard pagingVC.isActive, displayedFocus?.pagePosition == pagePosition else { return }
-        publishFocusIfNeeded(pagePosition, forceUpdate: false)
+        guard pagingVC.isActive, let page = displayedFocus?.page,
+              page.position == pagePosition, playbackSession.isCurrent(page) else { return }
+        publishFocusIfNeeded(page, forceUpdate: false)
     }
 
     fileprivate func didCleanupPagePosition(_ pagePosition: PlayerPagePosition) {
@@ -1308,24 +1296,23 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
     }
 
     private func updateDisplayedPagePosition(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
-        guard pagingVC.isActive else { return }
-        publishFocusIfNeeded(pagePosition, forceUpdate: forceUpdate)
-        publishSettledPageIfNeeded(pagePosition, forceUpdate: forceUpdate)
+        guard pagingVC.isActive, let page = playbackSession.page(at: pagePosition) else { return }
+        publishFocusIfNeeded(page, forceUpdate: forceUpdate)
+        publishSettledPageIfNeeded(page, forceUpdate: forceUpdate)
     }
 
-    private func publishFocusIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
-        let focus = HorizontalPlayerFocus(pagePosition: pagePosition, media: renderedPages[pagePosition]?.media)
-        guard forceUpdate || displayedFocus != focus,
-              let token = playbackSession.getToken(pagePosition: pagePosition) else { return }
-        let refreshing = !forceUpdate && displayedFocus?.pagePosition == pagePosition
+    private func publishFocusIfNeeded(_ page: PlayerPlaybackPage, forceUpdate: Bool) {
+        let focus = HorizontalPlayerFocus(page: page, media: renderedPages[page.position]?.media)
+        guard forceUpdate || displayedFocus != focus else { return }
+        let refreshing = !forceUpdate && displayedFocus?.page == page
         displayedFocus = focus
-        playbackSession.showOnExternalDisplay(token, media: focus.media, update: refreshing ? .preload : .focus)
-        if !refreshing { onFocusedPagePositionUpdate(pagePosition) }
+        playbackSession.showOnExternalDisplay(page.token, media: focus.media, update: refreshing ? .preload : .focus)
+        if !refreshing { onFocusedPageUpdate(page) }
     }
 
-    private func publishSettledPageIfNeeded(_ pagePosition: PlayerPagePosition, forceUpdate: Bool) {
-        guard forceUpdate || handledPagePosition != pagePosition else { return }
-        handledPagePosition = onSettledPagePositionUpdate(pagePosition, false) ? pagePosition : nil
+    private func publishSettledPageIfNeeded(_ page: PlayerPlaybackPage, forceUpdate: Bool) {
+        guard playbackSession.isCurrent(page), forceUpdate || handledPage != page else { return }
+        handledPage = onSettledPageUpdate(page, false) ? page : nil
     }
 
 }
@@ -1347,7 +1334,7 @@ private protocol HorizontalPlayerDataSource: AnyObject {
         for pagePosition: PlayerPagePosition
     ) -> AspectRatio?
     func canRenderPagePosition(_ pagePosition: PlayerPagePosition) -> Bool
-    var pageBounds: ClosedRange<Int> { get }
+    func destination(from position: PlayerPagePosition, in direction: PlayerPagerDirection) -> PlayerPagePosition?
     func startPagePosition() -> PlayerPagePosition
     func didRenderPagePosition(_ pagePosition: PlayerPagePosition, media: PlayerMediaSelection?)
     func didRefreshMedia(_ media: PlayerMediaSelection?, for pagePosition: PlayerPagePosition)
@@ -2197,10 +2184,8 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
         return pages[(index + direction.rawValue + pages.count) % pages.count]
     }
 
-    private var pageBounds: ClosedRange<Int> { playerDataSource?.pageBounds ?? 0...0 }
-
     private func destination(from position: PlayerPagePosition, in direction: PlayerPagerDirection) -> PlayerPagePosition? {
-        direction.destination(from: position, within: pageBounds, canRender: canRender)
+        playerDataSource?.destination(from: position, in: direction)
     }
 
     private func updatePages(
@@ -2367,10 +2352,11 @@ private class HorizontalPageViewController: UIPageViewController, UIPageViewCont
 
     @discardableResult
     func navigate(_ direction: PlayerPagerDirection, animated: Bool) -> Bool {
-        guard transitionCoordinator == nil, let currentPage,
-              case let .start(target) = navigation.request(
-                direction, from: currentPage.pagePosition, within: pageBounds, animated: animated, canRender: canRender
-              ) else { return false }
+        guard canStartNavigation, let currentPage else { return false }
+        let destinationPosition = self.destination(from: currentPage.pagePosition, in: direction)
+        guard case let .start(target) = navigation.request(
+            direction, target: destinationPosition, animated: animated
+        ) else { return false }
 
         if !animated, currentPage.replaceVisibleContentIfAvailable(
             targetPagePosition: target,

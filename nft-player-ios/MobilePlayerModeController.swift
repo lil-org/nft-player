@@ -122,7 +122,7 @@ final class MobilePlayerSessionModeController {
                   navigationController.transitionCoordinator == nil,
                   navigationController.topViewController === self.pagerViewController,
                   self.chrome.pagerProvider?.pagerCurrentPagePosition()
-                    == preparation.sourcePagePosition else {
+                    == preparation.sourcePage.position else {
                 self.rejectCollectionBrowserOperation(
                     browserViewController: browserViewController,
                     generation: generation,
@@ -218,7 +218,7 @@ final class MobilePlayerSessionModeController {
                   self.activeMode == .collectionBrowser,
                   let navigationController = self.navigationController,
                   navigationController.topViewController === self.browserViewController,
-                  let token = self.playbackSession.getToken(pagePosition: destination) else {
+                  let page = self.playbackSession.page(at: destination) else {
                 self.chrome.setNavigationBackSwipeAllowed(
                     self.activeMode == .collectionBrowser
                 )
@@ -228,8 +228,8 @@ final class MobilePlayerSessionModeController {
             }
 
             self.chrome.setPlayerNavigationTitle(
-                collectionTitle: token.collectionName,
-                pageLabel: self.playbackSession.pageLabel(pagePosition: destination) ?? ""
+                collectionTitle: page.token.collectionName,
+                pageLabel: page.pageLabel
             )
             self.browserViewController?.setBrowserActive(false)
             self.activeMode = .onePerPage

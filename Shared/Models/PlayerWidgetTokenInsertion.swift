@@ -1,9 +1,7 @@
 // ∅ 2026 lil org
 
-import Foundation
-import PlayerMediaCache
-import PlayerSync
 import PlayerPlayback
+import PlayerSync
 
 nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
     let insertedToken: GeneratedToken
@@ -15,23 +13,10 @@ nonisolated struct PlayerWidgetTokenInsertion: Hashable, Sendable {
         isAnchorProgressResolved ? anchorProgress : nil
     }
 
-    var collectionId: String {
-        anchorProgress.collectionId
-    }
+    var collectionId: String { anchorProgress.collectionId }
+    var anchorTokenIndex: Int { anchorProgress.tokenIndex }
 
-    var anchorTokenIndex: Int {
-        anchorProgress.tokenIndex
-    }
-
-    var windowInsertion: PlayerMediaWindowBuilder.Insertion {
-        .init(insertedIndex: insertedTokenIndex, anchorIndex: anchorTokenIndex)
-    }
-
-    func tokenIndex(for pagePosition: PlayerPagePosition) -> Int? {
-        windowInsertion.tokenIndex(for: pagePosition.position)
-    }
-
-    func pagePosition(forTokenIndex tokenIndex: Int) -> PlayerPagePosition {
-        PlayerPagePosition(position: windowInsertion.page(for: tokenIndex))
+    var order: PlayerPageOrder {
+        PlayerPageOrder(anchorIndex: anchorTokenIndex, insertedIndex: insertedTokenIndex)
     }
 }

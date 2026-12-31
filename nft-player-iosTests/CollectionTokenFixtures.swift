@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 import PlayerCatalog
 import PlayerSync
@@ -120,6 +121,16 @@ private actor CollectionPreparationTransportProbe {
 
     func setStatusCode(_ statusCode: Int) {
         self.statusCode = statusCode
+    }
+}
+
+private actor CollectionRepairProbe {
+    private(set) var candidates = [PreparedCollection]()
+
+    func canOpen(_ source: CollectionCatalog.Source) -> Bool {
+        guard let candidate = source.preparedCollection else { return false }
+        candidates.append(candidate)
+        return source.canGenerateToken(at: 0)
     }
 }
 
@@ -271,6 +282,73 @@ extension CollectionTokenColdPreparationTests {
         XCTAssertEqual(urls, Array(repeating: URL(string: "https://cdn.lil.org/player/collections/fidenza.json")!, count: 2))
     }
 
+    private func manifestMissingFirstHash(_ fixture: Fixture, firstId: String) throws -> Data {
+        var hashes = fixture.tokens.items.map(\.hash)
+        hashes[0] = nil
+        return try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": hashes.count, "firstId": firstId, "hash": hashes
+        ])
+    }
+
+    func testRepairInstallsTheExactCollectionValidatedFromDiskOrDownload() async throws {
+        let fixture = try fixture()
+        let id = fixture.item.id
+        let stale = try manifestMissingFirstHash(fixture, firstId: "0")
+        for validDiskCopy in [true, false] {
+            CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+            defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
+            let failed = try CollectionCatalog.installPreparedTokens(stale, collectionId: id)
+            let root = try directory()
+            let file = root.appendingPathComponent(fixture.item.resourceName + ".json")
+            try (validDiskCopy ? fixture.data : stale).write(to: file)
+            let transport = CollectionPreparationTransportProbe(data: fixture.data, offline: validDiskCopy)
+            let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await transport.fetch($0) })
+            let validation = CollectionRepairProbe()
+            let repair = CollectionCatalog.Repair(failed: failed) { source in
+                XCTAssertTrue(SuggestedItemsService.preparedCollection(id: id) === failed)
+                return await validation.canOpen(source)
+            }
+
+            let result = try await CollectionCatalog.prepareCollection(collectionId: id, repair: repair, cache: cache)
+            let candidates = await validation.candidates
+            XCTAssertEqual(candidates.count, validDiskCopy ? 2 : 3)
+            XCTAssertTrue(candidates.first === failed)
+            let accepted = try XCTUnwrap(candidates.last)
+            XCTAssertTrue(result === accepted)
+            XCTAssertTrue(SuggestedItemsService.preparedCollection(id: id) === accepted)
+            let requests = await transport.urls
+            XCTAssertEqual(requests.count, validDiskCopy ? 0 : 1)
+            XCTAssertEqual(try Data(contentsOf: file), fixture.data)
+        }
+    }
+
+    func testRejectedRepairDownloadPreservesTheFailedCollectionAndDiskCopy() async throws {
+        let fixture = try fixture()
+        let id = fixture.item.id
+        CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id)
+        defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: id) }
+        let stale = try manifestMissingFirstHash(fixture, firstId: "0")
+        let failed = try CollectionCatalog.installPreparedTokens(stale, collectionId: id)
+        let root = try directory()
+        let file = root.appendingPathComponent(fixture.item.resourceName + ".json")
+        try stale.write(to: file)
+        let transport = CollectionPreparationTransportProbe(data: try manifestMissingFirstHash(fixture, firstId: "1000"))
+        let cache = PersistentCollectionTokenCache(rootURL: root, transport: { try await transport.fetch($0) })
+        let repair = CollectionCatalog.Repair(failed: failed) { source in
+            XCTAssertTrue(SuggestedItemsService.preparedCollection(id: id) === failed)
+            return source.canGenerateToken(at: 0)
+        }
+
+        do {
+            try await CollectionCatalog.prepareCollection(collectionId: id, repair: repair, cache: cache)
+            XCTFail("A replacement with an unavailable first artwork should fail validation")
+        } catch PersistentCollectionTokenCache.Failure.invalidManifest {}
+        let requests = await transport.urls
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(SuggestedItemsService.preparedCollection(id: id) === failed)
+        XCTAssertEqual(try Data(contentsOf: file), stale)
+    }
+
     func testRecreatedCachePreparesOfflineAfterClearingAllInMemoryModels() async throws {
         let fixture = try fixture()
         defer { CollectionCatalog.resetPreparedCollectionForTesting(collectionId: fixture.item.id) }
@@ -316,7 +394,7 @@ extension CollectionTokenColdPreparationTests {
             XCTAssertEqual(context.tokenIndex, 3)
             let pager = PlayerPlaybackSession(config: config)
             XCTAssertEqual(pager.getToken(pagePosition: .initial), token)
-            XCTAssertEqual(pager.progress(pagePosition: .initial)?.tokenIndex, 3)
+            XCTAssertEqual(pager.progress(for: pager.initialPage)?.tokenIndex, 3)
             XCTAssertEqual(pager.getToken(pagePosition: .initial.advanced(by: 1))?.id, ids[4])
             for (savedIndex, expectedIndex) in [(3, 3), (ids.count, 1)] {
                 let progress = PlayerViewingProgress(
@@ -468,8 +546,12 @@ nonisolated final class PreparedCollectionCacheTests: XCTestCase {
         XCTAssertNil(cache.collection(id: first.id))
     }
 
-    func testConcurrentInstallsShareOneInstance() async throws {
-        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
+    func testConcurrentInstallsBuildAndShareOneInstance() async throws {
+        let builds = OSAllocatedUnfairLock(initialState: 0)
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1) { item, tokens in
+            builds.withLock { $0 += 1 }
+            return PreparedCollection(item: item, tokens: tokens)
+        }
         let item = try item("fidenza")
         let tokens = try tokens()
         let collections = await withTaskGroup(of: SuggestedItemsService.PreparedCollection.self) { group in
@@ -480,8 +562,45 @@ nonisolated final class PreparedCollectionCacheTests: XCTestCase {
             for await collection in group { results.insert(collection) }
             return results
         }
+        XCTAssertEqual(builds.withLock { $0 }, 1)
         XCTAssertEqual(collections.count, 1)
         XCTAssertTrue(cache.collection(id: item.id) === collections.first)
+    }
+
+    func testPendingBuildAllowsUnrelatedInstallsAndKeepsAWinningRepair() throws {
+        let first = try item("fidenza")
+        let other = try item("nouns")
+        let tokens = try tokens()
+        let failed = PreparedCollection(item: first, tokens: tokens)
+        let repaired = PreparedCollection(item: first, tokens: tokens)
+        let started = expectation(description: "First collection started preparing")
+        let published = expectation(description: "Other collection and repair installed")
+        let finished = expectation(description: "Pending install returned the repaired collection")
+        let resume = DispatchSemaphore(value: 0)
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 2) { item, tokens in
+            if item.id == first.id {
+                started.fulfill()
+                resume.wait()
+            }
+            return PreparedCollection(item: item, tokens: tokens)
+        }
+        XCTAssertTrue(cache.install(failed, replacing: nil) === failed)
+        DispatchQueue.global().async {
+            XCTAssertTrue(cache.install(tokens, for: first, replacing: failed) === repaired)
+            finished.fulfill()
+        }
+        wait(for: [started], timeout: 3)
+        DispatchQueue.global().async {
+            let unrelated = cache.install(tokens, for: other)
+            XCTAssertTrue(cache.collection(id: other.id) === unrelated)
+            XCTAssertTrue(cache.collection(id: first.id) === failed)
+            XCTAssertTrue(cache.install(repaired, replacing: failed) === repaired)
+            published.fulfill()
+        }
+        wait(for: [published], timeout: 3)
+        resume.signal()
+        wait(for: [finished], timeout: 3)
+        XCTAssertTrue(cache.collection(id: first.id) === repaired)
     }
 
     func testRepairReplacesOnlyTheFailedCopy() throws {
@@ -490,7 +609,9 @@ nonisolated final class PreparedCollectionCacheTests: XCTestCase {
         let missing = try tokens()
         let failed = cache.install(missing, for: item)
         let playable = try CollectionTokens(data: Data(#"{"version":2,"count":1,"firstId":"0","urlSuffix":["0.png"]}"#.utf8))
+        let delayed = PreparedCollection(item: item, tokens: playable)
         let repaired = cache.install(playable, for: item, replacing: failed)
+        XCTAssertTrue(cache.install(delayed, replacing: failed) === repaired)
         XCTAssertNil(failed.downloadableIndex.token(at: 0)?.urlSuffix)
         XCTAssertEqual(repaired.downloadableIndex.token(at: 0)?.urlSuffix, "0.png")
         XCTAssertTrue(cache.install(missing, for: item, replacing: failed) === repaired)
@@ -498,6 +619,116 @@ nonisolated final class PreparedCollectionCacheTests: XCTestCase {
     }
 
 #if DEBUG
+    func testLateRepairCannotRepopulateTheCacheAfterReset() throws {
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
+        let item = try item("fidenza")
+        let failed = cache.install(try tokens(), for: item)
+        let repair = PreparedCollection(item: item, tokens: failed.tokens)
+        cache.remove(id: item.id)
+        XCTAssertTrue(cache.install(repair, replacing: failed) === repair)
+        XCTAssertNil(cache.collection(id: item.id))
+        let uncached = cache.install(repair.tokens, for: item, replacing: failed)
+        XCTAssertNil(cache.collection(id: item.id))
+        XCTAssertFalse(cache.install(repair.tokens, for: item) === uncached)
+    }
+
+    func testLateRepairCannotDisplaceANewInstallAfterReset() throws {
+        let item = try item("fidenza")
+        let tokens = try tokens()
+        let failed = PreparedCollection(item: item, tokens: tokens)
+        let repair = PreparedCollection(item: item, tokens: tokens)
+        let replacement = PreparedCollection(item: item, tokens: tokens)
+        let started = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let install = DispatchGroup()
+        defer {
+            resume.signal()
+            XCTAssertEqual(install.wait(timeout: .now() + 3), .success)
+        }
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1) { _, _ in
+            started.signal()
+            XCTAssertEqual(resume.wait(timeout: .now() + 10), .success)
+            return replacement
+        }
+        XCTAssertTrue(cache.install(failed, replacing: nil) === failed)
+        cache.remove(id: item.id)
+        DispatchQueue.global().async(group: install) {
+            XCTAssertTrue(cache.install(tokens, for: item) === replacement)
+        }
+        guard started.wait(timeout: .now() + 3) == .success else { return XCTFail("Replacement did not start") }
+        _ = cache.install(repair, replacing: failed)
+        XCTAssertNil(cache.collection(id: item.id))
+        resume.signal()
+        XCTAssertEqual(install.wait(timeout: .now() + 3), .success)
+        XCTAssertTrue(cache.install(repair, replacing: failed) === replacement)
+        XCTAssertTrue(cache.collection(id: item.id) === replacement)
+    }
+
+    func testResetPreventsAnUnfinishedColdInstallFromRepopulatingTheCache() throws {
+        try checkResetDuringColdInstall(overlappingReplacement: false)
+    }
+
+    func testResetLetsANewInstallStartAndSurviveTheOldInstallFinishing() throws {
+        try checkResetDuringColdInstall(overlappingReplacement: true)
+    }
+
+    private func checkResetDuringColdInstall(overlappingReplacement: Bool) throws {
+        let item = try item("fidenza")
+        func collection(_ id: String) throws -> PreparedCollection {
+            let data = CollectionTokenFixtures.twoTokenWebManifest(firstId: id)
+            return PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+        }
+        let old = try collection("123")
+        let replacement = try collection("456")
+        let oldStarted = DispatchSemaphore(value: 0)
+        let resumeOld = DispatchSemaphore(value: 0)
+        let oldFinished = DispatchSemaphore(value: 0)
+        let replacementStarted = DispatchSemaphore(value: 0)
+        let resumeReplacement = DispatchSemaphore(value: 0)
+        let installs = DispatchGroup()
+        defer {
+            resumeOld.signal()
+            resumeReplacement.signal()
+            XCTAssertEqual(installs.wait(timeout: .now() + 3), .success)
+        }
+        let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1) { _, tokens in
+            if tokens.items[0].id == "123" {
+                oldStarted.signal()
+                XCTAssertEqual(resumeOld.wait(timeout: .now() + 10), .success)
+                return old
+            }
+            if overlappingReplacement {
+                replacementStarted.signal()
+                XCTAssertEqual(resumeReplacement.wait(timeout: .now() + 10), .success)
+            }
+            return replacement
+        }
+        DispatchQueue.global().async(group: installs) {
+            XCTAssertTrue(cache.install(old.tokens, for: item) === old)
+            oldFinished.signal()
+        }
+        guard oldStarted.wait(timeout: .now() + 3) == .success else { return XCTFail("Cold install did not start") }
+        cache.remove(id: item.id)
+        if overlappingReplacement {
+            DispatchQueue.global().async(group: installs) {
+                XCTAssertTrue(cache.install(replacement.tokens, for: item) === replacement)
+            }
+            guard replacementStarted.wait(timeout: .now() + 3) == .success else {
+                return XCTFail("Replacement could not start while the old install was paused")
+            }
+        }
+        resumeOld.signal()
+        guard oldFinished.wait(timeout: .now() + 3) == .success else { return XCTFail("Cold install did not finish") }
+        XCTAssertNil(cache.collection(id: item.id))
+        if overlappingReplacement {
+            resumeReplacement.signal()
+            XCTAssertEqual(installs.wait(timeout: .now() + 3), .success)
+        } else {
+            XCTAssertTrue(cache.install(replacement.tokens, for: item) === replacement)
+        }
+        XCTAssertTrue(cache.collection(id: item.id) === replacement)
+    }
+
     func testResetForgetsBothRecentAndLiveCollections() throws {
         let cache = SuggestedItemsService.PreparedCollectionCache(capacity: 1)
         let item = try item("fidenza")

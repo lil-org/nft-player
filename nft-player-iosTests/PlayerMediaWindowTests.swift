@@ -259,17 +259,12 @@ extension PlayerMediaWindowTests {
 
     func testNetworkResizePreservesWidgetNeighborsAndCooperativeBrowserOwnership() throws {
         let builder = PlayerMediaWindowBuilder { self.descriptor($0, $1) }
-        let insertion = PlayerWidgetTokenInsertion(
-            insertedToken: .empty,
-            insertedTokenIndex: 300,
-            anchorProgress: PlayerViewingPosition(
-                collectionId: "pictures", collectionName: "Pictures", tokenId: "499",
-                tokenIndex: 499, tokenCount: 1_000, hasViewedToEnd: false
-            ),
-            isAnchorProgressResolved: true
-        )
         let playback = try XCTUnwrap(builder.makeWindow(
-            context: context(300), direction: .forward, insertion: insertion, capacity: .high
+            at: .init(
+                collectionId: "pictures", tokenCount: 1_000,
+                order: .init(anchorIndex: 499, insertedIndex: 300), page: .initial
+            ),
+            direction: .forward, capacity: .high
         ))
         let cover = descriptor("pictures", 700)
         let browser = PlayerDownloadableMediaWindow(

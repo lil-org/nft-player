@@ -1,6 +1,7 @@
 import AppKit
 import PlayerCatalog
 import PlayerMedia
+import PlayerPlayback
 @_spi(Testing) import PlayerMediaCache
 import WebKit
 import XCTest
@@ -49,7 +50,7 @@ extension MacPlayerPagingTests {
         XCTAssertEqual(model.currentProgress?.tokenCount, 7)
         XCTAssertTrue(model.navigate(.forward))
         XCTAssertEqual(model.currentProgress?.tokenIndex, 5)
-        XCTAssertTrue(model.isCurrentCollectionComplete)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
         XCTAssertFalse(model.currentProgress?.hasBeenViewedToEnd == true)
         XCTAssertFalse(model.navigate(.forward))
         XCTAssertTrue(model.navigate(.back))
@@ -72,14 +73,14 @@ extension MacPlayerPagingTests {
         XCTAssertTrue(model.navigate(.back))
         XCTAssertEqual(model.currentProgress?.tokenIndex, 0)
         XCTAssertTrue(model.navigate(.forward))
-        XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+        XCTAssertTrue(model.currentPage.isInsertedWidgetToken)
         XCTAssertEqual(model.currentToken.id, "704")
         XCTAssertNil(model.currentProgress)
         XCTAssertTrue(model.navigate(.forward))
         XCTAssertEqual(model.currentProgress?.tokenIndex, 2)
         XCTAssertTrue(model.navigate(.forward))
         XCTAssertEqual(model.currentProgress?.tokenIndex, 4)
-        XCTAssertTrue(model.isCurrentCollectionComplete)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
     }
 
     func testViewAgainStartsAtFirstPlayableRowAfterResumingAtEnd() async throws {
@@ -90,7 +91,7 @@ extension MacPlayerPagingTests {
         )
         let tracker = PagingTracker()
         let model = try makePlayer(collection, start: .resume(saved), tracker: tracker)
-        XCTAssertTrue(model.isCurrentCollectionComplete)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
         await model.restartCollection(ifCurrent: { true }, onCommit: {}).value
         await PlayerPersistenceUpdates.flush()
         let restarts = await tracker.restarts
@@ -108,7 +109,7 @@ extension MacPlayerPagingTests {
         let data = Data(#"{"version":2,"count":2,"firstId":"1","urlSuffix":["1.gif",null]}"#.utf8)
         let collection = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
         let model = try makePlayer(collection, tracker: PagingTracker())
-        XCTAssertTrue(model.isCurrentCollectionComplete)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
 
         try await withPager(model: model, fileExtension: "gif") { pager, _ in
             try await waitForFreshArtwork(in: pager)
@@ -279,12 +280,28 @@ extension MacPlayerPagingTests {
             collectionId: item.id, widgetTokenId: token.id, progress: nil
         ))
         let model = try makePlayer(collection, start: .widget(insertion))
+        let widget = model.currentPage
         XCTAssertNil(model.currentProgress)
-        model.showPagedToken(token)
+        let window = try XCTUnwrap(model.playback.downloadableMediaWindow(for: widget, direction: .forward))
+        XCTAssertEqual(window.adjacentDescriptor?.tokenIndex, insertion.anchorTokenIndex)
+        XCTAssertEqual(model.playback.previewNeighbor(for: widget, direction: .forward), window.adjacentDescriptor)
+        let position = try XCTUnwrap(model.playback.pagePosition(forTokenIndex: 3))
+        let ordinary = try XCTUnwrap(model.playback.page(at: position))
+        XCTAssertEqual(widget.token, ordinary.token)
+        XCTAssertEqual(widget.bookmarkTarget, ordinary.bookmarkTarget)
+        XCTAssertNotEqual(widget, ordinary)
+        XCTAssertEqual(model.playback.previewNeighbor(for: ordinary, direction: .forward)?.tokenIndex, 4)
+        model.display(ordinary)
         XCTAssertEqual(model.currentProgress?.tokenIndex, 3)
-        model.showPagedToken(token, isInsertedWidgetToken: true)
+        model.display(widget)
         XCTAssertNil(model.currentProgress)
-        XCTAssertTrue(model.exitWidgetTokenInsertion(selectingTokenAt: 0))
+        let preparation = try XCTUnwrap(model.playback.prepareCollectionBrowse(from: widget))
+        XCTAssertTrue(model.commitWidgetExit(preparation))
+        XCTAssertEqual(model.currentPage.position, widget.position)
+        XCTAssertNil(model.playback.downloadableMediaWindow(for: widget, direction: .forward))
+        XCTAssertNil(model.playback.previewNeighbor(for: widget, direction: .forward))
+        model.display(widget)
+        XCTAssertFalse(model.currentPage.isInsertedWidgetToken)
         XCTAssertEqual(model.currentProgress, insertion.anchorProgress)
     }
 
@@ -304,11 +321,11 @@ extension MacPlayerPagingTests {
         let tracker = PagingTracker()
         let model = try makePlayer(collection, start: .widget(insertion), tracker: tracker)
         try await withPager(model: model, fileExtension: "png") { pager, _ in
-            XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+            XCTAssertTrue(model.currentPage.isInsertedWidgetToken)
             XCTAssertEqual(pager.arrangedObjects.count, 6)
             XCTAssertEqual(pager.selectedIndex, 4)
             XCTAssertTrue(pager.navigateForwardFromChrome(animation: .immediate))
-            XCTAssertTrue(model.isCurrentCollectionComplete)
+            XCTAssertTrue(model.currentPage.isCollectionComplete)
             await model.restartCollection(ifCurrent: { false }, onCommit: { XCTFail("Stale restart") }).value
             XCTAssertEqual(model.widgetTokenInsertion, insertion)
             XCTAssertEqual(model.currentToken.id, "4")
@@ -334,7 +351,7 @@ extension MacPlayerPagingTests {
                 XCTAssertTrue(pager.navigateForwardFromChrome(animation: .immediate))
                 XCTAssertEqual(pager.selectedIndex, index)
                 XCTAssertEqual(model.currentToken.id, String(index))
-                XCTAssertFalse(model.isCurrentTokenInsertedWidgetToken)
+                XCTAssertFalse(model.currentPage.isInsertedWidgetToken)
             }
             XCTAssertFalse(pager.navigateForwardFromChrome(animation: .immediate))
             XCTAssertTrue(pager.navigateBackFromChrome(animation: .immediate))
@@ -354,18 +371,17 @@ extension MacPlayerPagingTests {
         )
         let model = try makePlayer(collection, start: .resume(saved))
         XCTAssertNil(model.currentProgress)
-        XCTAssertNil(model.viewingProgress(collectionId: item.id, tokenIndex: 1, hasViewedToEnd: true))
+        XCTAssertNil(model.browserPage(at: 1))
         XCTAssertTrue(model.suppressesUnresolvedInitialProgress)
 
-        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(
-            specificCollectionId: item.id, tokenIndex: 1
-        )))
+        let position = try XCTUnwrap(model.playback.pagePosition(forTokenIndex: 1))
+        model.display(try XCTUnwrap(model.playback.page(at: position)))
         let displayed = try XCTUnwrap(model.currentProgress)
         XCTAssertEqual(displayed, model.currentProgress)
-        XCTAssertEqual(displayed, model.viewingProgress(collectionId: item.id, tokenIndex: 1, hasViewedToEnd: false))
-        let completed = try XCTUnwrap(model.viewingProgress(
-            collectionId: item.id, tokenIndex: 1, hasViewedToEnd: true
-        ))
+        let browserPage = try XCTUnwrap(model.browserPage(at: 1))
+        XCTAssertEqual(model.currentPage, browserPage)
+        XCTAssertEqual(displayed, model.playback.progress(for: browserPage))
+        let completed = try XCTUnwrap(model.playback.progress(for: browserPage, hasViewedToEnd: true))
         XCTAssertFalse(completed.isComplete)
         XCTAssertTrue(completed.hasBeenViewedToEnd)
         XCTAssertFalse(displayed.hasBeenViewedToEnd)
@@ -430,7 +446,8 @@ extension MacPlayerPagingTests {
         let manifest = #"{"version":2,"count":7,"firstId":"0","urlTemplate":{"value":"id","suffix":".\#(fileExtension)"}}"#
         let collection = try CollectionCatalog.installPreparedTokens(Data(manifest.utf8), collectionId: id)
         let model = try makePlayer(collection)
-        model.showPagedToken(try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: 2)))
+        let position = try XCTUnwrap(model.playback.pagePosition(forTokenIndex: 2))
+        model.display(try XCTUnwrap(model.playback.page(at: position)))
         try await withPager(model: model, fileExtension: fileExtension) { pager, cache in
             try await run(pager, model, cache)
         }

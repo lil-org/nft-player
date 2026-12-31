@@ -809,10 +809,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
             initialTokenIndex: 0
         )
         let preparation = PlayerCollectionBrowsePreparation(
-            sourcePagePosition: .initial,
+            sourcePage: session.initialPage,
             snapshot: snapshot,
-            focusedTokenIndex: 150,
-            requiresWidgetInsertionExit: false
+            focusedTokenIndex: 150
         )
         let completion = expectation(description: "Hidden preparation finished")
         var result: MobilePlayerCollectionBrowserDisplayPreparationResult?

@@ -2,22 +2,24 @@ import PlayerPlayback
 import XCTest
 
 final class PlayerPagerNavigationTests: XCTestCase {
-    private func canRender(_ page: PlayerPagePosition) -> Bool {
-        (-2...2).contains(page.position)
+    private let order = PlayerPageOrder(anchorIndex: 2)
+
+    private func target(_ direction: PlayerPagerDirection, from page: PlayerPagePosition) -> PlayerPagePosition? {
+        order.destination(from: page, direction: direction, within: 0...4) { _ in true }
     }
 
     func testIgnoredInputDoesNotInterruptTheCurrentPageTurn() {
         var pager = PlayerPagerNavigation(repeatedInput: .ignore)
         XCTAssertEqual(
-            pager.request(.back, from: .initial, within: -2...2, animated: true, canRender: canRender),
+            pager.request(.back, target: target(.back, from: .initial), animated: true),
             .start(.init(position: -1))
         )
-        XCTAssertEqual(pager.request(.forward, from: .initial, within: -2...2, animated: false, canRender: canRender), .rejected)
+        XCTAssertEqual(pager.request(.forward, target: target(.forward, from: .initial), animated: false), .rejected)
         XCTAssertTrue(pager.isTransitioning)
         XCTAssertNil(pager.finishTransition())
         XCTAssertFalse(pager.isTransitioning)
         XCTAssertEqual(
-            pager.request(.forward, from: .init(position: -1), within: -2...2, animated: false, canRender: canRender),
+            pager.request(.forward, target: target(.forward, from: .init(position: -1)), animated: false),
             .start(.initial)
         )
     }
@@ -25,12 +27,12 @@ final class PlayerPagerNavigationTests: XCTestCase {
     func testOnlyLatestDirectionIsReplayedFromTheSettledPage() throws {
         var pager = PlayerPagerNavigation(repeatedInput: .queueLatest)
         pager.beginTransition()
-        XCTAssertEqual(pager.request(.back, from: .initial, within: -2...2, animated: true, canRender: canRender), .queued)
-        XCTAssertEqual(pager.request(.forward, from: .initial, within: -2...2, animated: false, canRender: canRender), .queued)
+        XCTAssertEqual(pager.request(.back, target: target(.back, from: .initial), animated: true), .queued)
+        XCTAssertEqual(pager.request(.forward, target: target(.forward, from: .initial), animated: false), .queued)
         let queued = try XCTUnwrap(pager.finishTransition())
         XCTAssertFalse(queued.animated)
         XCTAssertEqual(
-            pager.request(queued.direction, from: .init(position: 1), within: -2...2, animated: queued.animated, canRender: canRender),
+            pager.request(queued.direction, target: target(queued.direction, from: .init(position: 1)), animated: queued.animated),
             .start(.init(position: 2))
         )
         XCTAssertNil(pager.finishTransition())
@@ -40,8 +42,8 @@ final class PlayerPagerNavigationTests: XCTestCase {
         var pager = PlayerPagerNavigation(repeatedInput: .queueLatest)
         pager.beginTransition()
         let end = PlayerPagePosition(position: 2)
-        XCTAssertEqual(pager.request(.back, from: end, within: -2...2, animated: true, canRender: canRender), .queued)
-        XCTAssertEqual(pager.request(.forward, from: end, within: -2...2, animated: true, canRender: canRender), .rejected)
+        XCTAssertEqual(pager.request(.back, target: target(.back, from: end), animated: true), .queued)
+        XCTAssertEqual(pager.request(.forward, target: target(.forward, from: end), animated: true), .rejected)
         XCTAssertTrue(pager.isTransitioning)
         XCTAssertNil(pager.finishTransition())
     }
@@ -50,10 +52,10 @@ final class PlayerPagerNavigationTests: XCTestCase {
         var pager = PlayerPagerNavigation(repeatedInput: .queueLatest)
         let source = PlayerPagePosition(position: 1)
         let end = PlayerPagePosition(position: 2)
-        XCTAssertEqual(pager.request(.forward, from: source, within: -2...2, animated: true, canRender: canRender), .start(end))
-        XCTAssertEqual(pager.request(.forward, from: source, within: -2...2, animated: true, canRender: canRender), .queued)
+        XCTAssertEqual(pager.request(.forward, target: target(.forward, from: source), animated: true), .start(end))
+        XCTAssertEqual(pager.request(.forward, target: target(.forward, from: source), animated: true), .queued)
         let queued = try XCTUnwrap(pager.finishTransition())
-        XCTAssertEqual(pager.request(queued.direction, from: end, within: -2...2, animated: queued.animated, canRender: canRender), .rejected)
+        XCTAssertEqual(pager.request(queued.direction, target: target(queued.direction, from: end), animated: queued.animated), .rejected)
         XCTAssertFalse(pager.isTransitioning)
     }
 
@@ -67,7 +69,9 @@ final class PlayerPagerNavigationTests: XCTestCase {
         }
         var pager = PlayerPagerNavigation(repeatedInput: .queueLatest)
         XCTAssertEqual(
-            pager.request(.forward, from: first, within: bounds, animated: true, canRender: playable),
+            pager.request(.forward, target: PlayerPagerDirection.forward.destination(
+                from: first, within: bounds, canRender: playable
+            ), animated: true),
             .start(last)
         )
         XCTAssertEqual(PlayerPagerDirection.back.destination(from: last, within: bounds, canRender: playable), first)

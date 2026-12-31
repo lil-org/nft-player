@@ -320,7 +320,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             playbackSession: session,
             chrome: MobilePlayerChromeController(playerBackgroundColor: .red, allowsNavigationBackSwipe: false),
             webGenerativePresentationMode: .aspectFit,
-            onFocusedPagePositionUpdate: { _ in }, onSettledPagePositionUpdate: { _, _ in true },
+            onFocusedPageUpdate: { _ in }, onSettledPageUpdate: { _, _ in true },
             onUnavailableNavigation: {}, onToggleChrome: {}, onZoomStateChange: { _ in }
         )
         player.loadViewIfNeeded()
@@ -501,8 +501,8 @@ extension MobilePlayerInteractionCoordinatorTests {
         let pending = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: current))
         let delegate = try XCTUnwrap(pager.delegate)
         let session = fixture.playbackSession
-        let fallback = try XCTUnwrap(session.getToken(pagePosition: .initial))
-        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+        let fallback = try XCTUnwrap(session.page(at: .initial))
+        XCTAssertNil(session.progress(for: fallback))
 
         let restart = try XCTUnwrap(session.restartCollection())
         delegate.pageViewController?(pager, willTransitionTo: [pending])
@@ -530,11 +530,11 @@ extension MobilePlayerInteractionCoordinatorTests {
         XCTAssertTrue(cancelled.isEmpty)
         XCTAssertTrue(player.canRestartCollection)
         XCTAssertEqual(player.pagerCurrentPagePosition(), .initial)
-        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+        XCTAssertNil(session.progress(for: fallback))
 
         session.goForward()
         let settled = await waitUntil(timeout: 5) {
-            session.progress(pagePosition: .initial, resolvedToken: fallback) != nil
+            session.progress(for: fallback) != nil
         }
         XCTAssertTrue(settled)
         await PlayerPersistenceUpdates.flush()
@@ -546,7 +546,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         let fixture = try await unresolvedPager()
         defer { fixture.tearDown() }
         let session = fixture.playbackSession
-        let fallback = try XCTUnwrap(session.getToken(pagePosition: .initial))
+        let fallback = try XCTUnwrap(session.page(at: .initial))
         var didApply: Bool?
         fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil) { didApply = $0 }
         XCTAssertNil(didApply)
@@ -556,12 +556,12 @@ extension MobilePlayerInteractionCoordinatorTests {
         await PlayerPersistenceUpdates.flush()
         let cancelled = await fixture.tracker.viewedIndices
         XCTAssertTrue(cancelled.isEmpty)
-        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+        XCTAssertNil(session.progress(for: fallback))
 
         fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil) { didApply = $0 }
         let committed = await waitUntil { didApply == true }
         XCTAssertTrue(committed)
-        XCTAssertNotNil(session.progress(pagePosition: .initial, resolvedToken: fallback))
+        XCTAssertNotNil(session.progress(for: fallback))
     }
 
     func testViewAgainSavesTheOnlyPlayablePageAfterProgressChangesElsewhere() async throws {
@@ -592,7 +592,7 @@ extension MobilePlayerInteractionCoordinatorTests {
             fixture.chrome.layoutInteractionState.pagePosition == .initial && fixture.modeController.canRestartCollection
         }
         XCTAssertTrue(ready)
-        XCTAssertFalse(session.hasNavigationDestination(from: .initial, direction: .forward))
+        XCTAssertNil(session.destination(from: .initial, direction: .forward))
         await PlayerPersistenceUpdates.flush()
         let initial = await store.progressSnapshot()
         XCTAssertEqual(initial.recentContinueViewingProgresses.map(\.tokenIndex), [0])
@@ -631,13 +631,22 @@ extension MobilePlayerInteractionCoordinatorTests {
         )
         defer { fixture.tearDown() }
         let session = fixture.playbackSession
-        XCTAssertFalse(session.hasNavigationDestination(from: .initial, direction: .forward))
-        let ready = await waitUntil(timeout: 15) {
-            fixture.chrome.layoutInteractionState.pagePosition == .initial && fixture.modeController.canRestartCollection
-                && display.probe.documents.count == 1 && !display.webView.isLoading
+        XCTAssertNil(session.destination(from: .initial, direction: .forward))
+        func waitForDocument(_ count: Int) async throws -> String {
+            let ready = await waitUntil(timeout: 15) {
+                fixture.chrome.layoutInteractionState.pagePosition == .initial && fixture.modeController.canRestartCollection
+                    && display.probe.documents.count >= count && !display.webView.isLoading
+            }
+            display.assertNoFallback()
+            XCTAssertTrue(ready, """
+                Expected document \(count), received \(display.probe.documents.count), loading \(display.webView.isLoading)
+                Page \(String(describing: fixture.chrome.layoutInteractionState.pagePosition)), restart enabled \(fixture.modeController.canRestartCollection)
+                """)
+            XCTAssertEqual(display.probe.documents.count, count)
+            XCTAssertEqual(display.probe.documents.last?["tokenId"] as? String, first.id)
+            return try XCTUnwrap(display.probe.documents.last?["generation"] as? String)
         }
-        XCTAssertTrue(ready)
-        let original = try XCTUnwrap(display.probe.documents.first?["generation"] as? String)
+        let original = try await waitForDocument(1)
 
         let cancelled = try XCTUnwrap(session.restartCollection())
         cancelled.cancel()
@@ -653,15 +662,11 @@ extension MobilePlayerInteractionCoordinatorTests {
 
         let restart = try XCTUnwrap(session.restartCollection())
         await restart.value
-        let reloaded = await waitUntil(timeout: 15) {
-            display.probe.documents.count >= 2 && !display.webView.isLoading
-        }
-        XCTAssertTrue(reloaded)
-        XCTAssertEqual(display.probe.documents.count, 2)
+        let next = try await waitForDocument(2)
+        XCTAssertNotEqual(next, original)
         let replayed = try await display.snapshot()
         XCTAssertEqual(replayed["tokenId"] as? String, first.id)
-        XCTAssertNotEqual(replayed["generation"] as? String, original)
-        display.assertNoFallback()
+        XCTAssertEqual(replayed["generation"] as? String, next)
         fixture.modeController.flushPendingViewingProgress()
         await PlayerPersistenceUpdates.flush()
         let visits = await fixture.tracker.viewedIndices
@@ -955,15 +960,22 @@ extension MobilePlayerInteractionCoordinatorTests {
         let visits = await fixture.tracker.viewedIndices
         XCTAssertEqual(visits, [5])
 
-        fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil)
-        await assertDisplay(5, preload: nil)
-        XCTAssertEqual(fixture.modeController.activeMode, .collectionBrowser)
-        fixture.modeController.switchToOnePerPage(targetPagePosition: nil)
-        await assertDisplay(5, preload: 6)
-        XCTAssertEqual(fixture.modeController.activeMode, .onePerPage)
-        fixture.modeController.switchToCollectionBrowser(targetPagePosition: nil)
-        await assertDisplay(5, preload: nil)
-        XCTAssertEqual(fixture.modeController.activeMode, .collectionBrowser)
+        let mode = fixture.modeController
+        for target in [PlayerDisplayMode.collectionBrowser, .onePerPage, .collectionBrowser] {
+            var completed: Bool?
+            if target == .collectionBrowser {
+                mode.switchToCollectionBrowser(targetPagePosition: nil) { completed = $0 }
+            } else {
+                mode.switchToOnePerPage(targetPagePosition: nil) { completed = $0 }
+            }
+            let settled = await waitUntil(timeout: 5) {
+                completed != nil && mode.canRestartCollection &&
+                    (target == .collectionBrowser || fixture.browserViewController.view.window == nil)
+            }
+            guard settled, completed == true else { return XCTFail("Could not switch to \(target)") }
+            XCTAssertEqual(mode.activeMode, target)
+            await assertDisplay(5, preload: target == .collectionBrowser ? nil : 6)
+        }
     }
 #endif
 
@@ -1238,7 +1250,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         grid.layoutIfNeeded()
         let session = fixture.playbackSession
         XCTAssertEqual(browser.currentPagePosition, .initial)
-        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: config.initialToken))
+        XCTAssertNil(session.progress(for: session.initialPage))
         var requests = [Int]()
         fixture.chrome.onCollectionBrowserExpandRequest = { selection in
             requests.append(selection.selectedSnapshot.tokenIndex)
@@ -1251,7 +1263,7 @@ extension MobilePlayerInteractionCoordinatorTests {
         browser.collectionView(grid, didSelectItemAt: missing)
         XCTAssertTrue(requests.isEmpty)
         XCTAssertEqual(browser.currentPagePosition, .initial)
-        XCTAssertNil(session.progress(pagePosition: .initial, resolvedToken: config.initialToken))
+        XCTAssertNil(session.progress(for: session.initialPage))
         fixture.modeController.flushPendingViewingProgress()
         await PlayerPersistenceUpdates.flush()
         let viewed = await fixture.tracker.viewedIndices
@@ -1415,9 +1427,9 @@ extension MobilePlayerInteractionCoordinatorTests {
         timeout: TimeInterval = 1,
         _ condition: () -> Bool
     ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), deadline.timeIntervalSinceNow > 0 {
-            await waitForNextMainQueueTurn()
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while !condition(), ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
         }
         return condition()
     }
@@ -1727,10 +1739,11 @@ extension MobilePlayerInteractionCoordinatorTests {
         let fixture = try defaultFixture(displayMode: .onePerPage)
         defer { fixture.tearDown() }
         let controller = try XCTUnwrap(fixture.interactionController)
-        let didFinishInitialNavigationTransition = await waitUntil {
+        let initialPageDisplayed = await waitUntil {
             fixture.navigationController.transitionCoordinator == nil
+                && fixture.chrome.layoutInteractionState.pagePosition == .initial
         }
-        XCTAssertTrue(didFinishInitialNavigationTransition)
+        XCTAssertTrue(initialPageDisplayed)
         controller.install()
 
         let installedPlayerGestures = gestureIdentifiers(

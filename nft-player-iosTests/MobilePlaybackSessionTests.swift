@@ -311,9 +311,61 @@ extension MobilePlaybackSessionTests {
             let position = PlayerPagePosition(position: index)
             XCTAssertFalse(session.canRender(pagePosition: position))
             XCTAssertNil(session.getToken(pagePosition: position))
-            XCTAssertNil(session.progress(pagePosition: position))
+            XCTAssertNil(session.page(at: position))
         }
         XCTAssertEqual(session.getToken(pagePosition: .initial), session.initialToken)
+    }
+
+    func testUnsupportedDownloadURLsLeaveGapsInFilteredPlaybackOrder() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":10,"firstId":"100","excludedMediaIndices":[1,5],
+         "urlSuffix":["100.zip","101.gif","102.png","103.bin","104?ext=mp4","105.jpg",null,"107","108.webp","109.zip"]}
+        """.utf8))
+        let prepared = PreparedCollection(item: item, tokens: tokens)
+        let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+        XCTAssertEqual(prepared.playbackCandidates, IndexSet([1, 3, 6]))
+        XCTAssertEqual(source.tokenCount, 8)
+
+        let saved = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "104",
+            tokenIndex: 3, tokenCount: 8, updatedAt: .distantPast
+        )
+        let session = PlayerPlaybackSession(config: try .init(source: source, start: .resume(saved)))
+        XCTAssertEqual(session.playableTokenBounds, 1...6)
+        XCTAssertEqual(session.pageBounds, -2...3)
+        let middle = session.initialPage
+        XCTAssertEqual(middle.token.id, "104")
+        let first = try XCTUnwrap(session.page(at: try XCTUnwrap(middle.previousPosition)))
+        let last = try XCTUnwrap(session.page(at: try XCTUnwrap(middle.nextPosition)))
+        XCTAssertEqual(first.token.id, "102")
+        XCTAssertEqual(first.position, session.startPagePosition)
+        XCTAssertEqual(first.nextPosition, middle.position)
+        XCTAssertEqual(last.token.id, "108")
+        XCTAssertEqual(last.previousPosition, middle.position)
+        XCTAssertTrue(last.isCollectionComplete)
+        let progress = try XCTUnwrap(session.progress(for: last))
+        XCTAssertEqual(progress.tokenIndex, 6)
+        XCTAssertFalse(progress.isComplete)
+        for index in [0, 2, 4, 5, 7] {
+            let position = try XCTUnwrap(session.pagePosition(forTokenIndex: index))
+            XCTAssertNil(session.page(at: position))
+        }
+    }
+
+    func testWebPlaybackUsesHashesRegardlessOfDownloadURLsAndExclusions() throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":3,"firstId":"700","hash":["first",null,"last"],
+         "urlSuffix":["700.zip","701.png",null],"excludedMediaIndices":[0,2]}
+        """.utf8))
+        let prepared = PreparedCollection(item: item, tokens: tokens)
+        XCTAssertEqual(prepared.playbackCandidates, IndexSet([0, 2]))
+        let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+        let session = PlayerPlaybackSession(config: try .init(source: source))
+        XCTAssertEqual(session.playableTokenBounds, 0...2)
+        let next = try XCTUnwrap(session.initialPage.nextPosition)
+        XCTAssertEqual(session.page(at: next)?.token.id, "702")
     }
 
     func testImagePreloadMatchesTheNextPageAcrossUnavailableRows() throws {
@@ -344,10 +396,10 @@ extension MobilePlaybackSessionTests {
         XCTAssertNil(session.destination(from: .initial, direction: .forward))
         for index in 1..<source.tokenCount {
             let tokenId = tokens.items[index].id
-            let page = session.pagePosition(forTokenIndex: index)
+            let page = try XCTUnwrap(session.pagePosition(forTokenIndex: index))
             XCTAssertFalse(session.canRender(pagePosition: page))
             XCTAssertNil(session.getToken(pagePosition: page))
-            XCTAssertNil(session.progress(pagePosition: page))
+            XCTAssertNil(session.page(at: page))
             XCTAssertNil(PlayerTokenPrewarmer.PreparedToken(source: source, tokenId: tokenId))
             XCTAssertNil(CollectionCatalog.widgetTokenInsertion(source: source, widgetTokenId: tokenId, progress: nil))
             XCTAssertNil(TokenGenerator.webGenerativeToken(
@@ -361,7 +413,104 @@ extension MobilePlaybackSessionTests {
         )
         let resumed = PlayerPlaybackSession(config: try .init(source: source, start: .resume(saved)))
         XCTAssertEqual(resumed.initialToken.id, "700")
-        XCTAssertNil(resumed.progress(pagePosition: .initial))
+        XCTAssertNil(resumed.progress(for: resumed.initialPage))
+    }
+
+    private func sparseWebCollection() throws -> (CollectionCatalog.Source, PlayerViewingProgress) {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
+        var hashes = [String?](repeating: nil, count: 8_195)
+        hashes[1] = " "
+        hashes[2] = "first"
+        hashes[4_095] = ""
+        hashes[4_096] = "middle"
+        hashes[4_097] = "\n"
+        hashes[8_192] = "last"
+        hashes[8_193] = "  "
+        let data = try JSONSerialization.data(withJSONObject: [
+            "version": 2, "count": hashes.count, "firstId": "0", "hash": hashes
+        ])
+        let prepared = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+        let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+        let progress = PlayerViewingProgress(
+            collectionId: item.id, collectionName: item.name, tokenId: "4096",
+            tokenIndex: 4_096, tokenCount: hashes.count, updatedAt: .distantPast
+        )
+        return (source, progress)
+    }
+
+    func testTokenLookupCachesThePageAndKeepsItAcrossUnavailableRows() throws {
+        let (source, progress) = try sparseWebCollection()
+        let session = PlayerPlaybackSession(config: try .init(source: source, start: .resume(progress)))
+        let next = try XCTUnwrap(session.initialPage.nextPosition)
+        XCTAssertNil(session.cachedPage(at: next))
+
+        let token = try XCTUnwrap(session.getToken(pagePosition: next))
+        let cached = try XCTUnwrap(session.cachedPage(at: next))
+        XCTAssertEqual(cached.token, token)
+        XCTAssertNil(session.getToken(pagePosition: next.advanced(by: -1)))
+        XCTAssertEqual(session.cachedPage(at: next), cached)
+        XCTAssertEqual(session.page(at: next), cached)
+    }
+
+    func testSparseWebResumeKeepsCatalogPositionsAndSkipsUnavailableRowsBothWays() throws {
+        let (source, progress) = try sparseWebCollection()
+        let session = PlayerPlaybackSession(config: try .init(source: source, start: .resume(progress)))
+        let middle = session.initialPage
+        XCTAssertEqual(session.playableTokenBounds, 2...8_192)
+        XCTAssertEqual(session.pageBounds, -4_094...4_096)
+        XCTAssertEqual(middle.context.tokenIndex, 4_096)
+        XCTAssertEqual(middle.context.tokenCount, 8_195)
+        let first = try XCTUnwrap(session.page(at: try XCTUnwrap(middle.previousPosition)))
+        let last = try XCTUnwrap(session.page(at: try XCTUnwrap(middle.nextPosition)))
+        XCTAssertEqual(first.position, session.startPagePosition)
+        XCTAssertEqual(first.token.id, "2")
+        XCTAssertNil(first.previousPosition)
+        XCTAssertEqual(first.nextPosition, .initial)
+        XCTAssertEqual(last.token.id, "8192")
+        XCTAssertEqual(last.previousPosition, .initial)
+        XCTAssertTrue(last.isCollectionComplete)
+        let lastProgress = try XCTUnwrap(session.progress(for: last))
+        XCTAssertFalse(lastProgress.isComplete)
+        for index in [0, 1, 4_095, 4_097, 8_193, 8_194] {
+            let position = try XCTUnwrap(session.pagePosition(forTokenIndex: index))
+            XCTAssertFalse(session.canRender(pagePosition: position))
+            XCTAssertNil(session.page(at: position))
+        }
+        let gap = try XCTUnwrap(session.pagePosition(forTokenIndex: 4_095))
+        XCTAssertEqual(session.destination(from: gap, direction: .back), first.position)
+        XCTAssertEqual(session.destination(from: gap, direction: .forward), middle.position)
+    }
+
+    func testSparseWebWidgetAndItsOrdinaryCopyHaveDistinctNeighborsUntilBrowserHandoff() throws {
+        let (source, progress) = try sparseWebCollection()
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            source: source, widgetTokenId: progress.tokenId, progress: progress
+        ))
+        let registry = dependencyRegistry { _ in }
+        let session = registry.startTestSession(config: try .init(source: source, start: .widget(insertion)))
+        defer { session.stopAndDisconnect() }
+        let widget = session.initialPage
+        let first = try XCTUnwrap(session.page(at: session.startPagePosition()))
+        let copy = try XCTUnwrap(session.page(at: try XCTUnwrap(widget.nextPosition)))
+        XCTAssertEqual(first.context.tokenIndex, 2)
+        XCTAssertEqual(first.nextPosition, widget.position)
+        XCTAssertEqual(widget.previousPosition, first.position)
+        XCTAssertTrue(widget.isInsertedWidgetToken)
+        XCTAssertEqual(widget.token, copy.token)
+        XCTAssertFalse(copy.isInsertedWidgetToken)
+        XCTAssertEqual(copy.previousPosition, widget.position)
+        XCTAssertEqual(copy.nextPosition?.position, 4_097)
+
+        let preparation = try XCTUnwrap(session.prepareCollectionBrowse(containing: widget.position))
+        XCTAssertEqual(session.commitCollectionBrowse(preparation: preparation), .resolved(.initial))
+        let rebased = try XCTUnwrap(session.page(at: .initial))
+        XCTAssertEqual(rebased.token, copy.token)
+        XCTAssertFalse(rebased.isInsertedWidgetToken)
+        XCTAssertEqual(rebased.previousPosition, first.position)
+        XCTAssertEqual(rebased.nextPosition?.position, 4_096)
+        XCTAssertEqual(session.destination(from: first.position, direction: .forward), rebased.position)
+        XCTAssertNil(session.progress(for: widget))
+        XCTAssertNil(session.progress(for: copy))
     }
 
     func testOtherCollectionsAndTokenPreparationDoNotRequestDependencies() throws {
@@ -376,7 +525,7 @@ extension MobilePlaybackSessionTests {
         XCTAssertNotNil(session.collectionBrowseSnapshot())
         XCTAssertNotNil(session.prepareCollectionBrowse(containing: .initial))
         _ = session.getToken(pagePosition: .initial)
-        _ = session.markViewed(pagePosition: .initial)
+        _ = session.markViewed(session.initialPage)
         XCTAssertTrue(requests.isEmpty)
     }
 
@@ -406,7 +555,7 @@ extension MobilePlaybackSessionTests {
             XCTAssertNotNil(retained)
             XCTAssertEqual(session.getToken(pagePosition: .initial)?.id, "904")
             XCTAssertEqual(session.getToken(pagePosition: .initial.advanced(by: -1))?.id, "902")
-            XCTAssertEqual(session.progress(pagePosition: .initial)?.tokenIndex, 1)
+            XCTAssertEqual(session.progress(for: session.initialPage)?.tokenIndex, 1)
             window = session.downloadableMediaWindow(pagePosition: .initial, direction: .backward)
             XCTAssertEqual(window?.descriptors.map(\.tokenId), ["904", "902"])
             snapshot = session.collectionBrowseSnapshot()
@@ -472,7 +621,7 @@ extension MobilePlaybackSessionTests {
             let source = PlayerPlaybackSession(config: try .init(source: .init(id: item.id), start: .resume(progress)))
             XCTAssertEqual(source.getToken(pagePosition: .initial)?.id, expectedID)
             XCTAssertFalse(source.suppressesUnresolvedInitialProgress)
-            XCTAssertEqual(source.progress(pagePosition: .initial)?.tokenId, expectedID)
+            XCTAssertEqual(source.progress(for: source.initialPage)?.tokenId, expectedID)
         }
     }
 
@@ -493,16 +642,17 @@ extension MobilePlaybackSessionTests {
         XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
         XCTAssertEqual(source.getToken(pagePosition: .initial)?.id, first.id)
         XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
-        XCTAssertNil(source.progress(pagePosition: .initial))
+        XCTAssertNil(source.progress(for: source.initialPage))
         let next = PlayerPagePosition.initial.advanced(by: 1)
-        let preview = try XCTUnwrap(source.progress(pagePosition: next))
+        let page = try XCTUnwrap(source.page(at: next))
+        let preview = try XCTUnwrap(source.progress(for: page))
         XCTAssertEqual(preview.tokenIndex, 1)
-        XCTAssertEqual(preview, source.progress(pagePosition: next, resolvedToken: source.getToken(pagePosition: next)))
+        XCTAssertEqual(preview, source.progress(for: try XCTUnwrap(source.page(at: next))))
         XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
-        XCTAssertNil(source.progress(pagePosition: .initial, hasViewedToEnd: true))
+        XCTAssertNil(source.progress(for: source.initialPage, hasViewedToEnd: true))
         source.acknowledgeIntentionalViewingPosition()
         XCTAssertFalse(source.suppressesUnresolvedInitialProgress)
-        XCTAssertEqual(source.progress(pagePosition: .initial)?.tokenId, first.id)
+        XCTAssertEqual(source.progress(for: source.initialPage)?.tokenId, first.id)
     }
 
     func testInitialSettlementWaitsForPresentationAndIsDiscardedOnEarlyDisconnect() async throws {
@@ -519,7 +669,7 @@ extension MobilePlaybackSessionTests {
             let session = registry.startTestSession(
                 config: try .init(source: .init(id: collectionID), presentation: request), tracker: tracker
             )
-            let initial = try XCTUnwrap(session.markViewed(pagePosition: .initial, hasViewedToEnd: true))
+            let initial = try XCTUnwrap(session.markViewed(session.initialPage, hasViewedToEnd: true))
             await PlayerPersistenceUpdates.flush()
             let before = await tracker.viewed
             XCTAssertTrue(before.isEmpty)
@@ -543,22 +693,22 @@ extension MobilePlaybackSessionTests {
         let session = registry.startSession(playback: playback)
         defer { session.stopAndDisconnect() }
         let next = PlayerPagePosition.initial.advanced(by: 1)
-        let token = try XCTUnwrap(session.getToken(pagePosition: next))
-        let preview = try XCTUnwrap(session.progress(pagePosition: next, resolvedToken: token))
-        XCTAssertEqual(session.progress(pagePosition: next, resolvedToken: token), preview)
-        XCTAssertNil(session.markViewed(pagePosition: .initial.advanced(by: -1)))
-        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        let page = try XCTUnwrap(session.page(at: next))
+        let preview = try XCTUnwrap(session.progress(for: page))
+        XCTAssertEqual(session.progress(for: page), preview)
+        XCTAssertNil(session.page(at: .initial.advanced(by: -1)))
+        XCTAssertNil(session.markViewed(session.initialPage))
         await PlayerPersistenceUpdates.flush()
         let beforeSettlement = await tracker.viewed
         XCTAssertTrue(beforeSettlement.isEmpty)
         XCTAssertTrue(playback.suppressesUnresolvedInitialProgress)
 
-        XCTAssertEqual(session.markViewed(pagePosition: next), preview)
+        XCTAssertEqual(session.markViewed(page), preview)
         XCTAssertFalse(playback.suppressesUnresolvedInitialProgress)
-        let completion = try XCTUnwrap(session.markViewed(pagePosition: next, hasViewedToEnd: true))
+        let completion = try XCTUnwrap(session.markViewed(page, hasViewedToEnd: true))
         XCTAssertTrue(completion.hasBeenViewedToEnd)
         XCTAssertFalse(completion.isComplete)
-        let first = try XCTUnwrap(session.markViewed(pagePosition: .initial))
+        let first = try XCTUnwrap(session.markViewed(session.initialPage))
         await PlayerPersistenceUpdates.flush()
         let saved = await tracker.viewed
         XCTAssertEqual(saved.map(\.position), [preview, completion, first])
@@ -589,11 +739,11 @@ extension MobilePlaybackSessionTests {
         let source = PlayerPlaybackSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
 
         XCTAssertTrue(source.isInsertedWidgetToken(pagePosition: .initial))
-        let progress = try XCTUnwrap(source.progress(pagePosition: .initial))
+        let progress = try XCTUnwrap(source.progress(for: source.initialPage))
         XCTAssertEqual(progress.tokenId, last.id)
         XCTAssertTrue(progress.isComplete)
         XCTAssertTrue(progress.hasViewedToEnd)
-        XCTAssertEqual(progress, source.progress(pagePosition: .initial))
+        XCTAssertEqual(progress, source.progress(for: source.initialPage))
         XCTAssertEqual(progress, insertion.automaticAnchorProgress)
         let forward = try XCTUnwrap(source.downloadableMediaWindow(pagePosition: .initial, direction: .forward))
         XCTAssertEqual(forward.descriptors.prefix(2).map(\.tokenId), [first.id, last.id])
@@ -625,13 +775,13 @@ extension MobilePlaybackSessionTests {
         ))
         let source = PlayerPlaybackSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
         XCTAssertNil(insertion.automaticAnchorProgress)
-        XCTAssertNil(source.progress(pagePosition: .initial))
+        XCTAssertNil(source.progress(for: source.initialPage))
         let next = PlayerPagePosition.initial.advanced(by: 1)
-        XCTAssertEqual(source.progress(pagePosition: next)?.tokenIndex, 0)
+        XCTAssertEqual(source.progress(for: try XCTUnwrap(source.page(at: next)))?.tokenIndex, 0)
         XCTAssertTrue(source.suppressesUnresolvedInitialProgress)
         source.acknowledgeIntentionalViewingPosition()
-        XCTAssertNil(source.progress(pagePosition: .initial))
-        XCTAssertEqual(source.progress(pagePosition: next)?.tokenId, tokens.first?.id)
+        XCTAssertNil(source.progress(for: source.initialPage))
+        XCTAssertEqual(source.progress(for: try XCTUnwrap(source.page(at: next)))?.tokenId, tokens.first?.id)
     }
 
     func testWidgetSettlementAndRevisitsNeverStampTheOpeningAnchorAgain() async throws {
@@ -649,11 +799,11 @@ extension MobilePlaybackSessionTests {
             config: try .init(source: .init(id: item.id), start: .widget(insertion)), tracker: tracker
         )
         defer { session.stopAndDisconnect() }
-        XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
-        XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
-        let realPage = try XCTUnwrap(session.markViewed(pagePosition: .initial.advanced(by: 2)))
+        XCTAssertEqual(session.markViewed(session.initialPage), insertion.anchorProgress)
+        XCTAssertEqual(session.markViewed(session.initialPage), insertion.anchorProgress)
+        let realPage = try XCTUnwrap(session.markViewed(try XCTUnwrap(session.page(at: .initial.advanced(by: 2)))))
         XCTAssertEqual(realPage.tokenIndex, 1)
-        XCTAssertEqual(session.markViewed(pagePosition: .initial), insertion.anchorProgress)
+        XCTAssertEqual(session.markViewed(session.initialPage), insertion.anchorProgress)
         await PlayerPersistenceUpdates.flush()
         let events = await tracker.viewed
         XCTAssertEqual(events.map(\.position), [realPage])
@@ -679,7 +829,7 @@ extension MobilePlaybackSessionTests {
             )
             defer { session.stopAndDisconnect() }
             let display = MobilePlaybackSessionTestDisplay()
-            display.pagePosition = insertion.pagePosition(forTokenIndex: tokens.count - 1)
+            display.pagePosition = try XCTUnwrap(insertion.order.position(forTokenIndex: tokens.count - 1))
             session.attach(display: display)
             XCTAssertEqual(session.getToken(pagePosition: .initial)?.id, widget.id)
 
@@ -714,9 +864,9 @@ extension MobilePlaybackSessionTests {
             XCTAssertFalse(session.isInsertedWidgetToken(pagePosition: .initial))
             XCTAssertFalse(session.canRender(pagePosition: .initial.advanced(by: -1)))
             for (index, token) in tokens.prefix(4).enumerated() {
-                let page = PlayerPagePosition.initial.advanced(by: index)
-                XCTAssertEqual(session.getToken(pagePosition: page)?.id, token.id)
-                XCTAssertEqual(session.markViewed(pagePosition: page)?.tokenIndex, index)
+                let page = try XCTUnwrap(session.page(at: .initial.advanced(by: index)))
+                XCTAssertEqual(page.token.id, token.id)
+                XCTAssertEqual(session.markViewed(page)?.tokenIndex, index)
             }
             await PlayerPersistenceUpdates.flush()
             let viewed = await tracker.viewed
@@ -733,15 +883,14 @@ extension MobilePlaybackSessionTests {
         defer { session.stopAndDisconnect() }
         XCTAssertEqual(requests, [item.id])
         XCTAssertEqual(session.getToken(pagePosition: .initial), insertion.insertedToken)
-        _ = session.markViewed(pagePosition: .initial)
+        _ = session.markViewed(session.initialPage)
         let preparation = try XCTUnwrap(session.prepareCollectionBrowse(containing: .initial))
         XCTAssertEqual(preparation.snapshot.collectionId, item.id)
         XCTAssertEqual(preparation.focusedTokenIndex, insertion.anchorTokenIndex)
         let invalid = PlayerCollectionBrowsePreparation(
-            sourcePagePosition: preparation.sourcePagePosition,
+            sourcePage: preparation.sourcePage,
             snapshot: preparation.snapshot,
-            focusedTokenIndex: preparation.focusedTokenIndex + 1,
-            requiresWidgetInsertionExit: preparation.requiresWidgetInsertionExit
+            focusedTokenIndex: preparation.focusedTokenIndex + 1
         )
         XCTAssertEqual(session.commitCollectionBrowse(preparation: invalid), .unavailable)
         XCTAssertEqual(session.getToken(pagePosition: .initial), insertion.insertedToken)
@@ -751,7 +900,7 @@ extension MobilePlaybackSessionTests {
         }
         XCTAssertEqual(requests, [item.id])
         XCTAssertEqual(session.getToken(pagePosition: position)?.id, insertion.anchorProgress.tokenId)
-        _ = session.markViewed(pagePosition: position)
+        _ = session.markViewed(try XCTUnwrap(session.page(at: position)))
         let repeated = try XCTUnwrap(session.prepareCollectionBrowse(containing: position))
         XCTAssertEqual(session.commitCollectionBrowse(preparation: repeated), .resolved(position))
         XCTAssertEqual(requests, [item.id])
@@ -764,17 +913,58 @@ extension MobilePlaybackSessionTests {
         let registry = dependencyRegistry { requests.append($0) }
         let session = registry.startTestSession(config: try .init(source: .init(id: item.id), start: .widget(insertion)))
         let anchorPosition = PlayerPagePosition(position: 1)
-        XCTAssertEqual(session.getToken(pagePosition: anchorPosition)?.id, insertion.anchorProgress.tokenId)
+        let anchor = try XCTUnwrap(session.page(at: anchorPosition))
+        XCTAssertEqual(anchor.token.id, insertion.anchorProgress.tokenId)
         XCTAssertEqual(requests, [item.id])
-        XCTAssertNotNil(session.markViewed(pagePosition: anchorPosition))
+        XCTAssertNotNil(session.markViewed(anchor))
         XCTAssertEqual(requests, [item.id])
-        XCTAssertNotNil(session.markViewed(pagePosition: anchorPosition))
+        XCTAssertNotNil(session.markViewed(anchor))
         XCTAssertEqual(requests, [item.id])
         let preparation = try XCTUnwrap(session.prepareCollectionBrowse(containing: anchorPosition))
         session.stopAndDisconnect()
-        XCTAssertNil(session.markViewed(pagePosition: anchorPosition))
+        XCTAssertNil(session.markViewed(anchor))
         XCTAssertEqual(session.commitCollectionBrowse(preparation: preparation), .unavailable)
         XCTAssertEqual(requests, [item.id])
+    }
+
+    func testSnapshotsCannotCrossSessionsOrSurviveWidgetExitAtTheSamePosition() async throws {
+        let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "nouns"))
+        let data = Data(#"{"version":2,"count":3,"firstId":"0","urlSuffix":["a.png",null,"b.png"]}"#.utf8)
+        let prepared = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
+        let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
+        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            source: source, widgetTokenId: "0", progress: nil
+        ))
+        let config = try PlayerPlaybackConfiguration(source: source, start: .widget(insertion))
+        let tracker = MobilePlaybackSessionTestViewingTracker()
+        let first = PlayerPlaybackSession(config: config, tracker: tracker)
+        let second = PlayerPlaybackSession(config: config, tracker: tracker)
+        let widget = first.initialPage
+        let anchor = try XCTUnwrap(first.page(at: try XCTUnwrap(widget.nextPosition)))
+        XCTAssertEqual(anchor.token, widget.token)
+        XCTAssertEqual(anchor.bookmarkTarget, widget.bookmarkTarget)
+        XCTAssertNotEqual(anchor, widget)
+        XCTAssertNil(second.markViewed(anchor))
+        XCTAssertNil(second.downloadableMediaWindow(for: widget, direction: .forward))
+        XCTAssertEqual(first.downloadableMediaWindow(for: widget, direction: .forward)?.adjacentDescriptor?.tokenIndex, 0)
+
+        let preparation = try XCTUnwrap(first.prepareCollectionBrowse(containing: widget.position))
+        XCTAssertEqual(second.commitCollectionBrowse(preparation), .unavailable)
+        XCTAssertEqual(second.page(at: .initial), second.initialPage)
+        XCTAssertEqual(first.commitCollectionBrowse(preparation), .resolved(.initial))
+        XCTAssertEqual(first.commitCollectionBrowse(preparation), .unavailable)
+        let page = try XCTUnwrap(first.page(at: .initial))
+        XCTAssertEqual(widget.token, page.token)
+        XCTAssertEqual(widget.position, page.position)
+        XCTAssertNotEqual(widget, page)
+        XCTAssertNil(first.markViewed(anchor))
+        XCTAssertNil(first.markViewed(widget))
+        XCTAssertNil(first.downloadableMediaWindow(for: widget, direction: .forward))
+        XCTAssertEqual(first.downloadableMediaWindow(for: page, direction: .forward)?.adjacentDescriptor?.tokenIndex, 2)
+        XCTAssertEqual(first.markViewed(page)?.tokenIndex, 0)
+        await PlayerPersistenceUpdates.flush()
+        let viewed = await tracker.viewed
+        XCTAssertEqual(viewed.map(\.tokenIndex), [0])
     }
 
     func testSessionsWithSharedConfigIDKeepIndependentStateAndDisplays() throws {
@@ -839,6 +1029,7 @@ extension MobilePlaybackSessionTests {
             session.prepareCollectionBrowse(containing: .initial)
         )
 
+        let initial = try XCTUnwrap(session.page(at: .initial))
         session.stopAndDisconnect()
         session.goForward()
         session.goBack()
@@ -882,22 +1073,11 @@ extension MobilePlaybackSessionTests {
         XCTAssertNil(
             session.downloadableMediaDescriptor(pagePosition: .initial)
         )
-        XCTAssertFalse(
-            session.hasNavigationDestination(
-                from: .initial,
-                direction: .forward
-            )
-        )
-        XCTAssertNil(session.markViewed(pagePosition: .initial))
-        XCTAssertNil(
-            session.progress(
-                pagePosition: .initial,
-                resolvedToken: session.config.initialToken
-            )
-        )
-        let shareItem = await session.downloadedFileShareItem(
-            pagePosition: .initial
-        )
+        XCTAssertNil(session.destination(from: .initial, direction: .forward))
+        XCTAssertNil(session.page(at: .initial))
+        XCTAssertNil(session.markViewed(session.initialPage))
+        XCTAssertNil(session.progress(for: initial))
+        let shareItem = await session.downloadedFileShareItem(for: initial)
         XCTAssertNil(shareItem)
         XCTAssertEqual(session.startPagePosition(), .initial)
     }
@@ -1049,7 +1229,7 @@ extension MobilePlaybackSessionTests {
         defer { session.stopAndDisconnect() }
         let display = MobilePlaybackSessionTestDisplay()
         session.attach(display: display)
-        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        XCTAssertNil(session.markViewed(session.initialPage))
         let restart = try XCTUnwrap(session.restartCollection())
         guard await waitUntilPrepareStarted(tracker) else {
             restart.cancel()
@@ -1061,7 +1241,7 @@ extension MobilePlaybackSessionTests {
         await tracker.resumePreparedRestart()
         await restart.value
         XCTAssertTrue(display.navigations.isEmpty)
-        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        XCTAssertNil(session.markViewed(session.initialPage))
         await PlayerPersistenceUpdates.flush()
         let restartCount = await tracker.restartCount
         XCTAssertEqual(restartCount, 0)
@@ -1098,7 +1278,7 @@ extension MobilePlaybackSessionTests {
         await restartTask.value
 
         XCTAssertTrue(replacementDisplay.navigations.isEmpty)
-        XCTAssertNil(session.markViewed(pagePosition: .initial))
+        XCTAssertNil(session.markViewed(session.initialPage))
         session.stopAndDisconnect()
     }
 

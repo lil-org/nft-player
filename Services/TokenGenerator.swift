@@ -144,23 +144,6 @@ nonisolated enum TokenGenerator {
         )?.sourceIndex.index(for: tokenId)
     }
 
-#if os(macOS)
-    static func tokenIdentity(
-        specificCollectionId: String,
-        tokenIndex: Int,
-        preparedCollection: PreparedCollection? = nil
-    ) -> (collectionName: String, tokenId: String)? {
-        guard let source = tokenSource(
-            specificCollectionId: specificCollectionId,
-            tokenIndex: tokenIndex,
-            preparedCollection: preparedCollection
-        ) else {
-            return nil
-        }
-        return (source.item.name, source.token.id)
-    }
-#endif
-
     static func generateToken(
         specificCollectionId: String,
         tokenIndex: Int,

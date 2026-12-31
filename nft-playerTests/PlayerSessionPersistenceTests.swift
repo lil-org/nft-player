@@ -2,6 +2,7 @@ import AppKit
 import os
 import XCTest
 import PlayerCatalog
+import PlayerPlayback
 @_spi(Testing) import PlayerSync
 @testable import NFT_Player
 
@@ -265,7 +266,7 @@ extension PlayerSessionPersistenceTests {
             XCTAssertEqual(downloads.withLock { $0 }, offline ? 0 : 1, "\(scenario)")
             let ready = try XCTUnwrap(player, "\(scenario): \(preparation.errorMessage ?? "Expected a playable retry")")
             XCTAssertEqual(ready.currentToken.id, "702")
-            XCTAssertEqual(ready.isCurrentTokenInsertedWidgetToken, fromWidget)
+            XCTAssertEqual(ready.currentPage.isInsertedWidgetToken, fromWidget)
             XCTAssertEqual(try Data(contentsOf: file), replacement)
             await PlayerPersistenceUpdates.flush()
             let saved = await store.progress(collectionId: item.id)
@@ -392,7 +393,7 @@ extension PlayerSessionPersistenceTests {
 
         let (player, store) = try await open(.resume(), savedIndex: 2, gate: navigation.playerPresentationGate) { player in
             fixture.startSlide(to: player)
-            player.markViewed(player.currentProgress)
+            player.playback.markViewed(player.currentPage)
             navigation.goBack()
             XCTAssertEqual(navigation.route, .collections)
             XCTAssertNil(navigation.session)
@@ -531,7 +532,7 @@ extension PlayerSessionPersistenceTests {
         }
         try await fixture.waitForSlide()
         XCTAssertTrue(navigation.playerPresentationGate.isAwaitingPresentation)
-        player.markViewed(player.currentProgress)
+        player.playback.markViewed(player.currentPage)
         navigation.goBack()
         fixture.window.makeKeyAndOrderFront(nil)
         fixture.controller.apply(route: navigation.route, transition: .none)
@@ -566,7 +567,7 @@ extension PlayerSessionPersistenceTests {
             }
             try await OpeningWindow.waitFor { !controller.isNavigationTransitionInFlight && !window.isVisible }
             XCTAssertTrue(gate.isAwaitingPresentation)
-            player.markViewed(player.currentProgress)
+            player.playback.markViewed(player.currentPage)
             let before = await store.progressSnapshot()
             let finished = expectation(description: "Replacement request finished")
             navigator.requestWidgetPlayer(collectionId: replacementID, tokenId: "1") { finished.fulfill() }
@@ -654,7 +655,7 @@ extension PlayerSessionPersistenceTests {
         let id = player.currentToken.fullCollectionId
         let before = await store.progressSnapshot()
         XCTAssertEqual(before.progress(collectionId: id)?.tokenIndex, 4)
-        XCTAssertTrue(player.isCurrentTokenInsertedWidgetToken)
+        XCTAssertTrue(player.currentPage.isInsertedWidgetToken)
         fixture.navigation.showCollectionBrowser(transition: .none)
         fixture.controller.apply(route: fixture.navigation.route, transition: .none)
         fixture.window.contentView?.layoutSubtreeIfNeeded()
@@ -691,7 +692,7 @@ extension PlayerSessionPersistenceTests {
 
     func testWidgetSelectionOpensWithoutOverwritingUnreadableHistory() async throws {
         let (model, _) = try await open(.widget(tokenId: "3"), savedIndex: 2, withUnreadableHistory: true)
-        XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+        XCTAssertTrue(model.currentPage.isInsertedWidgetToken)
         XCTAssertEqual(model.currentToken.tokenIndex, 3)
         XCTAssertNil(model.currentProgress)
     }
@@ -772,7 +773,7 @@ extension PlayerSessionPersistenceTests {
             )
             let expectedAnchor = unreadable ? 0 : 2
             XCTAssertNotNil(model.playback.preparedCollection)
-            XCTAssertTrue(model.isCurrentTokenInsertedWidgetToken)
+            XCTAssertTrue(model.currentPage.isInsertedWidgetToken)
             XCTAssertEqual(model.currentToken.tokenIndex, 3)
             XCTAssertEqual(model.widgetTokenInsertion?.anchorTokenIndex, expectedAnchor)
             XCTAssertTrue(model.navigate(.forward))
@@ -788,7 +789,7 @@ extension PlayerSessionPersistenceTests {
             let (model, store) = try await open(.resume(), savedIndex: 2)
             XCTAssertEqual(model.currentToken.tokenIndex, 2)
             await model.restartCollection(ifCurrent: { true }, onCommit: {}).value
-            model.markViewed(model.currentProgress)
+            model.playback.markViewed(model.currentPage)
             await PlayerPersistenceUpdates.viewing.flush()
             let snapshot = await store.progressSnapshot()
             XCTAssertEqual(snapshot.progress(collectionId: model.currentToken.fullCollectionId)?.tokenIndex, 0)
@@ -813,7 +814,7 @@ extension PlayerSessionPersistenceTests {
             await PlayerPersistenceUpdates.flush()
             let restarted = await store.progressSnapshot()
             XCTAssertTrue(restarted.recentContinueViewingProgresses.isEmpty)
-            model.markViewed(model.currentProgress)
+            model.playback.markViewed(model.currentPage)
             await PlayerPersistenceUpdates.flush()
             let first = await store.progress(collectionId: id)
             XCTAssertEqual(first?.tokenIndex, 0)
@@ -827,7 +828,7 @@ extension PlayerSessionPersistenceTests {
         let anchor = await store.progress(collectionId: id)
         XCTAssertEqual(anchor?.tokenIndex, 2)
         XCTAssertTrue(model.navigate(.back))
-        model.markViewed(model.currentProgress)
+        model.playback.markViewed(model.currentPage)
         await PlayerPersistenceUpdates.flush()
         let saved = await store.progress(collectionId: id)
         XCTAssertEqual(saved?.tokenIndex, 1)
@@ -838,7 +839,7 @@ extension PlayerSessionPersistenceTests {
         let id = model.currentToken.fullCollectionId
         let before = await store.progress(collectionId: id)
         XCTAssertTrue(model.navigate(.forward))
-        XCTAssertTrue(model.isCurrentCollectionComplete)
+        XCTAssertTrue(model.currentPage.isCollectionComplete)
         XCTAssertFalse(model.navigate(.forward))
         XCTAssertTrue(model.navigate(.back))
         await PlayerPersistenceUpdates.flush()
@@ -848,7 +849,7 @@ extension PlayerSessionPersistenceTests {
         XCTAssertEqual(unchanged.recentContinueViewingProgresses.map(\.tokenIndex), [3])
 
         XCTAssertTrue(model.navigate(.forward))
-        model.markViewed(model.currentProgress)
+        model.playback.markViewed(model.currentPage)
         await PlayerPersistenceUpdates.flush()
         let displayed = await store.progressSnapshot()
         XCTAssertTrue(displayed.viewedToEndCollectionIds.contains(id))

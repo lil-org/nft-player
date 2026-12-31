@@ -150,9 +150,9 @@ extension ArtBlocksRenderingResizeTests {
         let session = registry.startSession(
             playback: .init(config: try .fixture(collectionId: item.id, index: 2), tracker: PreviewResizeViewingTracker())
         )
-        var settledPosition: PlayerPagePosition?
-        let player = makePlayer(session: session, presentationMode: .aspectFit) { position, _ in
-            settledPosition = position
+        var settledPage: PlayerPlaybackPage?
+        let player = makePlayer(session: session, presentationMode: .aspectFit) { page, _ in
+            settledPage = page
             return true
         }
         let host = UIViewController()
@@ -185,7 +185,7 @@ extension ArtBlocksRenderingResizeTests {
             try await waitForPreview(message: "Token \(index), page \(player.pagerCurrentPagePosition().position): \(observedTokens)") {
                 observedTokens = []
                 guard player.pagerCurrentPagePosition().position == initialPosition + index - 2,
-                      settledPosition?.position == initialPosition + index - 2 else { return false }
+                      settledPage?.position == player.pagerCurrentPagePosition() else { return false }
                 for webView in self.webViews(in: player.view) {
                     let tokenId = try? await webView.evaluateJavaScript("document.readyState === 'complete' && tokenData.tokenId")
                     observedTokens.append(String(describing: tokenId))
@@ -195,6 +195,8 @@ extension ArtBlocksRenderingResizeTests {
                 }
                 return false
             }
+            XCTAssertEqual(settledPage?.token.id, tokens[index].id)
+            XCTAssertEqual(settledPage?.context.tokenIndex, index)
             let ratio = try XCTUnwrap(tokens[index].aspectRatio)
             try await assertFittedWebView(player: player, tokenId: tokens[index].id, ratio: ratio)
             if index == 3 || index == 7 {
@@ -231,14 +233,14 @@ extension ArtBlocksRenderingResizeTests {
     private func makePlayer(
         session: MobilePlaybackSession,
         presentationMode: MobileWebGenerativePresentationMode,
-        onSettledPagePositionUpdate: @escaping (PlayerPagePosition, Bool) -> Bool = { _, _ in true }
+        onSettledPageUpdate: @escaping (PlayerPlaybackPage, Bool) -> Bool = { _, _ in true }
     ) -> HorizontalPlayerContainer {
         HorizontalPlayerContainer(
             playbackSession: session,
             chrome: MobilePlayerChromeController(allowsNavigationBackSwipe: false),
             webGenerativePresentationMode: presentationMode,
-            onFocusedPagePositionUpdate: { _ in },
-            onSettledPagePositionUpdate: onSettledPagePositionUpdate,
+            onFocusedPageUpdate: { _ in },
+            onSettledPageUpdate: onSettledPageUpdate,
             onUnavailableNavigation: {},
             onToggleChrome: {},
             onZoomStateChange: { _ in }

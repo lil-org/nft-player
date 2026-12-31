@@ -3,6 +3,56 @@ import PlayerCatalog
 import XCTest
 
 final class CollectionTokensTests: XCTestCase {
+    private let prefix = "https://cdn.lil.org/player/example/"
+
+    func testPlaybackCandidatesUseHashRowsOrFilteredDownloadRows() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":8,"firstId":"0","excludedMediaIndices":[0,3,6],
+         "hash":["ok",null,"","  ","a","b",null,"\\n"],
+         "urlSuffix":["a.png",null,"b.png","c.png","missing","d.png",null,null]}
+        """.utf8))
+        XCTAssertEqual(tokens.playbackCandidates(for: .webGenerative), IndexSet([0, 4, 5]))
+        XCTAssertEqual(tokens.playbackCandidates(for: .downloadable, urlPrefix: prefix), IndexSet([1, 3]))
+        XCTAssertEqual(tokens.playbackCandidates(for: .native), IndexSet(integersIn: 0..<8))
+    }
+
+    func testTemplateCandidatesStayCompactWithoutExpandingRows() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":1000000000,"firstId":"0","excludedMediaIndices":[1,2,3],
+         "urlTemplate":{"value":"id","suffix":".png"}}
+        """.utf8))
+        XCTAssertTrue(tokens.playbackCandidates(for: .webGenerative).isEmpty)
+        let indices = tokens.playbackCandidates(for: .downloadable, urlPrefix: prefix)
+        XCTAssertEqual(indices.count, 999_999_997)
+        XCTAssertEqual(indices.rangeView.count, 1)
+        XCTAssertTrue(tokens.playbackCandidates(for: .downloadable, urlPrefix: "https://example.org/").isEmpty)
+    }
+
+    func testDownloadCandidatesUseTheFullMediaPolicyBeforeNavigation() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":7,"firstId":"0","urlSuffix":[
+          "https://cdn.lil.org/a.jpg","https://unlisted.example/b.png","http://cdn.lil.org/c.gif",
+          "https://cdn.lil.org/d.txt?ext=png","https://cdn.lil.org/e?ext=MP4",
+          "https://tokens.mathcastles.xyz/terraforms/token-html/10?ext=html",null]}
+        """.utf8))
+        XCTAssertEqual(tokens.playbackCandidates(for: .downloadable), IndexSet([0, 4, 5]))
+    }
+
+    func testIDTemplatesCheckVariableExtensionsInFilteredPositions() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":5,"ids":["skip.png","a.zip","b.gif","c","d?ext=html"],
+         "urlTemplate":{"value":"id","suffix":""},"excludedMediaIndices":[0]}
+        """.utf8))
+        XCTAssertEqual(tokens.playbackCandidates(for: .downloadable, urlPrefix: prefix), IndexSet([1, 3]))
+    }
+
+    func testTemplateQueryMayDependOnTheRowNumber() throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":5,"firstId":"1","urlTemplate":{"value":"index1","suffix":""}}
+        """.utf8))
+        XCTAssertEqual(tokens.playbackCandidates(for: .downloadable, urlPrefix: prefix + "art?ext=mp"), IndexSet([3]))
+    }
+
     func testDerivedLookupDoesNotRetainItsManifestIndex() throws {
         let tokens = try CollectionTokens(data: Data(#"{"version":2,"count":2,"ids":["a","b"]}"#.utf8))
         weak var released: CollectionTokenIndex?

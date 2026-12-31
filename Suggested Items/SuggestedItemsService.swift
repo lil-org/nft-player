@@ -12,10 +12,12 @@ nonisolated enum SuggestedItemsService {
         let tokens: CollectionTokens
         let sourceIndex: CollectionTokenIndex
         let downloadableIndex: CollectionTokenIndex
+        let playbackCandidates: IndexSet
 
         init(item: SuggestedItem, tokens: CollectionTokens) {
             self.item = item
             self.tokens = tokens
+            playbackCandidates = tokens.playbackCandidates(for: item.playback, urlPrefix: item.urlPrefix)
             sourceIndex = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: item.aspectRatio)
             downloadableIndex = tokens.excludedMediaIndices.isEmpty ? sourceIndex : CollectionTokenIndex(
                 tokens: tokens.downloadableItems,
@@ -33,6 +35,16 @@ nonisolated enum SuggestedItemsService {
     }
 
     nonisolated final class PreparedCollectionCache: Sendable {
+        private final class Preparation: Sendable {
+            let result = OSAllocatedUnfairLock(initialState: PreparedCollection?.none)
+        }
+
+        private enum Lookup {
+            case cached(PreparedCollection)
+            case preparing(Preparation)
+            case uncached
+        }
+
         private struct Reference: Sendable {
             weak var collection: PreparedCollection?
         }
@@ -40,6 +52,7 @@ nonisolated enum SuggestedItemsService {
         private struct State: Sendable {
             let capacity: Int
             var entries = [String: Reference]()
+            var preparing = [String: Preparation]()
             var recent = [PreparedCollection]()
 
             mutating func promote(_ collection: PreparedCollection) {
@@ -56,9 +69,14 @@ nonisolated enum SuggestedItemsService {
         }
 
         private let state: OSAllocatedUnfairLock<State>
+        private let prepare: @Sendable (SuggestedItem, CollectionTokens) -> PreparedCollection
 
-        init(capacity: Int) {
+        init(
+            capacity: Int,
+            prepare: @escaping @Sendable (SuggestedItem, CollectionTokens) -> PreparedCollection = PreparedCollection.init
+        ) {
             precondition(capacity > 0)
+            self.prepare = prepare
             state = OSAllocatedUnfairLock(initialState: State(capacity: capacity))
         }
 
@@ -75,24 +93,65 @@ nonisolated enum SuggestedItemsService {
             _ tokens: CollectionTokens, for item: SuggestedItem, replacing failed: PreparedCollection? = nil
         ) -> PreparedCollection {
             let id = item.id
+            let lookup = state.withLock { state -> Lookup in
+                let current = state.entries[id]?.collection
+                guard current === failed else {
+                    guard let current else { return .uncached }
+                    state.promote(current)
+                    return .cached(current)
+                }
+                if let pending = state.preparing[id] { return .preparing(pending) }
+                let pending = Preparation()
+                state.preparing[id] = pending
+                return .preparing(pending)
+            }
+            switch lookup {
+            case let .cached(current):
+                return current
+            case .uncached:
+                return prepare(item, tokens)
+            case let .preparing(pending):
+                return pending.result.withLock { result in
+                    if let result { return result }
+                    let installed = publish(prepare(item, tokens), replacing: failed, from: pending)
+                    result = installed
+                    return installed
+                }
+            }
+        }
+
+        func install(_ prepared: PreparedCollection, replacing failed: PreparedCollection?) -> PreparedCollection {
+            publish(prepared, replacing: failed, from: nil)
+        }
+
+        private func publish(
+            _ prepared: PreparedCollection, replacing failed: PreparedCollection?, from pending: Preparation?
+        ) -> PreparedCollection {
+            let id = prepared.item.id
             return state.withLock { state in
-                if let current = state.entries[id]?.collection {
-                    guard current === failed else {
-                        state.promote(current)
-                        return current
-                    }
+                let current = state.entries[id]?.collection
+                if let pending, state.preparing[id] !== pending {
+                    return current ?? prepared
+                }
+                guard current === failed else {
+                    guard let current else { return prepared }
+                    state.promote(current)
+                    return current
+                }
+                if let current {
                     state.recent.removeAll { $0 === current }
                 }
-                let collection = PreparedCollection(item: item, tokens: tokens)
-                state.entries[id] = Reference(collection: collection)
-                state.promote(collection)
-                return collection
+                state.preparing[id] = nil
+                state.entries[id] = Reference(collection: prepared)
+                state.promote(prepared)
+                return prepared
             }
         }
 
 #if DEBUG
         func remove(id: String) {
             state.withLock { state in
+                state.preparing[id] = nil
                 guard let collection = state.entries.removeValue(forKey: id)?.collection else { return }
                 state.recent.removeAll { $0 === collection }
             }
@@ -159,6 +218,12 @@ nonisolated enum SuggestedItemsService {
         _ tokens: CollectionTokens, for item: SuggestedItem, replacing failed: PreparedCollection? = nil
     ) -> PreparedCollection {
         preparedCollections.install(tokens, for: item, replacing: failed)
+    }
+
+    static func installPreparedCollection(
+        _ prepared: PreparedCollection, replacing failed: PreparedCollection
+    ) -> PreparedCollection {
+        preparedCollections.install(prepared, replacing: failed)
     }
 
     static func scriptItem(collectionId: String) -> SuggestedItem? {

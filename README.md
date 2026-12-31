@@ -21,13 +21,15 @@ The four apps link the local `PlayerCore` product from [Package.swift](Package.s
 | --- | --- | --- |
 | [PlayerCatalog](Sources/PlayerCatalog) | Collection, artist and script metadata, catalog validation, compact manifests, token indexes, media URLs, platform availability and widget data | None |
 | [PlayerMedia](Sources/PlayerMedia) | Media selection, artwork HTML, Art Blocks calibration, presentation, recovery, adjacent preloads, persistent dependencies and covers | PlayerCatalog |
-| [PlayerMediaCache](Sources/PlayerMediaCache) | Download scheduling, playback windows, image decoding, file leases, disk storage and eviction | PlayerMedia, PlayerCatalog |
-| [PlayerPlayback](Sources/PlayerPlayback) | Page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
+| [PlayerMediaCache](Sources/PlayerMediaCache) | Download scheduling, playback windows, image decoding, file leases, disk storage and eviction | PlayerMedia, PlayerCatalog, PlayerPlayback |
+| [PlayerPlayback](Sources/PlayerPlayback) | Page order, navigation, page windows, restoration, zoom and browser layout, gestures and transitions | PlayerCatalog |
 | [PlayerSync](Sources/PlayerSync) | Bookmarks, progress, session ordering and CloudKit | None |
 
 The apps and widgets use [PlayerCatalog](Sources/PlayerCatalog/CatalogSnapshot.swift) to load valid records in catalog order and report problems with individual entries. The [player-catalog](Sources/PlayerCatalogTool) executable uses the same schema to [validate the catalog, update manifests and generate widget resources](docs/catalog.md#updating-metadata). Run `scripts/test.sh exec player-catalog validate` to check the bundled catalog without downloading artwork. The VM runs this check during tooling tests and Release builds.
 
 The app targets supply views, renderers and adapters that need application resources or platform types. Xcode tracks their synchronized folders in `nft-player.xcodeproj`. The collection browser, collections grid, [pager](Features/Pager) and native cards use folder-level target membership under `Features`.
+
+[PlayerPageOrder](Sources/PlayerPlayback/PlayerPageOrder.swift) maps each page position to its catalog row. [PlayerPlaybackSession](Shared/Models/PlayerPlaybackSession.swift) gives all four apps an immutable page with its artwork, bookmark target, playable neighbors and completion state. The player can prepare a neighbor without recording a view. A settled page can update progress only while it belongs to the same session and page order.
 
 The iOS and visionOS pagers share [edge tap recognition](Sources/PlayerPlayback/PlayerEdgeTap.swift), [zoomed pan handling](Sources/PlayerPlayback/PlayerZoomPagingPan.swift) and [page navigation](Sources/PlayerPlayback/PlayerPagerNavigation.swift). A pan releases the pager once it moves outward at the edge of the zoomed artwork. During a transition, iOS ignores additional page turns. On visionOS, the latest navigation command replaces any queued turn. The pager rechecks the destination after the transition finishes or is cancelled. A new swipe, navigation command or accepted View Again request cancels a turn still waiting to run.
 
@@ -69,7 +71,7 @@ If neither source works, the player shows Retry. A timeout or navigation failure
 
 On tvOS, a native image that is the only way to display an animation stays visible when a cached file arrives. The native Retry button bypasses the local HTTP cache. A failed animation also drops the matching cached response before handing recovery back to the shared player. An optional preview can fail without interrupting a working web view.
 
-[PlayerMediaWindowBuilder](Sources/PlayerMediaCache/PlayerMediaWindowBuilder.swift) keeps one catalog lookup function and reuses overlapping descriptors as the viewer moves through a collection. Each playback session owns its builder. A window keeps its original lookup function so network changes can resize it independently.
+[PlayerMediaWindowBuilder](Sources/PlayerMediaCache/PlayerMediaWindowBuilder.swift) keeps one catalog lookup function and reuses overlapping descriptors as the viewer moves through a collection. Each playback session owns its builder. A window keeps its original page order and lookup function so network changes can resize it independently. Leaving widget order resets the paging speed estimate.
 
 The iOS pager waits for its playback window to download the file. If that transfer fails, the pager keeps the thumbnail visible until a remote image or video is ready and preserves the current zoom when switching to it. The pager waits for the current remote image to load before asking WebKit to preload its neighbor. A thumbnail that arrives after an artwork failure appears behind the Retry button.
 

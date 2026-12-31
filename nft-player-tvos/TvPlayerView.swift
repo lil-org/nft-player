@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 import PlayerMedia
+import PlayerPlayback
 import PlayerSync
 import PlayerMediaCache
 import SwiftUI
@@ -16,7 +17,7 @@ struct TvPlayerView: View {
 
     var body: some View {
         ZStack {
-            mediaView(for: playerModel.currentToken)
+            mediaView(for: playerModel.currentPage)
                 .edgesIgnoringSafeArea(.all)
 
             if !hasDependencyFailure {
@@ -51,8 +52,8 @@ struct TvPlayerView: View {
         .onChange(of: playerModel.currentToken) {
             hasDependencyFailure = false
         }
-        .onChange(of: playerModel.currentProgress) { _, position in
-            playerModel.markViewed(position)
+        .onChange(of: playerModel.currentPage) { _, page in
+            playerModel.playback.markViewed(page)
         }
         .onMoveCommand(perform: hasDependencyFailure ? { handleMoveCommand($0) } : nil)
         .onPlayPauseCommand(perform: hasDependencyFailure ? { toggleChromeVisibility() } : nil)
@@ -67,19 +68,17 @@ struct TvPlayerView: View {
         .navigationBarHidden(true)
     }
 
-    private func mediaView(for token: GeneratedToken) -> some View {
-        let context = playerModel.currentContext
-        return TvPlayerMediaView(
-            token: token,
-            context: context,
+    private func mediaView(for page: PlayerPlaybackPage) -> some View {
+        TvPlayerMediaView(
+            page: page,
+            playback: playerModel.playback,
             preferredPrefetchDirection: preferredPrefetchDirection,
-            mediaWindowBuilder: playerModel.playback.mediaWindowBuilder,
             onDependencyFailureChange: { failed in
-                guard playerModel.currentToken == token else { return }
+                guard playerModel.currentPage == page else { return }
                 hasDependencyFailure = failed
             }
         )
-        .id(TvPlayerMediaIdentity(token: token, context: context))
+        .id(TvPlayerMediaIdentity(page))
     }
 
     private func navigateBack() {
@@ -92,7 +91,7 @@ struct TvPlayerView: View {
 
     private func navigateForward() {
         DispatchQueue.main.async { @MainActor in
-            guard !playerModel.isCurrentCollectionComplete else {
+            guard !playerModel.currentPage.isCollectionComplete else {
                 showChrome()
                 return
             }
@@ -134,8 +133,7 @@ struct TvPlayerView: View {
         let shouldShowHUD = !isChromeVisible
         playerModel.toggleCurrentTokenBookmark { target, result in
             guard case let .applied(isBookmarked) = result,
-                  playerModel.currentToken.fullCollectionId == target.collectionId,
-                  playerModel.currentToken.id == target.tokenId,
+                  playerModel.currentPage.bookmarkTarget == target,
                   shouldShowHUD else {
                 return
             }
@@ -170,12 +168,10 @@ struct TvPlayerView: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.78)
 
-                if let context = playerModel.currentContext {
-                    Text(Strings.pagePosition(current: context.tokenIndex + 1, total: context.tokenCount))
-                        .font(.headline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
+                Text(playerModel.currentPage.pageLabel)
+                    .font(.headline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
 
                 if playerModel.canBookmarkCurrentToken {
                     Label(
@@ -210,10 +206,10 @@ private struct TvPlayerMediaIdentity: Hashable {
     let tokenId: String?
     let media: PlayerMediaDescriptor.Media?
 
-    init(token: GeneratedToken, context: PlayerTokenContext?) {
-        self.collectionId = context?.collectionId ?? token.fullCollectionId
-        self.media = token.media
-        self.tokenId = token.media == nil ? nil : token.id
+    init(_ page: PlayerPlaybackPage) {
+        collectionId = page.context.collectionId
+        media = page.token.media
+        tokenId = page.token.media == nil ? nil : page.token.id
     }
 }
 

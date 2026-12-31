@@ -15,36 +15,36 @@ public nonisolated struct PlayerPageWindow<Page> {
     }
 
     public init?(
-        around position: Int,
-        firstTokenPosition: Int,
-        lastTokenPosition: Int,
-        pageAt: (Int) -> Page?
+        around position: PlayerPagePosition,
+        within bounds: ClosedRange<Int>,
+        advance: (PlayerPagePosition, PlayerPagerDirection) -> PlayerPagePosition? = { $0.advanced(by: $1.rawValue) },
+        pageAt: (PlayerPagePosition) -> Page?
     ) {
-        let firstPosition = min(firstTokenPosition, 0)
-        guard firstTokenPosition <= lastTokenPosition,
-              position >= firstPosition, position <= lastTokenPosition,
-              let center = pageAt(position) else { return nil }
-
-        let distance = lastTokenPosition - firstPosition
-        let radius = distance >= Self.threshold ? Self.radius : distance
+        guard bounds.contains(position.position), let center = pageAt(position) else { return nil }
+        let (distance, overflow) = bounds.upperBound.subtractingReportingOverflow(bounds.lowerBound)
+        let radius = overflow || distance >= Self.threshold ? Self.radius : distance
         var pages = [Page]()
-        pages.reserveCapacity(min(radius * 2, distance) + 1)
+        pages.reserveCapacity(overflow ? radius * 2 + 1 : min(radius * 2, distance) + 1)
         var lower = position
-        while lower > firstPosition, pages.count < radius {
-            lower -= 1
+        while lower.position > bounds.lowerBound, pages.count < radius {
+            guard let previous = advance(lower, .back),
+                  previous.position < lower.position, bounds.contains(previous.position) else { break }
+            lower = previous
             if let page = pageAt(lower) { pages.append(page) }
         }
         pages.reverse()
         centerIndex = pages.count
         pages.append(center)
         var upper = position
-        while upper < lastTokenPosition, pages.count <= centerIndex + radius {
-            upper += 1
+        while upper.position < bounds.upperBound, pages.count <= centerIndex + radius {
+            guard let next = advance(upper, .forward),
+                  next.position > upper.position, bounds.contains(next.position) else { break }
+            upper = next
             if let page = pageAt(upper) { pages.append(page) }
         }
         self.pages = pages
-        hasEarlierPositions = lower > firstPosition
-        hasLaterPositions = upper < lastTokenPosition
+        hasEarlierPositions = lower.position > bounds.lowerBound && centerIndex == radius
+        hasLaterPositions = upper.position < bounds.upperBound && pages.count == centerIndex + radius + 1
     }
 
     public func needsRecentering(at index: Int) -> Bool {

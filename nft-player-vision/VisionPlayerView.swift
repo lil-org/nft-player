@@ -16,6 +16,7 @@ struct VisionPlayerView: View {
     let playerModel: VisionPlayerModel
     let onDismiss: () -> Void
     @State private var navigationBridge = VisionPlayerNavigationBridge()
+    private var page: PlayerPlaybackPage { playerModel.currentPage }
     
     var body: some View {
         VisionPlayerPagerView(
@@ -37,13 +38,10 @@ struct VisionPlayerView: View {
                 )
                 .padding(.bottom, VisionOrnamentMetrics.bottomPadding)
         }
-        .task(id: playerModel.currentToken.fullCollectionId) {
-            guard TokenGenerator.needsArtworkPreparation(
-                collectionId: playerModel.currentToken.fullCollectionId
-            ) else { return }
-            try? await ArtworkContentResolver.prepareCollection(
-                collectionId: playerModel.currentToken.fullCollectionId
-            )
+        .task(id: page.context.collectionId) {
+            let collectionId = page.context.collectionId
+            guard TokenGenerator.needsArtworkPreparation(collectionId: collectionId) else { return }
+            try? await ArtworkContentResolver.prepareCollection(collectionId: collectionId)
         }
         .onDisappear {
             playerModel.cancelPendingCollectionRestart()
@@ -85,13 +83,13 @@ struct VisionPlayerView: View {
 
     private var playerTitlePill: some View {
         VStack(spacing: 2) {
-            Text(playerModel.currentToken.collectionName)
+            Text(page.token.collectionName)
                 .font(.headline.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
 
-            if !playerModel.currentPageLabel.isEmpty {
-                Text(playerModel.currentPageLabel)
+            if !page.pageLabel.isEmpty {
+                Text(page.pageLabel)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -126,9 +124,7 @@ struct VisionPlayerView: View {
     }
 
     private var compactPlayerTitleText: String {
-        playerModel.currentPageLabel.isEmpty
-            ? playerModel.currentToken.collectionName
-            : playerModel.currentPageLabel
+        page.pageLabel.isEmpty ? page.token.collectionName : page.pageLabel
     }
 
     private var playerNavigationControls: some View {
@@ -139,7 +135,7 @@ struct VisionPlayerView: View {
                 action: goBack
             )
             .keyboardShortcut("[", modifiers: .command)
-            .disabled(!playerModel.canGoBack)
+            .disabled(!page.canGoBack)
 
             VisionOrnamentIconButton(
                 image: Images.forward,
@@ -147,13 +143,13 @@ struct VisionPlayerView: View {
                 action: goForward
             )
             .keyboardShortcut("]", modifiers: .command)
-            .disabled(!playerModel.canGoForward)
+            .disabled(!page.canGoForward)
         }
     }
 
     @ViewBuilder
     private var playerCompletionControls: some View {
-        if playerModel.showsCompletionControls {
+        if page.isCollectionComplete {
             VisionOrnamentIconButton(
                 image: Images.viewAgain,
                 accessibilityLabel: Strings.viewAgain,
@@ -170,7 +166,7 @@ struct VisionPlayerView: View {
 
     @ViewBuilder
     private var playerBookmarkButton: some View {
-        if playerModel.canBookmarkCurrentToken {
+        if page.bookmarkTarget != nil {
             VisionOrnamentIconButton(
                 image: playerModel.isCurrentTokenBookmarked ? Images.bookmarkFill : Images.bookmark,
                 accessibilityLabel: playerModel.isCurrentTokenBookmarked ? Strings.removeBookmark : Strings.bookmark,
@@ -183,7 +179,7 @@ struct VisionPlayerView: View {
     private var moreMenu: some View {
         Menu {
             Button(Strings.viewOnBlockExplorer, action: viewOnWeb)
-                .disabled(playerModel.currentToken.url == nil)
+                .disabled(page.token.url == nil)
         } label: {
             VisionOrnamentIconLabel(image: Images.ellipsis)
         }
@@ -193,7 +189,7 @@ struct VisionPlayerView: View {
     }
     
     private func viewOnWeb() {
-        if let url = playerModel.currentToken.url {
+        if let url = page.token.url {
             UIApplication.shared.open(url)
         }
     }
@@ -221,7 +217,8 @@ final class VisionPlayerModel {
 
     var id: UUID { playback.config.id }
     private let playback: PlayerPlaybackSession
-    private var displayState: VisionPlayerDisplayState
+    private(set) var currentPage: PlayerPlaybackPage
+    private(set) var preferredPrefetchDirection: PlayerMediaPrefetchDirection = .forward
     private let bookmarkController: PlayerBookmarkController
 
     init(
@@ -230,106 +227,62 @@ final class VisionPlayerModel {
     ) {
         self.bookmarkController = bookmarkController
         self.playback = playback
-        displayState = Self.makeDisplayState(.initial, token: playback.initialToken, in: playback, direction: .forward)
-        updateBookmarkTarget()
+        currentPage = playback.initialPage
+        bookmarkController.updateTarget(currentPage.bookmarkTarget)
         bookmarkController.start()
-    }
-
-    var currentToken: GeneratedToken {
-        displayState.token
     }
 
     func didPresent() {
         playback.didPresent()
     }
 
-    var currentPagePosition: PlayerPagePosition {
-        displayState.pagePosition
-    }
-
-    var pageBounds: ClosedRange<Int> {
-        playback.pageBounds
-    }
-
-    var showsCompletionControls: Bool {
-        currentToken.tokenIndex == playback.playableTokenBounds.upperBound
-            && !playback.isInsertedWidgetToken(pagePosition: currentPagePosition)
-    }
-
-    var currentPageLabel: String {
-        displayState.pageLabel
-    }
-
-    var preferredPrefetchDirection: PlayerMediaPrefetchDirection {
-        displayState.preferredPrefetchDirection
-    }
-
-    var canBookmarkCurrentToken: Bool {
-        !currentToken.fullCollectionId.isEmpty && !currentToken.id.isEmpty
-    }
-
     var canToggleCurrentTokenBookmark: Bool {
-        canBookmarkCurrentToken && bookmarkController.canToggle
+        bookmarkController.canToggle
     }
 
     var isCurrentTokenBookmarked: Bool {
         bookmarkController.isBookmarked
     }
 
-    var canGoBack: Bool {
-        playback.destination(from: currentPagePosition, direction: .back) != nil
-    }
-
-    var canGoForward: Bool {
-        playback.destination(from: currentPagePosition, direction: .forward) != nil
+    func page(at position: PlayerPagePosition) -> PlayerPlaybackPage? {
+        position == currentPage.position ? currentPage : playback.page(at: position)
     }
 
     func pageMedia(
-        for pagePosition: PlayerPagePosition,
+        for page: PlayerPlaybackPage,
         direction: PlayerMediaPrefetchDirection,
         ownsWindow: Bool
-    ) -> VisionPlayerPageMedia? {
-        guard let token = playback.getToken(pagePosition: pagePosition) else { return nil }
-        let window = ownsWindow
-            ? playback.downloadableMediaWindow(pagePosition: pagePosition, direction: direction)
-            : nil
-        return VisionPlayerPageMedia(
-            token: token,
-            window: window,
+    ) -> VisionPlayerPageMedia {
+        VisionPlayerPageMedia(
+            page: page,
+            window: ownsWindow ? playback.downloadableMediaWindow(for: page, direction: direction) : nil,
             direction: direction,
             ownsWindow: ownsWindow
         )
     }
 
-    func canRender(_ pagePosition: PlayerPagePosition) -> Bool {
-        playback.canRender(pagePosition: pagePosition)
-    }
-
-    func display(
-        pagePosition: PlayerPagePosition,
-        direction: PlayerMediaPrefetchDirection
-    ) {
-        guard let token = playback.getToken(pagePosition: pagePosition) else { return }
-
+    func display(_ page: PlayerPlaybackPage, direction: PlayerMediaPrefetchDirection) {
+        guard playback.isCurrent(page) else { return }
         playback.acknowledgeIntentionalViewingPosition()
-        playback.markViewed(pagePosition: pagePosition, resolvedToken: token)
-        displayState = Self.makeDisplayState(pagePosition, token: token, in: playback, direction: direction)
-        updateBookmarkTarget()
+        playback.markViewed(page)
+        currentPage = page
+        preferredPrefetchDirection = direction
+        bookmarkController.updateTarget(page.bookmarkTarget)
     }
 
     @discardableResult
     func restartCollection(
         ifCurrent: @escaping @MainActor () -> Bool = { true },
-        onReplay: @escaping @MainActor (PlayerPagePosition) -> Void = { _ in }
+        onReplay: @escaping @MainActor (PlayerPlaybackPage) -> Void = { _ in }
     ) -> Task<Void, Never>? {
-        let start = currentPagePosition
-        guard ifCurrent(), canRender(start) else { return nil }
+        let start = currentPage
+        guard ifCurrent() else { return nil }
         return playback.restart(
-            ifCurrent: { [weak self] in self?.currentPagePosition == start && ifCurrent() },
-            onCommit: { [weak self] page, _ in
+            ifCurrent: { [weak self] in self?.currentPage == start && ifCurrent() },
+            onCommit: { [weak self] page in
                 guard let self else { return }
-                display(pagePosition: page, direction: .forward)
-                if page == start { onReplay(page) }
+                display(page, direction: .forward)
+                if page.position == start.position { onReplay(page) }
             }
         )
     }
@@ -341,32 +294,11 @@ final class VisionPlayerModel {
     func toggleCurrentTokenBookmark() {
         bookmarkController.toggle()
     }
-
-    private func updateBookmarkTarget() {
-        bookmarkController.updateTarget(.init(
-            collectionId: currentToken.fullCollectionId,
-            tokenId: currentToken.id
-        ))
-    }
-
-    private static func makeDisplayState(
-        _ pagePosition: PlayerPagePosition,
-        token: GeneratedToken,
-        in playback: PlayerPlaybackSession,
-        direction: PlayerMediaPrefetchDirection
-    ) -> VisionPlayerDisplayState {
-        VisionPlayerDisplayState(
-            pagePosition: pagePosition,
-            token: token,
-            pageLabel: playback.pageLabel(pagePosition: pagePosition) ?? "",
-            preferredPrefetchDirection: direction
-        )
-    }
 }
 
 struct VisionPlayerPageMedia {
-    let token: GeneratedToken
-    var descriptor: PlayerMediaDescriptor? { token.downloadableMediaDescriptor }
+    let page: PlayerPlaybackPage
+    var descriptor: PlayerMediaDescriptor? { page.token.downloadableMediaDescriptor }
     let window: PlayerDownloadableMediaWindow?
     let direction: PlayerMediaPrefetchDirection
     let ownsWindow: Bool
@@ -374,13 +306,6 @@ struct VisionPlayerPageMedia {
     var request: PlayerMediaSelection? {
         descriptor.map { PlayerMediaSelection($0, adjacent: window?.adjacentDescriptor) }
     }
-}
-
-private struct VisionPlayerDisplayState {
-    let pagePosition: PlayerPagePosition
-    let token: GeneratedToken
-    let pageLabel: String
-    let preferredPrefetchDirection: PlayerMediaPrefetchDirection
 }
 
 private final class VisionPlayerNavigationBridge {
@@ -576,12 +501,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
         view.backgroundColor = .black
         dataSource = self
         delegate = self
-        setCurrentPage(
-            pagePosition: playerModel.currentPagePosition,
-            preferredPrefetchDirection: playerModel.preferredPrefetchDirection,
-            direction: .forward,
-            animated: false
-        )
+        setCurrentPage(direction: .forward)
         configurePagingScrollViews()
         installSideTapNavigation()
     }
@@ -595,30 +515,18 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
     func update() {
         guard isViewLoaded else { return }
         guard let currentPage else {
-            setCurrentPage(
-                pagePosition: playerModel.currentPagePosition,
-                preferredPrefetchDirection: playerModel.preferredPrefetchDirection,
-                direction: .forward,
-                animated: false
-            )
+            setCurrentPage(direction: .forward)
             return
         }
 
         guard !navigation.isTransitioning else { return }
 
-        if currentPage.pagePosition != playerModel.currentPagePosition {
-            setCurrentPage(
-                pagePosition: playerModel.currentPagePosition,
-                preferredPrefetchDirection: playerModel.preferredPrefetchDirection,
-                direction: PlayerPagerDirection(
-                    from: currentPage.pagePosition,
-                    to: playerModel.currentPagePosition
-                ).pageDirection,
-                animated: false
-            )
+        let page = playerModel.currentPage
+        if currentPage.page.position != page.position {
+            setCurrentPage(direction: PlayerPagerDirection(from: currentPage.page.position, to: page.position).pageDirection)
         } else {
             currentPage.update(
-                pagePosition: playerModel.currentPagePosition,
+                page: page,
                 preferredPrefetchDirection: playerModel.preferredPrefetchDirection
             )
         }
@@ -655,7 +563,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
     }
 
     var canRestartCollection: Bool {
-        !navigation.isTransitioning && transitionCoordinator == nil && currentPage?.pagePosition == playerModel.currentPagePosition
+        !navigation.isTransitioning && transitionCoordinator == nil && currentPage?.page == playerModel.currentPage
     }
 
     @discardableResult
@@ -665,36 +573,31 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
         return playerModel.restartCollection(
             ifCurrent: { [weak self] in self?.canRestartCollection == true },
             onReplay: { [weak self] page in
-                self?.currentPage?.update(pagePosition: page, preferredPrefetchDirection: .forward, forceRefresh: true)
+                self?.currentPage?.update(page: page, preferredPrefetchDirection: .forward, forceRefresh: true)
             }
         )
     }
 
-    private var displayedPagePosition: PlayerPagePosition {
-        currentPage?.pagePosition ?? playerModel.currentPagePosition
+    private var displayedPage: PlayerPlaybackPage {
+        currentPage?.page ?? playerModel.currentPage
     }
 
-    private func setCurrentPage(
-        pagePosition: PlayerPagePosition,
-        preferredPrefetchDirection: PlayerMediaPrefetchDirection,
-        direction: UIPageViewController.NavigationDirection,
-        animated: Bool
-    ) {
+    private func setCurrentPage(direction: UIPageViewController.NavigationDirection) {
         let page = makePage(
-            pagePosition: pagePosition,
-            preferredPrefetchDirection: preferredPrefetchDirection
+            playerModel.currentPage,
+            preferredPrefetchDirection: playerModel.preferredPrefetchDirection
         )
-        setViewControllers([page], direction: direction, animated: animated, completion: nil)
+        setViewControllers([page], direction: direction, animated: false, completion: nil)
     }
 
     private func makePage(
-        pagePosition: PlayerPagePosition,
+        _ snapshot: PlayerPlaybackPage,
         preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         ownsDownloadableMediaWindow: Bool = true
     ) -> VisionPlayerPageHostController {
         let page = VisionPlayerPageHostController(
             playerModel: playerModel,
-            pagePosition: pagePosition,
+            page: snapshot,
             preferredPrefetchDirection: preferredPrefetchDirection,
             ownsDownloadableMediaWindow: ownsDownloadableMediaWindow,
             shouldIgnoreDoubleTap: { [weak self] location, bounds in
@@ -716,23 +619,20 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
     ) -> Bool {
         cancelPendingReplay()
         playerModel.cancelPendingCollectionRestart()
-        let targetPagePosition: PlayerPagePosition
-        switch navigation.request(
-            direction, from: displayedPagePosition, within: playerModel.pageBounds,
-            animated: animated, canRender: playerModel.canRender
-        ) {
+        let targetPage: VisionPlayerPageHostController
+        switch navigation.request(direction, target: displayedPage.destination(direction), animated: animated) {
         case .rejected:
             return false
         case .queued:
             return true
         case let .start(target):
-            targetPagePosition = target
+            guard let page = playerModel.page(at: target) else {
+                finishTransition()
+                return false
+            }
+            targetPage = makePage(page, preferredPrefetchDirection: direction.prefetchDirection)
         }
 
-        let targetPage = makePage(
-            pagePosition: targetPagePosition,
-            preferredPrefetchDirection: direction.prefetchDirection
-        )
         let sourcePage = currentPage
         cancelSideTapHighlights(preservingFlash: preservingSideTapFlash)
         sourcePage?.resetZoomForReuse()
@@ -741,10 +641,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
 
             if completed {
                 self.markPageAsNotOwningDownloadableMediaWindow(sourcePage)
-                self.playerModel.display(
-                    pagePosition: targetPagePosition,
-                    direction: direction.prefetchDirection
-                )
+                self.playerModel.display(targetPage.page, direction: direction.prefetchDirection)
             } else {
                 self.markPageAsNotOwningDownloadableMediaWindow(targetPage)
                 self.refreshCurrentDownloadableMediaWindow()
@@ -784,13 +681,12 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
         navigation: PlayerPagerDirection
     ) -> UIViewController? {
         guard let sourcePage = viewController as? VisionPlayerPageHostController,
-              let targetPagePosition = navigation.destination(
-                from: sourcePage.pagePosition, within: playerModel.pageBounds, canRender: playerModel.canRender
-              ) else {
+              let position = sourcePage.page.destination(navigation),
+              let target = playerModel.page(at: position) else {
             return nil
         }
         return makePage(
-            pagePosition: targetPagePosition,
+            target,
             preferredPrefetchDirection: navigation.prefetchDirection,
             ownsDownloadableMediaWindow: false
         )
@@ -837,10 +733,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
                 resetZoomForInactivePage($0)
                 markPageAsNotOwningDownloadableMediaWindow($0)
             }
-            playerModel.display(
-                pagePosition: currentPage.pagePosition,
-                direction: currentPage.preferredPrefetchDirection
-            )
+            playerModel.display(currentPage.page, direction: currentPage.preferredPrefetchDirection)
         } else {
             markPageAsNotOwningDownloadableMediaWindow(destinationPage)
             refreshCurrentDownloadableMediaWindow()
@@ -916,9 +809,7 @@ final class VisionPlayerPageController: UIPageViewController, UIPageViewControll
 
     private func canNavigateBySideTap(_ side: PlayerEdgeTapSide) -> Bool {
         guard !navigation.isTransitioning, transitionCoordinator == nil else { return false }
-        return side.navigation.destination(
-            from: displayedPagePosition, within: playerModel.pageBounds, canRender: playerModel.canRender
-        ) != nil
+        return displayedPage.destination(side.navigation) != nil
     }
 
     @objc private func handleSideTapHover(_ gesture: UIHoverGestureRecognizer) {
@@ -1230,7 +1121,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
     private var currentVideoVersion: PlayerMediaFileVersion?
     private var videoSizeLoad: Task<Void, Never>?
     private var cachedVideoSizes = PlayerMediaMetadata.VideoSizeCache()
-    private(set) var pagePosition: PlayerPagePosition
+    private(set) var page: PlayerPlaybackPage
     private(set) var preferredPrefetchDirection: PlayerMediaPrefetchDirection
     private(set) var ownsDownloadableMediaWindow: Bool
     var requiresZoomEdgeForPaging: Bool {
@@ -1239,13 +1130,13 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
 
     init(
         playerModel: VisionPlayerModel,
-        pagePosition: PlayerPagePosition,
+        page: PlayerPlaybackPage,
         preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         ownsDownloadableMediaWindow: Bool,
         shouldIgnoreDoubleTap: @escaping (CGPoint, CGRect) -> Bool
     ) {
         self.playerModel = playerModel
-        self.pagePosition = pagePosition
+        self.page = page
         self.preferredPrefetchDirection = preferredPrefetchDirection
         self.ownsDownloadableMediaWindow = ownsDownloadableMediaWindow
         self.shouldIgnoreDoubleTap = shouldIgnoreDoubleTap
@@ -1286,35 +1177,31 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
     }
 
     func update(
-        pagePosition: PlayerPagePosition,
+        page: PlayerPlaybackPage,
         preferredPrefetchDirection: PlayerMediaPrefetchDirection,
         ownsDownloadableMediaWindow: Bool = true,
         forceRefresh: Bool = false
     ) {
         let didBecomeDownloadableMediaWindowOwner = !self.ownsDownloadableMediaWindow && ownsDownloadableMediaWindow
-        guard forceRefresh
-                || self.pagePosition != pagePosition
+        let resetsContent = forceRefresh || self.page != page
+        guard resetsContent
                 || self.preferredPrefetchDirection != preferredPrefetchDirection
                 || self.ownsDownloadableMediaWindow != ownsDownloadableMediaWindow else {
             return
         }
 
-        let resetsContent = forceRefresh || self.pagePosition != pagePosition
-        if resetsContent || didBecomeDownloadableMediaWindowOwner { setRetryAction(nil) }
-        if resetsContent {
+        if resetsContent || didBecomeDownloadableMediaWindowOwner {
+            setRetryAction(nil)
             clearVideoZoomContentLayout()
+            renderGeneration += 1
+        }
+        if resetsContent {
             resetZoomForReuse()
             setZoomContentLayout(.viewport)
         }
-        self.pagePosition = pagePosition
+        self.page = page
         self.preferredPrefetchDirection = preferredPrefetchDirection
         self.ownsDownloadableMediaWindow = ownsDownloadableMediaWindow
-        if forceRefresh || didBecomeDownloadableMediaWindowOwner {
-            if !resetsContent {
-                clearVideoZoomContentLayout()
-            }
-            renderGeneration += 1
-        }
         updateHostedRootView()
     }
 
@@ -1324,7 +1211,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
 
     private func makeRootView() -> VisionPlayerPageHostView {
         let media = playerModel.pageMedia(
-            for: pagePosition,
+            for: page,
             direction: preferredPrefetchDirection,
             ownsWindow: ownsDownloadableMediaWindow
         )
@@ -1332,11 +1219,11 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
             media: media,
             ownerId: playerModel.id,
             allowsDependencyDownloads: ownsDownloadableMediaWindow
-                || media?.token.fullCollectionId == playerModel.currentToken.fullCollectionId,
+                || page.context.collectionId == playerModel.currentPage.context.collectionId,
             renderGeneration: renderGeneration,
             mediaRefreshGeneration: mediaRefreshGeneration,
-            onRetryChange: { [weak self, renderGeneration, pagePosition] retry in
-                guard let self, self.renderGeneration == renderGeneration, self.pagePosition == pagePosition else { return }
+            onRetryChange: { [weak self, renderGeneration] retry in
+                guard let self, self.renderGeneration == renderGeneration else { return }
                 self.setRetryAction(retry)
             },
             onZoomContentLayoutChange: { [weak self] layout, generation in
@@ -1368,7 +1255,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
         forceRefresh: Bool = false
     ) {
         update(
-            pagePosition: pagePosition,
+            page: page,
             preferredPrefetchDirection: preferredPrefetchDirection,
             ownsDownloadableMediaWindow: ownsDownloadableMediaWindow,
             forceRefresh: forceRefresh
@@ -1710,7 +1597,7 @@ final class VisionPlayerPageHostController: UIViewController, UIScrollViewDelega
 
 private struct VisionPlayerPageHostView: View {
 
-    let media: VisionPlayerPageMedia?
+    let media: VisionPlayerPageMedia
     let ownerId: UUID
     let allowsDependencyDownloads: Bool
     let renderGeneration: Int
@@ -1720,21 +1607,19 @@ private struct VisionPlayerPageHostView: View {
     let onVideoZoomContentLayoutRequest: (VisionMediaSizeRequest) -> Void
 
     var body: some View {
-        if let media {
-            VisionPlayerMediaView(
-                media: media,
-                ownerId: ownerId,
-                allowsDependencyDownloads: allowsDependencyDownloads,
-                mediaRefreshGeneration: mediaRefreshGeneration,
-                layoutGeneration: renderGeneration,
-                onRetryChange: onRetryChange,
-                onZoomContentLayoutChange: onZoomContentLayoutChange,
-                onVideoZoomContentLayoutRequest: onVideoZoomContentLayoutRequest
-            )
-            .id(media.descriptor?.isStaticImage == true ? nil : renderGeneration)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
-        }
+        VisionPlayerMediaView(
+            media: media,
+            ownerId: ownerId,
+            allowsDependencyDownloads: allowsDependencyDownloads,
+            mediaRefreshGeneration: mediaRefreshGeneration,
+            layoutGeneration: renderGeneration,
+            onRetryChange: onRetryChange,
+            onZoomContentLayoutChange: onZoomContentLayoutChange,
+            onVideoZoomContentLayoutRequest: onVideoZoomContentLayoutRequest
+        )
+        .id(media.descriptor?.isStaticImage == true ? nil : renderGeneration)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
     }
 }
 
@@ -1811,7 +1696,7 @@ private struct VisionPlayerMediaView: View {
             case .loading, .unavailable:
                 Color.black
             }
-        } else if case let .web(source) = media.token.content {
+        } else if case let .web(source) = media.page.token.content {
             VisionWebView(source: source, allowsDependencyDownloads: allowsDependencyDownloads)
         }
     }
@@ -1824,8 +1709,8 @@ private struct VisionPlayerMediaView: View {
 
     private var renderKey: VisionPlayerRenderKey {
         VisionPlayerRenderKey(
-            collectionId: media.token.fullCollectionId,
-            tokenId: media.token.id,
+            collectionId: media.page.context.collectionId,
+            tokenId: media.page.token.id,
             request: media.request,
             ownsWindow: media.ownsWindow,
             generation: layoutGeneration,

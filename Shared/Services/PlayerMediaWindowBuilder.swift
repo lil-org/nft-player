@@ -1,17 +1,9 @@
-import PlayerPlayback
 import Foundation
 import PlayerMediaCache
 
 nonisolated extension PlayerMediaWindowBuilder.Position {
-    init(
-        _ context: PlayerTokenContext,
-        page: PlayerPagePosition = .initial,
-        insertion: PlayerWidgetTokenInsertion? = nil
-    ) {
-        self.init(
-            collectionId: context.collectionId, tokenIndex: context.tokenIndex, tokenCount: context.tokenCount,
-            page: page.position, insertion: insertion?.windowInsertion
-        )
+    init(_ context: PlayerTokenContext) {
+        self.init(collectionId: context.collectionId, tokenIndex: context.tokenIndex, tokenCount: context.tokenCount)
     }
 }
 
@@ -28,13 +20,11 @@ extension PlayerMediaWindowBuilder {
     func makeWindow(
         context: PlayerTokenContext,
         direction: PlayerMediaPrefetchDirection,
-        page: PlayerPagePosition = .initial,
-        insertion: PlayerWidgetTokenInsertion? = nil,
         capacity: Capacity? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> PlayerDownloadableMediaWindow? {
         makeWindow(
-            at: Position(context, page: page, insertion: insertion),
+            at: Position(context),
             direction: direction, capacity: capacity, now: now
         )
     }

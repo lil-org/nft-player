@@ -33,7 +33,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
 
     private var completionControlsView: NSHostingView<MacPlayerCompletionControls>?
     private var completionControlsFadeGeneration = 0
-    private var observedPage: (token: GeneratedToken, isInserted: Bool)
+    private var observedPage: PlayerPlaybackPage
     private var navigationKeysEventMonitor: Any?
     private var mouseMoveEventMonitor: Any?
     private var cursorHideTimer: Timer?
@@ -58,10 +58,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
         self.session = session
         self.model = model
         self.mediaActions = mediaActions
-        self.observedPage = (
-            session.playerModel.currentToken,
-            session.playerModel.isCurrentTokenInsertedWidgetToken
-        )
+        self.observedPage = session.playerModel.currentPage
         self.pageController = MacPlayerPageController(
             playerModel: session.playerModel,
             playerMenuDelegate: nil
@@ -138,8 +135,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
 
     private func observePlayerModel() {
         withObservationTracking {
-            _ = playerModel.currentToken
-            _ = playerModel.isCurrentTokenInsertedWidgetToken
+            _ = playerModel.currentPage
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -150,15 +146,17 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     }
 
     private func handlePlayerModelChange(restarting: Bool = false) {
-        let page = (playerModel.currentToken, playerModel.isCurrentTokenInsertedWidgetToken)
+        let page = playerModel.currentPage
         if restarting || observedPage != page {
+            let changedArtwork = observedPage.token != page.token
+                || observedPage.isInsertedWidgetToken != page.isInsertedWidgetToken
             observedPage = page
             if restarting {
                 pageController.syncSelectionAfterRestart()
             } else {
                 pageController.syncSelection()
             }
-            playerModel.markViewed(playerModel.currentProgress)
+            if restarting || changedArtwork { playerModel.playback.markViewed(page) }
         }
 
         updateCompletionControls()
@@ -216,23 +214,18 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     func anchor(to snapshot: MacPlayerBrowserItemSnapshot) -> Bool {
         playerModel.cancelPendingCollectionRestart()
         guard !pageController.isTransitionInFlight,
-              let token = playerModel.playback.source.generateToken(at: snapshot.tokenIndex) else {
-            return false
-        }
+              let position = playerModel.playback.pagePosition(forTokenIndex: snapshot.tokenIndex),
+              let page = playerModel.playback.page(at: position) else { return false }
         playerModel.acknowledgeIntentionalViewingPosition()
-        playerModel.showPagedToken(token)
+        playerModel.display(page)
         pageController.activateContent(openingThumbnail: snapshot.image)
         return true
     }
 
-    func commitCollectionBrowserHandoff(toTokenIndex tokenIndex: Int) {
+    func commitCollectionBrowserHandoff(_ preparation: PlayerCollectionBrowsePreparation) {
         playerModel.cancelPendingCollectionRestart()
-        guard playerModel.exitWidgetTokenInsertion(selectingTokenAt: tokenIndex) else { return }
+        guard playerModel.commitWidgetExit(preparation) else { return }
         pageController.rebuildCollectionAfterWidgetInsertionExit()
-    }
-
-    var currentTokenIndex: Int? {
-        playerModel.currentContext?.tokenIndex
     }
 
     var isPageTransitionInFlight: Bool {
@@ -295,7 +288,7 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
     // MARK: - Completion controls
 
     private func updateCompletionControls() {
-        guard playerModel.isCurrentCollectionComplete else {
+        guard playerModel.currentPage.isCollectionComplete else {
             guard let completionControlsView else { return }
             completionControlsFadeGeneration += 1
             let generation = completionControlsFadeGeneration

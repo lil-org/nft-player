@@ -20,7 +20,6 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
         case minimizing(
             from: CGRect,
             to: CGRect,
-            targetTokenIndex: Int,
             state: MinimizeState
         )
     }
@@ -198,10 +197,11 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
               let canvas,
               let browserViewController,
               let pagerViewController,
-              let sourceTokenIndex = pagerViewController.currentTokenIndex,
-              let targetTokenIndex = session.collectionBrowserTokenIndex else {
+              let preparation = session.collectionBrowserPreparation else {
             return false
         }
+        let sourceTokenIndex = preparation.sourcePage.context.tokenIndex
+        let targetTokenIndex = preparation.focusedTokenIndex
 
         flushPendingCleanup()
         canvas.setBackdropColor(MacPlayerBackgroundColor.color(forCollectionId: session.collectionId))
@@ -238,7 +238,6 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
         phase = .minimizing(
             from: sourceFrame,
             to: destinationFrame,
-            targetTokenIndex: targetTokenIndex,
             state: .interactive
         )
         hiddenBrowserTokenIndex = targetTokenIndex
@@ -262,7 +261,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
     }
 
     func updateMinimize(progress: CGFloat) {
-        guard case let .minimizing(from, to, _, .interactive) = phase else { return }
+        guard case let .minimizing(from, to, .interactive) = phase else { return }
         guard ownsActiveSession else {
             cancelTransitionForSessionChange()
             return
@@ -274,7 +273,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
     }
 
     func endMinimize(commit: Bool) {
-        guard case let .minimizing(from, to, targetTokenIndex, .interactive) = phase else {
+        guard case let .minimizing(from, to, .interactive) = phase else {
             return
         }
         guard ownsActiveSession else {
@@ -287,7 +286,6 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             phase = .minimizing(
                 from: from,
                 to: to,
-                targetTokenIndex: targetTokenIndex,
                 state: .committing
             )
             let transitionGeneration = self.transitionGeneration
@@ -298,16 +296,16 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             ) { [weak self] in
                 guard let self else { return }
                 guard self.transitionGeneration == transitionGeneration,
-                      case .minimizing(_, _, _, .committing) = self.phase else {
+                      case .minimizing(_, _, .committing) = self.phase else {
                     return
                 }
                 guard self.ownsActiveSession else {
                     self.cancelTransitionForSessionChange()
                     return
                 }
-                self.showCollectionBrowserNow(targetTokenIndex: targetTokenIndex)
+                self.showCollectionBrowserNow()
                 guard self.transitionGeneration == transitionGeneration,
-                      case .minimizing(_, _, _, .committing) = self.phase else {
+                      case .minimizing(_, _, .committing) = self.phase else {
                     return
                 }
                 self.finishTransition()
@@ -316,7 +314,6 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             phase = .minimizing(
                 from: from,
                 to: to,
-                targetTokenIndex: targetTokenIndex,
                 state: .cancelling
             )
             let transitionGeneration = self.transitionGeneration
@@ -327,7 +324,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             ) { [weak self] in
                 guard let self else { return }
                 guard self.transitionGeneration == transitionGeneration,
-                      case .minimizing(_, _, _, .cancelling) = self.phase else {
+                      case .minimizing(_, _, .cancelling) = self.phase else {
                     return
                 }
                 guard self.ownsActiveSession else {
@@ -336,7 +333,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
                 }
                 self.container?.unstageStagedChild()
                 guard self.transitionGeneration == transitionGeneration,
-                      case .minimizing(_, _, _, .cancelling) = self.phase else {
+                      case .minimizing(_, _, .cancelling) = self.phase else {
                     return
                 }
                 self.finishTransition()
@@ -370,11 +367,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             cancelTransitionForSessionChange()
             return
         }
-        let targetTokenIndex = session.collectionBrowserTokenIndex
         guard beginMinimize() else {
-            if let targetTokenIndex {
-                container?.prepareCollectionBrowserHandoff(toTokenIndex: targetTokenIndex)
-            }
             model.showCollectionBrowser(transition: .slide)
             return
         }
@@ -392,12 +385,11 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
         applyRouteNow()
     }
 
-    private func showCollectionBrowserNow(targetTokenIndex: Int) {
+    private func showCollectionBrowserNow() {
         guard ownsActiveSession else {
             cancelTransitionForSessionChange()
             return
         }
-        container?.prepareCollectionBrowserHandoff(toTokenIndex: targetTokenIndex)
         model.showCollectionBrowser(transition: .none)
         applyRouteNow()
     }
@@ -435,14 +427,14 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             showOnePerPageNow()
             pagerViewController?.view.layoutSubtreeIfNeeded()
             finishTransitionImmediately()
-        case let .minimizing(_, _, targetTokenIndex, state):
+        case let .minimizing(_, _, state):
             transitionGeneration &+= 1
             canvas?.cancelAnimations()
             phase = .idle
             pagerViewController?.resetMinimizeGestureState()
             switch state {
             case .committing:
-                showCollectionBrowserNow(targetTokenIndex: targetTokenIndex)
+                showCollectionBrowserNow()
                 browserViewController?.view.layoutSubtreeIfNeeded()
             case .interactive, .cancelling:
                 container?.unstageStagedChild()

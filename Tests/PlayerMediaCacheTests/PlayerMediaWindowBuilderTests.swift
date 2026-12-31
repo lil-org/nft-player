@@ -1,5 +1,6 @@
 import Foundation
 import PlayerMedia
+import PlayerPlayback
 @_spi(Testing) import PlayerMediaCache
 import XCTest
 
@@ -33,11 +34,10 @@ final class PlayerMediaWindowBuilderTests: XCTestCase {
             )
         }
         func preload(
-            _ index: Int, _ direction: PlayerMediaPrefetchDirection, insertion: Builder.Insertion? = nil
+            _ index: Int, _ direction: PlayerMediaPrefetchDirection, order: PlayerPageOrder = .init(anchorIndex: 0)
         ) throws -> Int? {
             let position = Builder.Position(
-                collectionId: "art", tokenIndex: index, tokenCount: 7,
-                page: insertion?.page(for: index) ?? index, insertion: insertion
+                collectionId: "art", tokenCount: 7, order: order, page: try XCTUnwrap(order.position(forTokenIndex: index))
             )
             let preview = builder.previewNeighbor(at: position, direction: direction, capacity: .limited, now: 0)
             let window = try XCTUnwrap(builder.makeWindow(at: position, direction: direction, capacity: .limited, now: 0))
@@ -48,8 +48,8 @@ final class PlayerMediaWindowBuilderTests: XCTestCase {
         XCTAssertEqual(try preload(0, .forward), 2)
         XCTAssertEqual(try preload(2, .backward), 0)
         XCTAssertNil(try preload(3, .forward))
-        let insertion = Builder.Insertion(insertedIndex: 6, anchorIndex: 2)
-        XCTAssertEqual(try preload(0, .forward, insertion: insertion), 6)
+        let order = PlayerPageOrder(anchorIndex: 2, insertedIndex: 6)
+        XCTAssertEqual(try preload(0, .forward, order: order), 6)
     }
 
     @MainActor
@@ -158,9 +158,9 @@ final class PlayerMediaWindowBuilderTests: XCTestCase {
     @MainActor
     func testResizeUsesEachWindowResolverAndPreservesInsertion() throws {
         let planner = DownloadableMediaWindowPlanner(layout: .live)
-        let inserted = Builder.Insertion(insertedIndex: 3, anchorIndex: 70)
+        let order = PlayerPageOrder(anchorIndex: 70, insertedIndex: 3)
         let first = try XCTUnwrap(builder(source: "one").makeWindow(
-            at: .init(collectionId: "photos", tokenIndex: 3, tokenCount: 100, insertion: inserted),
+            at: .init(collectionId: "photos", tokenCount: 100, order: order, page: .initial),
             direction: .forward, capacity: .limited
         ))
         let second = try XCTUnwrap(builder(source: "two").makeWindow(
@@ -185,8 +185,8 @@ final class PlayerMediaWindowBuilderTests: XCTestCase {
         func window(anchor: Int) throws -> PlayerDownloadableMediaWindow {
             try XCTUnwrap(builder(source: "one").makeWindow(
                 at: .init(
-                    collectionId: "photos", tokenIndex: 3, tokenCount: 100,
-                    insertion: .init(insertedIndex: 3, anchorIndex: anchor)
+                    collectionId: "photos", tokenCount: 100,
+                    order: .init(anchorIndex: anchor, insertedIndex: 3), page: .initial
                 ),
                 direction: .backward, capacity: .limited
             ))
@@ -198,13 +198,22 @@ final class PlayerMediaWindowBuilderTests: XCTestCase {
         XCTAssertEqual(a.adjacentDescriptor?.tokenIndex, 49)
     }
 
-    func testInsertionRetainsOriginalPageEvenWhenItDuplicatesTheAnchor() {
-        let insertion = Builder.Insertion(insertedIndex: 9, anchorIndex: 9)
-        XCTAssertEqual(insertion.tokenIndex(for: 0), 9)
-        XCTAssertEqual(insertion.page(for: 9), 1)
-        for index in 0..<20 {
-            XCTAssertEqual(insertion.tokenIndex(for: insertion.page(for: index)), index)
+    @MainActor
+    func testRebasingPagesResetsPagingSpeedAndPreservesThePreviousWindow() throws {
+        let builder = builder(source: "one")
+        let order = PlayerPageOrder(anchorIndex: 70, insertedIndex: 3)
+        func prepare(page: Int, order: PlayerPageOrder, time: TimeInterval) throws -> PlayerDownloadableMediaWindow {
+            try XCTUnwrap(builder.makeWindow(
+                at: .init(collectionId: "photos", tokenCount: 100, order: order, page: .init(position: page)),
+                direction: .forward, capacity: .limited, now: time
+            ))
         }
-        XCTAssertNil(insertion.tokenIndex(for: Int.max))
+
+        let inserted = try prepare(page: 0, order: order, time: 0)
+        let rapid = try prepare(page: 1, order: order, time: 0.1)
+        XCTAssertEqual(rapid.descriptors.map(\.tokenIndex), [70, 71, 72, 73, 74, 3])
+        let rebased = try prepare(page: 2, order: .init(anchorIndex: 70), time: 0.2)
+        XCTAssertEqual(rebased.descriptors.map(\.tokenIndex), [72, 73, 74, 71])
+        XCTAssertEqual(inserted.adjacentDescriptor?.tokenIndex, 70)
     }
 }

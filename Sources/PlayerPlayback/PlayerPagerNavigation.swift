@@ -59,13 +59,11 @@ public nonisolated struct PlayerPagerNavigation: Sendable {
 
     public mutating func request(
         _ direction: PlayerPagerDirection,
-        from source: PlayerPagePosition,
-        within bounds: ClosedRange<Int>,
-        animated: Bool,
-        canRender: (PlayerPagePosition) -> Bool
+        target: PlayerPagePosition?,
+        animated: Bool
     ) -> Decision {
         if isTransitioning && repeatedInput == .ignore { return .rejected }
-        guard let target = direction.destination(from: source, within: bounds, canRender: canRender) else {
+        guard let target else {
             queued = nil
             return .rejected
         }

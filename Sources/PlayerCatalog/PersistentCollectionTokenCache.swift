@@ -164,7 +164,8 @@ public actor PersistentCollectionTokenCache {
                                 rootURL: rootURL,
                                 transport: transport,
                                 activity: activity,
-                                lockTimeout: lockTimeout
+                                lockTimeout: lockTimeout,
+                                preparing: { $0 }
                             ))
                         } catch {
                             result = .failure(error)
@@ -198,11 +199,20 @@ public actor PersistentCollectionTokenCache {
         for resource: Resource,
         validating isUsable: @escaping @Sendable (CompactTokenManifest) async -> Bool
     ) async throws -> CompactTokenManifest {
+        try await repairManifest(for: resource, preparing: { $0 }, validating: isUsable)
+    }
+
+    @concurrent
+    public nonisolated func repairManifest<Prepared: Sendable>(
+        for resource: Resource,
+        preparing prepare: @escaping @Sendable (CompactTokenManifest) -> Prepared,
+        validating isUsable: @escaping @Sendable (Prepared) async -> Bool
+    ) async throws -> Prepared {
         try Self.validateResourceName(resource.name)
         guard let rootURL else { throw Failure.sharedContainerUnavailable }
         return try await Self.load(
             resource, rootURL: rootURL, transport: transport, activity: activity,
-            lockTimeout: lockTimeout, isUsable: isUsable
+            lockTimeout: lockTimeout, preparing: prepare, isUsable: isUsable
         )
     }
 
@@ -310,23 +320,27 @@ public actor PersistentCollectionTokenCache {
         POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
-    private nonisolated static func load(
+    private nonisolated static func load<Prepared: Sendable>(
         _ resource: Resource,
         rootURL: URL,
         transport: @escaping Transport,
         activity: BackgroundActivity?,
         lockTimeout: Duration,
-        isUsable: (@Sendable (CompactTokenManifest) async -> Bool)? = nil
-    ) async throws -> CompactTokenManifest {
+        preparing prepare: @escaping @Sendable (CompactTokenManifest) -> Prepared,
+        isUsable: (@Sendable (Prepared) async -> Bool)? = nil
+    ) async throws -> Prepared {
         try Task.checkCancellation()
-        if isUsable == nil, let manifest = try existing(resource, rootURL: rootURL) { return manifest }
-        let operation: @Sendable () async throws -> CompactTokenManifest = {
-            try await loadLocked(
-                resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout, isUsable: isUsable
-            )
+        if isUsable == nil, let manifest = try existing(resource, rootURL: rootURL) { return prepare(manifest) }
+        let operation: @Sendable () async throws -> Prepared = {
+            try await loadLocked(resource, rootURL: rootURL, transport: transport, lockTimeout: lockTimeout) { manifest in
+                let prepared = prepare(manifest)
+                let usable = await isUsable?(prepared) ?? true
+                try Task.checkCancellation()
+                return usable ? prepared : nil
+            }
         }
         if let activity {
-            let load = ExpiringLoad()
+            let load = ExpiringLoad<Prepared>()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     load.start(continuation: continuation, activity: activity, operation: operation)
@@ -338,13 +352,13 @@ public actor PersistentCollectionTokenCache {
         return try await operation()
     }
 
-    private nonisolated static func loadLocked(
+    private nonisolated static func loadLocked<Prepared: Sendable>(
         _ resource: Resource,
         rootURL: URL,
         transport: Transport,
         lockTimeout: Duration,
-        isUsable: (@Sendable (CompactTokenManifest) async -> Bool)?
-    ) async throws -> CompactTokenManifest {
+        prepareIfUsable: @Sendable (CompactTokenManifest) async throws -> Prepared?
+    ) async throws -> Prepared {
         try Task.checkCancellation()
         let resourceName = resource.name
         let destination = file(for: resourceName, rootURL: rootURL)
@@ -360,11 +374,8 @@ public actor PersistentCollectionTokenCache {
             close(descriptor)
         }
         try Task.checkCancellation()
-        if let manifest = try existing(resource, rootURL: rootURL) {
-            let usable = await isUsable?(manifest) ?? true
-            try Task.checkCancellation()
-            if usable { return manifest }
-        }
+        if let manifest = try existing(resource, rootURL: rootURL),
+           let prepared = try await prepareIfUsable(manifest) { return prepared }
         let stagingPrefix = ".\(resourceName)."
         for file in try manager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
         where file.lastPathComponent.hasPrefix(stagingPrefix) && file.pathExtension == "partial" {
@@ -374,9 +385,7 @@ public actor PersistentCollectionTokenCache {
         try Task.checkCancellation()
         guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
         let manifest = try decode(response.data, for: resource)
-        let usable = await isUsable?(manifest) ?? true
-        try Task.checkCancellation()
-        guard usable else { throw Failure.invalidManifest }
+        guard let prepared = try await prepareIfUsable(manifest) else { throw Failure.invalidManifest }
         let staging = rootURL.appendingPathComponent(stagingPrefix + UUID().uuidString + ".partial")
         defer { try? manager.removeItem(at: staging) }
         try response.data.write(to: staging, options: .withoutOverwriting)
@@ -393,14 +402,14 @@ public actor PersistentCollectionTokenCache {
         guard rename(staging.path, destination.path) == 0 else { throw posixError() }
         try synchronizeDirectory(rootURL)
         try synchronizeDirectory(rootURL.deletingLastPathComponent())
-        return manifest
+        return prepared
     }
 }
 
-nonisolated private final class ExpiringLoad: Sendable {
+nonisolated private final class ExpiringLoad<Value: Sendable>: Sendable {
     private struct State {
         var task: Task<Void, Never>?
-        var continuation: CheckedContinuation<CompactTokenManifest, Error>?
+        var continuation: CheckedContinuation<Value, Error>?
         var isCancelled = false
     }
 
@@ -412,9 +421,9 @@ nonisolated private final class ExpiringLoad: Sendable {
     }
 
     func start(
-        continuation: CheckedContinuation<CompactTokenManifest, Error>,
+        continuation: CheckedContinuation<Value, Error>,
         activity: PersistentCollectionTokenCache.BackgroundActivity,
-        operation: @escaping @Sendable () async throws -> CompactTokenManifest
+        operation: @escaping @Sendable () async throws -> Value
     ) {
         state.withLock { $0.continuation = continuation }
         activity.perform { [self] expired in
@@ -424,7 +433,7 @@ nonisolated private final class ExpiringLoad: Sendable {
                 state.withLock { state in
                     guard !state.isCancelled, state.continuation != nil, state.task == nil else { return }
                     state.task = Task.detached(priority: .utility) {
-                        let result: Result<CompactTokenManifest, Error>
+                        let result: Result<Value, Error>
                         do { result = .success(try await operation()) }
                         catch { result = .failure(error) }
                         self.complete(result)
@@ -446,7 +455,7 @@ nonisolated private final class ExpiringLoad: Sendable {
         }
     }
 
-    private func complete(_ result: Result<CompactTokenManifest, Error>) {
+    private func complete(_ result: Result<Value, Error>) {
         let continuation = state.withLock { state in
             defer {
                 state.continuation = nil

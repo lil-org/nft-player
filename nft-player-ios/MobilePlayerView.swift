@@ -57,7 +57,7 @@ protocol MobilePlayerBrowserTransitionProviding: AnyObject {
     func cancelPreparedCollectionBrowserSelection()
 }
 
-private final class MobilePlayerFocusedPagePositionUpdateCoordinator {
+private final class MobilePlayerFocusedPageUpdateCoordinator {
     private var generation: UInt = 0
 
     func beginUpdate() -> UInt {
@@ -325,16 +325,11 @@ struct MobilePlayerView: View {
     private let chrome: MobilePlayerChromeController
 
     @State private var isAllowedToHideStatusBar = false
-    @State private var currentToken: GeneratedToken
-    @State private var currentPagePosition: PlayerPagePosition?
-    @State private var isCurrentPagePositionInsertedWidgetToken = false
-    @State private var canGoBack = false
-    @State private var canGoForward = false
+    @State private var focusedPage: PlayerPlaybackPage?
     @State private var bookmarkController = PlayerBookmarkController()
     @State private var webGenerativePresentationMode:
         MobileWebGenerativePresentationMode = .aspectFit
-    @State private var focusedPagePositionUpdateCoordinator =
-        MobilePlayerFocusedPagePositionUpdateCoordinator()
+    @State private var focusedPageUpdateCoordinator = MobilePlayerFocusedPageUpdateCoordinator()
 
     init(
         playbackSession: MobilePlaybackSession,
@@ -343,13 +338,16 @@ struct MobilePlayerView: View {
         artworkDependencyCache: PersistentArtworkDependencyCache = .shared
     ) {
         self.playbackSession = playbackSession
-        _currentToken = State(initialValue: playbackSession.config.initialToken)
         self.artworkDependencyCache = artworkDependencyCache
         self.onDismiss = onDismiss
         self.chrome = chrome
         self.collectionBrowserAvailable = PlayerCollectionBrowserSupport.isAvailable(
             for: playbackSession.config
         )
+    }
+
+    private var currentPage: PlayerPlaybackPage {
+        focusedPage ?? playbackSession.initialPage
     }
 
     var body: some View {
@@ -367,8 +365,8 @@ struct MobilePlayerView: View {
                     chrome: chrome,
                     artworkDependencyCache: artworkDependencyCache,
                     webGenerativePresentationMode: webGenerativePresentationMode,
-                    onFocusedPagePositionUpdate: handleFocusedPagePositionUpdate,
-                    onSettledPagePositionUpdate: handleSettledPagePositionUpdate,
+                    onFocusedPageUpdate: handleFocusedPageUpdate,
+                    onSettledPageUpdate: handleSettledPageUpdate,
                     onUnavailableNavigation: {
                         chrome.setControlsVisible(true)
                     },
@@ -388,10 +386,9 @@ struct MobilePlayerView: View {
                     Spacer()
                     PlayerBottomControls(
                         isVisible: chrome.showControls,
-                        showsCompletionControls: currentPagePosition != nil
-                            && !isCurrentPagePositionInsertedWidgetToken && !canGoForward,
-                        canGoBack: canGoBack,
-                        canGoForward: canGoForward,
+                        showsCompletionControls: focusedPage?.isCollectionComplete == true,
+                        canGoBack: focusedPage?.canGoBack == true,
+                        canGoForward: focusedPage?.canGoForward == true,
                         onBack: goBack,
                         onForward: goForward,
                         onViewAgain: viewAgain,
@@ -408,7 +405,7 @@ struct MobilePlayerView: View {
                     HStack {
                         PlayerShareControl(
                             playbackSession: playbackSession,
-                            pagePosition: currentPagePosition,
+                            page: focusedPage,
                             isVisible: chrome.showControls
                         )
                         Spacer()
@@ -422,7 +419,7 @@ struct MobilePlayerView: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        if chrome.showControls, canBookmarkCurrentToken {
+                        if chrome.showControls, currentPage.bookmarkTarget != nil {
                             PlayerIconButton(
                                 image: isCurrentTokenBookmarked ? Images.bookmarkFill : Images.bookmark,
                                 accessibilityLabel: isCurrentTokenBookmarked ? Strings.removeBookmark : Strings.bookmark,
@@ -454,11 +451,11 @@ struct MobilePlayerView: View {
             }
         }
         .onAppear {
-            updateBookmarkState(for: currentToken)
+            bookmarkController.updateTarget(currentPage.bookmarkTarget)
             bookmarkController.start()
         }
         .onDisappear {
-            focusedPagePositionUpdateCoordinator.cancelPendingUpdate()
+            focusedPageUpdateCoordinator.cancelPendingUpdate()
             bookmarkController.stop()
             webGenerativePresentationMode = .aspectFit
         }
@@ -486,7 +483,7 @@ struct MobilePlayerView: View {
 
     private var infoMenu: some View {
         let artists = SuggestedItemsService.artists(
-            forCollectionId: currentToken.fullCollectionId
+            forCollectionId: currentPage.token.fullCollectionId
         )
         let hasArtistLinks = artists.contains { !$0.links.isEmpty }
 
@@ -527,26 +524,8 @@ struct MobilePlayerView: View {
     }
 
     private var canToggleWebGenerativeFullscreen: Bool {
-        guard let currentPagePosition,
-              currentToken.isWebGenerative else {
-            return false
-        }
-
-        if TokenGenerator.usesArtBlocksRenderer(collectionId: currentToken.fullCollectionId) {
-            guard let token = playbackSession.webGenerativeToken(for: currentToken) else { return false }
-            return token.id == currentToken.id
-                && token.aspectRatio != nil
-        }
-
-        guard let descriptor = playbackSession.collectionBrowseThumbnailDescriptor(
-            pagePosition: currentPagePosition
-        ) else {
-            return false
-        }
-
-        return descriptor.collectionId == currentToken.fullCollectionId
-            && descriptor.tokenId == currentToken.id
-            && descriptor.aspectRatio != nil
+        guard let focusedPage else { return false }
+        return playbackSession.webGenerativeAspectRatio(for: focusedPage.token) != nil
     }
 
     private var webGenerativeFullscreenBinding: Binding<Bool> {
@@ -564,7 +543,7 @@ struct MobilePlayerView: View {
     }
     
     private func viewOnWeb() {
-        guard let url = currentToken.url else { return }
+        guard let url = currentPage.token.url else { return }
         openMoreMenuURL(url)
     }
 
@@ -585,74 +564,49 @@ struct MobilePlayerView: View {
         }
     }
 
-    private var canBookmarkCurrentToken: Bool {
-        !currentToken.fullCollectionId.isEmpty && !currentToken.id.isEmpty
-    }
-
     private var canToggleCurrentTokenBookmark: Bool {
-        canBookmarkCurrentToken && bookmarkController.canToggle
+        currentPage.bookmarkTarget != nil && bookmarkController.canToggle
     }
 
     private var isCurrentTokenBookmarked: Bool {
         bookmarkController.isBookmarked
     }
 
-    private func updateLayoutInteractionState() {
-        chrome.setLayoutInteractionState(
-            playbackSession.layoutInteractionState(
-                displayMode: .onePerPage,
-                pagePosition: currentPagePosition,
-                collectionBrowserAvailable: collectionBrowserAvailable
-            )
-        )
-    }
-
-    private func handleFocusedPagePositionUpdate(_ pagePosition: PlayerPagePosition) {
-        let generation = focusedPagePositionUpdateCoordinator.beginUpdate()
+    private func handleFocusedPageUpdate(_ page: PlayerPlaybackPage) {
+        let generation = focusedPageUpdateCoordinator.beginUpdate()
 
         Task { @MainActor in
             await Task.yield()
-            guard self.focusedPagePositionUpdateCoordinator.isCurrent(generation),
-                  let token = playbackSession.getToken(pagePosition: pagePosition) else { return }
-            let pageLabel = playbackSession.pageLabel(
-                pagePosition: pagePosition
-            ) ?? ""
-            let isInsertedWidgetToken = playbackSession.isInsertedWidgetToken(
-                pagePosition: pagePosition
-            )
+            guard focusedPageUpdateCoordinator.isCurrent(generation), playbackSession.isCurrent(page) else { return }
+            focusedPage = page
             chrome.setPlayerNavigationTitle(
-                collectionTitle: token.collectionName,
-                pageLabel: pageLabel
+                collectionTitle: page.token.collectionName,
+                pageLabel: page.pageLabel
             )
-            chrome.setPlayerBackgroundColor(MobilePlayerBackgroundColor.color(for: token))
-
-            self.currentPagePosition = pagePosition
-            self.currentToken = token
-            self.isCurrentPagePositionInsertedWidgetToken = isInsertedWidgetToken
-            self.updateLayoutInteractionState()
-            self.updateNavigationAvailability(for: pagePosition)
-            self.updateBookmarkState(for: token)
+            chrome.setPlayerBackgroundColor(MobilePlayerBackgroundColor.color(for: page.token))
+            chrome.setLayoutInteractionState(
+                playbackSession.layoutInteractionState(
+                    displayMode: .onePerPage,
+                    pagePosition: page.position,
+                    collectionBrowserAvailable: collectionBrowserAvailable
+                )
+            )
+            bookmarkController.updateTarget(page.bookmarkTarget)
         }
     }
 
-    private func handleSettledPagePositionUpdate(
-        _ pagePosition: PlayerPagePosition,
-        hasViewedToEnd: Bool
-    ) -> Bool {
-        playbackSession.markViewed(
-            pagePosition: pagePosition,
-            hasViewedToEnd: hasViewedToEnd
-        ) != nil
+    private func handleSettledPageUpdate(_ page: PlayerPlaybackPage, hasViewedToEnd: Bool) -> Bool {
+        playbackSession.markViewed(page, hasViewedToEnd: hasViewedToEnd) != nil
     }
 
     private func goBack() {
-        navigateIfPossible(canGoBack) {
+        navigateIfPossible(focusedPage?.canGoBack == true) {
             playbackSession.goBack()
         }
     }
 
     private func goForward() {
-        navigateIfPossible(canGoForward) {
+        navigateIfPossible(focusedPage?.canGoForward == true) {
             playbackSession.goForward()
         }
     }
@@ -666,27 +620,6 @@ struct MobilePlayerView: View {
         Haptic.selectionChanged()
     }
 
-    private func updateNavigationAvailability(for pagePosition: PlayerPagePosition?) {
-        guard let pagePosition else {
-            canGoBack = false
-            canGoForward = false
-            return
-        }
-
-        canGoBack = hasNavigationDestination(from: pagePosition, direction: .back)
-        canGoForward = hasNavigationDestination(from: pagePosition, direction: .forward)
-    }
-
-    private func hasNavigationDestination(
-        from pagePosition: PlayerPagePosition,
-        direction: PlaybackNavigationDirection
-    ) -> Bool {
-        playbackSession.hasNavigationDestination(
-            from: pagePosition,
-            direction: direction
-        )
-    }
-
     private func viewAgain() {
         playbackSession.restartCollection()
     }
@@ -695,13 +628,6 @@ struct MobilePlayerView: View {
         if bookmarkController.toggle() {
             Haptic.selectionChanged()
         }
-    }
-
-    private func updateBookmarkState(for token: GeneratedToken) {
-        bookmarkController.updateTarget(.init(
-            collectionId: token.fullCollectionId,
-            tokenId: token.id
-        ))
     }
 
 }
@@ -870,7 +796,7 @@ private struct PlayerIconButton: View {
 
 private struct PlayerShareControl: View {
     let playbackSession: MobilePlaybackSession
-    let pagePosition: PlayerPagePosition?
+    let page: PlayerPlaybackPage?
     let isVisible: Bool
 
     @State private var shareItem: MobilePlayerFileShareItem?
@@ -895,18 +821,16 @@ private struct PlayerShareControl: View {
             value: isVisible
         )
         .animation(playerChromeToggleAnimation, value: shareItem?.fileURL)
-        .onChange(of: pagePosition, initial: true) { _, pagePosition in
-            updateShareItem(for: pagePosition, clearsCurrentItem: true)
+        .onChange(of: page, initial: true) { _, page in
+            updateShareItem(for: page, clearsCurrentItem: true)
         }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: .downloadableMediaCacheFileAvailabilityDidChange
             )
         ) { notification in
-            guard let pagePosition,
-                  let descriptor = playbackSession.downloadableMediaDescriptor(
-                    pagePosition: pagePosition
-                  ),
+            guard let page,
+                  let descriptor = playbackSession.downloadableMediaDescriptor(for: page),
                   DownloadableMediaCache.shared.fileAvailabilityChange(
                     notification,
                     affects: descriptor
@@ -919,7 +843,7 @@ private struct PlayerShareControl: View {
                availabilityChange == .becameAvailable {
                 return
             }
-            updateShareItem(for: pagePosition)
+            updateShareItem(for: page)
         }
         .onDisappear {
             shareItemTask?.cancel()
@@ -928,7 +852,7 @@ private struct PlayerShareControl: View {
     }
 
     private func updateShareItem(
-        for pagePosition: PlayerPagePosition?,
+        for page: PlayerPlaybackPage?,
         clearsCurrentItem: Bool = false
     ) {
         shareItemTask?.cancel()
@@ -937,14 +861,12 @@ private struct PlayerShareControl: View {
         if clearsCurrentItem {
             shareItem = nil
         }
-        guard let pagePosition else {
+        guard let page else {
             shareItemTask = nil
             return
         }
         shareItemTask = Task { @MainActor in
-            let updatedShareItem = await playbackSession.downloadedFileShareItem(
-                pagePosition: pagePosition
-            )
+            let updatedShareItem = await playbackSession.downloadedFileShareItem(for: page)
             guard !Task.isCancelled,
                   shareItemRequestID == requestID else {
                 return

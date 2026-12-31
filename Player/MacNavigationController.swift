@@ -31,11 +31,6 @@ extension MacRoute {
 /// transition draws on.
 final class MacNavigationContainerViewController: NSViewController {
 
-    private struct CollectionBrowserHandoff {
-        let tokenIndex: Int
-        let requiresWidgetInsertionExit: Bool
-    }
-
     private let model: MacNavigationModel
     private let cardTransitionCanvas = MacPlayerCardTransitionCanvas()
     private let windowButtonGlass = WindowButtonGlass()
@@ -46,8 +41,7 @@ final class MacNavigationContainerViewController: NSViewController {
     private var isTransitioning = false
     private var isPreparingForWindowClose = false
     private var lastLayoutSize: CGSize?
-    private var requestedCollectionBrowserTokenIndex: Int?
-    private var pendingCollectionBrowserHandoff: CollectionBrowserHandoff?
+    private var pendingCollectionBrowserHandoff: PlayerCollectionBrowsePreparation?
 
     /// Held separately from the accessor so `disposeOrphanedChildren()` can ask
     /// whether the grid exists without bringing it into existence.
@@ -194,30 +188,12 @@ final class MacNavigationContainerViewController: NSViewController {
     /// Lines the destination screen up with what the other one was showing before it
     /// comes on stage.
     private func prepareScreen(_ viewController: NSViewController, for route: MacRoute) {
-        guard case let .player(_, mode) = route else { return }
-        switch mode {
-        case .collectionBrowser:
-            let requestedTokenIndex = requestedCollectionBrowserTokenIndex
-            requestedCollectionBrowserTokenIndex = nil
-            pendingCollectionBrowserHandoff = nil
-            guard let browserViewController = viewController as? MacCollectionBrowserViewController,
-                  let session = model.session else {
-                return
-            }
-            let tokenIndex = requestedTokenIndex.flatMap {
-                (0..<session.tokenCount).contains($0) ? $0 : nil
-            } ?? session.collectionBrowserTokenIndex
-                ?? pagerViewController?.currentTokenIndex
-            guard let tokenIndex, (0..<session.tokenCount).contains(tokenIndex) else { return }
-            browserViewController.scroll(toTokenIndex: tokenIndex, animated: false)
-            pendingCollectionBrowserHandoff = CollectionBrowserHandoff(
-                tokenIndex: tokenIndex,
-                requiresWidgetInsertionExit: session.playerModel.widgetTokenInsertion != nil
-            )
-        case .onePerPage:
-            requestedCollectionBrowserTokenIndex = nil
-            pendingCollectionBrowserHandoff = nil
-        }
+        pendingCollectionBrowserHandoff = nil
+        guard case .player(_, .collectionBrowser) = route,
+              let browser = viewController as? MacCollectionBrowserViewController,
+              let session = model.session, let preparation = session.collectionBrowserPreparation else { return }
+        browser.scroll(toTokenIndex: preparation.focusedTokenIndex, animated: false)
+        if session.playerModel.widgetTokenInsertion != nil { pendingCollectionBrowserHandoff = preparation }
     }
 
     private func syncSession(for route: MacRoute) {
@@ -296,7 +272,6 @@ final class MacNavigationContainerViewController: NSViewController {
         pagerViewController = nil
         browserViewController = nil
         stagedChild = nil
-        requestedCollectionBrowserTokenIndex = nil
         pendingCollectionBrowserHandoff = nil
     }
 
@@ -404,8 +379,7 @@ final class MacNavigationContainerViewController: NSViewController {
             return
         }
         pendingCollectionBrowserHandoff = nil
-        guard handoff.requiresWidgetInsertionExit else { return }
-        pagerViewController?.commitCollectionBrowserHandoff(toTokenIndex: handoff.tokenIndex)
+        pagerViewController?.commitCollectionBrowserHandoff(handoff)
     }
 
     /// Drops screens the container no longer owns. `NSViewController.transition` only
@@ -425,10 +399,6 @@ final class MacNavigationContainerViewController: NSViewController {
     }
 
     // MARK: - Hero transition support
-
-    func prepareCollectionBrowserHandoff(toTokenIndex tokenIndex: Int) {
-        requestedCollectionBrowserTokenIndex = tokenIndex
-    }
 
     func bringCardTransitionCanvasToFront() {
         cardTransitionCanvas.removeFromSuperview()

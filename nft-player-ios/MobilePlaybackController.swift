@@ -7,6 +7,18 @@ import PlayerCatalog
 import PlayerSync
 import PlayerPlayback
 
+nonisolated enum PlaybackNavigationDirection: Sendable {
+    case back, forward, restartCollection
+
+    var pagerDirection: PlayerPagerDirection? {
+        switch self {
+        case .back: .back
+        case .forward: .forward
+        case .restartCollection: nil
+        }
+    }
+}
+
 @MainActor
 protocol MobilePlaybackSessionDisplay: AnyObject {
 
@@ -234,9 +246,9 @@ final class MobilePlaybackSession {
                 return self.isActive && self.display === display && display.canRestartCollection
                     && display.getCurrentPagePosition() == startingPage
             },
-            onCommit: { [weak self, weak display] _, token in
+            onCommit: { [weak self, weak display] page in
                 guard let self, let display else { return }
-                self.registry?.replayIfCurrent(token, from: self)
+                self.registry?.replayIfCurrent(page.token, from: self)
                 display.navigate(.restartCollection)
             }
         )
@@ -254,16 +266,22 @@ final class MobilePlaybackSession {
         completion?(.superseded)
     }
 
+    var initialPage: PlayerPlaybackPage { playback.initialPage }
+
+    func page(at position: PlayerPagePosition) -> PlayerPlaybackPage? {
+        activePlayback?.page(at: position)
+    }
+
+    func isCurrent(_ page: PlayerPlaybackPage) -> Bool {
+        activePlayback?.isCurrent(page) == true
+    }
+
     func getToken(pagePosition: PlayerPagePosition) -> GeneratedToken? {
         activePlayback?.getToken(pagePosition: pagePosition)
     }
 
     func canRender(pagePosition: PlayerPagePosition) -> Bool {
         activePlayback?.canRender(pagePosition: pagePosition) ?? false
-    }
-
-    var pageBounds: ClosedRange<Int> {
-        activePlayback?.pageBounds ?? 0...0
     }
 
     func pageLabel(pagePosition: PlayerPagePosition) -> String? {
@@ -298,24 +316,32 @@ final class MobilePlaybackSession {
     func collectionBrowseThumbnailDescriptor(
         pagePosition: PlayerPagePosition
     ) -> PlayerMediaDescriptor? {
-        guard let context = collectionTokenContext(pagePosition: pagePosition) else {
-            return nil
-        }
+        guard let context = activePlayback?.collectionTokenContext(pagePosition: pagePosition) else { return nil }
+        return thumbnailDescriptor(for: context)
+    }
 
-        return CollectionCatalog.collectionBrowseThumbnailDescriptor(
+    private func thumbnailDescriptor(for context: PlayerTokenContext) -> PlayerMediaDescriptor? {
+        CollectionCatalog.collectionBrowseThumbnailDescriptor(
             specificCollectionId: context.collectionId,
             tokenIndex: context.tokenIndex,
             preparedCollection: playback.preparedCollection
         )
     }
 
-    func webGenerativeToken(for token: GeneratedToken) -> CollectionTokens.Item? {
-        guard let source = activePlayback?.source, let context = source.context(for: token) else { return nil }
-        return TokenGenerator.webGenerativeToken(
-            specificCollectionId: source.id,
-            tokenIndex: context.tokenIndex,
-            preparedCollection: source.preparedCollection
-        )
+    func webGenerativeAspectRatio(for token: GeneratedToken) -> AspectRatio? {
+        guard token.isWebGenerative, let source = activePlayback?.source,
+              let context = source.context(for: token) else { return nil }
+        if TokenGenerator.usesArtBlocksRenderer(collectionId: source.id) {
+            guard let item = TokenGenerator.webGenerativeToken(
+                specificCollectionId: source.id,
+                tokenIndex: context.tokenIndex,
+                preparedCollection: source.preparedCollection
+            ), item.id == token.id else { return nil }
+            return item.aspectRatio
+        }
+        guard let descriptor = thumbnailDescriptor(for: context),
+              descriptor.collectionId == source.id, descriptor.tokenId == token.id else { return nil }
+        return descriptor.aspectRatio
     }
 
     func layoutInteractionState(
@@ -323,15 +349,13 @@ final class MobilePlaybackSession {
         pagePosition: PlayerPagePosition?,
         collectionBrowserAvailable expectedCollectionBrowserAvailability: Bool? = nil
     ) -> MobilePlayerLayoutInteractionState {
-        let currentDescriptor = pagePosition.flatMap {
-            collectionBrowseThumbnailDescriptor(pagePosition: $0)
-                ?? downloadableMediaDescriptor(pagePosition: $0)
+        let context = pagePosition.flatMap { activePlayback?.collectionTokenContext(pagePosition: $0) }
+        let currentDescriptor = context.flatMap {
+            thumbnailDescriptor(for: $0) ?? playback.source.mediaDescriptor(at: $0.tokenIndex)
         }
         let collectionBrowserAvailable = expectedCollectionBrowserAvailability
             ?? PlayerCollectionBrowserSupport.isAvailable(for: currentDescriptor)
-        guard let pagePosition,
-              collectionTokenContext(pagePosition: pagePosition) != nil,
-              collectionBrowserAvailable else {
+        guard let pagePosition, context != nil, collectionBrowserAvailable else {
             return MobilePlayerLayoutInteractionState(
                 displayMode: displayMode,
                 pagePosition: pagePosition,
@@ -471,52 +495,39 @@ final class MobilePlaybackSession {
     func downloadableMediaDescriptor(
         pagePosition: PlayerPagePosition
     ) -> PlayerMediaDescriptor? {
-        guard let context = downloadableMediaTokenContext(pagePosition: pagePosition) else {
-            return nil
-        }
-
+        guard let playback = activePlayback, playback.source.hasMediaDescriptors,
+              let context = playback.collectionTokenContext(pagePosition: pagePosition) else { return nil }
         return playback.source.mediaDescriptor(at: context.tokenIndex)
     }
 
-    func hasNavigationDestination(
-        from pagePosition: PlayerPagePosition,
-        direction: PlaybackNavigationDirection
-    ) -> Bool {
-        activePlayback?.destination(from: pagePosition, direction: direction) != nil
+    func downloadableMediaDescriptor(for page: PlayerPlaybackPage) -> PlayerMediaDescriptor? {
+        guard let playback = activePlayback, playback.isCurrent(page),
+              playback.source.hasMediaDescriptors else { return nil }
+        return page.token.downloadableMediaDescriptor ?? playback.source.mediaDescriptor(at: page.context.tokenIndex)
     }
 
-    func markViewed(
-        pagePosition: PlayerPagePosition,
-        hasViewedToEnd: Bool = false
-    ) -> PlayerViewingPosition? {
-        activePlayback?.markViewed(pagePosition: pagePosition, hasViewedToEnd: hasViewedToEnd)
+    func destination(
+        from pagePosition: PlayerPagePosition,
+        direction: PlayerPagerDirection
+    ) -> PlayerPagePosition? {
+        activePlayback?.destination(from: pagePosition, direction: direction)
+    }
+
+    @discardableResult
+    func markViewed(_ page: PlayerPlaybackPage, hasViewedToEnd: Bool = false) -> PlayerViewingPosition? {
+        activePlayback?.markViewed(page, hasViewedToEnd: hasViewedToEnd)
     }
 
     func acknowledgeIntentionalViewingPosition() {
         activePlayback?.acknowledgeIntentionalViewingPosition()
     }
 
-    func progress(
-        pagePosition: PlayerPagePosition,
-        resolvedToken: GeneratedToken
-    ) -> PlayerViewingPosition? {
-        activePlayback?.progress(
-            pagePosition: pagePosition,
-            resolvedToken: resolvedToken
-        )
+    func progress(for page: PlayerPlaybackPage) -> PlayerViewingPosition? {
+        activePlayback?.progress(for: page)
     }
 
-    func downloadedFileShareItem(
-        pagePosition: PlayerPagePosition
-    ) async -> MobilePlayerFileShareItem? {
-        guard let dataSource = activePlayback,
-              let context = downloadableMediaTokenContext(
-                dataSource: dataSource,
-                pagePosition: pagePosition
-              ),
-              let descriptor = dataSource.source.mediaDescriptor(at: context.tokenIndex) else {
-            return nil
-        }
+    func downloadedFileShareItem(for page: PlayerPlaybackPage) async -> MobilePlayerFileShareItem? {
+        guard let descriptor = downloadableMediaDescriptor(for: page) else { return nil }
 
         let cache = DownloadableMediaCache.shared
         let fileLease = cache.fileLease(for: descriptor)
@@ -527,22 +538,14 @@ final class MobilePlaybackSession {
             fileURL = await cache.existingFileURL(for: descriptor)
         }
         guard !Task.isCancelled,
-              downloadableMediaDescriptor(pagePosition: pagePosition) == descriptor,
-              let fileURL,
-              let token = dataSource.getToken(pagePosition: pagePosition) else {
+              isCurrent(page),
+              let fileURL else {
             fileLease.release()
             return nil
         }
         return MobilePlayerFileShareItem(
             fileURL: fileURL,
-            previewTitle: MobilePlayerFileShareItem.previewTitle(
-                for: token,
-                progressText: dataSource.pageLabel(pagePosition: pagePosition)
-                    ?? Strings.pagePosition(
-                        current: context.tokenIndex + 1,
-                        total: context.tokenCount
-                    )
-            ),
+            previewTitle: MobilePlayerFileShareItem.previewTitle(for: page.token, progressText: page.pageLabel),
             fileLease: fileLease
         ) {
             cache.cachedDecodedImage(for: descriptor)
@@ -555,30 +558,6 @@ final class MobilePlaybackSession {
 
     private var activePlayback: PlayerPlaybackSession? {
         lifecycleState == .disconnected ? nil : playback
-    }
-
-    private func downloadableMediaTokenContext(
-        pagePosition: PlayerPagePosition
-    ) -> PlayerTokenContext? {
-        guard let dataSource = activePlayback else { return nil }
-        return downloadableMediaTokenContext(
-            dataSource: dataSource,
-            pagePosition: pagePosition
-        )
-    }
-
-    private func collectionTokenContext(
-        pagePosition: PlayerPagePosition
-    ) -> PlayerTokenContext? {
-        activePlayback?.collectionTokenContext(pagePosition: pagePosition)
-    }
-
-    private func downloadableMediaTokenContext(
-        dataSource: PlayerPlaybackSession,
-        pagePosition: PlayerPagePosition
-    ) -> PlayerTokenContext? {
-        guard dataSource.source.hasMediaDescriptors else { return nil }
-        return dataSource.collectionTokenContext(pagePosition: pagePosition)
     }
 }
 

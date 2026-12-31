@@ -10,31 +10,29 @@ import PlayerPlayback
 final class PlayerModel {
     let playback: PlayerPlaybackSession
     private let bookmarkController = PlayerBookmarkController()
-    private(set) var currentToken: GeneratedToken {
+    private(set) var currentPage: PlayerPlaybackPage {
         didSet {
-            bookmarkController.updateTarget(currentBookmarkTarget)
+            if oldValue.bookmarkTarget != currentPage.bookmarkTarget {
+                bookmarkController.updateTarget(currentPage.bookmarkTarget)
+            }
         }
     }
-    private(set) var isCurrentTokenInsertedWidgetToken: Bool
 
+    var currentToken: GeneratedToken { currentPage.token }
     var widgetTokenInsertion: PlayerWidgetTokenInsertion? { playback.activeWidgetTokenInsertion }
     var suppressesUnresolvedInitialProgress: Bool { playback.suppressesUnresolvedInitialProgress }
 
     init(playback: PlayerPlaybackSession) {
         self.playback = playback
-        self.currentToken = playback.initialToken
-        self.isCurrentTokenInsertedWidgetToken = playback.isInsertedWidgetToken(pagePosition: .initial)
-        configureBookmarkState()
+        currentPage = playback.initialPage
+        bookmarkController.updateTarget(currentPage.bookmarkTarget)
+        bookmarkController.start()
     }
 
 #if os(macOS)
     var playerWindowTitle: String {
-        playerWindowTitle(for: currentToken)
-    }
-
-    func playerWindowTitle(for token: GeneratedToken) -> String {
-        let collectionName = token.collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayName = token.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let collectionName = currentToken.collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = currentToken.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseTitle: String
         if !collectionName.isEmpty {
             baseTitle = collectionName
@@ -44,38 +42,20 @@ final class PlayerModel {
             baseTitle = Strings.nftPlayer
         }
 
-        guard let tokenContext = playback.source.context(for: token) else {
-            return baseTitle
-        }
-
-        let pagePosition = Strings.pagePosition(
-            current: tokenContext.tokenIndex + 1,
-            total: tokenContext.tokenCount
-        )
-        return "\(baseTitle) \(pagePosition)"
-    }
-
-    func showPagedToken(_ token: GeneratedToken, isInsertedWidgetToken: Bool = false) {
-        let tokenChanged = currentToken != token
-        guard tokenChanged || isCurrentTokenInsertedWidgetToken != isInsertedWidgetToken else { return }
-        acknowledgeIntentionalViewingPosition()
-        isCurrentTokenInsertedWidgetToken = isInsertedWidgetToken
-        if tokenChanged {
-            currentToken = token
-        }
+        return "\(baseTitle) \(currentPage.pageLabel)"
     }
 #endif
 
-    func navigate(_ direction: PlaybackNavigationDirection) -> Bool {
-        guard let currentContext else { return false }
-        let page = isCurrentTokenInsertedWidgetToken
-            ? PlayerPagePosition.initial
-            : playback.pagePosition(forTokenIndex: currentContext.tokenIndex)
-        guard let next = playback.destination(from: page, direction: direction),
-              let token = playback.getToken(pagePosition: next) else { return false }
+    func display(_ page: PlayerPlaybackPage) {
+        guard playback.isCurrent(page), currentPage != page else { return }
         acknowledgeIntentionalViewingPosition()
-        isCurrentTokenInsertedWidgetToken = playback.isInsertedWidgetToken(pagePosition: next)
-        currentToken = token
+        currentPage = page
+    }
+
+    func navigate(_ direction: PlayerPagerDirection) -> Bool {
+        guard let destination = currentPage.destination(direction),
+              let page = playback.page(at: destination) else { return false }
+        display(page)
         return true
     }
 
@@ -83,17 +63,8 @@ final class PlayerModel {
         playback.acknowledgeIntentionalViewingPosition()
     }
 
-    var currentContext: PlayerTokenContext? {
-        playback.source.context(for: currentToken)
-    }
-
-    var isCurrentCollectionComplete: Bool {
-        guard !isCurrentTokenInsertedWidgetToken, let currentContext else { return false }
-        return currentContext.tokenIndex == playback.playableTokenBounds.upperBound
-    }
-
     var canBookmarkCurrentToken: Bool {
-        Self.canBookmark(token: currentToken)
+        currentPage.bookmarkTarget != nil
     }
 
     var canToggleCurrentTokenBookmark: Bool {
@@ -115,33 +86,14 @@ final class PlayerModel {
     }
 
     var currentProgress: PlayerViewingPosition? {
-        guard !suppressesUnresolvedInitialProgress, !isCurrentTokenInsertedWidgetToken,
-              let context = currentContext else { return nil }
-        return PlayerViewingPosition(context: context, token: currentToken)
-    }
-
-    func markViewed(_ position: PlayerViewingPosition?) {
-        playback.markViewed(position)
+        guard !currentPage.isInsertedWidgetToken else { return nil }
+        return playback.progress(for: currentPage)
     }
 
 #if os(macOS)
-    func viewingProgress(
-        collectionId: String,
-        tokenIndex: Int,
-        hasViewedToEnd: Bool
-    ) -> PlayerViewingPosition? {
-        let source = playback.source
-        guard !suppressesUnresolvedInitialProgress, source.id == collectionId,
-              let identity = source.tokenIdentity(at: tokenIndex) else { return nil }
-
-        return PlayerViewingPosition(
-            collectionId: collectionId,
-            collectionName: identity.collectionName,
-            tokenId: identity.tokenId,
-            tokenIndex: tokenIndex,
-            tokenCount: source.tokenCount,
-            hasViewedToEnd: hasViewedToEnd
-        )
+    func browserPage(at tokenIndex: Int) -> PlayerPlaybackPage? {
+        guard !suppressesUnresolvedInitialProgress, let position = playback.pagePosition(forTokenIndex: tokenIndex) else { return nil }
+        return playback.page(at: position)
     }
 
     @discardableResult
@@ -149,10 +101,9 @@ final class PlayerModel {
         ifCurrent shouldCommit: @escaping @MainActor () -> Bool,
         onCommit: @escaping @MainActor () -> Void
     ) -> Task<Void, Never> {
-        playback.restart(ifCurrent: shouldCommit) { [weak self] _, first in
+        playback.restart(ifCurrent: shouldCommit) { [weak self] first in
             guard let self else { return }
-            isCurrentTokenInsertedWidgetToken = false
-            currentToken = first
+            currentPage = first
             onCommit()
         }
     }
@@ -162,35 +113,13 @@ final class PlayerModel {
     }
 
     @discardableResult
-    func exitWidgetTokenInsertion(selectingTokenAt tokenIndex: Int) -> Bool {
-        guard widgetTokenInsertion != nil,
-              let token = playback.source.generateToken(at: tokenIndex) else { return false }
-
-        playback.commitBrowserFocus(at: tokenIndex, fromInsertedWidget: isCurrentTokenInsertedWidgetToken)
-        isCurrentTokenInsertedWidgetToken = false
-        currentToken = token
+    func commitWidgetExit(_ preparation: PlayerCollectionBrowsePreparation) -> Bool {
+        guard widgetTokenInsertion != nil, preparation.sourcePage == currentPage,
+              case let .resolved(position) = playback.commitCollectionBrowse(preparation),
+              let page = playback.page(at: position) else { return false }
+        currentPage = page
         return true
     }
 #endif
-
-    private func configureBookmarkState() {
-        bookmarkController.updateTarget(currentBookmarkTarget)
-        bookmarkController.start()
-    }
-
-    private static func canBookmark(token: GeneratedToken) -> Bool {
-        !token.fullCollectionId.isEmpty && !token.id.isEmpty
-    }
-
-    private var currentBookmarkTarget: BookmarkTarget? {
-        guard canBookmarkCurrentToken else { return nil }
-        return BookmarkTarget(
-            collectionId: currentToken.fullCollectionId,
-            tokenId: currentToken.id
-        )
-    }
-
-    typealias BookmarkTarget = PlayerBookmarkPresentationState.Target
-
 }
 #endif

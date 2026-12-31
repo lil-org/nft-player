@@ -55,25 +55,11 @@ final class MacPlayerSession {
     }
 
     var initialTokenIndex: Int {
-        playerModel.widgetTokenInsertion?.anchorTokenIndex
-            ?? playerModel.currentContext?.tokenIndex
-            ?? 0
+        playerModel.currentPage.browserTokenIndex
     }
 
-    var collectionBrowserTokenIndex: Int? {
-        if playerModel.isCurrentTokenInsertedWidgetToken,
-           let widgetTokenInsertion = playerModel.widgetTokenInsertion,
-           widgetTokenInsertion.collectionId == collectionId,
-           (0..<tokenCount).contains(widgetTokenInsertion.anchorTokenIndex) {
-            return widgetTokenInsertion.anchorTokenIndex
-        }
-
-        guard let context = playerModel.currentContext,
-              context.collectionId == collectionId,
-              (0..<tokenCount).contains(context.tokenIndex) else {
-            return nil
-        }
-        return context.tokenIndex
+    var collectionBrowserPreparation: PlayerCollectionBrowsePreparation? {
+        playerModel.playback.prepareCollectionBrowse(from: playerModel.currentPage)
     }
 
 }
@@ -264,10 +250,9 @@ final class MacNavigationModel {
 
     private func observePlayerModel(_ playerModel: PlayerModel, sessionId: UUID) {
         withObservationTracking {
-            _ = playerModel.currentToken
+            _ = playerModel.currentPage
             _ = playerModel.isCurrentTokenBookmarked
             _ = playerModel.canToggleCurrentTokenBookmark
-            _ = playerModel.isCurrentTokenInsertedWidgetToken
         } onChange: { [weak self, weak playerModel] in
             Task { @MainActor in
                 guard let self,
