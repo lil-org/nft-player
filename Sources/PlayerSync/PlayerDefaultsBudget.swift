@@ -13,12 +13,13 @@ nonisolated struct PlayerDefaultsBudget {
     }
 
     func availableBytes(
-        afterStoring value: Any?, forKey key: String, in defaults: UserDefaults, removing retiredKey: String? = nil
+        afterStoring value: Any?, forKey key: String, in defaults: UserDefaults,
+        replacing retiredKey: String? = nil, with replacement: Any? = nil
     ) throws -> Int {
         guard let domain else { return .max }
         var snapshot = defaults.persistentDomain(forName: domain) ?? [:]
         snapshot[key] = value
-        if let retiredKey { snapshot.removeValue(forKey: retiredKey) }
+        if let retiredKey { snapshot[retiredKey] = replacement }
         let data = try PropertyListSerialization.data(fromPropertyList: snapshot, format: .binary, options: 0)
         return 999_999 - data.count
     }

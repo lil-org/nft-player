@@ -99,8 +99,8 @@ final class BookmarkPartitionSyncTests: XCTestCase {
     private func device(
         suite: String = "BookmarkPartitionSyncTests-\(UUID().uuidString)", overflowDirectory: URL? = nil
     ) -> (sync: PlayerICloudSync, store: PlayerBookmarksStore) {
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        let store = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!, overflowDirectory: overflowDirectory)
+        addTeardownBlock { PlayerBookmarksStore.cleanUp(suite: suite) }
+        let store = PlayerBookmarksStore(suite: suite, overflowDirectory: overflowDirectory)
         let sync = PlayerICloudSync(
             progressStore: PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!),
             bookmarksStore: store,
@@ -1030,8 +1030,10 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         let first = device(suite: suite, overflowDirectory: directory)
         let migrated = try await history(first.store)
         XCTAssertTrue(migrated == original)
-        let packed = try XCTUnwrap(defaults.dictionary(forKey: key)?["lzfse"] as? Data)
+        let recent = try XCTUnwrap(defaults.dictionary(forKey: key)?["recent"] as? [String: Data])
+        let packed = try XCTUnwrap(recent["lzfse"])
         XCTAssertLessThanOrEqual(packed.count, 128 * 1024)
+        try FileManager.default.removeItem(at: directory)
         let restarted = device(suite: suite, overflowDirectory: directory)
         let restored = try await history(restarted.store)
         XCTAssertTrue(restored == original)
@@ -1148,10 +1150,10 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         let writer = device(suite: suite, overflowDirectory: directory)
         _ = try await writer.store.mergeCloudBookmarksData(JSONEncoder().encode(expected))
         let marker = UserDefaults(suiteName: suite)?.dictionary(forKey: PlayerSyncDomain.bookmarks.key)
-        let recent = try XCTUnwrap(marker?["recent"] as? Data)
+        let recent = try LegacyBookmarks.unpack(marker?["recent"])
         XCTAssertNil(try JSONDecoder().decode(History.self, from: recent)["collection"]?["token-1"])
 
-        let archive = directory.appendingPathComponent("BookmarkSnapshot.plist")
+        let archive = directory.appendingPathComponent(BookmarkStorage.filename)
         let corrupt = Data("corrupt".utf8)
         try corrupt.write(to: archive, options: .atomic)
         await synchronize(writer.sync, expectFailure: true)
@@ -1185,7 +1187,8 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         let migrated = try await history(first.store)
         XCTAssertTrue(migrated == original)
         XCTAssertNil(defaults.data(forKey: key))
-        let fallback = try XCTUnwrap(defaults.dictionary(forKey: key)?["recent"] as? Data)
+        let recent = defaults.dictionary(forKey: key)?["recent"]
+        let fallback = try XCTUnwrap(recent as? Data ?? (recent as? [String: Data])?["lzfse"])
         XCTAssertLessThanOrEqual(fallback.count, 128 * 1024)
         let restarted = device(suite: suite, overflowDirectory: directory)
         let before = try await history(restarted.store)
@@ -1201,5 +1204,8 @@ final class BookmarkPartitionSyncTests: XCTestCase {
         await synchronize(recovered.sync)
         let restored = try await history(recovered.store)
         XCTAssertTrue(restored == edited)
+        let nextLaunch = device(suite: suite, overflowDirectory: directory)
+        let offlineAgain = try await history(nextLaunch.store)
+        XCTAssertTrue(offlineAgain == edited)
     }
 }

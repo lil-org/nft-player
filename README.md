@@ -135,6 +135,7 @@ scripts/test.sh swift
 scripts/test.sh swift --filter PlayerCatalogToolTests
 scripts/test.sh swift --filter ArtBlocksCalibrationTests
 scripts/test.sh swift --filter BookmarkPartitionSyncTests
+scripts/test.sh swift -c release --filter BookmarkPerformanceTests
 scripts/test.sh swift --filter PlayerMediaPlaybackTests
 scripts/test.sh swift --filter PlayerMediaRecoverySessionTests
 scripts/test.sh swift --filter PlayerMediaCacheTests
@@ -156,6 +157,8 @@ scripts/test.sh exec xcrun simctl list devices available
 With no arguments, the runner executes tooling, Swift package, macOS, visionOS and iOS tests. Pass Xcode test identifiers after the platform to focus on a target, class or method. Test runs fail if no cases run or if any requested Xcode identifier or Swift package filter matches no cases.
 
 The [SwiftPM cache suites](Tests/PlayerMediaCacheTests) cover scheduling, file leases, availability, decoding and recovery using generated media and controlled transfers. The [iOS cache tests](nft-player-iosTests/DownloadableMediaCacheTests.swift) cover UIKit images, memory warnings, platform-specific cache policies and player integration. Both targets compile the same [test fixtures](Tests/PlayerMediaCacheTests/Support).
+
+The [bookmark performance test](Tests/PlayerSyncTests/BookmarkPerformanceTests.swift) measures migration from defaults, reopening, reads, toggles and the change in live heap allocations. Look for `BOOKMARK_BENCH` in the Release job’s `run.log`. The test seeds one collection with 100, 10,000 or 50,000 records, including deletions. It measures 21 toggles after three warmups. The overflow case runs tvOS recovery in the Mac test process, including the size check for the entire test defaults domain. Compare runs on the same configuration.
 
 The [browser performance test](nft-player-iosTests/CollectionBrowserPerformanceTests.swift) uses the Fidenza manifest and a synthetic cached thumbnail. It checks that all visible cells display images before each switch and before and after scrolling. At least one newly visible cell must already show an image during the drag.
 
@@ -188,11 +191,17 @@ The player fetches viewing progress, Continue Viewing, and the bookmark root tog
 
 While the app stays active, idle checks back off from one minute to five minutes. Applying a remote change resets the interval, even if the same batch contains invalid timestamps. Local changes sync after 1.5 seconds without further edits. New edits never postpone a scheduled retry. Signing out pauses polling until activation or an iCloud account change.
 
-### Bookmark migration
+### Bookmark storage and migration
+
+[BookmarkDatabase](Sources/PlayerSync/BookmarkDatabase.swift) uses the system SQLite library. Each row is keyed by collection and token ID and holds the bookmark dates, deletion flag, rejected cloud versions and local pending flag. An ordinary edit writes that row and the library revision in one transaction. A stale writer cannot commit over a newer revision.
+
+[PlayerBookmarksStore](Sources/PlayerSync/PlayerBookmarksStore.swift) shares one in-memory copy with the player controls. It updates the selected entry after a successful commit. It tracks the newest timestamp incrementally so normal edits avoid scanning history. Initial loading, clock repair and CloudKit reconciliation can examine the whole library. A merge writes only rows that changed.
+
+[BookmarkStorage](Sources/PlayerSync/BookmarkStorage.swift) keeps `Bookmarks.sqlite` in Application Support on macOS, iOS and visionOS. [LegacyBookmarks](Sources/PlayerSync/LegacyBookmarks.swift) imports JSON, compressed defaults and older tvOS archives, including deletions and protected versions. The first save builds a database beside its destination. It checks that the source values and files are unchanged before installing SQLite, verifies the installed revision and retires only the originals it read. An unreadable database blocks edits and uploads without affecting viewing history.
+
+#### CloudKit
 
 [BookmarkMerge](Sources/PlayerSync/BookmarkMerge.swift) computes the local history, rejected versions, and upload plan from one snapshot. It resolves overlapping cloud copies before applying them to local edits. A future-dated value cannot replace a protected edit. After a partial read, an unseen version that was already plausible can still merge on retry unless a local edit succeeds. Rejections remain until a complete read covers the partition that could contain them.
-
-Inline saves store bookmarks and their rejected versions in one defaults value so an interruption cannot mix two edits.
 
 [BookmarkPartitions](Sources/PlayerSync/BookmarkPartitions.swift) keeps small histories in the original version 1 record. A history over 128 KiB, or a multi-entry record rejected for size, splits into 16 children using a stable hash of collection and token IDs. Only overflowing children split further. New bookmarks must fit the 512 KiB single-entry limit, including both IDs and room for a later deletion. The CloudKit record type, field names, and deletion history stay intact.
 
@@ -200,23 +209,15 @@ Inline saves store bookmarks and their rejected versions in one defaults value s
 
 #### tvOS storage
 
-[PlayerDefaultsBudget](Sources/PlayerSync/PlayerDefaultsBudget.swift) checks the proposed size of the entire defaults domain under a shared lock before saving viewing history, bookmarks or rejected versions. The player compresses large histories and refuses writes that would reach 1,000,000 bytes. If saving a rejected version fails, the running app remembers it for retries while uploads use the last saved quarantine.
+tvOS stores the bookmarks it knows about in SQLite under Caches. If tvOS clears the file while the player is running, the player can rebuild it from memory. After a cold start, [TVBookmarkRecovery](Sources/PlayerSync/TVBookmarkRecovery.swift) loads the saved edits and recent history from defaults. The next change creates a new database. CloudKit fills in older bookmarks as they arrive. Only an explicit deletion removes a bookmark.
 
-[BookmarkStorage](Sources/PlayerSync/BookmarkStorage.swift) keeps bookmarks and rejected versions together. To respect [tvOS defaults limits](https://developer.apple.com/documentation/foundation/userdefaults/sizelimitexceedednotification), it compresses each value above 128 KiB and tries compression for smaller values when space is tight. If either still exceeds 128 KiB, the player keeps a recovery subset in defaults and writes the full archive atomically. Local revisions distinguish interrupted saves from obsolete files. The archive fingerprint identifies stale recovery data. A complete inline copy must survive a restart before the archive can be retired.
+[TVBookmarkOutbox](Sources/PlayerSync/TVBookmarkOutbox.swift) reserves space for the latest unconfirmed edit per bookmark, including deletions and the rejected cloud versions that protect those edits. A matching published version clears the edit. Staged partitions wait for publication of their routing markers. Ordinary toggles reuse the encoded history and update only the pending data.
 
-The recovery subset reserves space for pending additions and deletions and their matching rejected versions. The player measures how much space they use after compression, then fits recent history and other rejected versions into the remaining budget. If the pending edits cannot fit, the save fails and the previous copy stays intact.
+The player checks the shared [defaults budget](Sources/PlayerSync/PlayerDefaultsBudget.swift) before committing SQLite, then publishes one recovery value. SQLite mirrors pending edits so the next launch can repair an interrupted write. Each payload is limited to 128 KiB after compression and the defaults domain stays below 1,000,000 bytes. Recent history uses the remaining room. If the edits alone cannot fit, the player leaves the previous save intact.
 
-The pending flag is local to tvOS. During a merge, the player clears matching edits already present in published cloud records, even when other edits still need uploading. During a split, edits in staged children stay pending until their routing markers are published. Other published partitions can confirm their edits independently.
+Legacy data is imported once. If installation fails and tvOS evicts the original file, the running player retries from memory. After verifying the replacement, the player removes the old defaults entry and uses the freed space for recent history. Without iCloud, a cold start after eviction can only restore the bookmarks retained in defaults.
 
-While the first split is incomplete, other devices can still read the version 1 root. A successful upload to that root confirms matching edits immediately. When the split finishes, the player merges the root with the children before publishing the version 2 routing marker.
-
-Confirming edits while the archive is missing keeps the recovery subset marked incomplete at its original revision. If the entire subset no longer fits, the player leaves it intact and retries confirmation on a later sync. If the same archive returns, the player restores the full history and honors confirmations for matching edits.
-
-Editing a bookmark saves its rejected versions and keeps them protected on retry. When the archive returns, the player combines archived and in-memory rejections for the same revision, including bookmarks omitted from the recovery subset. Legacy archives without a revision use the revision of their incomplete recovery marker.
-
-Local recovery runs before the iCloud account check. If the archive disappears, the player restores the last validated snapshot from memory even while offline. After a cold start with a missing file, the player uses the recovery subset and checks for a restored archive before syncing or editing. Older snapshots have no pending flags, so their edits retain the previous recency-based priority. An unreadable or corrupt file blocks bookmark edits and sync while leaving progress and Continue Viewing available.
-
-**Compatibility** — Older clients skip migrated bookmark histories and keep their local edits until updated. The CloudKit record types and versions for viewing history stay the same. Older clients can read the Continue Viewing list but ignore earlier openings and removals and may discard them on upload. Update all devices for consistent sync. Downgrading the app leaves the new local viewing history unavailable to the older version.
+**Compatibility** — Older clients skip migrated bookmark histories and keep their local edits until updated. The CloudKit record types and versions for viewing history stay the same. Older clients can read the Continue Viewing list but ignore earlier openings and removals and may discard them on upload. Update all devices for consistent sync. Downgrading the app leaves the new local bookmark and viewing stores unavailable to the older version.
 
 ## reference
 

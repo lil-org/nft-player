@@ -603,7 +603,7 @@ final class PlayerICloudSyncTests: XCTestCase {
     func testLocalStoreEditsScheduleOnlyTheirOwnCoordinatorAndChangedDomains() async throws {
         let suite = UUID().uuidString
         let progressStore = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)
-        let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let bookmarksStore = PlayerBookmarksStore(suite: suite)
         let sync = try makeSync(suite: suite, progressStore: progressStore, bookmarksStore: bookmarksStore)
         let otherCloud = Cloud()
         let other = try makeSync(cloud: otherCloud)
@@ -642,7 +642,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         defer { PlayerSyncLogicalClock.resetForTesting() }
         let suite = UUID().uuidString
         let progressStore = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!)
-        let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let bookmarksStore = PlayerBookmarksStore(suite: suite)
         let sync = try makeSync(suite: suite, progressStore: progressStore, bookmarksStore: bookmarksStore) { delay in
             XCTAssertEqual(delay, 1.5)
         }
@@ -962,7 +962,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         var tokens = ["oldest": PlayerBookmark(bookmarkedAt: .distantPast)]
         for _ in 0..<8000 { tokens[UUID().uuidString] = newer }
         _ = try await store.mergeCloudBookmarksData(JSONEncoder().encode(["collection": tokens]))
-        return (try makeSync(bookmarksStore: store), directory.appendingPathComponent("BookmarkSnapshot.plist"), suite)
+        return (try makeSync(bookmarksStore: store), directory.appendingPathComponent(BookmarkStorage.filename), suite)
     }
 
     private func assertOfflineArchiveRecovery(pausePolling: Bool, line: UInt = #line) async throws {
@@ -989,7 +989,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         waitForSync: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) throws -> PlayerICloudSync {
         let cloud = cloud ?? self.cloud
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        addTeardownBlock { PlayerBookmarksStore.cleanUp(suite: suite) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let progress = PlayerViewingProgress(
             collectionId: "collection",
@@ -1006,7 +1006,7 @@ final class PlayerICloudSyncTests: XCTestCase {
         defaults.set(bookmarks, forKey: PlayerSyncDomain.bookmarks.key)
         return PlayerICloudSync(
             progressStore: progressStore ?? PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suite)!),
-            bookmarksStore: bookmarksStore ?? PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suite)!),
+            bookmarksStore: bookmarksStore ?? PlayerBookmarksStore(suite: suite),
             client: cloud.client,
             notificationCenter: notifications,
             logRecordFailure: { [cloud] in cloud.failures.append($0) },

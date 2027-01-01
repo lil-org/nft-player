@@ -229,7 +229,9 @@ extension ArtBlocksLocalGenerationTests {
             project.id: ["2000050": ["bookmarkedAt": Date()]]
         ]), forKey: "playerBookmarksByCollectionId")
         let progressStore = PlayerViewingProgressStore(userDefaults: UserDefaults(suiteName: suiteName)!)
-        let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suiteName)!)
+        let database = URL.temporaryDirectory.appendingPathComponent(suiteName + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: database) }
+        let bookmarksStore = PlayerBookmarksStore(userDefaults: UserDefaults(suiteName: suiteName)!, databaseURL: database)
         let restoredProgress = await progressStore.progress(collectionId: project.id)
         XCTAssertEqual(restoredProgress, savedProgress)
         try prepareCollectionFixture(project.id)

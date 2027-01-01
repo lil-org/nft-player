@@ -90,35 +90,38 @@ public actor PlayerBookmarksStore {
     private typealias Records = BookmarkPartitions.Records
     private typealias Quarantine = BookmarkMerge.Quarantine
 
-    private nonisolated struct SnapshotState: Sendable {
-        var records = Records()
-        var isLoaded = false
-        var pendingToggleKeys = Set<Target>()
-    }
-
 #if os(tvOS)
-    static let shared = PlayerBookmarksStore(overflowDirectory: URL.cachesDirectory.appendingPathComponent("Bookmarks"))
+    static let shared = PlayerBookmarksStore(
+        userDefaults: .standard, overflowDirectory: URL.cachesDirectory.appendingPathComponent("Bookmarks")
+    )
 #else
-    static let shared = PlayerBookmarksStore()
+    static let shared = PlayerBookmarksStore(
+        userDefaults: .standard,
+        databaseURL: URL.applicationSupportDirectory
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "org.lil.nft-player", isDirectory: true)
+            .appendingPathComponent(BookmarkStorage.filename)
+    )
 #endif
 
-    nonisolated private static let snapshot = OSAllocatedUnfairLock(
-        initialState: SnapshotState()
-    )
+    private nonisolated let snapshot: OSAllocatedUnfairLock<BookmarkStorage.State>
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "org.lil.nft-player", category: "Bookmarks")
     nonisolated let localChanges = PlayerStoreChanges()
     private var storage: BookmarkStorage
-    private let updatesSharedSnapshot: Bool
     private var latest = Date.distantPast
     private var pendingRepair: Records?
     private var retryRejections: Quarantine?
     private var readFailed = false
 
+    @_spi(Testing) public init(userDefaults: sending UserDefaults, databaseURL: URL) {
+        storage = BookmarkStorage(defaults: userDefaults, databaseURL: databaseURL)
+        snapshot = storage.state
+    }
+
     @_spi(Testing) public init(
-        userDefaults: sending UserDefaults = .standard, overflowDirectory: URL? = nil, budgetDomain: String? = nil
+        userDefaults: sending UserDefaults, overflowDirectory: URL, budgetDomain: String? = nil
     ) {
-        updatesSharedSnapshot = userDefaults === UserDefaults.standard
         storage = BookmarkStorage(defaults: userDefaults, overflowDirectory: overflowDirectory, budgetDomain: budgetDomain)
+        snapshot = storage.state
     }
 
     public nonisolated static func storedBookmarkState(
@@ -133,9 +136,9 @@ public actor PlayerBookmarksStore {
             )
         }
         let key = Target(collectionId: collectionId, tokenId: tokenId)
-        return snapshot.withLock { state in
+        return shared.snapshot.withLock { state in
             PlayerStoredBookmarkState(
-                isBookmarked: state.records[collectionId]?[tokenId]?.isDeleted == false,
+                isBookmarked: state.contents?.local[collectionId]?[tokenId]?.isDeleted == false,
                 isTogglePending: state.pendingToggleKeys.contains(key),
                 isReady: state.isLoaded
             )
@@ -156,19 +159,19 @@ public actor PlayerBookmarksStore {
         }
         guard BookmarkPartitions.fitsSingleEntry(collectionId: collectionId, tokenId: tokenId) else { return false }
         let key = Target(collectionId: collectionId, tokenId: tokenId)
-        let admission = snapshot.withLock {
+        let admission = shared.snapshot.withLock {
             state -> (admitted: Bool, existingBookmark: PlayerBookmark?) in
             guard state.pendingToggleKeys.insert(key).inserted else {
                 return (false, nil)
             }
-            return (true, state.records[collectionId]?[tokenId])
+            return (true, state.contents?.local[collectionId]?[tokenId])
         }
         guard admission.admitted else { return false }
         let edit = PlayerBookmark.edit(admission.existingBookmark, isBookmarked: isBookmarked)
         NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)
         PlayerPersistenceUpdates.bookmarks.enqueue {
-            let stored = await shared.applyBookmark(edit, to: key)
-            snapshot.withLock { _ = $0.pendingToggleKeys.remove(key) }
+            let stored = await shared.applyBookmark(to: key) { _ in edit }
+            shared.snapshot.withLock { _ = $0.pendingToggleKeys.remove(key) }
             NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)
             completion?(stored)
         }
@@ -211,15 +214,12 @@ public actor PlayerBookmarksStore {
     @discardableResult
     func toggleBookmark(collectionId: String, tokenId: String) async -> Bool {
         guard !collectionId.isEmpty, !tokenId.isEmpty else { return false }
-        guard let records = try? load() else { return lastKnown[collectionId]?[tokenId]?.isDeleted == false }
-        let existing = records[collectionId]?[tokenId]
         guard BookmarkPartitions.fitsSingleEntry(collectionId: collectionId, tokenId: tokenId) else {
-            return existing?.isDeleted == false
+            return isBookmarked(collectionId: collectionId, tokenId: tokenId)
         }
-        return await applyBookmark(
-            .edit(existing, isBookmarked: existing?.isDeleted != false),
-            to: Target(collectionId: collectionId, tokenId: tokenId)
-        )
+        return await applyBookmark(to: Target(collectionId: collectionId, tokenId: tokenId)) { existing in
+            .edit(existing, isBookmarked: existing?.isDeleted != false)
+        }
     }
 
     func mergeSyncedBookmarksData(_ data: Data?) async -> PlayerSyncMergeResult {
@@ -259,7 +259,9 @@ public actor PlayerBookmarksStore {
         let pending = unconfirmed(in: merge.records, rejected: merge.rejected, comparedWith: tree, excluding: unpublished)
         if merge.plan.didChange || merge.rejected != quarantine || pending != pendingEdits {
             do {
-                try commit(merge.records, rejected: merge.rejected, pending: pending, notify: merge.plan.didChange)
+                try storage.save(merge.records, rejected: merge.rejected, pending: pending)
+                latest = observeTimestamps(in: merge.records)
+                publish(ready: true, notify: merge.plan.didChange)
             } catch {
                 retryRejections = previous.merging(merge.rejected) { existing, incoming in
                     existing.merging(incoming) { $0.union($1) }
@@ -304,37 +306,28 @@ public actor PlayerBookmarksStore {
     private var lastKnown: Records { pendingRepair ?? storage.current?.local ?? [:] }
     private var quarantine: Quarantine { storage.current?.rejected ?? [:] }
 
-    private func restoredRejections(
-        from before: BookmarkStorage.Contents?, to restored: BookmarkStorage.Contents
-    ) -> Quarantine? {
-        guard let retryRejections, let before, let revision = before.snapshot.revision,
-              restored.snapshot.revision == revision else { return nil }
-        var result = restored.rejected
-        for (collection, tokens) in retryRejections {
-            for (id, versions) in tokens {
-                if let previous = before.local[collection]?[id], previous != restored.local[collection]?[id] { continue }
-                let archived = restored.rejected[collection]?[id]
-                result[collection, default: [:]][id] = archived?.union(versions) ?? versions
-            }
-        }
-        return result
-    }
-
     private func load(forSync: Bool = false) throws -> Records {
         do {
             let before = storage.current
+            let generation = storage.generation
             let (contents, migrate) = try storage.read(forSync: forSync)
             let now = PlayerSyncTimestampPolicy.currentDate
-            if before?.snapshot != contents.snapshot {
+            if generation != storage.generation {
                 pendingRepair = nil
-                retryRejections = restoredRejections(from: before, to: contents)
+                retryRejections = nil
             } else if !migrate, pendingRepair == nil, PlayerSyncTimestampPolicy.isPlausible(latest, relativeTo: now) {
-                if readFailed { publish(contents.local) }
+                if readFailed { publish(ready: true) }
                 return contents.local
             }
 
-            let records = lastKnown.compactMapValues { tokens in
-                tokens.isEmpty ? nil : tokens.mapValues { $0.normalized(at: now) }
+            var records = pendingRepair ?? contents.local
+            for (collection, tokens) in records {
+                if tokens.isEmpty { records[collection] = nil }
+                for (id, value) in tokens where !PlayerSyncTimestampPolicy.isPlausible(
+                    max(value.bookmarkedAt, value.updatedAt), relativeTo: now
+                ) {
+                    records[collection]?[id] = value.normalized(at: now)
+                }
             }
             let repair = records != contents.local
             if repair || migrate {
@@ -352,59 +345,49 @@ public actor PlayerBookmarksStore {
             }
             pendingRepair = nil
             let replaced = before.map { $0.local != records } ?? false
-            let ready = repair ? records : contents.local
-            latest = observeTimestamps(in: ready)
-            publish(ready, notify: replaced || repair)
-            return ready
+            latest = observeTimestamps(in: records)
+            publish(ready: true, notify: replaced || repair)
+            return records
         } catch {
-            if !readFailed { publish(nil) }
+            if !readFailed { publish(ready: false) }
             throw error
         }
     }
 
-    private func commit(_ records: Records, rejected: Quarantine, pending: BookmarkStorage.Pending, notify: Bool) throws {
-        try storage.save(records, rejected: rejected, pending: pending)
-        latest = observeTimestamps(in: records)
-        publish(records, notify: notify)
-    }
-
-    private func publish(_ records: Records?, notify: Bool = false) {
-        let failed = records == nil
-        if updatesSharedSnapshot {
-            Self.snapshot.withLock {
-                if let records { $0.records = records }
-                $0.isLoaded = !failed
-            }
-        }
-        let readinessChanged = readFailed != failed && storage.current != nil
-        readFailed = failed
-        if notify || readinessChanged {
+    private func publish(ready: Bool, notify: Bool = false) {
+        snapshot.withLock { $0.isLoaded = ready }
+        let wasReady = !readFailed
+        readFailed = !ready
+        if notify || (wasReady != ready && storage.current != nil) {
             NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)
         }
     }
 
-    private func applyBookmark(_ edit: PlayerBookmark, to target: Target) async -> Bool {
+    private func applyBookmark(to target: Target, edit: @Sendable (PlayerBookmark?) -> PlayerBookmark) async -> Bool {
         let collection = target.collectionId, id = target.tokenId
-        guard var records = try? load() else { return lastKnown[collection]?[id]?.isDeleted == false }
-        let existing = records[collection]?[id]
-        let value = edit.rebased(after: existing, at: PlayerSyncTimestampPolicy.currentDate)
+        let existing: PlayerBookmark?
+        do {
+            existing = try load()[collection]?[id]
+        } catch {
+            return lastKnown[collection]?[id]?.isDeleted == false
+        }
+        let value = edit(existing).rebased(after: existing, at: PlayerSyncTimestampPolicy.currentDate)
         let updated = existing?.merged(with: value) ?? value
         guard updated != existing else { return !updated.isDeleted }
 
-        records[collection, default: [:]][id] = updated
-        var rejected = quarantine
-        if let retry = retryRejections?[collection]?[id] {
-            rejected[collection, default: [:]][id] = quarantine[collection]?[id]?.union(retry) ?? retry
-        }
-        rejected[collection]?[id]?.protectLocalEdit()
+        var rejected = quarantine[collection]?[id]
+        if let retry = retryRejections?[collection]?[id] { rejected = rejected?.union(retry) ?? retry }
+        rejected?.protectLocalEdit()
         do {
-            try commit(records, rejected: rejected, pending: pendingEdits.union([target]), notify: true)
-            if let protected = rejected[collection]?[id] {
-                retryRejections?[collection, default: [:]][id] = protected
-            }
+            try storage.edit(target, bookmark: updated, rejected: rejected)
         } catch {
+            Self.logger.error("Failed to persist bookmark: \(error.localizedDescription)")
             return existing?.isDeleted == false
         }
+        if let rejected { retryRejections?[collection, default: [:]][id] = rejected }
+        latest = max(latest, updated.updatedAt, updated.bookmarkedAt)
+        PlayerSyncLogicalClock.observe(updated.updatedAt, for: .bookmarks)
+        publish(ready: true, notify: true)
         await localChanges.send([.bookmarks])
         return isBookmarked(collectionId: collection, tokenId: id)
     }
@@ -430,9 +413,7 @@ public actor PlayerBookmarksStore {
         retryRejections = nil
         latest = .distantPast
         readFailed = false
-        if updatesSharedSnapshot {
-            Self.snapshot.withLock { $0 = SnapshotState(isLoaded: true) }
-        }
+        snapshot.withLock { $0.isLoaded = true }
         NotificationCenter.default.post(name: .playerBookmarksDidChange, object: nil)
     }
 #endif

@@ -11,9 +11,7 @@ final class PlayerSyncMergeTests: XCTestCase {
     private lazy var progressStore = PlayerViewingProgressStore(
         userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!
     )
-    private lazy var bookmarksStore = PlayerBookmarksStore(
-        userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!
-    )
+    private lazy var bookmarksStore = PlayerBookmarksStore(suite: userDefaultsSuiteName)
 
     override func setUp() async throws {
         try await super.setUp()
@@ -1364,9 +1362,7 @@ final class PlayerSyncMergeTests: XCTestCase {
         )
 
         let result = await bookmarksStore.mergeSyncedBookmarksData(remoteData)
-        let restartedStore = PlayerBookmarksStore(
-            userDefaults: UserDefaults(suiteName: userDefaultsSuiteName)!
-        )
+        let restartedStore = PlayerBookmarksStore(suite: userDefaultsSuiteName)
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(futureTimestamp)
         let repeatedResult = await restartedStore.mergeSyncedBookmarksData(remoteData)
         let encodedBookmarks = await restartedStore.syncedBookmarksData()
