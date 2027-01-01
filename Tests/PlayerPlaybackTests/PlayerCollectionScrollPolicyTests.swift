@@ -794,40 +794,46 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         )
     }
 
-    func testRestorationLooksUpTokenIdOnlyOnceWhenSavedIndexCannotBeUsed() {
+    @MainActor
+    func testRestorationLooksUpTokenIdOnlyOnceWhenSavedIndexCannotBeUsed() async {
         var lookupCount = 0
         func lookup() -> Int {
             lookupCount += 1
             return 3
         }
-        func restore(_ savedIndex: Int?, itemCount: Int = 12) -> Int? {
-            PlayerCollectionScrollPolicy.restorationResolution(
+        func restore(_ savedIndex: Int?, itemCount: Int = 12) async -> Int? {
+            await PlayerCollectionScrollPolicy.restorationResolution(
                 savedIndex: savedIndex,
-                tokenIdIndex: lookup(),
+                tokenIdIndex: { lookup() },
                 itemCount: itemCount,
                 hasRequestedPosition: true,
                 isIndexAvailable: { $0 != 7 }
             ).tokenIndex
         }
 
-        XCTAssertNil(restore(0, itemCount: 0))
-        XCTAssertEqual(restore(5), 5)
+        let empty = await restore(0, itemCount: 0)
+        XCTAssertNil(empty)
+        let valid = await restore(5)
+        XCTAssertEqual(valid, 5)
         XCTAssertEqual(lookupCount, 0)
         for savedIndex in [nil, 7, 12, -1] {
             lookupCount = 0
-            XCTAssertEqual(restore(savedIndex), 3)
+            let restored = await restore(savedIndex)
+            XCTAssertEqual(restored, 3)
             XCTAssertEqual(lookupCount, 1)
         }
     }
 
-    func testRestorationResolutionPrefersValidSavedIndexOverTokenId() {
+    @MainActor
+    func testRestorationResolutionPrefersValidSavedIndexOverTokenId() async {
+        let resolution = await PlayerCollectionScrollPolicy.restorationResolution(
+            savedIndex: 7,
+            tokenIdIndex: { 3 },
+            itemCount: 12,
+            hasRequestedPosition: true
+        )
         XCTAssertEqual(
-            PlayerCollectionScrollPolicy.restorationResolution(
-                savedIndex: 7,
-                tokenIdIndex: 3,
-                itemCount: 12,
-                hasRequestedPosition: true
-            ),
+            resolution,
             PlayerCollectionRestorationResolution(
                 tokenIndex: 7,
                 didResolveRequestedPosition: true
@@ -835,15 +841,17 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         )
     }
 
-    func testRestorationResolutionFallsBackToTokenIdWhenSavedIndexIsUnavailable() {
+    @MainActor
+    func testRestorationResolutionFallsBackToTokenIdWhenSavedIndexIsUnavailable() async {
+        let resolution = await PlayerCollectionScrollPolicy.restorationResolution(
+            savedIndex: 7,
+            tokenIdIndex: { 3 },
+            itemCount: 12,
+            hasRequestedPosition: true,
+            isIndexAvailable: { $0 != 7 }
+        )
         XCTAssertEqual(
-            PlayerCollectionScrollPolicy.restorationResolution(
-                savedIndex: 7,
-                tokenIdIndex: 3,
-                itemCount: 12,
-                hasRequestedPosition: true,
-                isIndexAvailable: { $0 != 7 }
-            ),
+            resolution,
             PlayerCollectionRestorationResolution(
                 tokenIndex: 3,
                 didResolveRequestedPosition: true
@@ -851,14 +859,16 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         )
     }
 
-    func testRestorationResolutionMarksRequestedFallbackAsUnresolved() {
+    @MainActor
+    func testRestorationResolutionMarksRequestedFallbackAsUnresolved() async {
+        let resolution = await PlayerCollectionScrollPolicy.restorationResolution(
+            savedIndex: 20,
+            tokenIdIndex: { nil },
+            itemCount: 12,
+            hasRequestedPosition: true
+        )
         XCTAssertEqual(
-            PlayerCollectionScrollPolicy.restorationResolution(
-                savedIndex: 20,
-                tokenIdIndex: nil,
-                itemCount: 12,
-                hasRequestedPosition: true
-            ),
+            resolution,
             PlayerCollectionRestorationResolution(
                 tokenIndex: 0,
                 didResolveRequestedPosition: false
@@ -866,14 +876,16 @@ final class PlayerCollectionScrollPolicyTests: XCTestCase {
         )
     }
 
-    func testRestorationResolutionTreatsUnrequestedStartAsResolved() {
+    @MainActor
+    func testRestorationResolutionTreatsUnrequestedStartAsResolved() async {
+        let resolution = await PlayerCollectionScrollPolicy.restorationResolution(
+            savedIndex: nil,
+            tokenIdIndex: { nil },
+            itemCount: 12,
+            hasRequestedPosition: false
+        )
         XCTAssertEqual(
-            PlayerCollectionScrollPolicy.restorationResolution(
-                savedIndex: nil,
-                tokenIdIndex: nil,
-                itemCount: 12,
-                hasRequestedPosition: false
-            ),
+            resolution,
             PlayerCollectionRestorationResolution(
                 tokenIndex: 0,
                 didResolveRequestedPosition: true

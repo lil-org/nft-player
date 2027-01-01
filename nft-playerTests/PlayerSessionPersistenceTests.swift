@@ -583,7 +583,8 @@ extension PlayerSessionPersistenceTests {
 
     private func presentBrowserCollection(
         in fixture: OpeningWindow, hashes: [String?],
-        intent: CollectionOpeningCoordinator.Intent = .resume(), savedIndex: Int? = nil
+        intent: CollectionOpeningCoordinator.Intent = .resume(), savedIndex: Int? = nil,
+        beforePresentation: @MainActor (PlayerViewingProgressStore, PlayerPlaybackSession) async throws -> Void = { _, _ in }
     ) async throws -> (PlayerModel, PlayerViewingProgressStore) {
         fixture.window.setContentSize(NSSize(width: 400, height: 300))
         fixture.window.contentView?.layoutSubtreeIfNeeded()
@@ -605,14 +606,60 @@ extension PlayerSessionPersistenceTests {
             prepareCollection: { _, _ in collection },
             makeWidgetTokenInsertion: CollectionCatalog.widgetTokenInsertion
         ))
+        var pending: PlayerPlaybackSession?
         let accepted = await opening.open(
             collectionId: item.id, intent: intent, preparation: fixture.navigation.collectionPreparation,
-            present: { fixture.startSlide(to: PlayerModel(playback: $0)) }
+            present: { pending = $0 }
         )
         XCTAssertTrue(accepted)
+        let playback = try XCTUnwrap(pending)
+        try await beforePresentation(store, playback)
+        fixture.startSlide(to: PlayerModel(playback: playback))
         try await fixture.waitForSlide()
         try await fixture.waitForPresentation()
         return (try XCTUnwrap(fixture.navigation.session?.playerModel), store)
+    }
+
+    func testInitialBrowserSettlementRespectsAnotherWindowsPageTurnUntilExplicitSelection() async throws {
+        for count in [3, 60] {
+            for otherWindowMoved in [false, true] {
+                let fixture = OpeningWindow()
+                defer { fixture.close() }
+                var before: PlayerViewingProgressSnapshot?
+                let (player, store) = try await presentBrowserCollection(
+                    in: fixture, hashes: Array(repeating: "hash", count: count), savedIndex: 0
+                ) { store, playback in
+                    guard otherWindowMoved else { return }
+                    let next = try XCTUnwrap(playback.page(at: try XCTUnwrap(playback.initialPage.nextPosition)))
+                    let position = try XCTUnwrap(playback.progress(for: next))
+                    store.makeViewingSessionTracker(for: position.collectionId).enqueueViewed(position)
+                    await PlayerPersistenceUpdates.viewing.flush()
+                    before = await store.progressSnapshot()
+                }
+                let browser = try XCTUnwrap(fixture.controller.children.compactMap { $0 as? MacCollectionBrowserViewController }.first)
+                await browser.waitForPendingSettlementForTesting()
+                await PlayerPersistenceUpdates.viewing.flush()
+                XCTAssertEqual(browser.focusedTokenIndex, 0)
+                let id = player.currentToken.fullCollectionId
+                let after = await store.progressSnapshot()
+                if otherWindowMoved {
+                    XCTAssertEqual(before?.progress(collectionId: id)?.tokenIndex, 1)
+                    XCTAssertEqual(after, before)
+
+                    browser.select(tokenIndex: 0)
+                    try await OpeningWindow.waitFor { fixture.navigation.route.displayMode == .onePerPage }
+                    try await fixture.waitForSlide()
+                    await PlayerPersistenceUpdates.viewing.flush()
+                    let selected = await store.progressSnapshot()
+                    XCTAssertEqual(player.currentPage, player.playback.initialPage)
+                    XCTAssertEqual(selected.progress(collectionId: id)?.tokenIndex, 0)
+                    XCTAssertEqual(selected.viewedToEndCollectionIds.contains(id), count == 3)
+                } else {
+                    XCTAssertEqual(after.progress(collectionId: id)?.tokenIndex, 0)
+                    XCTAssertEqual(after.viewedToEndCollectionIds.contains(id), count == 3)
+                }
+            }
+        }
     }
 
     func testBrowserOnlyRecordsCompletionWhenTheFinalArtworkIsPlayable() async throws {
@@ -697,7 +744,7 @@ extension PlayerSessionPersistenceTests {
         XCTAssertNil(model.currentProgress)
     }
 
-    func testWidgetLinkUsesTheFirstPlayableDuplicateWithoutChangingCatalogLookup() throws {
+    func testWidgetLinkUsesTheFirstPlayableDuplicateWithoutChangingCatalogLookup() async throws {
         let item = try XCTUnwrap(SuggestedItemsService.item(resourceName: "fidenza"))
         let widget = try JSONDecoder().decode(WidgetCollection.self, from: JSONEncoder().encode(item))
         for firstHash: String? in [nil, "first"] {
@@ -708,14 +755,16 @@ extension PlayerSessionPersistenceTests {
             let manifest = try JSONDecoder().decode(CompactTokenManifest.self, from: data)
             let collection = PreparedCollection(item: item, tokens: CollectionTokens(manifest: manifest))
             let source = CollectionCatalog.Source(id: item.id, preparedCollection: collection)
-            XCTAssertEqual(source.tokenIndex(for: "x"), 0)
+            let first = await source.tokenIndex(for: "x")
+            XCTAssertEqual(first, 0)
             let preview = try XCTUnwrap(manifest.media.randomStaticImageReference(collection: widget))
             XCTAssertEqual(preview.tokenId, "x")
             XCTAssertEqual(preview.url.lastPathComponent, firstHash == nil ? "1.webp" : "0.webp")
-            let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+            let candidate = await CollectionCatalog.widgetTokenInsertion(
                 source: source, widgetTokenId: preview.tokenId, progress: nil
-            ))
-            let config = try PlayerPlaybackConfiguration(source: source, start: .widget(insertion))
+            )
+            let insertion = try XCTUnwrap(candidate)
+            let config = try await PlayerPlaybackConfiguration(source: source, start: .widget(insertion))
             XCTAssertEqual(config.initialToken.tokenIndex, firstHash == nil ? 1 : 0)
         }
     }
@@ -799,6 +848,93 @@ extension PlayerSessionPersistenceTests {
         await fulfillment(of: [restarted], timeout: 2)
         release.finish()
         try await task.value
+    }
+
+    func testDeferredOpeningPreservesProgressChangedBeforePresentation() async throws {
+        let intents: [CollectionOpeningCoordinator.Intent] = [.resume(), .shuffle, .widget(tokenId: "missing"), .widget(tokenId: "0")]
+        for intent in intents {
+            let (model, store) = try await open(intent, savedIndex: 2) { _ in }
+            if model.currentPage.isInsertedWidgetToken {
+                let preparation = try XCTUnwrap(model.playback.prepareCollectionBrowse(from: model.currentPage))
+                XCTAssertTrue(model.commitWidgetExit(preparation))
+            }
+            let page = model.currentPage
+            let id = page.context.collectionId
+            let incoming = PlayerViewingProgress(
+                collectionId: id, collectionName: page.token.collectionName, tokenId: "4",
+                tokenIndex: 4, tokenCount: 5, updatedAt: Date().addingTimeInterval(-60), hasViewedToEnd: true
+            )
+            let data = try JSONEncoder().encode([id: incoming])
+            _ = await store.mergeSyncedProgressData(data)
+            let before = await store.progressSnapshot()
+            XCTAssertEqual(before.progress(collectionId: id), incoming)
+
+            model.playback.markViewed(page, hasViewedToEnd: true)
+            model.playback.didPresent()
+            model.playback.markViewed(page, hasViewedToEnd: true)
+            model.playback.markViewed(page)
+            await PlayerPersistenceUpdates.viewing.flush()
+            let presented = await store.progressSnapshot()
+            XCTAssertEqual(presented, before)
+
+            XCTAssertTrue(model.navigate(.forward))
+            model.playback.markViewed(model.currentPage)
+            await PlayerPersistenceUpdates.viewing.flush()
+            let moved = await store.progress(collectionId: id)
+            XCTAssertEqual(moved?.tokenIndex, 3)
+        }
+    }
+
+    func testInitialCompletionAndNavigationWaitForPresentationInOrder() async throws {
+        for cancelled in [false, true] {
+            let gate = PlayerPresentationRequestGate()
+            let (model, store) = try await open(.resume(), savedIndex: 0, gate: gate) { _ in }
+            let before = await store.progressSnapshot()
+            model.playback.markViewed(model.currentPage, hasViewedToEnd: true)
+            XCTAssertTrue(model.navigate(.forward))
+            model.playback.markViewed(model.currentPage)
+            await PlayerPersistenceUpdates.viewing.flush()
+            let pending = await store.progressSnapshot()
+            XCTAssertEqual(pending, before)
+
+            if cancelled { gate.cancel() }
+            model.playback.didPresent()
+            await PlayerPersistenceUpdates.viewing.flush()
+            let after = await store.progressSnapshot()
+            if cancelled {
+                XCTAssertEqual(after, before)
+            } else {
+                let saved = try XCTUnwrap(after.progress(collectionId: model.currentToken.fullCollectionId))
+                XCTAssertEqual(saved.tokenIndex, 1)
+                XCTAssertTrue(saved.hasBeenViewedToEnd)
+                XCTAssertTrue(after.recentContinueViewingProgresses.isEmpty)
+            }
+        }
+    }
+
+    func testAutomaticCompletionAfterPresentationRequiresTheOriginalOpening() async throws {
+        let (model, store) = try await open(.resume(), savedIndex: 0)
+        let page = model.currentPage
+        let id = page.context.collectionId
+        let next = try XCTUnwrap(model.playback.page(at: try XCTUnwrap(page.nextPosition)))
+        let otherPosition = try XCTUnwrap(model.playback.progress(for: next))
+        store.makeViewingSessionTracker(for: id).enqueueViewed(otherPosition)
+        await PlayerPersistenceUpdates.viewing.flush()
+        let before = await store.progressSnapshot()
+        XCTAssertEqual(before.progress(collectionId: id)?.tokenIndex, 1)
+
+        model.playback.markViewed(page, hasViewedToEnd: true)
+        model.playback.markViewed(page)
+        await PlayerPersistenceUpdates.viewing.flush()
+        let after = await store.progressSnapshot()
+        XCTAssertEqual(after, before)
+
+        model.acknowledgeIntentionalViewingPosition()
+        model.playback.markViewed(page, hasViewedToEnd: true)
+        await PlayerPersistenceUpdates.viewing.flush()
+        let selected = await store.progressSnapshot()
+        XCTAssertEqual(selected.progress(collectionId: id)?.tokenIndex, 0)
+        XCTAssertTrue(selected.viewedToEndCollectionIds.contains(id))
     }
 
     func testOpeningAndRestartUseTheInjectedStore() async throws {

@@ -410,6 +410,15 @@ final class VerticalCollectionBrowserViewController: UIViewController,
         gridModeCoordinator.gridMode
     }
 
+    var hasViewedToEnd: Bool {
+        scrollCoordinator.publicationState?.hasViewedToEnd == true
+    }
+
+    func didRecordSelection(at tokenIndex: Int) {
+        viewport.commitFocus(tokenIndex)
+        scrollCoordinator.didRecordSelection(at: tokenIndex)
+    }
+
     func makeGridModeMenu() -> UIMenu {
         gridModeCoordinator.makeMenu()
     }
@@ -1226,31 +1235,8 @@ final class VerticalCollectionBrowserViewController: UIViewController,
             return
         }
         endScrollMotionAndResetDragState()
-        guard let selection = transitionSelection(tokenIndex: tokenIndex) else {
-            settleCurrentPosition()
-            return
-        }
-        guard onSelection?(selection) == true else {
-            settleCurrentPosition()
-            return
-        }
-        settleSelection(at: tokenIndex)
-    }
-
-    private func settleSelection(at tokenIndex: Int) {
-        guard scrollCoordinator.isActive,
-              browseSnapshot?.pagePosition(forTokenIndex: tokenIndex) != nil else {
-            return
-        }
-
-        scrollCoordinator.cancelScheduledScrollUpdate()
-        viewport.retainFocus(tokenIndex)
-        playbackSession.acknowledgeIntentionalViewingPosition()
-        scrollCoordinator.observe(
-            tokenIndex: tokenIndex,
-            focusCadence: .immediate
-        )
-        scrollCoordinator.settle(hasViewedToEnd: viewport.hasViewedToEnd)
+        if let selection = transitionSelection(tokenIndex: tokenIndex), onSelection?(selection) == true { return }
+        settleCurrentPosition()
     }
 
     private func publishSettledPagePosition(

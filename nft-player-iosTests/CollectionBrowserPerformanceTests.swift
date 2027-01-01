@@ -62,7 +62,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         }
 
         var probe: GridCoverProbe?
-        let fixture = try makeFixture(collectionId: id, gridModeCommitSnapshotFactory: { view in
+        let fixture = try await makeFixture(collectionId: id, gridModeCommitSnapshotFactory: { view in
             probe?.snapshot(of: view)
         })
         defer { tearDownFixture(fixture) }

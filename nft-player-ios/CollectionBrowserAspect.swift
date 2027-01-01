@@ -77,28 +77,22 @@ extension CollectionBrowserViewport {
             return
         }
 
-        let aspectRatioProfile = MobileCollectionBrowseMediaResolver
-            .collectionBrowseAspectRatioProfile(snapshot: snapshot)
         aspectState = makeLayoutAspectState(
             snapshot: snapshot,
             columnCount: columnCount,
-            focusedTokenIndex: focusedTokenIndex,
-            aspectRatioProfile: aspectRatioProfile
+            focusedTokenIndex: focusedTokenIndex
         )
     }
 
     func makeLayoutAspectState(
         snapshot: PlayerCollectionBrowseSnapshot,
         columnCount: Int,
-        focusedTokenIndex: Int?,
-        aspectRatioProfile: AspectRatioProfile?
+        focusedTokenIndex: Int?
     ) -> MobilePlayerCollectionBrowserLayoutAspectState {
-        if let aspectRatioProfile {
+        if let aspectRatioProfile = snapshot.aspectRatioProfile {
             return MobilePlayerCollectionBrowserLayoutAspectState(
-                aspectProfile: makeLayoutAspectProfile(
-                    snapshot: snapshot,
-                    columnCount: columnCount,
-                    aspectRatioProfile: aspectRatioProfile
+                aspectProfile: MobilePlayerBrowserAspectProfile(
+                    itemCount: snapshot.itemCount, aspectRatioProfile: aspectRatioProfile, columnCount: columnCount
                 ),
                 placeholders: .catalog(
                     aspectRatioProfile,
@@ -184,27 +178,5 @@ extension CollectionBrowserViewport {
             usesNativeMetalCardCornerMask:
                 nearestSample?.usesNativeMetalCardCornerMask ?? false
         )
-    }
-
-    private func makeLayoutAspectProfile(
-        snapshot: PlayerCollectionBrowseSnapshot,
-        columnCount: Int,
-        aspectRatioProfile: AspectRatioProfile
-    ) -> MobilePlayerBrowserAspectProfile {
-        switch aspectRatioProfile {
-        case let .uniform(aspectRatio):
-            return MobilePlayerBrowserAspectProfile(
-                itemCount: snapshot.itemCount,
-                uniformImageSize: aspectRatio.size,
-                columnCount: columnCount
-            )
-        case let .variable(aspectRatios):
-            return MobilePlayerBrowserAspectProfile(
-                heightToWidthRatios: aspectRatios.map {
-                    CGFloat($0.height) / CGFloat($0.width)
-                },
-                columnCount: columnCount
-            )
-        }
     }
 }

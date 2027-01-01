@@ -256,12 +256,15 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(opening.appliedUpdates.map(\.updatedAt), opening.savedProgresses.map(\.updatedAt))
 
         playback.markViewed(playback.initialPage, hasViewedToEnd: true)
+        playback.markViewed(playback.initialPage, hasViewedToEnd: true)
+        playback.markViewed(playback.initialPage)
         playback.markViewed(try XCTUnwrap(playback.page(at: .initial.advanced(by: 1))))
         playback.markViewed(playback.initialPage)
         await PlayerPersistenceUpdates.flush()
         let final = await store.metrics()
         XCTAssertEqual(final.savedProgresses.map(\.tokenIndex), [0, 0, 1, 0])
         XCTAssertEqual(final.savedProgresses.map(\.hasViewedToEnd), [false, true, false, false])
+        XCTAssertEqual(Set(final.savedProgresses.prefix(2).map(\.updatedAt)).count, 1)
     }
 
     func testShufflePrefersUnfinishedCollectionsAndRechecksCompletionBeforePlayback() async throws {
@@ -434,6 +437,38 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertEqual(fixture.recorder.hapticCount, 1)
     }
 
+    func testSupersededWidgetLookupCannotPresentOrSaveItsAnchor() async throws {
+        let collection = try prepareCollectionFixture("fidenza")
+        let id = collection.item.id
+        let tokenId = try XCTUnwrap(collection.tokens.items.first?.id)
+        let pending = CoordinatorValueQueue<Void>()
+        let gate = PlayerPresentationRequestGate()
+        let store = CoordinatorProgressStore()
+        let opening = CollectionOpeningCoordinator(gate: gate, dependencies: .init(
+            progressStore: store,
+            flushPersistenceUpdates: {},
+            prepareCollection: { _, _ in collection },
+            makeWidgetTokenInsertion: { source, tokenId, progress in
+                await pending.next()
+                return await CollectionCatalog.widgetTokenInsertion(source: source, widgetTokenId: tokenId, progress: progress)
+            }
+        ))
+        let task = Task {
+            await opening.open(
+                collectionId: id, intent: .widget(tokenId: tokenId), preparation: CollectionPreparationState(),
+                present: { _ in XCTFail("Superseded widget appeared") }
+            )
+        }
+        await assertWaiterCount(1, in: pending)
+        let replacement = gate.begin()
+        await pending.send(())
+        let accepted = await task.value
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(gate.isPending(replacement))
+        opening.request.didPresent()
+        await assertNoOpeningWrites(to: store)
+    }
+
     func testProgressChangeWaitsUntilMatchingPlayerDismissal() async throws {
         await PlayerPersistenceUpdates.flush()
         let item = try firstCollectionItem()
@@ -456,7 +491,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         fixture.coordinator.viewingProgressDidChange()
         XCTAssertEqual(fixture.coordinator.viewingProgressRefreshID, 0)
 
-        fixture.coordinator.dismissPlayer(try .fixture(collectionId: item.id))
+        fixture.coordinator.dismissPlayer(try await .fixture(collectionId: item.id))
         XCTAssertEqual(fixture.coordinator.playerConfig?.id, config.id)
         XCTAssertEqual(fixture.coordinator.viewingProgressRefreshID, 0)
 
@@ -517,7 +552,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testCancellationImmediatelyAfterDidShowKeepsWidgetPlayerAndSavesAnchorOnce() async throws {
         let item = try firstCollectionItem()
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let store = CoordinatorProgressStore()
         let fixture = try makeFixture(store: store, widgetTokenInsertion: insertion)
         let url = try widgetURL(collectionId: item.id, tokenId: insertion.insertedToken.id)
@@ -579,7 +614,7 @@ extension MobileCollectionsSessionCoordinatorTests {
                 .animatesNavigationTransition
         )
 
-        fixture.coordinator.didPresentPlayer(try .fixture(collectionId: item.id))
+        fixture.coordinator.didPresentPlayer(try await .fixture(collectionId: item.id))
         XCTAssertTrue(fixture.widgetState.isPreparingWidgetPlayerPresentation)
         await assertNoOpeningWrites(to: store)
 
@@ -593,7 +628,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     func testWidgetTokenInsertionAndFallbackPrepareExpectedConfigurations() async throws {
         await PlayerPersistenceUpdates.flush()
         let item = try firstCollectionItem()
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let insertionStore = CoordinatorProgressStore()
         let insertionFixture = try makeFixture(
             store: insertionStore,
@@ -652,7 +687,7 @@ extension MobileCollectionsSessionCoordinatorTests {
     func testWidgetHandoffPreservesTokenAndFallbackWithoutPersistence() async throws {
         let item = try firstCollectionItem()
         let saved = makeProgress(collectionId: item.id, tokenIndex: 2)
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let store = CoordinatorProgressStore(
             progressByCollectionId: [item.id: saved], allowsContinueViewingUpdate: false
         )
@@ -681,7 +716,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testCancelledWidgetHandoffDoesNotStartReadOnlyPlayback() async throws {
         let item = try firstCollectionItem()
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let progress = CoordinatorValueQueue<PlayerViewingProgress?>()
         let store = CoordinatorProgressStore(progressQueue: progress, allowsContinueViewingUpdate: false)
         let fixture = try makeFixture(store: store, widgetTokenInsertion: insertion)
@@ -726,7 +761,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testCancelledReadyWidgetIgnoresLatePresentationAndDiscardsAnchor() async throws {
         let item = try firstCollectionItem()
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let store = CoordinatorProgressStore()
         let fixture = try makeFixture(store: store, widgetTokenInsertion: insertion)
         let url = try widgetURL(collectionId: item.id, tokenId: insertion.insertedToken.id)
@@ -857,7 +892,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testCancelledBackKeepsManifestPreparationAndWidgetHandoff() async throws {
         let item = try firstCollectionItem()
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(
             store: CoordinatorProgressStore(),
@@ -891,7 +926,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testSupersededBackCompletionKeepsNewManifestPreparationAndWidgetHandoff() async throws {
         let items = try firstCollectionItems(count: 2)
-        let insertion = try makeWidgetInsertion(collectionId: items[1].id)
+        let insertion = try await makeWidgetInsertion(collectionId: items[1].id)
         let preparations = CoordinatorValueQueue<Void>()
         let fixture = try makeFixture(
             store: CoordinatorProgressStore(),
@@ -1121,7 +1156,7 @@ extension MobileCollectionsSessionCoordinatorTests {
 
     func testWidgetRetryKeepsTokenAndDefersInsertionUntilManifestIsReady() async throws {
         let item = try firstCollectionItem()
-        let insertion = try makeWidgetInsertion(collectionId: item.id)
+        let insertion = try await makeWidgetInsertion(collectionId: item.id)
         let preparations = CoordinatorValueQueue<Void>()
         let store = CoordinatorProgressStore()
         var attempts = 0
@@ -1246,7 +1281,7 @@ extension MobileCollectionsSessionCoordinatorTests {
         XCTAssertFalse(frames.isEmpty)
 
         try preparePlaybackFixture(item.id)
-        present(PlayerPlaybackSession(config: try .fixture(collectionId: item.id), tracker: CoordinatorProgressStore()))
+        present(PlayerPlaybackSession(config: try await .fixture(collectionId: item.id), tracker: CoordinatorProgressStore()))
         let browser = try XCTUnwrap(
             navigation.topViewController?.children.first as? VerticalCollectionBrowserViewController
         )
@@ -1750,13 +1785,14 @@ extension MobileCollectionsSessionCoordinatorTests {
         )
     }
 
-    private func makeWidgetInsertion(collectionId: String) throws -> PlayerWidgetTokenInsertion {
+    private func makeWidgetInsertion(collectionId: String) async throws -> PlayerWidgetTokenInsertion {
         try preparePlaybackFixture(collectionId)
         let source = CollectionCatalog.Source(id: collectionId)
         let token = try XCTUnwrap(source.generateToken(at: 3))
-        return try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+        let candidate = await CollectionCatalog.widgetTokenInsertion(
             source: source, widgetTokenId: token.id, progress: makeProgress(collectionId: collectionId, tokenIndex: 2)
-        ))
+        )
+        return try XCTUnwrap(candidate)
     }
 
     private func widgetURL(
@@ -1936,10 +1972,19 @@ private actor CoordinatorProgressStore: CollectionProgressStoring, PlayerViewing
         return PlayerWidgetOpening(progress: progress, update: update)
     }
 
-    func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async {
-        guard let anchor else { return }
-        savedProgresses.append(anchor.recorded(at: opening.update.updatedAt))
-        appliedUpdates.append(opening.update)
+    func applyOpening(_ opening: PlayerViewingOpening, position: PlayerViewingPosition) async -> PlayerViewingProgress? {
+        guard allowsContinueViewingUpdate else { return nil }
+        let progress = position.recorded(at: opening.update.updatedAt)
+        markViewed(progress)
+        return progress
+    }
+
+    func completeOpening(_ saved: PlayerViewingProgress) {
+        guard !saved.hasBeenViewedToEnd, savedProgresses.last == saved else { return }
+        markViewed(PlayerViewingProgress(
+            collectionId: saved.collectionId, collectionName: saved.collectionName, tokenId: saved.tokenId,
+            tokenIndex: saved.tokenIndex, tokenCount: saved.tokenCount, updatedAt: saved.updatedAt, hasViewedToEnd: true
+        ))
     }
 
     func metrics() -> Metrics {

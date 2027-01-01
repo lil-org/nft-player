@@ -439,7 +439,6 @@ struct MobileCollectionsNavigationView<RootView: View>: UIViewControllerRepresen
                 browserViewController.view.layoutIfNeeded()
             }
             if initialDisplayMode == .collectionBrowser {
-                chrome.pagerProvider?.deactivatePagerForCollectionBrowser()
                 browserViewController?.setBrowserActive(true)
             }
 

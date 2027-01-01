@@ -1,4 +1,5 @@
 import Foundation
+import PlayerCatalog
 import PlayerMedia
 import PlayerMediaCache
 import PlayerPlayback
@@ -31,17 +32,22 @@ nonisolated extension PlayerViewingPosition {
     }
 }
 
-nonisolated struct PlayerCollectionBrowseSnapshot: Hashable, Sendable {
+nonisolated struct PlayerCollectionBrowseSnapshot: Equatable, Sendable {
     let collectionId: String
     let itemCount: Int
     let initialTokenIndex: Int
     let preparedCollection: PreparedCollection?
+    let aspectRatioProfile: AspectRatioProfile?
 
-    init(collectionId: String, itemCount: Int, initialTokenIndex: Int, preparedCollection: PreparedCollection? = nil) {
+    init(
+        collectionId: String, itemCount: Int, initialTokenIndex: Int,
+        preparedCollection: PreparedCollection? = nil, aspectRatioProfile: AspectRatioProfile? = nil
+    ) {
         self.collectionId = collectionId
         self.itemCount = itemCount
         self.initialTokenIndex = initialTokenIndex
         self.preparedCollection = SuggestedItemsService.preparedCollection(id: collectionId, preferring: preparedCollection)
+        self.aspectRatioProfile = aspectRatioProfile.flatMap { $0.isCompatible(withItemCount: itemCount) ? $0 : nil }
     }
 
     var isFinalArtworkPlayable: Bool {
@@ -66,7 +72,7 @@ nonisolated struct PlayerCollectionBrowseSnapshot: Hashable, Sendable {
     }
 }
 
-nonisolated struct PlayerCollectionBrowsePreparation: Hashable, Sendable {
+nonisolated struct PlayerCollectionBrowsePreparation: Equatable, Sendable {
     let sourcePage: PlayerPlaybackPage
     let snapshot: PlayerCollectionBrowseSnapshot
     let focusedTokenIndex: Int
@@ -109,6 +115,13 @@ nonisolated struct PlayerPlaybackPage: Hashable, Sendable {
 
 @MainActor
 final class PlayerPlaybackSession {
+    private enum ProgressMode {
+        case unresolved
+        case opening(complete: PlayerPersistenceUpdates.Operation)
+        case completionQueued
+        case tracking
+    }
+
     let config: PlayerPlaybackConfiguration
     let initialPage: PlayerPlaybackPage
     var source: CollectionCatalog.Source { config.source }
@@ -123,9 +136,12 @@ final class PlayerPlaybackSession {
     private var latestPage: PlayerPlaybackPage?
     private let mediaWindowBuilder: PlayerMediaWindowBuilder
     private let tracker: any PlayerViewingSessionTracking
-    private var openingPosition: PlayerViewingPosition?
+    private var progressMode: ProgressMode
     private var restartGeneration: UInt = 0
-    private(set) var suppressesUnresolvedInitialProgress: Bool
+    var suppressesUnresolvedInitialProgress: Bool {
+        if case .unresolved = progressMode { return true }
+        return false
+    }
 
     init(config: PlayerPlaybackConfiguration, tracker: (any PlayerViewingSessionTracking)? = nil) {
         self.config = config
@@ -134,7 +150,7 @@ final class PlayerPlaybackSession {
             sessionID: UUID(), navigation: config.initialNavigation,
             token: config.initialToken, tokenCount: config.source.tokenCount
         )
-        suppressesUnresolvedInitialProgress = config.suppressesUnresolvedInitialProgress
+        progressMode = config.suppressesUnresolvedInitialProgress ? .unresolved : .tracking
         mediaWindowBuilder = PlayerMediaWindowBuilder(source: config.source)
         self.tracker = tracker ?? PlayerViewingSessionTracker(continueViewingCollectionId: config.collectionId)
     }
@@ -203,10 +219,10 @@ final class PlayerPlaybackSession {
         collectionTokenContext(pagePosition: pagePosition)?.pageLabel
     }
 
-    private func browseSnapshot(anchoredAt index: Int) -> PlayerCollectionBrowseSnapshot {
+    func browseSnapshot(anchoredAt index: Int) -> PlayerCollectionBrowseSnapshot {
         PlayerCollectionBrowseSnapshot(
             collectionId: source.id, itemCount: source.tokenCount,
-            initialTokenIndex: index, preparedCollection: preparedCollection
+            initialTokenIndex: index, preparedCollection: preparedCollection, aspectRatioProfile: config.browserAspectRatioProfile
         )
     }
 
@@ -322,8 +338,14 @@ final class PlayerPlaybackSession {
 
     func acknowledgeIntentionalViewingPosition() {
         cancelPendingRestart()
-        suppressesUnresolvedInitialProgress = false
-        openingPosition = nil
+        progressMode = .tracking
+    }
+
+    @discardableResult
+    func recordBrowserSelection(_ page: PlayerPlaybackPage, hasViewedToEnd: Bool) -> Bool {
+        guard isCurrent(page), !page.isInsertedWidgetToken else { return false }
+        if page.position == .initial { acknowledgeIntentionalViewingPosition() }
+        return markViewed(page, hasViewedToEnd: hasViewedToEnd) != nil
     }
 
     func didPresent() {
@@ -338,15 +360,18 @@ final class PlayerPlaybackSession {
         }
     }
 
-    func prepareOpeningUpdate(historyAvailable: Bool) -> PlayerPersistenceUpdates.Operation {
-        guard historyAvailable else {
-            suppressesUnresolvedInitialProgress = true
+    func prepareOpeningUpdate(
+        _ opening: PlayerViewingOpening?, store: any CollectionProgressStoring
+    ) -> PlayerPersistenceUpdates.Operation {
+        guard let opening, let position = progress(for: initialPage) else {
+            progressMode = .unresolved
             return {}
         }
-        guard !initialPage.isInsertedWidgetToken,
-              let position = progress(for: initialPage) else { return {} }
-        openingPosition = position
-        return tracker.prepareViewingUpdate(position)
+        var saved: PlayerViewingProgress?
+        progressMode = .opening {
+            if let saved { await store.completeOpening(saved) }
+        }
+        return { saved = await store.applyOpening(opening, position: position) }
     }
 
     @discardableResult
@@ -354,9 +379,14 @@ final class PlayerPlaybackSession {
         guard let position = progress(for: page, hasViewedToEnd: hasViewedToEnd) else { return nil }
         guard !page.isInsertedWidgetToken else { return position }
         if page.position != .initial { acknowledgeIntentionalViewingPosition() }
-        if position != openingPosition {
-            openingPosition = nil
+        switch progressMode {
+        case .tracking:
             enqueue(tracker.prepareViewingUpdate(position))
+        case .opening(let complete) where hasViewedToEnd:
+            progressMode = .completionQueued
+            enqueue(complete)
+        case .unresolved, .opening, .completionQueued:
+            break
         }
         return position
     }

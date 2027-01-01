@@ -9,10 +9,10 @@ import XCTest
 @MainActor
 extension MobileCollectionBrowserGridModePresentationTests {
 
-    func testAccessibilityScrollInterruptsSettleBeforeScrolling() throws {
+    func testAccessibilityScrollInterruptsSettleBeforeScrolling() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -43,10 +43,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         XCTAssertTrue(collectionView.isScrollEnabled)
     }
 
-    func testFailedAccessibilityScrollSettlesInterruptedPosition() throws {
+    func testFailedAccessibilityScrollSettlesInterruptedPosition() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -78,7 +78,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testFailedAccessibilityAttemptKeepsActiveScrollImageDeferral()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -140,7 +140,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 #if DEBUG
     func testFailedAccessibilityAttemptRestoresDecodedWindow() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -175,8 +175,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
-    func testFailedAccessibilityAttemptReschedulesGeometryPrewarming() throws {
-        let fixture = try makeFixture(
+    func testFailedAccessibilityAttemptReschedulesGeometryPrewarming() async throws {
+        let fixture = try await makeFixture(
             collectionId: collectionId(internalSlug: "in_your_dreams")
         )
         defer { tearDownFixture(fixture) }
@@ -204,10 +204,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
 
     func testFailedAccessibilityScrollAppliesPendingSafeAreaRefreshBeforeSettlement()
-        throws {
+        async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -232,10 +232,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
-    func testScrollToTopInterruptsSettleBeforeAcceptance() throws {
+    func testScrollToTopInterruptsSettleBeforeAcceptance() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -287,10 +287,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
-    func testScrollToTopWithMotionDefersInterruptedPositionSettlement() throws {
+    func testScrollToTopWithMotionDefersInterruptedPositionSettlement() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {

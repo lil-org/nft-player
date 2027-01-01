@@ -508,7 +508,7 @@ extension ArtBlocksCatalogTests {
         }
     }
 
-    func testTokenIndexUsesFirstMatchingIDAndPreservesAspectRatioOrderAfterExclusions() throws {
+    func testTokenIndexUsesFirstMatchingIDAndPreservesAspectRatioOrderAfterExclusions() async throws {
         let tokens = try CollectionTokens(data: Data("""
         {"version":2,"count":4,"ids":["a","b","a","a"],
          "aspectRatio":[[1,1],null,[16,9],null],"excludedMediaIndices":[0]}
@@ -518,20 +518,28 @@ extension ArtBlocksCatalogTests {
         let all = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: portrait)
         let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: portrait)
 
-        XCTAssertEqual(all.index(for: "a"), 0)
-        XCTAssertEqual(all.index(for: "b"), 1)
-        XCTAssertNil(all.index(for: "missing"))
-        XCTAssertEqual(all.aspectRatioProfile, .variable([AspectRatio(width: 1, height: 1), portrait, wide, portrait]))
-        XCTAssertEqual(filtered.index(for: "b"), 0)
-        XCTAssertEqual(filtered.index(for: "a"), 1)
-        XCTAssertNil(filtered.index(for: "missing"))
-        XCTAssertEqual(filtered.aspectRatioProfile, .variable([portrait, wide, portrait]))
+        let firstA = await all.index(for: "a")
+        XCTAssertEqual(firstA, 0)
+        let firstB = await all.index(for: "b")
+        XCTAssertEqual(firstB, 1)
+        let missing = await all.index(for: "missing")
+        XCTAssertNil(missing)
+        let originalRatios = await all.aspectRatioProfile
+        XCTAssertEqual(originalRatios, .variable([AspectRatio(width: 1, height: 1), portrait, wide, portrait]))
+        let includedB = await filtered.index(for: "b")
+        XCTAssertEqual(includedB, 0)
+        let includedA = await filtered.index(for: "a")
+        XCTAssertEqual(includedA, 1)
+        let missingFiltered = await filtered.index(for: "missing")
+        XCTAssertNil(missingFiltered)
+        let filteredRatios = await filtered.aspectRatioProfile
+        XCTAssertEqual(filteredRatios, .variable([portrait, wide, portrait]))
         XCTAssertEqual(filtered.token(at: 1), tokens.items[2])
         XCTAssertNil(filtered.token(at: -1))
         XCTAssertNil(filtered.token(at: 3))
     }
 
-    func testLargeTemplatedRangeUsesDirectLookupAndCanonicalIDs() throws {
+    func testLargeTemplatedRangeUsesDirectLookupAndCanonicalIDs() async throws {
         let tokens = try CollectionTokens(data: Data("""
         {"version":2,"count":1000000000,"firstId":"7",
          "urlTemplate":{"value":"index1","suffix":".jpg"},"excludedMediaIndices":[0,2,3,999999998]}
@@ -539,23 +547,29 @@ extension ArtBlocksCatalogTests {
         let ratio = AspectRatio(width: 16, height: 9)
         let index = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: ratio)
         XCTAssertEqual(index.tokens.count, 999_999_996)
-        XCTAssertEqual(index.aspectRatioProfile, .uniform(ratio))
+        let profile = await index.aspectRatioProfile
+        XCTAssertEqual(profile, .uniform(ratio))
         XCTAssertEqual(index.token(at: 0)?.id, "8")
         XCTAssertEqual(index.token(at: 1)?.urlSuffix, "5.jpg")
-        XCTAssertEqual(index.index(for: "11"), 1)
-        XCTAssertEqual(index.index(for: "1000000006"), index.tokens.count - 1)
+        let second = await index.index(for: "11")
+        XCTAssertEqual(second, 1)
+        let last = await index.index(for: "1000000006")
+        XCTAssertEqual(last, index.tokens.count - 1)
         XCTAssertEqual(index.tokens.last?.urlSuffix, "1000000000.jpg")
         for invalid in ["", "08", " 8", "8 ", "-8", "+8", "6", "7", "9", "10", "1000000005", "1000000007", "9223372036854775808"] {
-            XCTAssertNil(index.index(for: invalid), invalid)
+            let position = await index.index(for: invalid)
+            XCTAssertNil(position, invalid)
         }
         let maximum = try CollectionTokens(data: Data(#"{"version":2,"count":2,"firstId":"9223372036854775806"}"#.utf8))
         let maximumIndex = CollectionTokenIndex(tokens: maximum.items, defaultAspectRatio: nil)
-        XCTAssertEqual(maximumIndex.index(for: String(Int64.max)), 1)
+        let maximumID = await maximumIndex.index(for: String(Int64.max))
+        XCTAssertEqual(maximumID, 1)
         XCTAssertEqual(maximumIndex.tokens.last?.id, String(Int64.max))
-        XCTAssertNil(maximumIndex.index(for: "-9223372036854775808"))
+        let negativeID = await maximumIndex.index(for: "-9223372036854775808")
+        XCTAssertNil(negativeID)
     }
 
-    func testFilteredRangesPreserveSourceColumnsForEveryExclusionPattern() throws {
+    func testFilteredRangesPreserveSourceColumnsForEveryExclusionPattern() async throws {
         for mask in 0..<64 {
             let exclusions = (0..<6).filter { mask & (1 << $0) != 0 }
             let data = try JSONSerialization.data(withJSONObject: [
@@ -569,29 +583,36 @@ extension ArtBlocksCatalogTests {
             XCTAssertEqual(Array(index.tokens), expected.map { tokens.items[$0] })
             var profile = AspectRatioProfileBuilder()
             for source in 0..<6 {
-                XCTAssertEqual(index.index(for: String(source)), expected.firstIndex(of: source))
+                let position = await index.index(for: String(source))
+                XCTAssertEqual(position, expected.firstIndex(of: source))
                 if !exclusions.contains(source) { profile.append(AspectRatio(width: source + 1, height: 1)) }
             }
-            XCTAssertEqual(index.aspectRatioProfile, profile.profile)
+            let ratios = await index.aspectRatioProfile
+            XCTAssertEqual(ratios, profile.profile)
         }
     }
 
-    func testEvictingDerivedLookupsKeepsPreparedTokensAvailable() throws {
+    func testDerivedIndexesStayWithTheirPreparedTokens() async throws {
         let tokens = try CollectionTokens(data: tokenFixture)
         let first = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: AspectRatio(width: 1, height: 1))
-        let profile = first.aspectRatioProfile
-        XCTAssertEqual(first.index(for: "hash-only"), 4)
+        let profile = await first.aspectRatioProfile
+        let initial = await first.index(for: "hash-only")
+        XCTAssertEqual(initial, 4)
         weak var oldIndex: CollectionTokenIndex?
         for number in 0..<20 {
             let index = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: nil)
             if number == 0 { oldIndex = index }
-            XCTAssertEqual(index.index(for: "legacy"), 0)
-            XCTAssertNil(index.aspectRatioProfile)
+            let position = await index.index(for: "legacy")
+            XCTAssertEqual(position, 0)
+            let missing = await index.aspectRatioProfile
+            XCTAssertNil(missing)
         }
         XCTAssertNil(oldIndex)
         XCTAssertEqual(first.token(at: 4), tokens.items[4])
-        XCTAssertEqual(first.index(for: "hash-only"), 4)
-        XCTAssertEqual(first.aspectRatioProfile, profile)
+        let unchanged = await first.index(for: "hash-only")
+        XCTAssertEqual(unchanged, 4)
+        let retained = await first.aspectRatioProfile
+        XCTAssertEqual(retained, profile)
     }
 
     func testDownloadableSelectionDoesNotResolveMediaUntilRequested() throws {
@@ -604,7 +625,7 @@ extension ArtBlocksCatalogTests {
         XCTAssertTrue(payload.downloadableItems.allSatisfy { $0.resolvedMedia(collection: collection) == nil })
     }
 
-    func testUniformProfilesAvoidLoadingAndVariableProfilesRemainLazy() {
+    func testUniformProfilesAvoidLoadingAndVariableProfilesRemainLazy() async {
         let ratio = AspectRatio(width: 3, height: 4)
         let variable = AspectRatioProfile.variable([ratio, AspectRatio(width: 1, height: 1)])
         var loadCount = 0
@@ -612,27 +633,31 @@ extension ArtBlocksCatalogTests {
             loadCount += 1
             return variable
         }
-        XCTAssertEqual(CollectionTokenMetadata.aspectRatioProfile(
+        let uniform = await CollectionTokenMetadata.aspectRatioProfile(
             count: 2, isUniform: true, defaultAspectRatio: ratio, loading: load
-        ), .uniform(ratio))
+        )
+        XCTAssertEqual(uniform, .uniform(ratio))
         for marker in [false, true] {
-            XCTAssertNil(CollectionTokenMetadata.aspectRatioProfile(
+            let empty = await CollectionTokenMetadata.aspectRatioProfile(
                 count: 0, isUniform: marker, defaultAspectRatio: ratio, loading: load
-            ))
+            )
+            XCTAssertNil(empty)
         }
         XCTAssertEqual(loadCount, 0)
         let variableCases: [(Int, Bool, AspectRatio?)] = [
             (2, false, ratio), (2, false, nil)
         ]
         for (count, marker, defaultRatio) in variableCases {
-            XCTAssertEqual(CollectionTokenMetadata.aspectRatioProfile(
+            let resolved = await CollectionTokenMetadata.aspectRatioProfile(
                 count: count, isUniform: marker, defaultAspectRatio: defaultRatio, loading: load
-            ), variable)
+            )
+            XCTAssertEqual(resolved, variable)
         }
         XCTAssertEqual(loadCount, variableCases.count)
-        XCTAssertNil(CollectionTokenMetadata.aspectRatioProfile(
+        let missing = await CollectionTokenMetadata.aspectRatioProfile(
             count: 2, isUniform: false, defaultAspectRatio: nil, loading: { nil }
-        ))
+        )
+        XCTAssertNil(missing)
     }
 
     func testCatalogResourcesAreFlatAndTokenManifestsStayOutOfApplicationBundle() throws {
@@ -732,13 +757,14 @@ extension ArtBlocksCatalogTests {
         XCTAssertEqual(bundled.count, Set(bundled).count)
     }
 
-    func testManifestMetadataPreservesGenerativeAndNativeRouting() throws {
+    func testManifestMetadataPreservesGenerativeAndNativeRouting() async throws {
         let downloadable = try XCTUnwrap(SuggestedItemsService.item(resourceName: "terraforms"))
         XCTAssertGreaterThan(try XCTUnwrap(downloadable.manifestTokenCount), 0)
         for id in [downloadable.id, "unknown_collection"] {
             XCTAssertFalse(TokenGenerator.canGenerate(id: id))
             XCTAssertEqual(TokenGenerator.tokenCount(specificCollectionId: id), 0)
-            XCTAssertNil(TokenGenerator.aspectRatioProfile(specificCollectionId: id))
+            let ratioProfile = await TokenGenerator.aspectRatioProfile(specificCollectionId: id)
+            XCTAssertNil(ratioProfile)
         }
         for slug in ["fidenza", "ringers", "poncho_drifella", "card_nft_2"] {
             let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == slug })
@@ -754,13 +780,14 @@ extension ArtBlocksCatalogTests {
         }
     }
 
-    func testMixedProfilesAndResolvedTokensPreserveCollectionDefaultsAndOverrides() throws {
+    func testMixedProfilesAndResolvedTokensPreserveCollectionDefaultsAndOverrides() async throws {
         for slug in ["focus", "degenerative"] {
             let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == slug })
             let raw = try prepareCollectionFixture(item.id).tokens.items
             let resolved = raw.resolvingAspectRatios(default: item.aspectRatio)
             XCTAssertEqual(item.hasUniformAspectRatio, false, slug)
-            XCTAssertEqual(TokenGenerator.aspectRatioProfile(specificCollectionId: item.id), .variable(resolved.compactMap(\.aspectRatio)))
+            let ratioProfile = await TokenGenerator.aspectRatioProfile(specificCollectionId: item.id)
+            XCTAssertEqual(ratioProfile, .variable(resolved.compactMap(\.aspectRatio)))
             let inheritedIndex = try XCTUnwrap(raw.firstIndex { $0.aspectRatio == nil })
             let overrideIndex = try XCTUnwrap(raw.firstIndex { $0.aspectRatio != nil })
             for index in [inheritedIndex, overrideIndex] {
@@ -983,7 +1010,7 @@ extension ArtBlocksCatalogTests {
         XCTAssertEqual(PlayerDisplayMode.initialMode(hasWidgetTokenInsertion: true, collectionBrowserAvailable: true), .onePerPage)
     }
 
-    func testAllMintedRecordsDecodeWithHashesAndStableNavigationIdentity() throws {
+    func testAllMintedRecordsDecodeWithHashesAndStableNavigationIdentity() async throws {
         for item in artBlocksCollections {
             let tokens = try CollectionTokenFixtures.tokens(collectionId: item.id)
             let prepared = PreparedCollection(item: item, tokens: tokens)
@@ -997,13 +1024,15 @@ extension ArtBlocksCatalogTests {
                 XCTAssertEqual(token.id, String(projectID * 1_000_000 + index), item.name)
                 XCTAssertNotNil(token.hash?.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression), item.name + " " + token.id)
                 XCTAssertNotNil(token.aspectRatio, item.name + " " + token.id)
-                XCTAssertEqual(source.tokenIndex(for: token.id), index)
+                let resolvedIndex = await source.tokenIndex(for: token.id)
+                XCTAssertEqual(resolvedIndex, index)
             }
             for index in Set([0, tokens.items.count / 2, tokens.items.count - 1]) {
                 let token = tokens.items[index].resolvingAspectRatio(default: item.aspectRatio)
-                XCTAssertEqual(TokenGenerator.tokenIndex(
+                let resolvedIndex = await TokenGenerator.tokenIndex(
                     specificCollectionId: item.id, tokenId: token.id, preparedCollection: prepared
-                ), index)
+                )
+                XCTAssertEqual(resolvedIndex, index)
                 let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(
                     specificCollectionId: item.id, tokenIndex: index, preparedCollection: prepared
                 ))
@@ -1029,7 +1058,7 @@ extension ArtBlocksCatalogTests {
         }
     }
 
-    func testNeighborhoodUsesPerTokenAspectRatiosForBrowsingAndPlayback() throws {
+    func testNeighborhoodUsesPerTokenAspectRatiosForBrowsingAndPlayback() async throws {
         let item = try XCTUnwrap(artBlocksCollections.first { $0.internalSlug == "neighborhood" })
         let tokens = try prepareCollectionFixture(item.id).tokens.items
             .resolvingAspectRatios(default: item.aspectRatio)
@@ -1047,10 +1076,11 @@ extension ArtBlocksCatalogTests {
             XCTAssertNil(generated.media)
             XCTAssertTrue(generated.isWebGenerative)
         }
-        XCTAssertEqual(TokenGenerator.aspectRatioProfile(specificCollectionId: item.id), .variable(tokens.compactMap(\.aspectRatio)))
+        let ratioProfile = await TokenGenerator.aspectRatioProfile(specificCollectionId: item.id)
+        XCTAssertEqual(ratioProfile, .variable(tokens.compactMap(\.aspectRatio)))
     }
 
-    func testDegenerativeAndAssemblyUseImageRatiosForPlayback() throws {
+    func testDegenerativeAndAssemblyUseImageRatiosForPlayback() async throws {
         for (slug, expected) in [
             ("degenerative", [AspectRatio(width: 400, height: 289), AspectRatio(width: 600, height: 437)]),
             ("assembly", [AspectRatio(width: 5, height: 6)])
@@ -1067,14 +1097,16 @@ extension ArtBlocksCatalogTests {
             }
             if slug == "degenerative" {
                 XCTAssertEqual(Set(tokens.compactMap(\.aspectRatio)).count, 32)
-                XCTAssertEqual(TokenGenerator.aspectRatioProfile(specificCollectionId: item.id), .variable(tokens.compactMap(\.aspectRatio)))
+                let ratioProfile = await TokenGenerator.aspectRatioProfile(specificCollectionId: item.id)
+                XCTAssertEqual(ratioProfile, .variable(tokens.compactMap(\.aspectRatio)))
             } else {
-                XCTAssertEqual(TokenGenerator.aspectRatioProfile(specificCollectionId: item.id), .uniform(expected[0]))
+                let ratioProfile = await TokenGenerator.aspectRatioProfile(specificCollectionId: item.id)
+                XCTAssertEqual(ratioProfile, .uniform(expected[0]))
             }
         }
     }
 
-    func testLargeCollectionsGenerateOnlyRequestedTokensWithoutImages() throws {
+    func testLargeCollectionsGenerateOnlyRequestedTokensWithoutImages() async throws {
         for name in ["Friendship Bracelets", "Trademark", "Flowers"] {
             let item = try XCTUnwrap(artBlocksCollections.first { $0.name == name })
             try prepareCollectionFixture(item.id)
@@ -1085,7 +1117,8 @@ extension ArtBlocksCatalogTests {
                 XCTAssertEqual(token.fullCollectionId, item.id)
                 XCTAssertNil(token.media)
                 XCTAssertTrue(token.isWebGenerative)
-                XCTAssertEqual(TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: token.id), index)
+                let resolvedIndex = await TokenGenerator.tokenIndex(specificCollectionId: item.id, tokenId: token.id)
+                XCTAssertEqual(resolvedIndex, index)
             }
             XCTAssertNil(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: count))
             XCTAssertNil(TokenGenerator.generateToken(specificCollectionId: item.id, tokenIndex: -1))
@@ -1149,7 +1182,7 @@ extension ArtBlocksCatalogTests {
         }
     }
 
-    func testMiNoteCollectionsOpenWithCoversNamesAndIndividualArtworkLinks() throws {
+    func testMiNoteCollectionsOpenWithCoversNamesAndIndividualArtworkLinks() async throws {
         for (slug, count) in [("mi_note", 166), ("mi_note_3", 105)] {
             let item = try XCTUnwrap(SuggestedItemsService.allItems.first { $0.internalSlug == slug })
             XCTAssertTrue(SuggestedItemsService.visibleItems.contains(item))
@@ -1173,7 +1206,8 @@ extension ArtBlocksCatalogTests {
                 XCTAssertEqual(token.address, item.address)
                 XCTAssertEqual(token.displayName, expected.name)
                 XCTAssertEqual(token.media?.url.absoluteString, expectedURL)
-                XCTAssertEqual(CollectionCatalog.tokenIndex(specificCollectionId: item.id, tokenId: token.id), index)
+                let resolvedIndex = await CollectionCatalog.tokenIndex(specificCollectionId: item.id, tokenId: token.id)
+                XCTAssertEqual(resolvedIndex, index)
                 XCTAssertEqual(token.url?.absoluteString, "https://eth.blockscout.com/token/\(item.address)/instance/\(expected.id)?tab=metadata")
 
                 let sources = try XCTUnwrap(CollectionCatalog.collectionBrowseImageSources(specificCollectionId: item.id, tokenIndex: index))
@@ -1192,7 +1226,7 @@ extension ArtBlocksCatalogTests {
         }
     }
 
-    func testPreparedStaticCollectionsOpenWithCoversAndPreservedCDNMediaIdentity() throws {
+    func testPreparedStaticCollectionsOpenWithCoversAndPreservedCDNMediaIdentity() async throws {
         let collections = [
             ("bokeh", 300, ["mpkoz"]),
             ("glass", 300, ["eric_de_giuli"]),
@@ -1238,7 +1272,8 @@ extension ArtBlocksCatalogTests {
                 let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: item.id, tokenIndex: index))
                 XCTAssertEqual(token.id, expected.id)
                 XCTAssertEqual(token.fullCollectionId, item.id)
-                XCTAssertEqual(CollectionCatalog.tokenIndex(specificCollectionId: item.id, tokenId: token.id), index)
+                let resolvedIndex = await CollectionCatalog.tokenIndex(specificCollectionId: item.id, tokenId: token.id)
+                XCTAssertEqual(resolvedIndex, index)
                 let media = try XCTUnwrap(token.media)
                 guard case let .staticImage(url, fileExtension) = media else {
                     XCTFail("Expected PNG artwork for \(slug)/\(index)")

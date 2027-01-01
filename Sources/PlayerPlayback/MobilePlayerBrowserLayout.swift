@@ -1,11 +1,13 @@
 // ∅ 2026 lil org
 
 import CoreGraphics
+import PlayerCatalog
 
 public nonisolated struct MobilePlayerBrowserAspectProfile: Equatable, Sendable {
     private enum Storage: Equatable, Sendable {
         case uniform(CGFloat)
         case variableRows([CGFloat])
+        case catalogItems([AspectRatio])
     }
 
     public let itemCount: Int
@@ -27,6 +29,22 @@ public nonisolated struct MobilePlayerBrowserAspectProfile: Equatable, Sendable 
         self.itemCount = max(itemCount, 0)
         self.columnCount = Self.sanitizedColumnCount(columnCount)
         self.storage = .uniform(Self.heightToWidthRatio(for: uniformImageSize))
+    }
+
+    public init(
+        itemCount: Int,
+        aspectRatioProfile: AspectRatioProfile,
+        columnCount: Int = MobilePlayerBrowserLayout.defaultColumnCount
+    ) {
+        self.columnCount = Self.sanitizedColumnCount(columnCount)
+        switch aspectRatioProfile {
+        case let .uniform(ratio):
+            self.itemCount = max(itemCount, 0)
+            storage = .uniform(Self.heightToWidthRatio(for: ratio.size))
+        case let .variable(ratios):
+            self.itemCount = ratios.count
+            storage = .catalogItems(ratios)
+        }
     }
 
     init(
@@ -99,6 +117,10 @@ public nonisolated struct MobilePlayerBrowserAspectProfile: Equatable, Sendable 
         switch storage {
         case let .uniform(ratio):
             return ratio
+        case let .catalogItems(ratios):
+            let first = rowIndex * effectiveColumnCount
+            let end = first + min(effectiveColumnCount, ratios.count - first)
+            return ratios[first..<end].reduce(0) { max($0, CGFloat($1.height) / CGFloat($1.width)) }
         case let .variableRows(ratios):
             let profileRowsPerLayoutRow = effectiveColumnCount / columnCount
             guard profileRowsPerLayoutRow > 0 else { return nil }

@@ -216,9 +216,9 @@ final class MacPlayerPagerViewController: NSViewController, MacNavigationScreen 
         guard !pageController.isTransitionInFlight,
               let position = playerModel.playback.pagePosition(forTokenIndex: snapshot.tokenIndex),
               let page = playerModel.playback.page(at: position) else { return false }
-        playerModel.acknowledgeIntentionalViewingPosition()
         playerModel.display(page)
         pageController.activateContent(openingThumbnail: snapshot.image)
+        observedPage = page
         return true
     }
 

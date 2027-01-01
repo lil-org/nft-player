@@ -36,7 +36,7 @@ extension ArtBlocksRenderingResizeTests {
             installDownloadableMediaWindow: { _, _ in XCTFail("Preview requested downloadable media") }
         ))
         let session = registry.startSession(
-            playback: .init(config: try .fixture(collectionId: item.id), tracker: PreviewResizeViewingTracker())
+            playback: .init(config: try await .fixture(collectionId: item.id), tracker: PreviewResizeViewingTracker())
         )
         let player = makePlayer(session: session, presentationMode: .fullscreen)
         let host = UIViewController()
@@ -148,7 +148,7 @@ extension ArtBlocksRenderingResizeTests {
             installDownloadableMediaWindow: { _, _ in XCTFail("Generative playback requested downloadable media") }
         ))
         let session = registry.startSession(
-            playback: .init(config: try .fixture(collectionId: item.id, index: 2), tracker: PreviewResizeViewingTracker())
+            playback: .init(config: try await .fixture(collectionId: item.id, index: 2), tracker: PreviewResizeViewingTracker())
         )
         var settledPage: PlayerPlaybackPage?
         let player = makePlayer(session: session, presentationMode: .aspectFit) { page, _ in

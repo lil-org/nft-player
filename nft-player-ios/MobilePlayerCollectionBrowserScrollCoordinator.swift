@@ -277,6 +277,12 @@ final class MobilePlayerCollectionBrowserScrollCoordinator {
         publishSettledPosition(publicationState?.settle(hasViewedToEnd: hasViewedToEnd))
     }
 
+    func didRecordSelection(at tokenIndex: Int) {
+        guard !isInvalidated else { return }
+        publicationState?.observeCandidate(tokenIndex)
+        _ = publicationState?.finalFlush()
+    }
+
     func finalFlush(hasViewedToEnd: Bool) {
         guard !isInvalidated else { return }
         publishSettledPosition(publicationState?.finalFlush(hasViewedToEnd: hasViewedToEnd))

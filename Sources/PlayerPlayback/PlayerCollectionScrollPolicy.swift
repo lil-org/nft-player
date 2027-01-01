@@ -318,11 +318,11 @@ public nonisolated enum PlayerCollectionScrollPolicy: Sendable {
 
     public static func restorationResolution(
         savedIndex: Int?,
-        tokenIdIndex: @autoclosure () -> Int?,
+        tokenIdIndex: () async -> Int?,
         itemCount: Int,
         hasRequestedPosition: Bool,
         isIndexAvailable: (Int) -> Bool = { _ in true }
-    ) -> PlayerCollectionRestorationResolution {
+    ) async -> PlayerCollectionRestorationResolution {
         guard itemCount > 0 else {
             return PlayerCollectionRestorationResolution(
                 tokenIndex: nil,
@@ -344,7 +344,7 @@ public nonisolated enum PlayerCollectionScrollPolicy: Sendable {
                 didResolveRequestedPosition: true
             )
         }
-        if let index = tokenIdIndex(), isValid(index) {
+        if let index = await tokenIdIndex(), isValid(index) {
             return PlayerCollectionRestorationResolution(
                 tokenIndex: index,
                 didResolveRequestedPosition: true
@@ -359,12 +359,9 @@ public nonisolated enum PlayerCollectionScrollPolicy: Sendable {
     }
 
     public static func restorationIndex(savedIndex: Int?, itemCount: Int) -> Int? {
-        restorationResolution(
-            savedIndex: savedIndex,
-            tokenIdIndex: nil,
-            itemCount: itemCount,
-            hasRequestedPosition: savedIndex != nil
-        ).tokenIndex
+        guard itemCount > 0 else { return nil }
+        guard let savedIndex, (0..<itemCount).contains(savedIndex) else { return 0 }
+        return savedIndex
     }
 
     public static func resolvedAnchorIndex(
@@ -560,7 +557,7 @@ public nonisolated struct PlayerCollectionScrollPublicationState: Sendable {
 
     private var positioningPhase: PositioningPhase? = .initial
     private var pendingIndex: Int
-    private var pendingHasViewedToEnd = false
+    public private(set) var hasViewedToEnd = false
     private var lastPublishedValue: PlayerCollectionScrollPublication?
     private var previousPublishedValue: PlayerCollectionScrollPublication?
 
@@ -600,14 +597,13 @@ public nonisolated struct PlayerCollectionScrollPublicationState: Sendable {
         hasViewedToEnd: Bool = false
     ) -> PlayerCollectionScrollPublication? {
         guard positioningPhase == nil else { return nil }
-        pendingHasViewedToEnd = pendingHasViewedToEnd || hasViewedToEnd
-        return publishPendingValueIfNeeded()
+        return finalFlush(hasViewedToEnd: hasViewedToEnd)
     }
 
     public mutating func finalFlush(
         hasViewedToEnd: Bool = false
     ) -> PlayerCollectionScrollPublication? {
-        pendingHasViewedToEnd = pendingHasViewedToEnd || hasViewedToEnd
+        self.hasViewedToEnd = self.hasViewedToEnd || hasViewedToEnd
         return publishPendingValueIfNeeded()
     }
 
@@ -622,7 +618,7 @@ public nonisolated struct PlayerCollectionScrollPublicationState: Sendable {
     private mutating func publishPendingValueIfNeeded() -> PlayerCollectionScrollPublication? {
         let value = PlayerCollectionScrollPublication(
             tokenIndex: pendingIndex,
-            hasViewedToEnd: pendingHasViewedToEnd
+            hasViewedToEnd: hasViewedToEnd
         )
         guard value != lastPublishedValue else { return nil }
         previousPublishedValue = lastPublishedValue

@@ -81,7 +81,7 @@ extension ArtBlocksLocalGenerationTests {
         }
     }
 
-    func testAll4461TokenIDsHashesAndAspectRatiosArePreserved() throws {
+    func testAll4461TokenIDsHashesAndAspectRatiosArePreserved() async throws {
         var total = 0
         for project in projects {
             let item = try XCTUnwrap(SuggestedItemsService.item(id: project.id))
@@ -90,10 +90,8 @@ extension ArtBlocksLocalGenerationTests {
             XCTAssertEqual(tokens.items.map(\.id), (0..<project.count).map(project.tokenId))
             XCTAssertEqual(TokenGenerator.tokenCount(specificCollectionId: project.id), project.count)
             XCTAssertEqual(CollectionCatalog.tokenCount(specificCollectionId: project.id), project.count)
-            XCTAssertEqual(
-                CollectionCatalog.collectionBrowseAspectRatioProfile(specificCollectionId: project.id),
-                .uniform(project.ratio)
-            )
+            let ratioProfile = await CollectionCatalog.collectionBrowseAspectRatioProfile(specificCollectionId: project.id)
+            XCTAssertEqual(ratioProfile, .uniform(project.ratio))
             for (index, token) in tokens.items.enumerated() {
                 let hash = try XCTUnwrap(token.hash, "\(project.name) #\(index)")
                 XCTAssertNotNil(hash.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression))
@@ -103,10 +101,8 @@ extension ArtBlocksLocalGenerationTests {
                     XCTAssertNil(token.urlSuffix, "\(project.name) #\(index)")
                 }
                 XCTAssertEqual(token.resolvingAspectRatio(default: item.aspectRatio).aspectRatio, project.ratio)
-                XCTAssertEqual(
-                    CollectionCatalog.tokenIndex(specificCollectionId: project.id, tokenId: token.id),
-                    index
-                )
+                let resolvedIndex = await CollectionCatalog.tokenIndex(specificCollectionId: project.id, tokenId: token.id)
+                XCTAssertEqual(resolvedIndex, index)
             }
             total += tokens.items.count
         }
@@ -132,7 +128,8 @@ extension ArtBlocksLocalGenerationTests {
                 let html = try await ArtworkContentResolver.resolve(token.webSource(), cache: JavaScriptLibraryFixtures.cache)
                 XCTAssertTrue(html.hasPrefix("<html>"))
                 XCTAssertTrue(html.contains(script.value), project.name)
-                let context = try XCTUnwrap(CollectionCatalog.tokenContext(for: token))
+                let resolvedContext = await CollectionCatalog.tokenContext(for: token)
+                let context = try XCTUnwrap(resolvedContext)
                 XCTAssertEqual(context.collectionId, project.id)
                 XCTAssertEqual(context.tokenIndex, index)
                 XCTAssertEqual(context.tokenCount, project.count)
@@ -154,7 +151,7 @@ extension ArtBlocksLocalGenerationTests {
         }
     }
 
-    func testStaticCollectionsKeepTheirOriginalImagesAndRemainVisibleInTheFullGrid() throws {
+    func testStaticCollectionsKeepTheirOriginalImagesAndRemainVisibleInTheFullGrid() async throws {
         let staticProjects: [(
             name: String, slug: String, address: String, projectId: Int,
             count: Int, ratio: AspectRatio
@@ -187,7 +184,8 @@ extension ArtBlocksLocalGenerationTests {
                 XCTAssertNil(token.hash, "\(project.name) #\(index)")
                 XCTAssertEqual((item.urlPrefix ?? "") + (try XCTUnwrap(token.urlSuffix)), "https://cdn.lil.org/player/\(project.slug)/\(index).png")
                 XCTAssertEqual(token.resolvingAspectRatio(default: item.aspectRatio).aspectRatio, project.ratio)
-                XCTAssertEqual(CollectionCatalog.tokenIndex(specificCollectionId: id, tokenId: token.id), index)
+                let resolvedIndex = await CollectionCatalog.tokenIndex(specificCollectionId: id, tokenId: token.id)
+                XCTAssertEqual(resolvedIndex, index)
             }
             for index in [0, project.count / 2, project.count - 1] {
                 let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: id, tokenIndex: index))
@@ -207,10 +205,8 @@ extension ArtBlocksLocalGenerationTests {
                                "https://cdn.lil.org/player/\(project.slug)/thumbs/\(index).webp")
                 XCTAssertEqual(thumbnail.aspectRatio, project.ratio)
             }
-            XCTAssertEqual(
-                CollectionCatalog.collectionBrowseAspectRatioProfile(specificCollectionId: id),
-                .uniform(project.ratio)
-            )
+            let ratioProfile = await CollectionCatalog.collectionBrowseAspectRatioProfile(specificCollectionId: id)
+            XCTAssertEqual(ratioProfile, .uniform(project.ratio))
         }
     }
 
@@ -247,7 +243,8 @@ extension ArtBlocksLocalGenerationTests {
         )
         XCTAssertTrue(isBookmarked)
         XCTAssertEqual(token.displayName, "Parnassus #50")
-        XCTAssertEqual(CollectionCatalog.tokenIndex(specificCollectionId: project.id, tokenId: "2000050"), 50)
+        let resolvedIndex = await CollectionCatalog.tokenIndex(specificCollectionId: project.id, tokenId: "2000050")
+        XCTAssertEqual(resolvedIndex, 50)
         XCTAssertNil(SuggestedItemsService.item(id: project.address + "2"))
         XCTAssertFalse(TokenGenerator.canGenerate(id: project.address + "2"))
     }

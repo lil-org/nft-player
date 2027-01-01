@@ -876,6 +876,7 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        if chrome.isCollectionBrowserActive { pagingVC.setActive(false) }
         makePlayerBackgroundTransparent()
         pagingVC.onCurrentZoomStateChange = { [weak self] isZoomed in
             self?.onZoomStateChange(isZoomed)
@@ -928,12 +929,12 @@ class HorizontalPlayerContainer: UIViewController, HorizontalPlayerDataSource, U
         pagingVC.setPagePosition(pagePosition, completion: completion)
     }
 
-    func activatePagerAfterModeSwitch(destination: PlayerPagePosition) {
+    func activatePagerAfterModeSwitch(destination: PlayerPlaybackPage) {
         displayedFocus = nil
-        handledPage = nil
+        handledPage = destination
         pagingVC.setActive(true)
         if !pagingVC.publishCurrentPagePosition() {
-            updateDisplayedPagePosition(destination, forceUpdate: false)
+            updateDisplayedPagePosition(destination.position, forceUpdate: false)
         }
         clearEdgeTapHighlights()
     }

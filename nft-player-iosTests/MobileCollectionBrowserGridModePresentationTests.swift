@@ -148,9 +148,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
         collectionId: String,
         gridModeCommitSnapshotFactory: ((UIView) -> UIView?)? = nil,
         gridTransitionFrameDriver: ManualGridTransitionFrameDriver? = nil
-    ) throws -> Fixture {
+    ) async throws -> Fixture {
         let registry = makePlaybackRegistry()
-        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: collectionId)))
+        let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: collectionId)))
         let display = PlaybackDisplay()
         session.attach(display: display)
 
@@ -213,8 +213,8 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func makeDeterministicFixture(
         collectionId: String,
         gridModeCommitSnapshotFactory: ((UIView) -> UIView?)? = nil
-    ) throws -> Fixture {
-        try makeFixture(
+    ) async throws -> Fixture {
+        try await makeFixture(
             collectionId: collectionId,
             gridModeCommitSnapshotFactory: gridModeCommitSnapshotFactory,
             gridTransitionFrameDriver: ManualGridTransitionFrameDriver()

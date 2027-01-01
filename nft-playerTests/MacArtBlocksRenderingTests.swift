@@ -28,14 +28,14 @@ extension MacArtBlocksRenderingTests {
         let (catalogSource, _) = try artBlocksArtwork(in: item, index: 0)
         guard case let .generative(catalog) = catalogSource else { return XCTFail("Expected a web token") }
 
-        func source(hash: String, parameter: String) throws -> ArtworkSource {
+        func source(hash: String, parameter: String) async throws -> ArtworkSource {
             let data = Data("""
             {"version":2,"count":1,"ids":["\(catalog.tokenId)"],"hash":["\(hash)"],
              "contractParameters":[{"version":"\(parameter)"}]}
             """.utf8)
             let prepared = PreparedCollection(item: item, tokens: try CollectionTokens(data: data))
             let source = CollectionCatalog.Source(id: item.id, preparedCollection: prepared)
-            let session = PlayerPlaybackSession(config: try .init(source: source))
+            let session = PlayerPlaybackSession(config: try await .init(source: source))
             guard case let .web(artwork) = session.initialToken.content else {
                 throw ArtworkContentResolver.Failure.unavailableToken
             }
@@ -43,8 +43,8 @@ extension MacArtBlocksRenderingTests {
         }
 
         let hash = "0x" + String(repeating: "a", count: 64)
-        let first = try source(hash: hash, parameter: "first-row")
-        let second = try source(hash: hash, parameter: "second-row")
+        let first = try await source(hash: hash, parameter: "first-row")
+        let second = try await source(hash: hash, parameter: "second-row")
         XCTAssertNotEqual(first, second)
         let cache = JavaScriptLibraryFixtures.cache
         let secondHTML = try await ArtworkContentResolver.resolve(second, cache: cache)

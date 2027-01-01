@@ -83,24 +83,6 @@ extension MobilePlayerFileShareItem {
     }
 }
 
-@MainActor
-enum MobileCollectionBrowseMediaResolver {
-
-    static func collectionBrowseAspectRatioProfile(
-        snapshot: PlayerCollectionBrowseSnapshot
-    ) -> AspectRatioProfile? {
-        guard snapshot.itemCount > 0,
-              let profile = CollectionCatalog.collectionBrowseAspectRatioProfile(
-                specificCollectionId: snapshot.collectionId,
-                preparedCollection: snapshot.preparedCollection
-              ),
-              profile.isCompatible(withItemCount: snapshot.itemCount) else {
-            return nil
-        }
-        return profile
-    }
-}
-
 nonisolated enum MobileCollectionBrowseThumbnailWindowPreparationResult:
     Equatable,
     Sendable {
@@ -330,7 +312,7 @@ final class MobilePlaybackSession {
 
     func webGenerativeAspectRatio(for token: GeneratedToken) -> AspectRatio? {
         guard token.isWebGenerative, let source = activePlayback?.source,
-              let context = source.context(for: token) else { return nil }
+              let context = source.context(forIndexedToken: token) else { return nil }
         if TokenGenerator.usesArtBlocksRenderer(collectionId: source.id) {
             guard let item = TokenGenerator.webGenerativeToken(
                 specificCollectionId: source.id,
@@ -520,6 +502,10 @@ final class MobilePlaybackSession {
 
     func acknowledgeIntentionalViewingPosition() {
         activePlayback?.acknowledgeIntentionalViewingPosition()
+    }
+
+    func recordBrowserSelection(_ page: PlayerPlaybackPage, hasViewedToEnd: Bool) -> Bool {
+        activePlayback?.recordBrowserSelection(page, hasViewedToEnd: hasViewedToEnd) == true
     }
 
     func progress(for page: PlayerPlaybackPage) -> PlayerViewingPosition? {

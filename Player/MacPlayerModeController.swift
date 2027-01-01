@@ -110,6 +110,7 @@ final class MacPlayerModeController: MacPlayerMinimizeHandling {
             container.unstage(pagerViewController)
             return
         }
+        browserViewController.recordSelection(session.playerModel.currentPage)
 
         flushPendingCleanup()
         canvas.setBackdropColor(MacPlayerBackgroundColor.color(forCollectionId: session.collectionId))

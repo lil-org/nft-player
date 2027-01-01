@@ -23,8 +23,8 @@ public nonisolated enum CollectionTokenMetadata {
         count: Int,
         isUniform: Bool,
         defaultAspectRatio: AspectRatio?,
-        loading fallback: () -> AspectRatioProfile?
-    ) -> AspectRatioProfile? {
+        loading fallback: () async -> AspectRatioProfile?
+    ) async -> AspectRatioProfile? {
         if count == 0 {
             return nil
         }
@@ -32,7 +32,7 @@ public nonisolated enum CollectionTokenMetadata {
            let defaultAspectRatio {
             return .uniform(defaultAspectRatio)
         }
-        return fallback()
+        return await fallback()
     }
 }
 
@@ -78,81 +78,117 @@ public nonisolated struct AspectRatioProfileBuilder: Sendable {
     }
 }
 
-public nonisolated final class CollectionTokenIndex: Sendable {
-    private struct Lookup: Sendable {
-        weak var owner: CollectionTokenIndex?
-        let indices: [String: Int]
-        let aspectRatioProfile: AspectRatioProfile?
+nonisolated struct DeferredTokenIndex<Value: Sendable>: Sendable {
+    private let work = OSAllocatedUnfairLock<Task<Value, Never>?>(initialState: nil)
 
-        init(owner: CollectionTokenIndex) {
-            self.owner = owner
-            let tokens = owner.tokens
-            let ids = tokens.manifest.media.explicitIDs
-            let ratios = tokens.manifest.aspectRatios
-            var indices = [String: Int](minimumCapacity: ids == nil ? 0 : tokens.count)
-            var builder = AspectRatioProfileBuilder()
-            for index in tokens.indices {
-                let source = tokens.sourceIndex(at: index)
-                if let ids, indices[ids[source]] == nil { indices[ids[source]] = index }
-                if let ratios { builder.append(ratios[source] ?? owner.defaultAspectRatio) }
+    var hasStarted: Bool { work.withLock { $0 != nil } }
+
+    func value(_ build: @escaping @Sendable () -> Value) async -> Value {
+        let task = work.withLock { pending in
+            if let pending { return pending }
+            let task = Task.detached(priority: Task.currentPriority) { build() }
+            pending = task
+            return task
+        }
+        return await task.value
+    }
+}
+
+public nonisolated final class CollectionTokenIndex: Sendable {
+    private struct Identifiers: Sendable {
+        let first: [String: Int]
+        private let nextDuplicate: [Int: Int]
+
+        init(ids: [String], exclusions: [Int]) {
+            var first = [String: Int](minimumCapacity: ids.count - exclusions.count)
+            var nextDuplicate = [Int: Int]()
+            var skipped = exclusions.count
+            for source in ids.indices.reversed() {
+                if skipped > 0, exclusions[skipped - 1] == source {
+                    skipped -= 1
+                    continue
+                }
+                let index = source - skipped
+                if let next = first.updateValue(index, forKey: ids[source]) {
+                    nextDuplicate[index] = next
+                }
             }
-            self.indices = indices
-            aspectRatioProfile = builder.profile
+            self.first = first
+            self.nextDuplicate = nextDuplicate
+        }
+
+        @concurrent
+        func firstIndex(for tokenID: String, where isAvailable: @Sendable (Int) -> Bool) async -> Int? {
+            var index = first[tokenID]
+            while let current = index {
+                if isAvailable(current) { return current }
+                index = nextDuplicate[current]
+            }
+            return nil
         }
     }
 
-    private static let recentLookups = OSAllocatedUnfairLock(initialState: [Lookup]())
-    private static let maximumLookups = 8
-
     public let tokens: CollectionTokens.Items
     private let defaultAspectRatio: AspectRatio?
+    private let identifiers = DeferredTokenIndex<Identifiers>()
+    private let ratios = DeferredTokenIndex<AspectRatioProfile?>()
 
     public init(tokens: CollectionTokens.Items, defaultAspectRatio: AspectRatio?) {
         self.tokens = tokens
         self.defaultAspectRatio = defaultAspectRatio
     }
 
+    var requestedIndexesForTesting: (identifiers: Bool, aspectRatios: Bool) {
+        (identifiers.hasStarted, ratios.hasStarted)
+    }
+
     public var aspectRatioProfile: AspectRatioProfile? {
-        guard !tokens.isEmpty else { return nil }
-        guard tokens.manifest.aspectRatios != nil else { return defaultAspectRatio.map(AspectRatioProfile.uniform) }
-        return lookup().aspectRatioProfile
+        get async {
+            guard !tokens.isEmpty else { return nil }
+            guard let overrides = tokens.manifest.aspectRatios else {
+                return defaultAspectRatio.map(AspectRatioProfile.uniform)
+            }
+            return await ratios.value { [exclusions = tokens.exclusions, defaultAspectRatio] in
+                var builder = AspectRatioProfileBuilder()
+                var skipped = 0
+                for source in overrides.indices {
+                    if skipped < exclusions.count, exclusions[skipped] == source {
+                        skipped += 1
+                        continue
+                    }
+                    guard let ratio = overrides[source] ?? defaultAspectRatio else { return nil }
+                    builder.append(ratio)
+                }
+                return builder.profile
+            }
+        }
     }
 
     public func token(at index: Int) -> CollectionTokens.Item? {
         tokens.indices.contains(index) ? tokens[index] : nil
     }
 
-    public func index(for tokenID: String) -> Int? {
+    public func index(for tokenID: String) async -> Int? {
+        guard !tokenID.isEmpty, !tokens.isEmpty else { return nil }
         let media = tokens.manifest.media
-        if media.explicitIDs != nil { return lookup().indices[tokenID] }
+        if let ids = media.explicitIDs { return await lookup(ids).first[tokenID] }
         guard let source = media.rangeIndex(for: tokenID) else { return nil }
         return tokens.index(forSourceIndex: source)
     }
 
-    public func firstIndex(for tokenID: String, where isAvailable: (Int) -> Bool) -> Int? {
-        guard let first = index(for: tokenID) else { return nil }
-        if isAvailable(first) { return first }
-        guard let ids = tokens.manifest.media.explicitIDs else { return nil }
-        return ((first + 1)..<tokens.count).first { index in
-            ids[tokens.sourceIndex(at: index)] == tokenID && isAvailable(index)
+    public func firstIndex(for tokenID: String, where isAvailable: @Sendable (Int) -> Bool) async -> Int? {
+        guard !tokenID.isEmpty, !tokens.isEmpty else { return nil }
+        if let ids = tokens.manifest.media.explicitIDs {
+            return await lookup(ids).firstIndex(for: tokenID, where: isAvailable)
         }
+        guard let index = await index(for: tokenID), isAvailable(index) else { return nil }
+        return index
     }
 
-    private func lookup() -> Lookup {
-        if let hit = Self.recentLookups.withLock({ lookups -> Lookup? in
-            guard let index = lookups.firstIndex(where: { $0.owner === self }) else { return nil }
-            if index != lookups.count - 1 { lookups.append(lookups.remove(at: index)) }
-            return lookups.last
-        }) {
-            return hit
+    private func lookup(_ ids: [String]) async -> Identifiers {
+        await identifiers.value { [exclusions = tokens.exclusions] in
+            Identifiers(ids: ids, exclusions: exclusions)
         }
-        let lookup = Lookup(owner: self)
-        Self.recentLookups.withLock { lookups in
-            guard !lookups.contains(where: { $0.owner === self }) else { return }
-            if lookups.count == Self.maximumLookups { lookups.removeFirst() }
-            lookups.append(lookup)
-        }
-        return lookup
     }
 }
 

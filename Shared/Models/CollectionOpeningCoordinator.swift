@@ -4,7 +4,8 @@ nonisolated protocol CollectionProgressStoring: Sendable {
     func readProgress(collectionId: String) async throws -> PlayerViewingProgress?
     func progressSnapshot() async -> PlayerViewingProgressSnapshot
     func prepareWidgetOpening(collectionId: String) async -> PlayerWidgetOpening?
-    func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async
+    func applyOpening(_ opening: PlayerViewingOpening, position: PlayerViewingPosition) async -> PlayerViewingProgress?
+    func completeOpening(_ saved: PlayerViewingProgress) async
     func makeViewingSessionTracker(for collectionId: String) -> any PlayerViewingSessionTracking
 }
 
@@ -36,12 +37,12 @@ struct CollectionOpeningCoordinator {
         ) async -> Bool {
             guard source.isPreparedForPlayback else { return false }
             if source.canGenerateToken(at: 0) { return true }
-            if case let .widget(tokenId) = self, source.widgetTokenIndex(for: tokenId) != nil { return true }
+            if case let .widget(tokenId) = self, await source.widgetTokenIndex(for: tokenId) != nil { return true }
             await flushPersistenceUpdates()
             guard !Task.isCancelled else { return false }
             let latest = try? await store.readProgress(collectionId: source.id)
             guard let saved = progressToRestore(latest), saved.collectionId == source.id else { return false }
-            return source.restorationResolution(tokenId: saved.tokenId, tokenIndex: saved.tokenIndex).tokenIndex != nil
+            return await source.restorationResolution(tokenId: saved.tokenId, tokenIndex: saved.tokenIndex).tokenIndex != nil
         }
     }
 
@@ -51,7 +52,7 @@ struct CollectionOpeningCoordinator {
         let prepareCollection: @MainActor (String, CollectionCatalog.Repair?) async throws -> PreparedCollection?
         let makeWidgetTokenInsertion: @MainActor (
             CollectionCatalog.Source, String, PlayerViewingProgress?
-        ) -> PlayerWidgetTokenInsertion?
+        ) async -> PlayerWidgetTokenInsertion?
 
         static let live = Dependencies(
             progressStore: PlayerViewingProgressStore.shared,
@@ -144,13 +145,14 @@ struct CollectionOpeningCoordinator {
     }
 
     private func makeSession(
-        source: CollectionCatalog.Source, start: PlayerPlaybackConfiguration.Start
-    ) throws -> PlayerPlaybackSession {
-        let config = try PlayerPlaybackConfiguration(source: source, start: start, presentation: request)
-        return PlayerPlaybackSession(
-            config: config,
-            tracker: dependencies.progressStore.makeViewingSessionTracker(for: source.id)
-        )
+        source: CollectionCatalog.Source, start: PlayerPlaybackConfiguration.Start, opening: PlayerViewingOpening?
+    ) async throws -> (playback: PlayerPlaybackSession, persist: PlayerPersistenceUpdates.Operation)? {
+        guard isCurrent else { return nil }
+        let config = try await PlayerPlaybackConfiguration(source: source, start: start, presentation: request)
+        guard isCurrent else { return nil }
+        let store = dependencies.progressStore
+        let playback = PlayerPlaybackSession(config: config, tracker: store.makeViewingSessionTracker(for: source.id))
+        return (playback, playback.prepareOpeningUpdate(opening, store: store))
     }
 
     private func resolve(
@@ -168,36 +170,32 @@ struct CollectionOpeningCoordinator {
             guard let opening else {
                 let saved = try? await progressStore.readProgress(collectionId: collectionId)
                 guard isCurrent else { return nil }
-                let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, saved)
+                let insertion = await dependencies.makeWidgetTokenInsertion(source, tokenId, saved)
                 let start = insertion.map(PlayerPlaybackConfiguration.Start.widget)
                     ?? saved.map(PlayerPlaybackConfiguration.Start.resume) ?? .start
-                let playback = try makeSession(source: source, start: start)
-                return (playback, playback.prepareOpeningUpdate(historyAvailable: false))
+                return try await makeSession(source: source, start: start, opening: nil)
             }
-            if let insertion = dependencies.makeWidgetTokenInsertion(source, tokenId, opening.progress) {
-                let playback = try makeSession(source: source, start: .widget(insertion))
-                return (playback, {
-                    await progressStore.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
-                })
+            if let insertion = await dependencies.makeWidgetTokenInsertion(source, tokenId, opening.progress) {
+                return try await makeSession(source: source, start: .widget(insertion), opening: opening)
             }
+            guard isCurrent else { return nil }
             await dependencies.flushPersistenceUpdates()
             guard isCurrent else { return nil }
             widgetFallback = opening.progress
         }
 
-        let saved: PlayerViewingProgress?
-        let historyAvailable: Bool
+        let opening: PlayerViewingOpening?
         do {
-            saved = try await progressStore.readProgress(collectionId: collectionId)
-            historyAvailable = true
+            let saved = try await progressStore.readProgress(collectionId: collectionId)
+            opening = PlayerViewingOpening(collectionId: collectionId, progress: saved)
         } catch {
-            saved = nil
-            historyAvailable = false
+            opening = nil
         }
         guard isCurrent else { return nil }
 
-        let progress = intent.progressToRestore(saved ?? widgetFallback)
-        let playback = try makeSession(source: source, start: progress.map(PlayerPlaybackConfiguration.Start.resume) ?? .start)
-        return (playback, playback.prepareOpeningUpdate(historyAvailable: historyAvailable))
+        let progress = intent.progressToRestore(opening?.progress ?? widgetFallback)
+        return try await makeSession(
+            source: source, start: progress.map(PlayerPlaybackConfiguration.Start.resume) ?? .start, opening: opening
+        )
     }
 }

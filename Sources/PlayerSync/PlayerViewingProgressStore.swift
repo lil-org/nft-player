@@ -48,15 +48,26 @@ public nonisolated struct PlayerContinueViewingUpdate: Hashable, Sendable {
     }
 }
 
-public nonisolated struct PlayerWidgetOpening: Sendable {
+public nonisolated struct PlayerViewingOpening: Sendable {
     public let progress: PlayerViewingProgress?
     public let update: PlayerContinueViewingUpdate
+
+    public init(collectionId: String, progress: PlayerViewingProgress?) {
+        self.progress = progress
+        update = PlayerContinueViewingUpdate(
+            collectionId: collectionId,
+            updatedAt: PlayerSyncLogicalClock.next(for: .viewingProgress, after: progress?.updatedAt),
+            isRemoved: false
+        )
+    }
 
     @_spi(Testing) public init(progress: PlayerViewingProgress?, update: PlayerContinueViewingUpdate) {
         self.progress = progress
         self.update = update
     }
 }
+
+public typealias PlayerWidgetOpening = PlayerViewingOpening
 
 nonisolated struct PlayerContinueViewingState: Codable, Hashable, Sendable {
     let entries: [PlayerContinueViewingEntry]
@@ -444,15 +455,33 @@ public actor PlayerViewingProgressStore {
     }
 
     public func applyWidgetOpening(_ opening: PlayerWidgetOpening, anchor: PlayerViewingPosition?) async {
-        guard let anchor, anchor.collectionId == opening.update.collectionId else { return }
-        await commitLocalChanges(or: ()) {
-            guard storage.progress[anchor.collectionId] == opening.progress else { return }
-            let saved = recordProgress(anchor.recorded(at: opening.update.updatedAt)).saved
-            recordContinueViewing(PlayerContinueViewingUpdate(
-                collectionId: saved.collectionId,
-                updatedAt: saved.updatedAt,
-                isRemoved: saved.hasBeenViewedToEnd
+        guard let anchor else { return }
+        await applyOpening(opening, position: anchor)
+    }
+
+    @discardableResult
+    public func applyOpening(
+        _ opening: PlayerViewingOpening, position: PlayerViewingPosition
+    ) async -> PlayerViewingProgress? {
+        guard position.collectionId == opening.update.collectionId else { return nil }
+        return await commitLocalChanges(or: nil) {
+            guard storage.progress[position.collectionId] == opening.progress else { return nil }
+            let timestamp = PlayerSyncLogicalClock.openingTimestamp(opening.update.updatedAt)
+            let saved = recordProgress(position.recorded(at: timestamp)).saved
+            recordContinueViewing(.init(
+                collectionId: saved.collectionId, updatedAt: saved.updatedAt, isRemoved: saved.hasBeenViewedToEnd
             ))
+            return saved
+        }
+    }
+
+    public func completeOpening(_ saved: PlayerViewingProgress) async {
+        guard !saved.hasBeenViewedToEnd else { return }
+        await commitLocalChanges(or: ()) {
+            guard var current = storage.currentVisit(matching: saved) else { return }
+            current.hasViewedToEnd = true
+            storage.setProgress(current, for: current.collectionId)
+            recordContinueViewing(.init(collectionId: current.collectionId, updatedAt: current.updatedAt, isRemoved: true))
         }
     }
 

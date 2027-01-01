@@ -71,13 +71,7 @@ final class MacCollectionBrowserViewController: NSViewController,
         self.session = session
         self.model = model
         self.mediaCache = mediaCache
-        let itemCount = max(session.tokenCount, 0)
-        self.snapshot = PlayerCollectionBrowseSnapshot(
-            collectionId: session.collectionId,
-            itemCount: itemCount,
-            initialTokenIndex: min(max(session.initialTokenIndex, 0), max(itemCount - 1, 0)),
-            preparedCollection: session.playerModel.playback.preparedCollection
-        )
+        self.snapshot = session.playerModel.playback.browseSnapshot(anchoredAt: session.initialTokenIndex)
         self.layoutAspectProfile = MobilePlayerBrowserAspectProfile(
             itemCount: 0,
             uniformImageSize: CGSize(width: 1, height: 1)
@@ -485,25 +479,10 @@ final class MacCollectionBrowserViewController: NSViewController,
         let columnCount = CollectionCatalog.desktopCollectionBrowseColumnCount(
             specificCollectionId: snapshot.collectionId
         )
-        if let profile = CollectionCatalog.collectionBrowseAspectRatioProfile(
-            specificCollectionId: snapshot.collectionId,
-            preparedCollection: snapshot.preparedCollection
-        ), profile.isCompatible(withItemCount: snapshot.itemCount) {
-            switch profile {
-            case let .uniform(aspectRatio):
-                layoutAspectProfile = MobilePlayerBrowserAspectProfile(
-                    itemCount: snapshot.itemCount,
-                    uniformImageSize: aspectRatio.size,
-                    columnCount: columnCount
-                )
-            case let .variable(aspectRatios):
-                layoutAspectProfile = MobilePlayerBrowserAspectProfile(
-                    heightToWidthRatios: aspectRatios.map {
-                        CGFloat($0.height) / CGFloat($0.width)
-                    },
-                    columnCount: columnCount
-                )
-            }
+        if let profile = snapshot.aspectRatioProfile {
+            layoutAspectProfile = MobilePlayerBrowserAspectProfile(
+                itemCount: snapshot.itemCount, aspectRatioProfile: profile, columnCount: columnCount
+            )
             return
         }
 
@@ -662,29 +641,30 @@ final class MacCollectionBrowserViewController: NSViewController,
         }
     }
 
-    private func flushSettledPosition() {
-        guard !session.playerModel.suppressesUnresolvedInitialProgress,
-              let focusedTokenIndex,
-              var publicationState,
-              let layout = browserLayout.browserLayout else {
-            return
-        }
-
+    private var hasViewedToEnd: Bool {
+        guard let layout = browserLayout.browserLayout,
+              let frame = layout.itemFrame(at: layout.itemCount - 1) else { return false }
         let viewport = scrollView.contentView.bounds
-        let maximumContentOffsetY = max(layout.contentSize.height - viewport.height, 0)
-        let hasViewedToEnd = layout.itemFrame(at: layout.itemCount - 1).map {
-            PlayerCollectionScrollPolicy.hasViewedToEnd(
-                finalItemFrame: $0,
-                viewport: viewport,
-                maximumContentOffsetY: maximumContentOffsetY,
-                epsilon: Self.boundaryEpsilon
-            ) && snapshot.isFinalArtworkPlayable
-        } ?? false
+        return PlayerCollectionScrollPolicy.hasViewedToEnd(
+            finalItemFrame: frame, viewport: viewport,
+            maximumContentOffsetY: max(layout.contentSize.height - viewport.height, 0),
+            epsilon: Self.boundaryEpsilon
+        ) && snapshot.isFinalArtworkPlayable
+    }
 
-        publicationState.observeCandidate(focusedTokenIndex)
-        let publication = publicationState.settle(hasViewedToEnd: hasViewedToEnd)
-        self.publicationState = publicationState
-        guard let publication, let page = session.playerModel.browserPage(at: publication.tokenIndex) else { return }
+    func recordSelection(_ page: PlayerPlaybackPage) {
+        publicationState?.observeCandidate(page.context.tokenIndex)
+        _ = publicationState?.finalFlush(hasViewedToEnd: hasViewedToEnd)
+        session.playerModel.playback.recordBrowserSelection(
+            page, hasViewedToEnd: publicationState?.hasViewedToEnd ?? hasViewedToEnd
+        )
+    }
+
+    private func flushSettledPosition() {
+        guard !session.playerModel.suppressesUnresolvedInitialProgress, let focusedTokenIndex else { return }
+        publicationState?.observeCandidate(focusedTokenIndex)
+        guard let publication = publicationState?.settle(hasViewedToEnd: hasViewedToEnd),
+              let page = session.playerModel.browserPage(at: publication.tokenIndex) else { return }
         session.playerModel.playback.markViewed(page, hasViewedToEnd: publication.hasViewedToEnd)
     }
 

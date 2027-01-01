@@ -145,6 +145,12 @@ final class MobilePlayerBrowserPageViewController: UIViewController {
         contentViewController.flushSettledPosition()
     }
 
+    func recordSelection(_ page: PlayerPlaybackPage) {
+        guard playbackSession.recordBrowserSelection(page, hasViewedToEnd: contentViewController.hasViewedToEnd) else { return }
+        externalDisplayPosition = page.position
+        contentViewController.didRecordSelection(at: page.context.tokenIndex)
+    }
+
     func scrollToFirstItemAndPublish() {
         contentViewController.scrollToFirstItemAndPublish()
     }

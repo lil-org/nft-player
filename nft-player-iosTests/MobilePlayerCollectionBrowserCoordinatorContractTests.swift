@@ -251,23 +251,14 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
 #if DEBUG
-    private func makeGridModeCoordinatorFixture() throws
+    private func makeGridModeCoordinatorFixture() async throws
         -> GridModeCoordinatorContractFixture {
         let collectionId = try prepareCollectionFixture("in_your_dreams").item.id
-        let itemCount = CollectionCatalog.tokenCount(
-            specificCollectionId: collectionId
-        )
-        let snapshot = PlayerCollectionBrowseSnapshot(
-            collectionId: collectionId,
-            itemCount: itemCount,
-            initialTokenIndex: 0
-        )
-        _ = try XCTUnwrap(
-            MobileCollectionBrowseMediaResolver
-                .collectionBrowseAspectRatioProfile(
-                    snapshot: snapshot
-                )
-        )
+        let config = try await PlayerPlaybackConfiguration.fixture(collectionId: collectionId)
+        let session = PlayerPlaybackSession(config: config)
+        let snapshot = try XCTUnwrap(session.collectionBrowseSnapshot())
+        let itemCount = snapshot.itemCount
+        XCTAssertNotNil(snapshot.aspectRatioProfile)
         let viewportSize = CGSize(width: 390, height: 844)
         let viewport = CollectionBrowserViewport(imageSourcesCache: .init())
         let scrollCoordinator = viewport.scroll
@@ -1588,8 +1579,8 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
 
 #if DEBUG
     func testGridModeCoordinatorInvalidationCancelsPrewarmAndRejectsWork()
-        throws {
-        let fixture = try makeGridModeCoordinatorFixture()
+        async throws {
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
 
@@ -1624,7 +1615,7 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
 
     func testGridModeCoordinatorInvalidationCancelsPendingPinchFrame()
         async throws {
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
         let recognizer = GridModeContractPinchGestureRecognizer()
@@ -1656,9 +1647,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
     func testGridModeCoordinatorInvalidationStopsSettleAndRestoresPanLimit()
-        throws {
+        async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled)
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
         let panGestureRecognizer = fixture.collectionView
@@ -1689,9 +1680,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
     func testGridModeCoordinatorInvalidationStopsInteractionFadeDisplayLink()
-        throws {
+        async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled)
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
         let recognizer = GridModeContractPinchGestureRecognizer()
@@ -1718,9 +1709,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         XCTAssertFalse(invalidatedState.isRendererActive)
     }
 
-    func testGridModeCoordinatorReanchorsWhenPinchGrabsSettle() throws {
+    func testGridModeCoordinatorReanchorsWhenPinchGrabsSettle() async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled)
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
         let recognizer = GridModeContractPinchGestureRecognizer()
@@ -1742,9 +1733,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
         )
     }
 
-    func testGridModeCoordinatorInvalidationRemovesCommitSnapshot() throws {
+    func testGridModeCoordinatorInvalidationRemovesCommitSnapshot() async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled)
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
 
@@ -1766,9 +1757,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
     func testGridModeCoordinatorMarksEffectDrainBeforeSynchronousReentry()
-        throws {
+        async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled)
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
         var callbackStates = [
@@ -1794,9 +1785,9 @@ extension MobilePlayerCollectionBrowserCoordinatorContractTests {
     }
 
     func testGridModeCoordinatorMarksContentOffsetRestorationBeforeCallbacks()
-        throws {
+        async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled)
-        let fixture = try makeGridModeCoordinatorFixture()
+        let fixture = try await makeGridModeCoordinatorFixture()
         defer { fixture.tearDown() }
         let coordinator = fixture.coordinator
 

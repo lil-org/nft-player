@@ -347,9 +347,8 @@ extension ArtBlocksExternalDisplayTests {
         let collection = try XCTUnwrap(SuggestedItemsService.item(resourceName: "letters_to_my_future_self"))
         try prepareCollectionFixture(collection.id)
         let token = try XCTUnwrap(CollectionCatalog.generateToken(specificCollectionId: collection.id, tokenIndex: 0))
-        let descriptor = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(
-            for: CollectionCatalog.tokenContext(for: token)
-        ))
+        let context = await CollectionCatalog.tokenContext(for: token)
+        let descriptor = try XCTUnwrap(CollectionCatalog.downloadableMediaDescriptor(for: context))
         func image(points: CGFloat, scale: CGFloat) -> UIImage {
             let format = UIGraphicsImageRendererFormat()
             format.scale = scale

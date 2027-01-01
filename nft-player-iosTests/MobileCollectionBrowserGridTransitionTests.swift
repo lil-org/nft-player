@@ -9,9 +9,9 @@ import PlayerPlayback
 @MainActor
 extension MobileCollectionBrowserGridModePresentationTests {
 
-    func testGridModeMenuListsNineThroughLargeWithThreeSelected() throws {
+    func testGridModeMenuListsNineThroughLargeWithThreeSelected() async throws {
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let actions = fixture.controller.makeGridModeMenu().children.compactMap {
             $0 as? UIAction
@@ -32,7 +32,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testDirectNineAndLargeModeTransitionsRetainFocus() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let initialPosition = try XCTUnwrap(
             fixture.controller.currentPagePosition
@@ -48,9 +48,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
         XCTAssertEqual(fixture.controller.currentPagePosition, initialPosition)
     }
 
-    func testStationaryPinchStopsTransitionFrameDriverAfterFade() throws {
+    func testStationaryPinchStopsTransitionFrameDriverAfterFade() async throws {
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let controller = fixture.controller
         let frameDriver = try XCTUnwrap(
@@ -93,7 +93,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testForcedPreparationEndsScrollMotion() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -122,7 +122,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testPreparedTransitionSelectionEndsScrollMotion() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -150,7 +150,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testOrdinarySelectionEndsScrollMotion() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -190,7 +190,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testRejectedSelectionRestoresForegroundImageLoading() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -230,7 +230,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testLateScrollToTopCallbackDoesNotEndInterruptingDrag()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -273,7 +273,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testCommitSnapshotBlocksSelectionUntilItDissolves() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(
+        let fixture = try await makeDeterministicFixture(
             collectionId: metadata.id,
             gridModeCommitSnapshotFactory: {
                 UIView(frame: $0.bounds)
@@ -338,7 +338,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         ))
     }
 
-    func testTerminalCommitSnapshotUsesCurrentPhantomMask() throws {
+    func testTerminalCommitSnapshotUsesCurrentPhantomMask() async throws {
         struct SnapshotMaskState {
             let occupantCount: Int
             let coverageIsCurrent: Bool
@@ -347,7 +347,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
         let metadata = try collectionMetadata()
         var snapshotMaskStates = [SnapshotMaskState]()
-        let fixture = try makeDeterministicFixture(
+        let fixture = try await makeDeterministicFixture(
             collectionId: metadata.id,
             gridModeCommitSnapshotFactory: { view in
                 guard let collectionView = view.subviews.first(where: {
@@ -395,7 +395,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         async throws {
         let metadata = try collectionMetadata()
         var snapshotRequestCount = 0
-        let fixture = try makeDeterministicFixture(
+        let fixture = try await makeDeterministicFixture(
             collectionId: metadata.id,
             gridModeCommitSnapshotFactory: { _ in
                 snapshotRequestCount += 1
@@ -447,7 +447,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testBitmapFallbackCapturesAnimatedPresentationPixels() async throws {
         let metadata = try collectionMetadata()
         var snapshotRequestCount = 0
-        let fixture = try makeDeterministicFixture(
+        let fixture = try await makeDeterministicFixture(
             collectionId: metadata.id,
             gridModeCommitSnapshotFactory: { _ in
                 snapshotRequestCount += 1
@@ -535,7 +535,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let metadata = try collectionMetadata()
         var snapshots = [UIView]()
         var snapshotRequestCount = 0
-        let fixture = try makeDeterministicFixture(
+        let fixture = try await makeDeterministicFixture(
             collectionId: metadata.id,
             gridModeCommitSnapshotFactory: { view in
                 snapshotRequestCount += 1
@@ -622,10 +622,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
 #if DEBUG
-    func testZeroAlphaPlaneReversalSkipsSnapshotAndKeepsPinchActive() throws {
+    func testZeroAlphaPlaneReversalSkipsSnapshotAndKeepsPinchActive() async throws {
         let metadata = try collectionMetadata()
         var snapshotRequestCount = 0
-        let fixture = try makeDeterministicFixture(
+        let fixture = try await makeDeterministicFixture(
             collectionId: metadata.id,
             gridModeCommitSnapshotFactory: { view in
                 snapshotRequestCount += 1
@@ -674,7 +674,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
     func testPinchEndAppliesTerminalScaleWithoutTerminalCentroid() async throws {
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let controller = fixture.controller
         let recognizer = TestPinchGestureRecognizer()
@@ -703,9 +703,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
 
 #if DEBUG
     func testInterruptedGridInteractionRestoresDecodedWindowAfterDenseScroll()
-        throws {
+        async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let controller = fixture.controller
         let collectionView = try XCTUnwrap(
@@ -749,10 +749,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
 #endif
 
 
-    func testSettleReservesCollectionPanForOneFingerAndRestoresIt() throws {
+    func testSettleReservesCollectionPanForOneFingerAndRestoresIt() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -784,10 +784,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
     func testFreshGridModeSuspensionSurvivesPendingLayoutScrollEndReentry()
-        throws {
+        async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -842,10 +842,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
-    func testSettleStartupIgnoresSynchronousDragReentry() throws {
+    func testSettleStartupIgnoresSynchronousDragReentry() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -901,7 +901,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testDragDuringRendererHandoffSkipsPositionSettlement() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let tokenCount = CollectionCatalog.tokenCount(
             specificCollectionId: metadata.id

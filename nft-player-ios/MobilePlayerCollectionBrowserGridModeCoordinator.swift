@@ -17,6 +17,7 @@ private struct CachedGridModeDestination {
 /// Excludes the initial token because settled-position echoes do not change geometry.
 private struct GridModeGeometryCacheIdentity: Equatable {
     let collectionId: String
+    let preparedIdentity: UUID?
     let itemCount: Int
     let viewportSize: CGSize
     let displayScale: CGFloat
@@ -415,7 +416,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
 
     func scheduleGeometryPrewarmIfPossible() {
         guard !isInvalidated,
-              let context = geometryPrewarmContext(),
+              let snapshot = geometryPrewarmSnapshot(),
               let browserLayout = browserCollectionLayout?.browserLayout,
               let viewport,
               let currentMode = MobileCollectionBrowserGridMode(
@@ -425,7 +426,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
             return
         }
 
-        let identity = ensureGeometryCache(snapshot: context.snapshot)
+        let identity = ensureGeometryCache(snapshot: snapshot)
         geometryCache?.geometries[currentMode] = CachedGridModeGeometry(
             layoutAspectState: viewport.aspectState,
             layout: browserLayout
@@ -590,12 +591,12 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         guard !isInvalidated,
               var plan = geometryPrewarmPlan,
               !plan.modes.isEmpty,
-              let context = geometryPrewarmContext() else {
+              let snapshot = geometryPrewarmSnapshot() else {
             cancelGeometryPrewarming()
             return
         }
 
-        let identity = geometryCacheIdentity(snapshot: context.snapshot)
+        let identity = geometryCacheIdentity(snapshot: snapshot)
         guard plan.identity == identity,
               geometryCache?.identity == identity else {
             cancelGeometryPrewarming()
@@ -606,21 +607,14 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         let mode = plan.modes.removeFirst()
         geometryPrewarmPlan = plan.modes.isEmpty ? nil : plan
         if geometryCache?.geometries[mode] == nil {
-            _ = makeGeometry(
-                snapshot: context.snapshot,
-                mode: mode,
-                aspectRatioProfile: context.aspectRatioProfile
-            )
+            _ = makeGeometry(snapshot: snapshot, mode: mode)
         }
         if geometryPrewarmPlan != nil {
             geometryPrewarmUpdate?.schedule()
         }
     }
 
-    private func geometryPrewarmContext() -> (
-        snapshot: PlayerCollectionBrowseSnapshot,
-        aspectRatioProfile: AspectRatioProfile
-    )? {
+    private func geometryPrewarmSnapshot() -> PlayerCollectionBrowseSnapshot? {
         guard let viewport,
               let collectionView,
               viewport.scroll.isActive,
@@ -637,14 +631,10 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
               !collectionView.isDecelerating,
               !viewport.scroll.isScrollMotionActive,
               let browseSnapshot = viewport.browseSnapshot,
-              let aspectRatioProfile = MobileCollectionBrowseMediaResolver
-                .collectionBrowseAspectRatioProfile(
-                    snapshot: browseSnapshot
-                ),
-              case .variable = aspectRatioProfile else {
+              case .variable = browseSnapshot.aspectRatioProfile else {
             return nil
         }
-        return (browseSnapshot, aspectRatioProfile)
+        return browseSnapshot
     }
 
     @discardableResult
@@ -666,6 +656,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
     ) -> GridModeGeometryCacheIdentity {
         return GridModeGeometryCacheIdentity(
             collectionId: snapshot.collectionId,
+            preparedIdentity: snapshot.preparedCollection?.identity,
             itemCount: snapshot.itemCount,
             viewportSize: viewportView?.bounds.size ?? .zero,
             displayScale: viewport?.displayScale ?? 0,
@@ -678,8 +669,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
 
     private func makeGeometry(
         snapshot: PlayerCollectionBrowseSnapshot,
-        mode: MobileCollectionBrowserGridMode,
-        aspectRatioProfile: AspectRatioProfile
+        mode: MobileCollectionBrowserGridMode
     ) -> CachedGridModeGeometry? {
         guard let viewport else { return nil }
         ensureGeometryCache(snapshot: snapshot)
@@ -688,8 +678,7 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
         }
 
         let aspectState = viewport.makeLayoutAspectState(
-            snapshot: snapshot, columnCount: mode.columnCount, focusedTokenIndex: nil,
-            aspectRatioProfile: aspectRatioProfile
+            snapshot: snapshot, columnCount: mode.columnCount, focusedTokenIndex: nil
         )
         guard let layout = viewport.makeBrowserLayout(aspectProfile: aspectState.aspectProfile) else {
             return nil
@@ -717,24 +706,13 @@ final class MobilePlayerCollectionBrowserGridModeCoordinator: NSObject,
 
         let aspectState: MobilePlayerCollectionBrowserLayoutAspectState
         let layout: MobilePlayerBrowserLayout
-        let aspectRatioProfile = MobileCollectionBrowseMediaResolver
-            .collectionBrowseAspectRatioProfile(
-                snapshot: browseSnapshot
-            )
-        if let aspectRatioProfile {
-            guard let geometry = makeGeometry(
-                snapshot: browseSnapshot,
-                mode: mode,
-                aspectRatioProfile: aspectRatioProfile
-            ) else {
-                return nil
-            }
+        if browseSnapshot.aspectRatioProfile != nil {
+            guard let geometry = makeGeometry(snapshot: browseSnapshot, mode: mode) else { return nil }
             aspectState = geometry.layoutAspectState
             layout = geometry.layout
         } else {
             aspectState = viewport.makeLayoutAspectState(
-                snapshot: browseSnapshot, columnCount: mode.columnCount, focusedTokenIndex: anchorTokenIndex,
-                aspectRatioProfile: nil
+                snapshot: browseSnapshot, columnCount: mode.columnCount, focusedTokenIndex: anchorTokenIndex
             )
             guard let sampledLayout = viewport.makeBrowserLayout(aspectProfile: aspectState.aspectProfile) else {
                 return nil

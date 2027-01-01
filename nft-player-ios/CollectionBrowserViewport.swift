@@ -92,8 +92,7 @@ final class CollectionBrowserViewport {
         let next = makeLayoutAspectState(
             snapshot: browseSnapshot,
             columnCount: gridMode.columnCount,
-            focusedTokenIndex: sampleTokenIndex,
-            aspectRatioProfile: MobileCollectionBrowseMediaResolver.collectionBrowseAspectRatioProfile(snapshot: browseSnapshot)
+            focusedTokenIndex: sampleTokenIndex
         )
         guard next != aspectState else { return .unchanged }
         guard next.aspectProfile != aspectState.aspectProfile else {

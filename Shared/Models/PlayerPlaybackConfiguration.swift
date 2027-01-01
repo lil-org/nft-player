@@ -1,8 +1,9 @@
 import Foundation
+import PlayerCatalog
 import PlayerPlayback
 import PlayerSync
 
-nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable {
+nonisolated struct PlayerPlaybackConfiguration: Equatable, Identifiable, Sendable {
     enum Start: Hashable, Sendable {
         case start
         case resume(PlayerViewingProgress)
@@ -24,6 +25,7 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
     let initialToken: GeneratedToken
     let initialNavigation: PlayerPageNavigation
     let playableTokenBounds: ClosedRange<Int>
+    let browserAspectRatioProfile: AspectRatioProfile?
     let suppressesUnresolvedInitialProgress: Bool
 
     var collectionId: String { source.id }
@@ -39,7 +41,7 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
         source: CollectionCatalog.Source,
         start: Start = .start,
         presentation: PlayerPresentationRequestGate.Request? = nil
-    ) throws {
+    ) async throws {
         guard source.isPreparedForPlayback else { throw Failure.unpreparedCollection }
         self.id = id
         self.source = source
@@ -61,14 +63,14 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
             order = insertion.order
             suppressesUnresolvedInitialProgress = !insertion.isAnchorProgressResolved
         case .start:
-            initialToken = try Self.token(in: source, at: 0, tokenId: nil)
+            initialToken = try Self.token(in: source, at: 0)
             order = PlayerPageOrder(anchorIndex: 0)
             suppressesUnresolvedInitialProgress = false
         case let .resume(progress):
             guard progress.collectionId == source.id else { throw Failure.mismatchedCollection }
-            let resolution = source.restorationResolution(tokenId: progress.tokenId, tokenIndex: progress.tokenIndex)
+            let resolution = await source.restorationResolution(tokenId: progress.tokenId, tokenIndex: progress.tokenIndex)
             guard let index = resolution.tokenIndex else { throw Failure.unavailableToken }
-            initialToken = try Self.token(in: source, at: index, tokenId: progress.tokenId)
+            initialToken = try Self.token(in: source, at: index)
             order = PlayerPageOrder(anchorIndex: index)
             suppressesUnresolvedInitialProgress = !resolution.didResolveRequestedPosition
         }
@@ -80,14 +82,23 @@ nonisolated struct PlayerPlaybackConfiguration: Hashable, Identifiable, Sendable
               ), navigation.tokenIndex == initialToken.tokenIndex else { throw Failure.unavailableToken }
         playableTokenBounds = bounds
         initialNavigation = navigation
+#if os(iOS) || os(macOS)
+        if PlayerCollectionBrowserSupport.isAvailable(forCollectionId: source.id) {
+            browserAspectRatioProfile = await CollectionCatalog.collectionBrowseAspectRatioProfile(
+                specificCollectionId: source.id, preparedCollection: source.preparedCollection
+            )
+        } else {
+            browserAspectRatioProfile = nil
+        }
+#else
+        browserAspectRatioProfile = nil
+#endif
+        try Task.checkCancellation()
     }
 
     @MainActor
-    private static func token(in source: CollectionCatalog.Source, at index: Int, tokenId: String?) throws -> GeneratedToken {
-        if let token = PlayerTokenPrewarmer.preparedToken(for: source, initialTokenId: tokenId),
-           token.tokenIndex == index {
-            return token
-        }
+    private static func token(in source: CollectionCatalog.Source, at index: Int) throws -> GeneratedToken {
+        if let token = PlayerTokenPrewarmer.preparedToken(for: source, at: index) { return token }
         guard let token = source.generateToken(at: index) else { throw Failure.unavailableToken }
         return token
     }

@@ -7,6 +7,32 @@ import PlayerCatalog
 
 final class MobilePlayerBrowserLayoutTests: XCTestCase {
 
+    func testCatalogAspectRatiosMatchRowGeometryWithoutExpandingTheProfile() throws {
+        let ratios = (1...23).map { AspectRatio(width: 7, height: $0 % 5 + 1) }
+        for columns in [1, 2, 3, 5, 9] {
+            let catalog = MobilePlayerBrowserAspectProfile(
+                itemCount: ratios.count, aspectRatioProfile: .variable(ratios), columnCount: columns
+            )
+            let reference = MobilePlayerBrowserAspectProfile(itemImageSizes: ratios.map(\.size), columnCount: columns)
+            for width: CGFloat in [240, 920] {
+                func layout(_ profile: MobilePlayerBrowserAspectProfile) throws -> MobilePlayerBrowserLayout {
+                    try XCTUnwrap(MobilePlayerBrowserLayout(
+                        viewportSize: CGSize(width: width, height: 600),
+                        minimumFirstRowCenterY: 44, aspectProfile: profile
+                    ))
+                }
+                let actual = try layout(catalog)
+                let expected = try layout(reference)
+                XCTAssertEqual(actual.contentSize, expected.contentSize)
+                XCTAssertEqual(actual.columnCount, expected.columnCount)
+                XCTAssertEqual(actual.prefetchStride, expected.prefetchStride)
+                for index in ratios.indices {
+                    XCTAssertEqual(actual.itemFrame(at: index), expected.itemFrame(at: index))
+                }
+            }
+        }
+    }
+
     func testSharedLayoutDefaultRemainsThreeColumns() {
         XCTAssertEqual(MobilePlayerBrowserLayout.defaultColumnCount, 3)
     }

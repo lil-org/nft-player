@@ -10,17 +10,15 @@ nonisolated enum SuggestedItemsService {
         let identity = UUID()
         let item: SuggestedItem
         let tokens: CollectionTokens
-        let sourceIndex: CollectionTokenIndex
-        let downloadableIndex: CollectionTokenIndex
+        let indexedTokens: CollectionTokenIndex
         let playbackCandidates: IndexSet
 
         init(item: SuggestedItem, tokens: CollectionTokens) {
             self.item = item
             self.tokens = tokens
             playbackCandidates = tokens.playbackCandidates(for: item.playback, urlPrefix: item.urlPrefix)
-            sourceIndex = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: item.aspectRatio)
-            downloadableIndex = tokens.excludedMediaIndices.isEmpty ? sourceIndex : CollectionTokenIndex(
-                tokens: tokens.downloadableItems,
+            indexedTokens = CollectionTokenIndex(
+                tokens: item.isDownloadableCollection ? tokens.downloadableItems : tokens.items,
                 defaultAspectRatio: item.aspectRatio
             )
         }

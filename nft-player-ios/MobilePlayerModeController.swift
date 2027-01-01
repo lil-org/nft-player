@@ -12,7 +12,7 @@ protocol MobilePlayerPagerProviding: AnyObject {
         to pagePosition: PlayerPagePosition,
         completion: @escaping () -> Void
     ) -> Bool
-    func activatePagerAfterModeSwitch(destination: PlayerPagePosition)
+    func activatePagerAfterModeSwitch(destination: PlayerPlaybackPage)
     func deactivatePagerForCollectionBrowser()
     func navigatePager(_ direction: PlaybackNavigationDirection)
     func makePagerTransitionSnapshot(
@@ -214,10 +214,12 @@ final class MobilePlayerSessionModeController {
                 return
             }
 
-            guard self.chrome.pagerProvider?.pagerCurrentPagePosition() == destination,
+            guard let pagerProvider = self.chrome.pagerProvider,
+                  pagerProvider.pagerCurrentPagePosition() == destination,
                   self.activeMode == .collectionBrowser,
                   let navigationController = self.navigationController,
-                  navigationController.topViewController === self.browserViewController,
+                  let browserViewController = self.browserViewController,
+                  navigationController.topViewController === browserViewController,
                   let page = self.playbackSession.page(at: destination) else {
                 self.chrome.setNavigationBackSwipeAllowed(
                     self.activeMode == .collectionBrowser
@@ -231,12 +233,12 @@ final class MobilePlayerSessionModeController {
                 collectionTitle: page.token.collectionName,
                 pageLabel: page.pageLabel
             )
-            self.browserViewController?.setBrowserActive(false)
+            browserViewController.setBrowserActive(false)
             self.activeMode = .onePerPage
             self.unstagePagerViewIfNeeded()
             navigationController.pushViewController(self.pagerViewController, animated: false)
-            self.playbackSession.acknowledgeIntentionalViewingPosition()
-            self.chrome.pagerProvider?.activatePagerAfterModeSwitch(destination: destination)
+            browserViewController.recordSelection(page)
+            pagerProvider.activatePagerAfterModeSwitch(destination: page)
             self.finishOperation(generation)
             completion?(true)
         }

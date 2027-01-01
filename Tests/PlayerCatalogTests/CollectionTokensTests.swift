@@ -1,5 +1,6 @@
 import Foundation
-import PlayerCatalog
+import os
+@testable import PlayerCatalog
 import XCTest
 
 final class CollectionTokensTests: XCTestCase {
@@ -53,18 +54,133 @@ final class CollectionTokensTests: XCTestCase {
         XCTAssertEqual(tokens.playbackCandidates(for: .downloadable, urlPrefix: prefix + "art?ext=mp"), IndexSet([3]))
     }
 
-    func testDerivedLookupDoesNotRetainItsManifestIndex() throws {
+    @MainActor
+    func testLookupsBuildOnlyRequestedColumns() async throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":3,"ids":["a","b","a"],"aspectRatio":[[3,2],null,[1,1]]}
+        """.utf8))
+        let byID = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: nil)
+        let bySize = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: nil)
+        XCTAssertEqual(byID.token(at: 2)?.id, "a")
+        XCTAssertFalse(byID.requestedIndexesForTesting.identifiers)
+        XCTAssertFalse(byID.requestedIndexesForTesting.aspectRatios)
+
+        let last = await byID.firstIndex(for: "a") { index in
+            XCTAssertFalse(Thread.isMainThread)
+            return index > 0
+        }
+        XCTAssertEqual(last, 2)
+        XCTAssertTrue(byID.requestedIndexesForTesting.identifiers)
+        XCTAssertFalse(byID.requestedIndexesForTesting.aspectRatios)
+
+        let incomplete = await bySize.aspectRatioProfile
+        XCTAssertNil(incomplete)
+        XCTAssertTrue(bySize.requestedIndexesForTesting.aspectRatios)
+        XCTAssertFalse(bySize.requestedIndexesForTesting.identifiers)
+    }
+
+    @MainActor
+    func testRangedIDsAndDefaultSizesNeedNeitherIndex() async throws {
+        let tokens = try CollectionTokens(data: Data("""
+        {"version":2,"count":1000000000,"firstId":"7","excludedMediaIndices":[0,2,3,999999998]}
+        """.utf8))
+        let size = AspectRatio(width: 3, height: 2)
+        let index = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: size)
+        let last = await index.firstIndex(for: "1000000006") { _ in true }
+        let excluded = await index.index(for: "9")
+        let profile = await index.aspectRatioProfile
+
+        XCTAssertEqual(last, index.tokens.count - 1)
+        XCTAssertNil(excluded)
+        XCTAssertEqual(profile, .uniform(size))
+        XCTAssertFalse(index.requestedIndexesForTesting.identifiers)
+        XCTAssertFalse(index.requestedIndexesForTesting.aspectRatios)
+    }
+
+    @MainActor
+    func testConcurrentRequestsShareBackgroundWorkAndCacheAnAbsentResult() async {
+        let lookup = DeferredTokenIndex<Int?>()
+        let builds = OSAllocatedUnfairLock(initialState: 0)
+        await withTaskGroup(of: Int?.self) { group in
+            for _ in 0..<32 {
+                group.addTask {
+                    await lookup.value {
+                        XCTAssertFalse(Thread.isMainThread)
+                        builds.withLock { $0 += 1 }
+                        return nil
+                    }
+                }
+            }
+            for await result in group { XCTAssertNil(result) }
+        }
+        let cached = await lookup.value { 1 }
+        XCTAssertNil(cached)
+        XCTAssertEqual(builds.withLock { $0 }, 1)
+    }
+
+    @MainActor
+    func testCancelledReaderDoesNotCancelSharedIndex() async {
+        let lookup = DeferredTokenIndex<Int>()
+        let reader = Task {
+            await lookup.value {
+                XCTAssertFalse(Thread.isMainThread)
+                XCTAssertFalse(Task.isCancelled)
+                return 7
+            }
+        }
+        reader.cancel()
+        let value = await reader.value
+        let shared = await lookup.value { 8 }
+        XCTAssertEqual(value, 7)
+        XCTAssertEqual(shared, 7)
+    }
+
+    @MainActor
+    func testFilteredColumnsMatchMaterializedRowsForEveryExclusionPattern() async throws {
+        let ids = ["a", "b", "a", "c", "a", "b"]
+        let defaultRatio = AspectRatio(width: 1, height: 1)
+        for mask in 0..<(1 << ids.count) {
+            let excluded = ids.indices.filter { mask & (1 << $0) != 0 }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "version": 2, "count": ids.count, "ids": ids, "excludedMediaIndices": excluded,
+                "aspectRatio": [[2, 1], NSNull(), [2, 1], [1, 3], NSNull(), [1, 3]] as [Any]
+            ])
+            let tokens = try CollectionTokens(data: data)
+            let visible = ids.indices.filter { !excluded.contains($0) }.map { tokens.items[$0] }
+            for fallback in [defaultRatio, nil] {
+                let view = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: fallback)
+                async let profile = view.aspectRatioProfile
+                var builder = AspectRatioProfileBuilder()
+                for token in visible { builder.append(token.aspectRatio ?? fallback) }
+                for id in ["a", "b", "c", "missing"] {
+                    let first = await view.index(for: id)
+                    XCTAssertEqual(first, visible.firstIndex { $0.id == id })
+                    for start in 0...visible.count {
+                        let matching = await view.firstIndex(for: id) { $0 >= start }
+                        XCTAssertEqual(matching, visible.indices.first { $0 >= start && visible[$0].id == id })
+                    }
+                }
+                let actual = await profile
+                XCTAssertEqual(actual, builder.profile)
+            }
+        }
+    }
+
+    @MainActor
+    func testDerivedLookupDoesNotRetainItsManifestIndex() async throws {
         let tokens = try CollectionTokens(data: Data(#"{"version":2,"count":2,"ids":["a","b"]}"#.utf8))
         weak var released: CollectionTokenIndex?
         do {
             let index = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: nil)
             released = index
-            XCTAssertEqual(index.index(for: "b"), 1)
+            let position = await index.index(for: "b")
+            XCTAssertEqual(position, 1)
         }
         XCTAssertNil(released)
     }
 
-    func testFilteredIndexKeepsOriginalTemplatePositionsAndRatioOverridesAfterEncoding() throws {
+    @MainActor
+    func testFilteredIndexKeepsOriginalTemplatePositionsAndRatioOverridesAfterEncoding() async throws {
         let data = Data("""
         {"version":2,"count":4,"ids":["a","b","a","a"],"excludedMediaIndices":[0,3],
          "name":["excluded","second","third",null],"aspectRatio":[null,null,[6,8],null],
@@ -78,29 +194,39 @@ final class CollectionTokensTests: XCTestCase {
         for tokens in [decoded, roundTrip] {
             let all = CollectionTokenIndex(tokens: tokens.items, defaultAspectRatio: square)
             let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: square)
-            XCTAssertEqual(all.index(for: "a"), 0)
-            XCTAssertEqual(filtered.index(for: "a"), 1)
-            XCTAssertEqual(all.firstIndex(for: "a", where: { $0 > 0 }), 2)
-            XCTAssertNil(filtered.firstIndex(for: "a", where: { $0 > 1 }))
+            let original = await all.index(for: "a")
+            XCTAssertEqual(original, 0)
+            let included = await filtered.index(for: "a")
+            XCTAssertEqual(included, 1)
+            let next = await all.firstIndex(for: "a", where: { $0 > 0 })
+            XCTAssertEqual(next, 2)
+            let missing = await filtered.firstIndex(for: "a", where: { $0 > 1 })
+            XCTAssertNil(missing)
             XCTAssertEqual(filtered.tokens.map(\.urlSuffix), ["2.webp", "3.webp"])
             XCTAssertEqual(filtered.token(at: 1)?.name, "third")
-            XCTAssertEqual(filtered.aspectRatioProfile, .variable([square, portrait]))
+            let profile = await filtered.aspectRatioProfile
+            XCTAssertEqual(profile, .variable([square, portrait]))
             XCTAssertEqual(filtered.token(at: 0)?.resolvingAspectRatio(default: square).aspectRatio, square)
             XCTAssertEqual(filtered.token(at: 1)?.resolvingAspectRatio(default: square).aspectRatio, portrait)
         }
     }
 
-    func testPlayableLookupUsesFilteredPositionsForDuplicateIDs() throws {
+    @MainActor
+    func testPlayableLookupUsesFilteredPositionsForDuplicateIDs() async throws {
         let tokens = try CollectionTokens(data: Data("""
         {"version":2,"count":5,"ids":["a","a","b","a","a"],"excludedMediaIndices":[0,3]}
         """.utf8))
         let filtered = CollectionTokenIndex(tokens: tokens.downloadableItems, defaultAspectRatio: nil)
-        XCTAssertEqual(filtered.firstIndex(for: "a", where: { $0 != 0 }), 2)
-        XCTAssertNil(filtered.firstIndex(for: "b", where: { _ in false }))
-        XCTAssertEqual(filtered.index(for: "a"), 0)
+        let next = await filtered.firstIndex(for: "a", where: { $0 != 0 })
+        XCTAssertEqual(next, 2)
+        let missing = await filtered.firstIndex(for: "b", where: { _ in false })
+        XCTAssertNil(missing)
+        let included = await filtered.index(for: "a")
+        XCTAssertEqual(included, 0)
     }
 
-    func testPlayerAndWidgetShareTokenIdentityAndSourceIndex() throws {
+    @MainActor
+    func testPlayerAndWidgetShareTokenIdentityAndSourceIndex() async throws {
         let collection = try JSONDecoder().decode(WidgetCollection.self, from: Data("""
         {"address":"0xabc","internal_slug":"a_collection","manifestTokenCount":1,
          "name":"A collection","script":{"kind":"js"}}
@@ -116,7 +242,8 @@ final class CollectionTokensTests: XCTestCase {
         let tokenId = try XCTUnwrap(target.tokenId)
 
         XCTAssertEqual(tokenId, String(Int64.max))
-        XCTAssertEqual(index.index(for: tokenId), 0)
+        let position = await index.index(for: tokenId)
+        XCTAssertEqual(position, 0)
         XCTAssertEqual(index.token(at: 0)?.hash, "0x123")
         XCTAssertEqual(image.url.absoluteString, "https://cdn.lil.org/player/a_collection/mid/0.webp")
     }

@@ -173,10 +173,10 @@ nonisolated enum CollectionCatalog {
             self.preparedCollection = SuggestedItemsService.preparedCollection(id: id, preferring: preparedCollection)
             downloadable = DownloadableCollectionService.collection(id: id)
             if let downloadable {
-                tokenCount = self.preparedCollection?.downloadableIndex.tokens.count ?? downloadable.tokenCount
+                tokenCount = self.preparedCollection?.indexedTokens.tokens.count ?? downloadable.tokenCount
             } else if let prepared = self.preparedCollection, prepared.item.manifestTokenCount != nil,
                       TokenGenerator.canGenerate(id: id) {
-                tokenCount = prepared.sourceIndex.tokens.count
+                tokenCount = prepared.indexedTokens.tokens.count
             } else {
                 tokenCount = TokenGenerator.tokenCount(specificCollectionId: id)
             }
@@ -190,24 +190,21 @@ nonisolated enum CollectionCatalog {
             downloadable != nil || CollectionCatalog.isDescriptorBackedNativeCollection(id)
         }
 
-        func tokenIndex(for tokenId: String) -> Int? {
+        func tokenIndex(for tokenId: String) async -> Int? {
             guard isPreparedForPlayback else { return nil }
-            if downloadable != nil {
-                return preparedCollection?.downloadableIndex.index(for: tokenId)
-            }
-            return TokenGenerator.tokenIndex(specificCollectionId: id, tokenId: tokenId, preparedCollection: preparedCollection)
+            if let preparedCollection { return await preparedCollection.indexedTokens.index(for: tokenId) }
+            return await TokenGenerator.tokenIndex(specificCollectionId: id, tokenId: tokenId)
         }
 
-        func widgetTokenIndex(for tokenId: String) -> Int? {
-            guard let preparedCollection else { return tokenIndex(for: tokenId) }
-            let index = downloadable == nil ? preparedCollection.sourceIndex : preparedCollection.downloadableIndex
-            return index.firstIndex(for: tokenId, where: canGenerateToken(at:))
+        func widgetTokenIndex(for tokenId: String) async -> Int? {
+            guard let preparedCollection else { return await tokenIndex(for: tokenId) }
+            return await preparedCollection.indexedTokens.firstIndex(for: tokenId, where: canGenerateToken(at:))
         }
 
         func generateToken(at index: Int) -> GeneratedToken? {
             guard isPreparedForPlayback else { return nil }
             if let downloadable {
-                guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
+                guard let token = preparedCollection?.indexedTokens.token(at: index) else { return nil }
                 return DownloadableCollectionService.generateToken(collection: downloadable, token: token, tokenIndex: index)
             }
             return TokenGenerator.generateToken(specificCollectionId: id, tokenIndex: index, preparedCollection: preparedCollection)
@@ -215,7 +212,7 @@ nonisolated enum CollectionCatalog {
 
         func mediaDescriptor(at index: Int) -> PlayerMediaDescriptor? {
             if let downloadable {
-                guard let token = preparedCollection?.downloadableIndex.token(at: index) else { return nil }
+                guard let token = preparedCollection?.indexedTokens.token(at: index) else { return nil }
                 return DownloadableCollectionService.mediaDescriptor(collection: downloadable, token: token, tokenIndex: index)
             }
             return CollectionCatalog.descriptorBackedNativeMediaDescriptor(specificCollectionId: id, tokenIndex: index)
@@ -238,17 +235,31 @@ nonisolated enum CollectionCatalog {
             return first...last
         }
 
-        func context(for token: GeneratedToken) -> PlayerTokenContext? {
+        func context(forIndexedToken token: GeneratedToken) -> PlayerTokenContext? {
+            guard let index = token.tokenIndex else { return nil }
+            return context(for: token, at: index)
+        }
+
+        func context(for token: GeneratedToken) async -> PlayerTokenContext? {
+            if token.tokenIndex != nil { return context(forIndexedToken: token) }
+            guard token.fullCollectionId == id, !token.id.isEmpty,
+                  let index = await tokenIndex(for: token.id) else { return nil }
+            return context(for: token, at: index)
+        }
+
+        private func context(for token: GeneratedToken, at index: Int) -> PlayerTokenContext? {
             guard !id.isEmpty, token.fullCollectionId == id, !token.id.isEmpty,
-                  let index = token.tokenIndex ?? tokenIndex(for: token.id),
                   (0..<tokenCount).contains(index) else { return nil }
             return PlayerTokenContext(collectionId: id, tokenIndex: index, tokenCount: tokenCount)
         }
 
-        func restorationResolution(tokenId: String?, tokenIndex: Int?) -> PlayerCollectionRestorationResolution {
-            PlayerCollectionScrollPolicy.restorationResolution(
+        func restorationResolution(tokenId: String?, tokenIndex: Int?) async -> PlayerCollectionRestorationResolution {
+            await PlayerCollectionScrollPolicy.restorationResolution(
                 savedIndex: tokenIndex,
-                tokenIdIndex: tokenId.flatMap { self.tokenIndex(for: $0) },
+                tokenIdIndex: {
+                    guard let tokenId else { return nil }
+                    return await self.tokenIndex(for: tokenId)
+                },
                 itemCount: tokenCount,
                 hasRequestedPosition: tokenId != nil || tokenIndex != nil,
                 isIndexAvailable: canGenerateToken
@@ -272,28 +283,28 @@ nonisolated enum CollectionCatalog {
         DownloadableCollectionService.hasCollection(id: specificCollectionId)
     }
 
-    static func tokenIndex(specificCollectionId: String, tokenId: String) -> Int? {
-        Source(id: specificCollectionId).tokenIndex(for: tokenId)
+    static func tokenIndex(specificCollectionId: String, tokenId: String) async -> Int? {
+        await Source(id: specificCollectionId).tokenIndex(for: tokenId)
     }
 
-    static func tokenContext(for token: GeneratedToken) -> PlayerTokenContext? {
-        Source(id: token.fullCollectionId).context(for: token)
+    static func tokenContext(for token: GeneratedToken) async -> PlayerTokenContext? {
+        await Source(id: token.fullCollectionId).context(for: token)
     }
 
     static func widgetTokenInsertion(
         collectionId: String,
         widgetTokenId: String,
         progress: PlayerViewingProgress?
-    ) -> PlayerWidgetTokenInsertion? {
-        widgetTokenInsertion(source: Source(id: collectionId), widgetTokenId: widgetTokenId, progress: progress)
+    ) async -> PlayerWidgetTokenInsertion? {
+        await widgetTokenInsertion(source: Source(id: collectionId), widgetTokenId: widgetTokenId, progress: progress)
     }
 
     static func widgetTokenInsertion(
         source: Source, widgetTokenId: String, progress: PlayerViewingProgress?
-    ) -> PlayerWidgetTokenInsertion? {
+    ) async -> PlayerWidgetTokenInsertion? {
         let collectionId = source.id
         guard allItems.contains(where: { $0.id == collectionId }),
-              let insertedTokenIndex = source.widgetTokenIndex(for: widgetTokenId),
+              let insertedTokenIndex = await source.widgetTokenIndex(for: widgetTokenId),
               let insertedToken = source.generateToken(at: insertedTokenIndex) else {
             return nil
         }
@@ -304,7 +315,7 @@ nonisolated enum CollectionCatalog {
         let matchingProgress = progress.flatMap {
             $0.collectionId == collectionId ? $0 : nil
         }
-        let anchorResolution = source.restorationResolution(
+        let anchorResolution = await source.restorationResolution(
             tokenId: matchingProgress?.tokenId,
             tokenIndex: matchingProgress?.tokenIndex
         )
@@ -369,17 +380,17 @@ nonisolated enum CollectionCatalog {
 
     static func collectionBrowseAspectRatioProfile(
         specificCollectionId: String, preparedCollection: PreparedCollection? = nil
-    ) -> AspectRatioProfile? {
+    ) async -> AspectRatioProfile? {
         if let collection = DownloadableCollectionService.collection(id: specificCollectionId) {
             let source = Source(id: specificCollectionId, preparedCollection: preparedCollection)
-            if let index = source.preparedCollection?.downloadableIndex { return index.aspectRatioProfile }
-            return CollectionTokenMetadata.aspectRatioProfile(
+            if let prepared = source.preparedCollection { return await prepared.indexedTokens.aspectRatioProfile }
+            return await CollectionTokenMetadata.aspectRatioProfile(
                 count: collection.tokenCount,
                 isUniform: collection.hasUniformAspectRatio,
                 defaultAspectRatio: collection.aspectRatio
             ) { nil }
         }
-        if let profile = TokenGenerator.aspectRatioProfile(
+        if let profile = await TokenGenerator.aspectRatioProfile(
             specificCollectionId: specificCollectionId, preparedCollection: preparedCollection
         ) {
             return profile

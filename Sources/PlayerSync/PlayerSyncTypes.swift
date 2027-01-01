@@ -68,6 +68,20 @@ nonisolated enum PlayerSyncLogicalClock {
     private struct State {
         var viewingActivity = Date.distantPast
         var bookmarks = Date.distantPast
+        var observedViewing = Date.distantPast
+        var viewingCorrection: Date?
+
+        mutating func floor(for family: Family, relativeTo now: Date) -> Date {
+            let latest = self[family]
+            guard !PlayerSyncTimestampPolicy.isPlausible(latest, relativeTo: now) else { return latest }
+            guard family == .viewingActivity else { return now }
+
+            // Reserve the first corrected tick for deferred openings, before any new page turns.
+            let prior = PlayerSyncTimestampPolicy.normalizedLocalTimestamp(observedViewing, relativeTo: now)
+            let corrected = max(now, Date(timeIntervalSinceReferenceDate: prior.timeIntervalSinceReferenceDate.nextUp))
+            viewingCorrection = corrected
+            return corrected
+        }
 
         subscript(family: Family) -> Date {
             get {
@@ -97,14 +111,16 @@ nonisolated enum PlayerSyncLogicalClock {
         )
         let family = family(for: domain)
         highWaterMarks.withLock { highWaterMarks in
-            highWaterMarks[family] = max(
-                PlayerSyncTimestampPolicy.logicalClockFloor(
-                    highWaterMarks[family],
-                    relativeTo: now
-                ),
-                observedTimestamp
-            )
+            let floor = highWaterMarks.floor(for: family, relativeTo: now)
+            if family == .viewingActivity { highWaterMarks.observedViewing = observedTimestamp }
+            highWaterMarks[family] = max(floor, observedTimestamp)
         }
+    }
+
+    static func openingTimestamp(_ reserved: Date) -> Date {
+        let now = PlayerSyncTimestampPolicy.currentDate
+        guard !PlayerSyncTimestampPolicy.isPlausible(reserved, relativeTo: now) else { return reserved }
+        return highWaterMarks.withLock { $0.viewingCorrection ?? now }
     }
 
     static func next(for domain: PlayerSyncDomain, after timestamp: Date? = nil) -> Date {
@@ -112,10 +128,7 @@ nonisolated enum PlayerSyncLogicalClock {
         let family = family(for: domain)
         return highWaterMarks.withLock { highWaterMarks in
             let floor = max(
-                PlayerSyncTimestampPolicy.logicalClockFloor(
-                    highWaterMarks[family],
-                    relativeTo: now
-                ),
+                highWaterMarks.floor(for: family, relativeTo: now),
                 timestamp.map {
                     PlayerSyncTimestampPolicy.logicalClockFloor(
                         $0,

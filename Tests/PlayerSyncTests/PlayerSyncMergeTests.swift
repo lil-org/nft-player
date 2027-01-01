@@ -2348,6 +2348,176 @@ final class PlayerSyncMergeTests: XCTestCase {
         XCTAssertEqual(Set(state.entries), Set([localEntry, remoteEntry]))
     }
 
+    func testDeferredOpeningCannotRollBackAnotherWindowsPageTurn() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        for hasHistory in [true, false] {
+            let id = hasHistory ? "with-history" : "empty"
+            let initial = PlayerViewingPosition(
+                collectionId: id, collectionName: id, tokenId: "4", tokenIndex: 4, tokenCount: 30
+            )
+            if hasHistory { await progressStore.save(initial.recorded(at: now)) }
+            let saved = try await progressStore.readProgress(collectionId: id)
+            let opening = PlayerViewingOpening(collectionId: id, progress: saved)
+
+            let tracker = PlayerViewingSessionTracker(continueViewingCollectionId: id, progressStore: progressStore)
+            let advanced = PlayerViewingPosition(
+                collectionId: id, collectionName: id, tokenId: "20", tokenIndex: 20, tokenCount: 30
+            )
+            let turn = await tracker.prepareViewingUpdate(advanced)
+            await turn()
+            let before = await progressStore.progressSnapshot()
+            let current = try XCTUnwrap(before.progress(collectionId: id))
+            XCTAssertEqual(current.tokenIndex, 20)
+            XCTAssertGreaterThan(current.updatedAt, opening.update.updatedAt)
+            XCTAssertEqual(before.recentContinueViewingProgresses.first, current)
+
+            let applied = await progressStore.applyOpening(opening, position: initial)
+            XCTAssertNil(applied)
+            let after = await progressStore.progressSnapshot()
+            XCTAssertEqual(after, before)
+        }
+    }
+
+    func testAutomaticCompletionUsesTheActualOpeningAfterClockCorrection() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(2 * 86_400))
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let opening = PlayerViewingOpening(collectionId: "A", progress: nil)
+        let position = progress(collectionId: "A", tokenId: "4", tokenIndex: 4, updatedAt: now).position
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let result = await progressStore.applyOpening(opening, position: position)
+        let applied = try XCTUnwrap(result)
+        XCTAssertLessThan(applied.updatedAt, opening.update.updatedAt)
+        XCTAssertEqual(applied.position, position)
+        await progressStore.completeOpening(applied)
+        let snapshot = await progressStore.progressSnapshot()
+        var completed = applied
+        completed.hasViewedToEnd = true
+        XCTAssertEqual(snapshot.progress(collectionId: "A"), completed)
+        XCTAssertTrue(snapshot.recentContinueViewingProgresses.isEmpty)
+        let state = try await syncedContinueViewingState()
+        XCTAssertEqual(state.entries, [
+            PlayerContinueViewingEntry(collectionId: "A", updatedAt: applied.updatedAt, isRemoved: true)
+        ])
+    }
+
+    func testClockRepairAfterOpeningAllowsCompletionBeforeAQueuedPageTurn() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(2 * 86_400))
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let opening = PlayerViewingOpening(collectionId: "A", progress: nil)
+        let first = progress(collectionId: "A", tokenId: "1", tokenIndex: 1, updatedAt: now)
+        let result = await progressStore.applyOpening(opening, position: first.position)
+        let applied = try XCTUnwrap(result)
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let repaired = try await progressStore.readProgress(collectionId: "A")
+        XCTAssertEqual(repaired?.updatedAt, PlayerSyncTimestampPolicy.invalidLocalTimestamp)
+        let tracker = PlayerViewingSessionTracker(continueViewingCollectionId: "A", progressStore: progressStore)
+        let next = progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: now)
+        let turn = await tracker.prepareViewingUpdate(next.position)
+        await progressStore.completeOpening(applied)
+        let snapshot = await progressStore.progressSnapshot()
+        var completed = try XCTUnwrap(repaired)
+        completed.hasViewedToEnd = true
+        XCTAssertEqual(snapshot.progress(collectionId: "A"), completed)
+        XCTAssertTrue(snapshot.viewedToEndCollectionIds.contains("A"))
+        XCTAssertTrue(snapshot.recentContinueViewingProgresses.isEmpty)
+        let state = try await syncedContinueViewingState()
+        XCTAssertTrue(try XCTUnwrap(state.entry(for: "A")).isRemoved)
+
+        await turn()
+        let moved = await progressStore.progress(collectionId: "A")
+        XCTAssertEqual(moved?.tokenIndex, 2)
+        XCTAssertEqual(moved?.hasBeenViewedToEnd, true)
+    }
+
+    func testClockCorrectionKeepsAQueuedPageTurnAheadOfTheOpening() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        defer { PlayerSyncLogicalClock.resetForTesting() }
+        for offset: TimeInterval? in [nil, -3600, 0, 3600] {
+            await progressStore.resetForTesting()
+            PlayerSyncLogicalClock.resetForTesting()
+            PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(2 * 86_400))
+            let initial = progress(collectionId: "A", tokenId: "4", tokenIndex: 4, updatedAt: now).position
+            if let offset {
+                await progressStore.markViewed(initial.recorded(at: now.addingTimeInterval(offset)), expectedCollectionId: "A")
+            }
+            let saved = try await progressStore.readProgress(collectionId: "A")
+            let opening = PlayerViewingOpening(collectionId: "A", progress: saved)
+
+            PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+            let tracker = PlayerViewingSessionTracker(continueViewingCollectionId: "A", progressStore: progressStore)
+            let next = progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: now)
+            let turn = await tracker.prepareViewingUpdate(next.position)
+            PlayerSyncTimestampPolicy.setCurrentDateForTesting(now.addingTimeInterval(1))
+            let result = await progressStore.applyOpening(opening, position: initial)
+            let applied = try XCTUnwrap(result)
+            XCTAssertEqual(applied.position, initial)
+            if let saved { XCTAssertGreaterThan(applied.updatedAt, saved.updatedAt) }
+            await turn()
+
+            let snapshot = await progressStore.progressSnapshot()
+            let moved = try XCTUnwrap(snapshot.progress(collectionId: "A"))
+            XCTAssertEqual(moved.position, next.position)
+            XCTAssertGreaterThan(moved.updatedAt, applied.updatedAt)
+            XCTAssertEqual(snapshot.recentContinueViewingProgresses.first, moved)
+            let state = try await syncedContinueViewingState()
+            XCTAssertEqual(state.entry(for: "A")?.updatedAt, moved.updatedAt)
+        }
+    }
+
+    func testClockRepairDoesNotReviveAPendingOpeningAheadOfAQueuedPageTurn() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        let future = now.addingTimeInterval(2 * 86_400)
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        let initial = progress(collectionId: "A", tokenId: "1", tokenIndex: 1, updatedAt: future)
+        await progressStore.save(initial)
+        let opening = PlayerViewingOpening(collectionId: "A", progress: initial)
+
+        PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+        let tracker = PlayerViewingSessionTracker(continueViewingCollectionId: "A", progressStore: progressStore)
+        let next = progress(collectionId: "A", tokenId: "2", tokenIndex: 2, updatedAt: now)
+        let turn = await tracker.prepareViewingUpdate(next.position)
+        let stale = await progressStore.applyOpening(opening, position: initial.position)
+        XCTAssertNil(stale)
+        await turn()
+        let stored = await progressStore.progress(collectionId: "A")
+        XCTAssertEqual(stored?.position, next.position)
+    }
+
+    func testClockRepairDoesNotLetAnOldOpeningCompleteANewerVisit() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 500_000)
+        let future = now.addingTimeInterval(2 * 86_400)
+        defer { PlayerSyncTimestampPolicy.setCurrentDateForTesting(nil) }
+        for visitAfterRepair in [false, true] {
+            for index in [1, 2] {
+                let id = "collection-\(index)-\(visitAfterRepair)"
+                PlayerSyncTimestampPolicy.setCurrentDateForTesting(future)
+                let opening = PlayerViewingOpening(collectionId: id, progress: nil)
+                let first = progress(collectionId: id, tokenId: "1", tokenIndex: 1, updatedAt: future)
+                let result = await progressStore.applyOpening(opening, position: first.position)
+                let applied = try XCTUnwrap(result)
+                if visitAfterRepair {
+                    PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+                    _ = try await progressStore.readProgress(collectionId: id)
+                }
+                let newer = progress(
+                    collectionId: id, tokenId: String(index), tokenIndex: index,
+                    updatedAt: visitAfterRepair ? now : future.addingTimeInterval(60)
+                )
+                await progressStore.save(newer)
+                PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)
+                await progressStore.completeOpening(applied)
+                let stored = await progressStore.progress(collectionId: id)
+                XCTAssertEqual(stored?.position, newer.position)
+            }
+        }
+    }
+
     func testWidgetOpeningRejectsSyncChangesEvenWhenTheyPredateItsReservedTimestamp() async throws {
         let now = Date(timeIntervalSinceReferenceDate: 500_000)
         PlayerSyncTimestampPolicy.setCurrentDateForTesting(now)

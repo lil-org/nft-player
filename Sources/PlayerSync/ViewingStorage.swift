@@ -24,6 +24,7 @@ nonisolated struct ViewingStorage {
     private var encodedHistory: Data?
     private var cachedSnapshot: PlayerViewingProgressSnapshot?
     private var latestTimestamp = Date.distantPast
+    private var timestampsBeforeRepair = [String: Date]()
     private(set) var progress = Records()
     private(set) var continueViewing: PlayerContinueViewingState?
     private(set) var changedDomains = Set<PlayerSyncDomain>()
@@ -65,7 +66,10 @@ nonisolated struct ViewingStorage {
         for (id, record) in progress {
             guard id == record.collectionId else { throw CocoaError(.fileReadCorruptFile) }
             let date = PlayerSyncTimestampPolicy.normalizedLocalTimestamp(record.updatedAt, relativeTo: now)
-            if date != record.updatedAt { setProgress(record.position.recorded(at: date), for: id) }
+            if date != record.updatedAt {
+                setProgress(record.position.recorded(at: date), for: id)
+                timestampsBeforeRepair[id] = record.updatedAt
+            }
             latestTimestamp = max(latestTimestamp, date)
         }
         if let state = continueViewing {
@@ -85,8 +89,16 @@ nonisolated struct ViewingStorage {
         return value
     }
 
+    func currentVisit(matching saved: PlayerViewingProgress) -> PlayerViewingProgress? {
+        let id = saved.collectionId
+        guard let current = progress[id], current.position == saved.position,
+              current.updatedAt == saved.updatedAt || timestampsBeforeRepair[id] == saved.updatedAt else { return nil }
+        return current
+    }
+
     mutating func setProgress(_ record: PlayerViewingProgress, for id: String) {
         guard record != progress[id] else { return }
+        timestampsBeforeRepair[id] = nil
         cachedSnapshot = nil
         if currentID != id { encodedHistory = nil }
         currentID = id

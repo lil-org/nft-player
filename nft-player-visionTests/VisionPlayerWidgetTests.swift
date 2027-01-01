@@ -42,9 +42,10 @@ extension VisionPlayerWidgetTests {
         await store.save(anchor)
         let prepared = await store.prepareWidgetOpening(collectionId: item.id)
         let opening = try XCTUnwrap(prepared)
-        let insertion = try XCTUnwrap(CollectionCatalog.widgetTokenInsertion(
+        let candidate = await CollectionCatalog.widgetTokenInsertion(
             source: source, widgetTokenId: widgetTokenId, progress: opening.progress
-        ))
+        )
+        let insertion = try XCTUnwrap(candidate)
         if syncWhileOpening {
             let next = await store.prepareContinueViewingUpdate(collectionId: item.id)
             let synced = PlayerViewingProgress(
@@ -55,7 +56,7 @@ extension VisionPlayerWidgetTests {
         }
         await store.applyWidgetOpening(opening, anchor: insertion.automaticAnchorProgress)
         let playback = PlayerPlaybackSession(
-            config: try PlayerPlaybackConfiguration(source: source, start: .widget(insertion)),
+            config: try await PlayerPlaybackConfiguration(source: source, start: .widget(insertion)),
             tracker: store.makeViewingSessionTracker(for: item.id)
         )
         if let bookmarkController {

@@ -96,20 +96,20 @@ nonisolated enum TokenGenerator {
     static func aspectRatioProfile(
         specificCollectionId: String,
         preparedCollection: PreparedCollection? = nil
-    ) -> AspectRatioProfile? {
+    ) async -> AspectRatioProfile? {
         guard !isRangedNativeCollection(specificCollectionId),
               let item = generativeItem(specificCollectionId: specificCollectionId),
               let count = item.manifestTokenCount,
               let isUniform = item.hasUniformAspectRatio else { return nil }
-        return CollectionTokenMetadata.aspectRatioProfile(
+        return await CollectionTokenMetadata.aspectRatioProfile(
             count: count,
             isUniform: isUniform,
             defaultAspectRatio: item.aspectRatio
         ) {
-            collectionData(
+            await collectionData(
                 specificCollectionId: specificCollectionId,
                 preparedCollection: preparedCollection
-            )?.sourceIndex.aspectRatioProfile
+            )?.indexedTokens.aspectRatioProfile
         }
     }
 
@@ -133,15 +133,15 @@ nonisolated enum TokenGenerator {
         specificCollectionId: String,
         tokenId: String,
         preparedCollection: PreparedCollection? = nil
-    ) -> Int? {
+    ) async -> Int? {
         if isRangedNativeCollection(specificCollectionId) {
             guard let collection = activeRangedNativeCollection(specificCollectionId: specificCollectionId) else { return nil }
             return collection.tokenIndex(for: tokenId)
         }
-        return collectionData(
+        return await collectionData(
             specificCollectionId: specificCollectionId,
             preparedCollection: preparedCollection
-        )?.sourceIndex.index(for: tokenId)
+        )?.indexedTokens.index(for: tokenId)
     }
 
     static func generateToken(
@@ -198,7 +198,7 @@ nonisolated enum TokenGenerator {
             specificCollectionId: specificCollectionId,
             preparedCollection: preparedCollection
         ),
-              let token = collectionData.sourceIndex.token(at: tokenIndex),
+              let token = collectionData.indexedTokens.token(at: tokenIndex),
               let script = collectionData.item.script,
               script.kind.isNativeRenderer || token.webGenerativeHash != nil else {
             return nil

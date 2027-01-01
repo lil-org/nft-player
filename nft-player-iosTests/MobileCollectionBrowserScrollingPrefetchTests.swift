@@ -671,7 +671,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
+        let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -753,7 +753,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
+        let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -884,7 +884,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             },
             installDownloadableMediaWindow: { _, _ in }
         ))
-        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
+        let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: metadata.id)))
         let display = PlaybackDisplay()
         session.attach(display: display)
         let controller = VerticalCollectionBrowserViewController(
@@ -965,7 +965,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testActivePreparationCancelledBeforeYieldPreservesUserMotion()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let controller = fixture.controller
         let collectionView = try XCTUnwrap(
@@ -1091,7 +1091,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
                 },
                 installDownloadableMediaWindow: { _, _ in }
             ))
-            let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
+            let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: metadata.id)))
             let display = PlaybackDisplay()
             session.attach(display: display)
             let controller = VerticalCollectionBrowserViewController(
@@ -1600,7 +1600,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             makeThumbnailPlanner: { CollectionBrowseThumbnailWindowPlanner(imageSourcesCache: sources) },
             installDownloadableMediaWindow: { window, _ in installed.append(window) }
         ))
-        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: collectionId)))
+        let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: collectionId)))
         let cache = DownloadableMediaCache.shared
         cache.resetDecodedImagesForTesting()
         defer {
@@ -1651,7 +1651,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             cancelAllMediaDownloads: {},
             installDownloadableMediaWindow: { window, _ in installed = window }
         ))
-        let session = registry.startSession(playback: .init(config: try .fixture(collectionId: metadata.id)))
+        let session = registry.startSession(playback: .init(config: try await .fixture(collectionId: metadata.id)))
         let cache = DownloadableMediaCache.shared
         cache.resetDecodedImagesForTesting()
         defer {
@@ -2175,7 +2175,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testNineColumnDragDefersForegroundImageLoadsUntilDragEnds()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 300)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2275,7 +2275,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testFiveColumnThumbnailWindowSkipsContinuousScanAndForcesSettlement()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2335,7 +2335,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testFiveColumnDragDefersForegroundImageLoadsUntilDecelerationEnds()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 300)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2542,7 +2542,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
 #if DEBUG
     func testFiveColumnMotionLimitsCachedImageInstallsPerFrame() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2617,9 +2617,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 #endif
 
-    func testThreeColumnDragKeepsForegroundImageLoads() throws {
+    func testThreeColumnDragKeepsForegroundImageLoads() async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 100)
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2658,7 +2658,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let metadata = try collectionMetadata()
         let focusedPagePosition = PlayerPagePosition(position: 3)
         let committedOffsetY = try await { () async throws -> CGFloat in
-            let baselineFixture = try makeFixture(collectionId: metadata.id)
+            let baselineFixture = try await makeFixture(collectionId: metadata.id)
             defer { tearDownFixture(baselineFixture) }
             let preparation = try XCTUnwrap(
                 baselineFixture.session.prepareCollectionBrowse(
@@ -2679,7 +2679,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             baselineFixture.controller.setActive(false)
             return baselineCollectionView.contentOffset.y
         }()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let preparation = try XCTUnwrap(
             fixture.session.prepareCollectionBrowse(
@@ -2735,10 +2735,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
-    func testProgrammaticNoOpOffsetsDoNotInterruptSettle() throws {
+    func testProgrammaticNoOpOffsetsDoNotInterruptSettle() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2776,7 +2776,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let focusedPagePosition = PlayerPagePosition(position: 3)
         let committedContentOffsetY = try await {
             () async throws -> CGFloat in
-            let baselineFixture = try makeFixture(
+            let baselineFixture = try await makeFixture(
                 collectionId: metadata.id
             )
             defer { tearDownFixture(baselineFixture) }
@@ -2801,7 +2801,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
             baselineFixture.controller.setActive(false)
             return baselineCollectionView.contentOffset.y
         }()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let preparation = try XCTUnwrap(
             fixture.session.prepareCollectionBrowse(
@@ -2874,11 +2874,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
         )
     }
 
-    func testObservedNonDragScrollPreservesItsOffsetDelta() throws {
+    func testObservedNonDragScrollPreservesItsOffsetDelta() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let committedOffsetY = try { () throws -> CGFloat in
-            let baselineFixture = try makeFixture(collectionId: metadata.id)
+        let committedOffsetY: CGFloat
+        do {
+            let baselineFixture = try await makeFixture(collectionId: metadata.id)
             defer { tearDownFixture(baselineFixture) }
             let baselineCollectionView = try XCTUnwrap(
                 baselineFixture.controller.view.subviews.first {
@@ -2887,9 +2888,9 @@ extension MobileCollectionBrowserGridModePresentationTests {
             )
             XCTAssertTrue(baselineFixture.controller.setGridMode(.large))
             baselineFixture.controller.setActive(false)
-            return baselineCollectionView.contentOffset.y
-        }()
-        let fixture = try makeFixture(collectionId: metadata.id)
+            committedOffsetY = baselineCollectionView.contentOffset.y
+        }
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -2937,7 +2938,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
         let tokenCount = CollectionCatalog.tokenCount(
             specificCollectionId: metadata.id
         )
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let preparation = try XCTUnwrap(
             fixture.session.prepareCollectionBrowse(
@@ -2971,12 +2972,12 @@ extension MobileCollectionBrowserGridModePresentationTests {
     }
 
     func testObservedNonDragScrollClampsResumedOffsetAtBothBoundaries()
-        throws {
+        async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
 
-        try [false, true].forEach { movesTowardEnd in
-            let fixture = try makeFixture(collectionId: metadata.id)
+        for movesTowardEnd in [false, true] {
+            let fixture = try await makeFixture(collectionId: metadata.id)
             defer { tearDownFixture(fixture) }
             let collectionView = try XCTUnwrap(
                 fixture.controller.view.subviews.first {
@@ -3023,10 +3024,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
         }
     }
 
-    func testNoMotionScrollNotificationDoesNotInterruptSettle() throws {
+    func testNoMotionScrollNotificationDoesNotInterruptSettle() async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
@@ -3101,7 +3102,7 @@ extension MobileCollectionBrowserGridModePresentationTests {
     func testHeldPinchPreparesSourcesBeyondTheInitialThumbnailWindow()
         async throws {
         let metadata = try collectionMetadata(minimumTokenCount: 300)
-        let fixture = try makeDeterministicFixture(collectionId: metadata.id)
+        let fixture = try await makeDeterministicFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let controller = fixture.controller
         let frameDriver = try XCTUnwrap(fixture.gridTransitionFrameDriver)
@@ -3152,10 +3153,10 @@ extension MobileCollectionBrowserGridModePresentationTests {
 #endif
 
     func testObservedHorizontalOffsetIsRejectedWithoutInterruptingSettle()
-        throws {
+        async throws {
         try skipIfReduceMotionEnabled()
         let metadata = try collectionMetadata()
-        let fixture = try makeFixture(collectionId: metadata.id)
+        let fixture = try await makeFixture(collectionId: metadata.id)
         defer { tearDownFixture(fixture) }
         let collectionView = try XCTUnwrap(
             fixture.controller.view.subviews.first {
